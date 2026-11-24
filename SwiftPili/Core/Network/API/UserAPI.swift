@@ -37,6 +37,30 @@ enum UserAPI {
         )
     }
 
+    static func deleteHistoryItem(kid: Int, business: String = "archive") async throws(BiliError) -> EmptyResult {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        return try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v2/history/delete",
+                method: .post,
+                params: ["kid": "\(business)_\(kid)", "csrf": csrf]
+            ),
+            type: EmptyResult.self
+        )
+    }
+
+    static func clearHistory() async throws(BiliError) -> EmptyResult {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        return try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v2/history/clear",
+                method: .post,
+                params: ["csrf": csrf]
+            ),
+            type: EmptyResult.self
+        )
+    }
+
     static func getMyInfo() async throws(BiliError) -> UserInfo {
         try await BiliAPIClient.shared.request(BiliEndpoint(path: "/x/space/myinfo"), type: UserInfo.self)
     }
@@ -253,28 +277,257 @@ enum UserAPI {
         try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/v3/fav/folder/created/list-all",
-                params: ["up_mid": String(mid), "type": "2"],
-
+                params: ["up_mid": String(mid), "type": "2"]
             ),
             type: FavoriteFolderResult.self
         )
+    }
+
+    static func getCollectedFavoriteFolders(
+        upMid: Int,
+        pn: Int = 1,
+        ps: Int = 20
+    ) async throws(BiliError) -> FavoriteFolderResult {
+        try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v3/fav/folder/collected/list",
+                params: [
+                    "up_mid": String(upMid),
+                    "pn": String(pn),
+                    "ps": String(ps),
+                    "platform": "web",
+                ]
+            ),
+            type: FavoriteFolderResult.self
+        )
+    }
+
+    struct CollectedSeasonContentPayload: Decodable, Sendable {
+        let info: SeasonInfo?
+        let medias: [SeasonMedia]?
+        let hasMore: Bool?
+
+        struct SeasonInfo: Decodable, Sendable {
+            let id: Int?
+            let mid: Int?
+            let attr: Int?
+            let title: String?
+            let mediaCount: Int?
+            let intro: String?
+            let upper: FavoriteContentResult.FavoriteMedia.Upper?
+
+            enum CodingKeys: String, CodingKey {
+                case id, mid, attr, title, intro, upper
+                case mediaCount = "media_count"
+            }
+        }
+
+        struct SeasonMedia: Decodable, Sendable {
+            let id: Int
+            let type: Int?
+            let attr: Int?
+            let title: String
+            let cover: String?
+            let intro: String?
+            let page: Int?
+            let duration: Int?
+            let dimension: VideoInfo.Dimension?
+            let upper: FavoriteContentResult.FavoriteMedia.Upper?
+            let cntInfo: FavoriteContentResult.FavoriteMedia.CntInfo?
+            let bvid: String?
+
+            enum CodingKeys: String, CodingKey {
+                case id, type, attr, title, cover, intro, page, duration, dimension, upper, bvid
+                case cntInfo = "cnt_info"
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case info, medias
+            case hasMore = "has_more"
+        }
+
+        func normalized(pn: Int, ps: Int) -> FavoriteContentResult {
+            let normalizedInfo = info.map { raw in
+                FavoriteContentResult.FolderInfo(
+                    id: raw.id,
+                    mid: raw.mid ?? raw.upper?.mid,
+                    attr: raw.attr,
+                    title: raw.title,
+                    mediaCount: raw.mediaCount,
+                    intro: raw.intro
+                )
+            }
+            let normalizedMedias = medias?.map { raw in
+                FavoriteContentResult.FavoriteMedia(
+                    id: raw.id,
+                    type: raw.type ?? 2,
+                    attr: raw.attr,
+                    title: raw.title,
+                    cover: raw.cover,
+                    intro: raw.intro,
+                    page: raw.page,
+                    duration: raw.duration,
+                    dimension: raw.dimension,
+                    upper: raw.upper,
+                    cntInfo: raw.cntInfo,
+                    bvid: raw.bvid
+                )
+            }
+            let resolvedHasMore = UserAPI.resolveCollectedSeasonHasMore(
+                explicitHasMore: hasMore,
+                mediaCountInPage: normalizedMedias?.count ?? 0,
+                page: pn,
+                pageSize: ps,
+                totalMediaCount: normalizedInfo?.mediaCount
+            )
+            return FavoriteContentResult(
+                info: normalizedInfo,
+                medias: normalizedMedias,
+                hasMore: resolvedHasMore
+            )
+        }
+    }
+
+    private struct FavoritePartitionsPayload: Decodable, Sendable {
+        let items: [FavoritePartitionCount]
+
+        init(from decoder: Decoder) throws {
+            if let list = try? decoder.singleValueContainer().decode([FavoritePartitionCount].self) {
+                items = list
+            } else {
+                items = []
+            }
+        }
+    }
+
+    private struct FavoriteResourceIDsPayload: Decodable, Sendable {
+        let items: [FavoriteResourceBrief]
+
+        init(from decoder: Decoder) throws {
+            if let list = try? decoder.singleValueContainer().decode([FavoriteResourceBrief].self) {
+                items = list
+            } else {
+                items = []
+            }
+        }
+    }
+
+    static let favoriteBatchChunkSize = 30
+    static let favoriteBatchThrottle: Duration = .milliseconds(180)
+
+    static func chunkFavoriteAIDs(
+        _ aids: [Int],
+        chunkSize: Int = favoriteBatchChunkSize
+    ) -> [[Int]] {
+        let normalizedSize = max(1, chunkSize)
+        var seen = Set<Int>()
+        var uniqueValid: [Int] = []
+        uniqueValid.reserveCapacity(aids.count)
+        for aid in aids where aid > 0 {
+            if seen.insert(aid).inserted {
+                uniqueValid.append(aid)
+            }
+        }
+        guard !uniqueValid.isEmpty else { return [] }
+        var chunks: [[Int]] = []
+        chunks.reserveCapacity((uniqueValid.count + normalizedSize - 1) / normalizedSize)
+        var index = 0
+        while index < uniqueValid.count {
+            let end = min(index + normalizedSize, uniqueValid.count)
+            chunks.append(Array(uniqueValid[index ..< end]))
+            index = end
+        }
+        return chunks
+    }
+
+    static func runChunkedFavoriteAIDs(
+        _ aids: [Int],
+        chunkSize: Int = favoriteBatchChunkSize,
+        throttle: Duration = favoriteBatchThrottle,
+        onChunkComplete: (@Sendable (Int, Int) async -> Void)? = nil,
+        perform: @Sendable ([Int]) async throws(BiliError) -> Void
+    ) async throws(BiliError) {
+        let chunks = chunkFavoriteAIDs(aids, chunkSize: chunkSize)
+        guard !chunks.isEmpty else {
+            throw .apiError(code: -1, message: String(localized: "Operation Failed"))
+        }
+        let total = chunks.reduce(0) { $0 + $1.count }
+        var completed = 0
+        for (index, chunk) in chunks.enumerated() {
+            if Task.isCancelled {
+                throw .network(URLError(.cancelled))
+            }
+            try await perform(chunk)
+            completed += chunk.count
+            if let onChunkComplete {
+                await onChunkComplete(completed, total)
+            }
+            if index + 1 < chunks.count, throttle > .zero {
+                do {
+                    try await Task.sleep(for: throttle)
+                } catch {
+                    throw .network(URLError(.cancelled))
+                }
+            }
+        }
+    }
+
+    static func matchCreatedFavoriteFolder(
+        in folders: [FavoriteFolderResult.FavoriteFolder],
+        title: String,
+        isPrivate: Bool
+    ) -> FavoriteFolderResult.FavoriteFolder? {
+        let trimmedTarget = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTarget.isEmpty else { return nil }
+        let matchingTitle = folders.filter {
+            $0.id > 0 && $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedTarget
+        }
+        guard !matchingTitle.isEmpty else { return nil }
+        let matchingPrivacy = matchingTitle.filter { $0.isPrivate == isPrivate }
+        let pool = matchingPrivacy.isEmpty ? matchingTitle : matchingPrivacy
+        return pool.max(by: { $0.id < $1.id })
+    }
+
+    static func resolveCollectedSeasonHasMore(
+        explicitHasMore: Bool?,
+        mediaCountInPage: Int,
+        page: Int,
+        pageSize: Int,
+        totalMediaCount: Int?
+    ) -> Bool {
+        if let explicitHasMore { return explicitHasMore }
+        return mediaCountInPage >= pageSize && page * pageSize < (totalMediaCount ?? Int.max)
+    }
+
+    static func formatFavoriteResources(aids: [Int]) -> String {
+        aids.filter { $0 > 0 }.map { "\($0):2" }.joined(separator: ",")
     }
 
     static func getFavoriteContent(
         mediaId: Int,
         pn: Int = 1,
         ps: Int = 20,
-        keyword: String? = nil
+        keyword: String? = nil,
+        order: String = "mtime",
+        tid: Int = 0,
+        searchAllFolders: Bool = false
     ) async throws(BiliError) -> FavoriteContentResult {
         var params = [
             "media_id": String(mediaId),
             "pn": String(pn),
             "ps": String(ps),
+            "order": order,
             "platform": "web",
         ]
+        if tid > 0 {
+            params["tid"] = String(tid)
+        }
         if let keyword, !keyword.isEmpty {
             params["keyword"] = keyword
-            params["type"] = "0"
+            params["type"] = searchAllFolders ? "1" : "0"
+        } else if searchAllFolders {
+            params["type"] = "1"
         }
         return try await BiliAPIClient.shared.request(
             BiliEndpoint(path: "/x/v3/fav/resource/list", params: params),
@@ -282,14 +535,147 @@ enum UserAPI {
         )
     }
 
-    static func createFavoriteFolder(title: String, isPrivate: Bool) async throws(BiliError) {
+    static func getCollectedSeasonContent(
+        seasonId: Int,
+        pn: Int = 1,
+        ps: Int = 20
+    ) async throws(BiliError) -> FavoriteContentResult {
+        let payload = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/space/fav/season/list",
+                params: [
+                    "season_id": String(seasonId),
+                    "pn": String(pn),
+                    "ps": String(ps),
+                ]
+            ),
+            type: CollectedSeasonContentPayload.self
+        )
+        return payload.normalized(pn: pn, ps: ps)
+    }
+
+    static func getFavoritePartitions(
+        mediaId: Int,
+        upMid: Int? = nil
+    ) async throws(BiliError) -> [FavoritePartitionCount] {
+        var params = ["media_id": String(mediaId)]
+        if let upMid, upMid > 0 {
+            params["up_mid"] = String(upMid)
+        }
+        let payload = try await BiliAPIClient.shared.request(
+            BiliEndpoint(path: "/x/v3/fav/resource/partition", params: params),
+            type: FavoritePartitionsPayload.self
+        )
+        return payload.items.filter { $0.count > 0 }
+    }
+
+    static func getFavoriteResourceIDs(
+        mediaId: Int
+    ) async throws(BiliError) -> [FavoriteResourceBrief] {
+        guard mediaId > 0 else {
+            throw .apiError(code: -1, message: String(localized: "Operation Failed"))
+        }
+        let payload = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v3/fav/resource/ids",
+                params: [
+                    "media_id": String(mediaId),
+                    "platform": "web",
+                ]
+            ),
+            type: FavoriteResourceIDsPayload.self
+        )
+        return payload.items
+    }
+
+    static func createFavoriteFolder(
+        title: String,
+        intro: String = "",
+        isPrivate: Bool
+    ) async throws(BiliError) {
         guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        var params = [
+            "title": title,
+            "privacy": isPrivate ? "1" : "0",
+            "csrf": csrf,
+        ]
+        let trimmedIntro = intro.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedIntro.isEmpty {
+            params["intro"] = trimmedIntro
+        }
         _ = try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/v3/fav/folder/add",
                 method: .post,
+                params: params
+            ),
+            type: EmptyResult.self
+        )
+    }
+
+    static func createFavoriteFolderReturningFolder(
+        title: String,
+        intro: String = "",
+        isPrivate: Bool
+    ) async throws(BiliError) -> FavoriteFolderResult.FavoriteFolder {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedIntro = intro.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else {
+            throw .apiError(code: -1, message: String(localized: "Operation Failed"))
+        }
+        var params = [
+            "title": trimmedTitle,
+            "privacy": isPrivate ? "1" : "0",
+            "csrf": csrf,
+        ]
+        if !trimmedIntro.isEmpty {
+            params["intro"] = trimmedIntro
+        }
+        let created = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v3/fav/folder/add",
+                method: .post,
+                params: params
+            ),
+            type: FavoriteFolderCreateResponse.self
+        )
+        if let folder = created.resolvedFolder(
+            fallbackTitle: trimmedTitle,
+            fallbackIntro: trimmedIntro,
+            fallbackIsPrivate: isPrivate
+        ) {
+            return folder
+        }
+        guard let mid = AuthManager.shared.dedeUserID.flatMap(Int.init), mid > 0 else {
+            throw .apiError(code: -1, message: String(localized: "Operation Failed"))
+        }
+        let refreshed = try await getFavorites(mid: mid)
+        if let matched = matchCreatedFavoriteFolder(
+            in: refreshed.list ?? [],
+            title: trimmedTitle,
+            isPrivate: isPrivate
+        ) {
+            return matched
+        }
+        throw .apiError(code: -1, message: String(localized: "Operation Failed"))
+    }
+
+    static func editFavoriteFolder(
+        mediaId: Int,
+        title: String,
+        intro: String,
+        isPrivate: Bool
+    ) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v3/fav/folder/edit",
+                method: .post,
                 params: [
+                    "media_id": String(mediaId),
                     "title": title,
+                    "intro": intro,
                     "privacy": isPrivate ? "1" : "0",
                     "csrf": csrf,
                 ]
@@ -305,6 +691,34 @@ enum UserAPI {
                 path: "/x/v3/fav/folder/del",
                 method: .post,
                 params: ["media_ids": String(mediaId), "csrf": csrf]
+            ),
+            type: EmptyResult.self
+        )
+    }
+
+    static func uncollectFavoriteFolder(mediaId: Int) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v3/fav/folder/unfav",
+                method: .post,
+                params: ["media_id": String(mediaId), "csrf": csrf]
+            ),
+            type: EmptyResult.self
+        )
+    }
+
+    static func uncollectFavoriteSeason(seasonId: Int) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v3/fav/season/unfav",
+                method: .post,
+                params: [
+                    "season_id": String(seasonId),
+                    "platform": "web",
+                    "csrf": csrf,
+                ]
             ),
             type: EmptyResult.self
         )
@@ -326,19 +740,44 @@ enum UserAPI {
     }
 
     static func removeFavoriteResource(aid: Int, mediaId: Int) async throws(BiliError) {
+        try await batchRemoveFavoriteResources(aids: [aid], mediaId: mediaId)
+    }
+
+    static func batchRemoveFavoriteResources(aids: [Int], mediaId: Int) async throws(BiliError) {
         guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        let resources = formatFavoriteResources(aids: aids)
+        guard !resources.isEmpty, mediaId > 0 else {
+            throw .apiError(code: -1, message: String(localized: "Operation Failed"))
+        }
         _ = try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/v3/fav/resource/batch-del",
                 method: .post,
                 params: [
-                    "resources": "\(aid):2",
+                    "resources": resources,
                     "media_id": String(mediaId),
                     "csrf": csrf,
                 ]
             ),
             type: EmptyResult.self
         )
+    }
+
+    static func batchRemoveFavoriteResourcesChunked(
+        aids: [Int],
+        mediaId: Int,
+        chunkSize: Int = favoriteBatchChunkSize,
+        throttle: Duration = favoriteBatchThrottle,
+        onProgress: (@Sendable (Int, Int) async -> Void)? = nil
+    ) async throws(BiliError) {
+        try await runChunkedFavoriteAIDs(
+            aids,
+            chunkSize: chunkSize,
+            throttle: throttle,
+            onChunkComplete: onProgress
+        ) { (chunk: [Int]) async throws(BiliError) in
+            try await batchRemoveFavoriteResources(aids: chunk, mediaId: mediaId)
+        }
     }
 
     enum FavoriteTransfer: String, Sendable {
@@ -352,14 +791,31 @@ enum UserAPI {
         sourceOwnerMid: Int,
         operation: FavoriteTransfer
     ) async throws(BiliError) {
+        try await batchTransferFavoriteResources(
+            aids: [aid],
+            sourceMediaId: sourceMediaId,
+            targetMediaId: targetMediaId,
+            sourceOwnerMid: sourceOwnerMid,
+            operation: operation
+        )
+    }
+
+    static func batchTransferFavoriteResources(
+        aids: [Int],
+        sourceMediaId: Int,
+        targetMediaId: Int,
+        sourceOwnerMid: Int,
+        operation: FavoriteTransfer
+    ) async throws(BiliError) {
         guard let account = AuthManager.shared.dedeUserID.flatMap(Int.init), account > 0,
               let csrf = AuthManager.shared.biliJct else { throw .authRequired }
-        guard aid > 0, sourceMediaId > 0, targetMediaId > 0, sourceOwnerMid > 0,
+        let resources = formatFavoriteResources(aids: aids)
+        guard !resources.isEmpty, sourceMediaId > 0, targetMediaId > 0, sourceOwnerMid > 0,
               sourceMediaId != targetMediaId else {
             throw .apiError(code: -1, message: String(localized: "Operation Failed"))
         }
         var params = [
-            "resources": "\(aid):2",
+            "resources": resources,
             "src_media_id": String(sourceMediaId),
             "tar_media_id": String(targetMediaId),
             "platform": "web",
@@ -368,6 +824,50 @@ enum UserAPI {
         if operation == .copy { params["mid"] = String(sourceOwnerMid) }
         _ = try await BiliAPIClient.shared.request(
             BiliEndpoint(path: "/x/v3/fav/resource/\(operation.rawValue)", method: .post, params: params),
+            type: EmptyResult.self
+        )
+    }
+
+    static func batchTransferFavoriteResourcesChunked(
+        aids: [Int],
+        sourceMediaId: Int,
+        targetMediaId: Int,
+        sourceOwnerMid: Int,
+        operation: FavoriteTransfer,
+        chunkSize: Int = favoriteBatchChunkSize,
+        throttle: Duration = favoriteBatchThrottle,
+        onProgress: (@Sendable (Int, Int) async -> Void)? = nil
+    ) async throws(BiliError) {
+        try await runChunkedFavoriteAIDs(
+            aids,
+            chunkSize: chunkSize,
+            throttle: throttle,
+            onChunkComplete: onProgress
+        ) { (chunk: [Int]) async throws(BiliError) in
+            try await batchTransferFavoriteResources(
+                aids: chunk,
+                sourceMediaId: sourceMediaId,
+                targetMediaId: targetMediaId,
+                sourceOwnerMid: sourceOwnerMid,
+                operation: operation
+            )
+        }
+    }
+
+    static func cleanInvalidFavoriteResources(mediaId: Int) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        guard mediaId > 0 else {
+            throw .apiError(code: -1, message: String(localized: "Operation Failed"))
+        }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v3/fav/resource/clean",
+                method: .post,
+                params: [
+                    "media_id": String(mediaId),
+                    "csrf": csrf,
+                ]
+            ),
             type: EmptyResult.self
         )
     }

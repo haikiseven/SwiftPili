@@ -60,6 +60,82 @@ enum DanmakuAPI {
             type: PostDanmakuResult.self
         )
     }
+
+    static func getUserFilters() async throws(BiliError) -> [CloudDanmakuFilterRule] {
+        guard AuthManager.shared.isLoggedIn else { throw .authRequired }
+        let result = try await BiliAPIClient.shared.request(
+            BiliEndpoint(path: "/x/dm/filter/user"),
+            type: CloudDanmakuFilterResult.self
+        )
+        return result.rule ?? []
+    }
+
+    static func likeDanmaku(
+        cid: Int,
+        dmid: String,
+        like: Bool = true
+    ) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v2/dm/thumbup/add",
+                method: .post,
+                params: [
+                    "oid": String(cid),
+                    "dmid": dmid,
+                    "op": like ? "1" : "2",
+                    "platform": "web_player",
+                    "csrf": csrf,
+                ]
+            ),
+            type: EmptyResult.self
+        )
+    }
+
+    static func reportDanmaku(
+        cid: Int,
+        dmid: String,
+        reason: Int
+    ) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        let clampedReason = min(12, max(1, reason))
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/dm/report/add",
+                method: .post,
+                params: [
+                    "cid": String(cid),
+                    "dmid": dmid,
+                    "reason": String(clampedReason),
+                    "csrf": csrf,
+                ]
+            ),
+            type: EmptyResult.self
+        )
+    }
+
+    static func addUserFilter(
+        type: CloudDanmakuFilterRule.RuleKind,
+        filter: String
+    ) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        let trimmed = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw .apiError(code: -400, message: "Empty filter")
+        }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/dm/filter/user/add",
+                method: .post,
+                params: [
+                    "type": String(type.rawValue),
+                    "filter": trimmed,
+                    "csrf": csrf,
+                ]
+            ),
+            type: EmptyResult.self
+        )
+    }
 }
 
 struct PostDanmakuResult: Decodable, Sendable {

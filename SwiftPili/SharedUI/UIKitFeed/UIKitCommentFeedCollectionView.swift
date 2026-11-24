@@ -28,11 +28,57 @@ struct UIKitCommentFeedConfiguration {
     var onWillDisplayItemAt: ((Int) -> Void)?
 }
 
+struct CommentFeedEnvironmentSnapshot: Equatable {
+    var colorScheme: ColorScheme = .light
+    var dynamicTypeSize: DynamicTypeSize = .large
+    var horizontalSizeClass: UserInterfaceSizeClass?
+    var appSurface: AppSurface = .standard
+    var layoutDirection: LayoutDirection = .leftToRight
+    var rowCardColumnWidth: CGFloat?
+    var displayScale: CGFloat = 2
+    var locale: Locale = .autoupdatingCurrent
+    var accessibilityReduceMotion: Bool = false
+    var accessibilityReduceTransparency: Bool = false
+    var contentLinkDefersToParent: Bool = false
+    var navigationZoomNamespace: Namespace.ID?
+    var contentLinkStateKey: ContentLinkStateKey?
+    var contentFilterRevision: UInt64 = 0
+    var collapseFilteredComments: Bool = false
+    var cloudBlocklistEnabled: Bool = true
+    var cloudBlocklistCount: Int = 0
+}
+
+@MainActor
+struct CommentFeedEnvironment {
+    var snapshot = CommentFeedEnvironmentSnapshot()
+    var rawEnvironment = EnvironmentValues()
+    var coordinator: AppCoordinator?
+    var noticeCenter: AppNoticeCenter?
+    var openURL: OpenURLAction?
+    var contentLinkContext: ContentLinkContext?
+}
+
 @MainActor
 struct UIKitCommentFeedCollectionView: View {
     private var config: UIKitCommentFeedConfiguration
 
-    @Environment(\.self) private var hostEnvironment
+    @Environment(\.self) private var rawEnvironment
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.appSurface) private var appSurface
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.rowCardColumnWidth) private var rowCardColumnWidth
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var accessibilityReduceTransparency
+    @Environment(\.contentLinkDefersToParent) private var contentLinkDefersToParent
+    @Environment(\.navigationZoomNamespace) private var navigationZoomNamespace
+    @Environment(AppCoordinator.self) private var coordinator: AppCoordinator?
+    @Environment(\.appNoticeCenter) private var noticeCenter
+    @Environment(\.openURL) private var openURL
+    @Environment(\.contentLinkContext) private var contentLinkContext
     @State private var bottomSafeAreaInset: CGFloat = 0
 
     init(
@@ -175,10 +221,60 @@ struct UIKitCommentFeedCollectionView: View {
         }
     }
 
+    private var feedEnvironment: CommentFeedEnvironment {
+        let filterStore = LocalContentFilterStore.shared
+        let blocklist = BlocklistManager.shared
+        return CommentFeedEnvironment(
+            snapshot: CommentFeedEnvironmentSnapshot(
+                colorScheme: colorScheme,
+                dynamicTypeSize: dynamicTypeSize,
+                horizontalSizeClass: horizontalSizeClass,
+                appSurface: appSurface,
+                layoutDirection: layoutDirection,
+                rowCardColumnWidth: rowCardColumnWidth,
+                displayScale: displayScale,
+                locale: locale,
+                accessibilityReduceMotion: accessibilityReduceMotion,
+                accessibilityReduceTransparency: accessibilityReduceTransparency,
+                contentLinkDefersToParent: contentLinkDefersToParent,
+                navigationZoomNamespace: navigationZoomNamespace,
+                contentLinkStateKey: contentLinkContext?.stateKey,
+                contentFilterRevision: filterStore.revision,
+                collapseFilteredComments: filterStore.collapseFilteredComments,
+                cloudBlocklistEnabled: blocklist.isEnabled,
+                cloudBlocklistCount: blocklist.blockedMids.count
+            ),
+            rawEnvironment: rawEnvironment,
+            coordinator: coordinator,
+            noticeCenter: noticeCenter,
+            openURL: openURL,
+            contentLinkContext: contentLinkContext
+        )
+    }
+
+    private var effectiveConfig: UIKitCommentFeedConfiguration {
+        let filterStore = LocalContentFilterStore.shared
+        _ = filterStore.revision
+        _ = filterStore.collapseFilteredComments
+        _ = BlocklistManager.shared.isEnabled
+        _ = BlocklistManager.shared.blockedMids
+        let filteredItems = config.items.filter { item in
+            guard let comment = item.comment else { return true }
+            return !filterStore.shouldHideCommentCompletely(
+                mid: comment.mid,
+                content: comment.content.displayMessage
+            )
+        }
+        guard filteredItems.count != config.items.count else { return config }
+        var copy = config
+        copy.items = filteredItems
+        return copy
+    }
+
     private func representable(bottomInset: CGFloat) -> UIKitCommentFeedRepresentable {
         UIKitCommentFeedRepresentable(
-            config: config,
-            hostEnvironment: hostEnvironment,
+            config: effectiveConfig,
+            environment: feedEnvironment,
             externalBottomSafeAreaInset: bottomInset
         )
     }
@@ -192,14 +288,14 @@ struct UIKitCommentFeedCollectionView: View {
 
 private struct UIKitCommentFeedRepresentable: UIViewControllerRepresentable {
     let config: UIKitCommentFeedConfiguration
-    let hostEnvironment: EnvironmentValues
+    let environment: CommentFeedEnvironment
     let externalBottomSafeAreaInset: CGFloat
 
     func makeUIViewController(context: Context) -> UIKitCommentFeedViewController {
         let controller = UIKitCommentFeedViewController()
         controller.apply(
             config: config,
-            hostEnvironment: hostEnvironment,
+            environment: environment,
             externalBottomSafeAreaInset: externalBottomSafeAreaInset
         )
         return controller
@@ -208,7 +304,7 @@ private struct UIKitCommentFeedRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIKitCommentFeedViewController, context: Context) {
         uiViewController.apply(
             config: config,
-            hostEnvironment: hostEnvironment,
+            environment: environment,
             externalBottomSafeAreaInset: externalBottomSafeAreaInset
         )
     }

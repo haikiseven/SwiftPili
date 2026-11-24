@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // MARK: - Video
@@ -16,13 +17,20 @@ struct VideoInfo: Decodable, Sendable {
     let owner: VideoOwner
     var stat: VideoStat
     let pages: [VideoPage]?
+    let staff: [StaffMember]?
+    let ugcSeason: UGCSeason?
     let descV2: [DescV2Node]?
     let descLinks: [String: URL]
+    let rights: Rights?
+
+    var isInteractiveVideo: Bool { rights?.isSteinGate == 1 }
 
     enum CodingKeys: String, CodingKey {
         case aid, bvid, cid, title, desc, pic, duration, pubdate
-        case copyright, dimension, owner, stat, pages
+        case copyright, dimension, owner, stat, pages, staff
+        case ugcSeason = "ugc_season"
         case descV2 = "desc_v2"
+        case rights
     }
 
     init(from decoder: any Decoder) throws {
@@ -40,8 +48,19 @@ struct VideoInfo: Decodable, Sendable {
         owner = try container.decode(VideoOwner.self, forKey: .owner)
         stat = try container.decode(VideoStat.self, forKey: .stat)
         pages = try container.decodeIfPresent([VideoPage].self, forKey: .pages)
+        staff = (try? container.decodeIfPresent([StaffMember].self, forKey: .staff)) ?? nil
+        ugcSeason = (try? container.decodeIfPresent(UGCSeason.self, forKey: .ugcSeason)) ?? nil
         descV2 = try container.decodeIfPresent([DescV2Node].self, forKey: .descV2)
         descLinks = Self.prepareDescLinks(desc: desc, descV2: descV2)
+        rights = (try? container.decodeIfPresent(Rights.self, forKey: .rights)) ?? nil
+    }
+
+    struct Rights: Decodable, Sendable, Equatable {
+        let isSteinGate: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case isSteinGate = "is_stein_gate"
+        }
     }
 
     struct DescV2Node: Decodable, Sendable {
@@ -59,6 +78,18 @@ struct VideoInfo: Decodable, Sendable {
     private static let descLinkDetector: NSRegularExpression? = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue
     )
+    private static let descAVRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])([Aa][Vv]\d{1,12})(?![A-Za-z0-9])"#
+    )
+    private static let descCVRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])([Cc][Vv]\d{1,12})(?![A-Za-z0-9])"#
+    )
+    private static let descSSRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])([Ss][Ss]\d{1,12})(?![A-Za-z0-9])"#
+    )
+    private static let descEPRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])([Ee][Pp]\d{1,12})(?![A-Za-z0-9])"#
+    )
 
     private static func prepareDescLinks(desc: String, descV2: [DescV2Node]?) -> [String: URL] {
         var out: [String: URL] = [:]
@@ -67,18 +98,68 @@ struct VideoInfo: Decodable, Sendable {
                 out["@\(node.rawText)"] = URL(string: "https://space.bilibili.com/\(mid)")
             }
         }
-        for key in desc.bvIDs where out[key] == nil {
-            out[key] = URL(string: "https://www.bilibili.com/video/\(key)")
-        }
+        let ns = desc as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
         if let detector = Self.descLinkDetector {
-            let ns = desc as NSString
-            for match in detector.matches(
-                in: desc, range: NSRange(location: 0, length: ns.length)
-            ) {
-                guard let url = match.url else { continue }
-                let literal = ns.substring(with: match.range)
+            for match in detector.matches(in: desc, range: fullRange) {
+                guard var url = match.url else { continue }
+                var literal = ns.substring(with: match.range)
+                while let last = literal.last, "。，！？；：】」》）".contains(last) {
+                    literal.removeLast()
+                }
+                guard !literal.isEmpty else { continue }
+                if url.scheme?.lowercased() == "http",
+                   BiliLinkHostPolicy.isBilibiliHost(url.host) || BiliLinkHostPolicy.isShortener(url.host),
+                   var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                    comps.scheme = "https"
+                    if let upgraded = comps.url { url = upgraded }
+                }
                 if out[literal] == nil { out[literal] = url }
             }
+        }
+        for key in desc.bvIDs where out[key] == nil {
+            if let bvid = BiliLinkResolver.normalizedBVID(key) {
+                out[key] = URL(string: "https://www.bilibili.com/video/\(bvid)")
+            }
+        }
+        if let descAVRegex {
+            for match in descAVRegex.matches(in: desc, range: fullRange) {
+                let token = ns.substring(with: match.range(at: 1))
+                if out[token] == nil,
+                   let aid = BiliLinkResolver.parsedAID(token, allowBareNumeric: false) {
+                    out[token] = URL(string: "https://www.bilibili.com/video/av\(aid)")
+                }
+            }
+        }
+        if let descCVRegex {
+            for match in descCVRegex.matches(in: desc, range: fullRange) {
+                let token = ns.substring(with: match.range(at: 1))
+                if out[token] == nil,
+                   let cvid = BiliLinkResolver.parsedPrefixedID(token, prefix: "cv") {
+                    out[token] = URL(string: "https://www.bilibili.com/read/cv\(cvid)")
+                }
+            }
+        }
+        if let descSSRegex {
+            for match in descSSRegex.matches(in: desc, range: fullRange) {
+                let token = ns.substring(with: match.range(at: 1))
+                if out[token] == nil,
+                   let sid = BiliLinkResolver.parsedPrefixedID(token, prefix: "ss") {
+                    out[token] = URL(string: "https://www.bilibili.com/bangumi/play/ss\(sid)")
+                }
+            }
+        }
+        if let descEPRegex {
+            for match in descEPRegex.matches(in: desc, range: fullRange) {
+                let token = ns.substring(with: match.range(at: 1))
+                if out[token] == nil,
+                   let epid = BiliLinkResolver.parsedPrefixedID(token, prefix: "ep") {
+                    out[token] = URL(string: "https://www.bilibili.com/bangumi/play/ep\(epid)")
+                }
+            }
+        }
+        for (token, url) in EmoteText.timestampLinks(in: desc) where out[token] == nil {
+            out[token] = url
         }
         return out
     }
@@ -90,6 +171,15 @@ struct VideoInfo: Decodable, Sendable {
 
         var isPortrait: Bool {
             rotate == 1 ? width > height : height > width
+        }
+
+        var effectiveAspectRatio: CGFloat? {
+            let effectiveWidth = rotate == 1 ? height : width
+            let effectiveHeight = rotate == 1 ? width : height
+            guard effectiveWidth > 0, effectiveHeight > 0 else { return nil }
+            let ratio = CGFloat(effectiveWidth) / CGFloat(effectiveHeight)
+            guard ratio.isFinite, ratio >= 0.15, ratio <= 5.0 else { return nil }
+            return ratio
         }
     }
 
@@ -115,6 +205,197 @@ struct VideoInfo: Decodable, Sendable {
         let part: String
         let duration: Int
         let dimension: Dimension?
+    }
+
+    struct StaffMember: Decodable, Sendable, Identifiable, Equatable {
+        let mid: Int
+        let title: String
+        let name: String
+        let face: String
+        let vip: VipInfo?
+        let official: OfficialInfo?
+        let follower: Int?
+
+        var id: Int { mid }
+
+        struct VipInfo: Decodable, Sendable, Equatable {
+            let type: Int?
+            let status: Int?
+            let label: VipLabel?
+
+            var isActive: Bool { status == 1 }
+
+            struct VipLabel: Decodable, Sendable, Equatable {
+                let text: String?
+            }
+        }
+
+        struct OfficialInfo: Decodable, Sendable, Equatable {
+            let role: Int?
+            let title: String?
+            let desc: String?
+            let type: Int?
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case mid, title, name, face, vip, official, follower
+        }
+
+        init(
+            mid: Int,
+            title: String,
+            name: String,
+            face: String,
+            vip: VipInfo? = nil,
+            official: OfficialInfo? = nil,
+            follower: Int? = nil
+        ) {
+            self.mid = mid
+            self.title = title
+            self.name = name
+            self.face = face
+            self.vip = vip
+            self.official = official
+            self.follower = follower
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            mid = try container.decode(Int.self, forKey: .mid)
+            title = (try? container.decode(String.self, forKey: .title)) ?? ""
+            name = (try? container.decode(String.self, forKey: .name)) ?? ""
+            face = (try? container.decode(String.self, forKey: .face)) ?? ""
+            vip = (try? container.decodeIfPresent(VipInfo.self, forKey: .vip)) ?? nil
+            official = (try? container.decodeIfPresent(OfficialInfo.self, forKey: .official)) ?? nil
+            follower = (try? container.decodeIfPresent(Int.self, forKey: .follower)) ?? nil
+        }
+    }
+
+    struct UGCSeason: Decodable, Sendable, Identifiable {
+        let id: Int
+        let title: String
+        let cover: String?
+        let intro: String?
+        let epCount: Int?
+        let sections: [Section]?
+
+        var allEpisodes: [Episode] {
+            (sections ?? []).flatMap { $0.episodes ?? [] }
+        }
+
+        var totalEpisodeCount: Int {
+            let flattened = allEpisodes.count
+            if let epCount, epCount > 0 { return max(epCount, flattened) }
+            return flattened
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, title, cover, intro, sections
+            case epCount = "ep_count"
+        }
+
+        struct Section: Decodable, Sendable, Identifiable {
+            let id: Int
+            let title: String
+            let episodes: [Episode]?
+
+            enum CodingKeys: String, CodingKey {
+                case id, title, episodes
+            }
+
+            init(id: Int, title: String, episodes: [Episode]?) {
+                self.id = id
+                self.title = title
+                self.episodes = episodes
+            }
+
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                id = (try? container.decode(Int.self, forKey: .id)) ?? 0
+                title = (try? container.decode(String.self, forKey: .title)) ?? ""
+                episodes = (try? container.decodeIfPresent([Episode].self, forKey: .episodes)) ?? nil
+            }
+        }
+
+        struct Episode: Decodable, Sendable, Identifiable {
+            let id: Int
+            let aid: Int
+            let bvid: String?
+            let cid: Int
+            let title: String
+            let arc: Archive?
+            let page: VideoPage?
+
+            var displayTitle: String {
+                let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+                return arc?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+
+            var durationSeconds: Int? {
+                arc?.duration ?? page?.duration
+            }
+
+            var coverURL: String? {
+                arc?.pic
+            }
+
+            var videoID: VideoID {
+                if let bvid, !bvid.isEmpty { return .bvid(bvid) }
+                return .aid(aid)
+            }
+
+            struct Archive: Decodable, Sendable {
+                let pic: String?
+                let title: String?
+                let duration: Int?
+                let pubdate: Int?
+                let stat: Stat?
+
+                struct Stat: Decodable, Sendable {
+                    let view: Int?
+                    let danmaku: Int?
+                    let reply: Int?
+                    let favorite: Int?
+                    let coin: Int?
+                    let share: Int?
+                    let like: Int?
+                }
+            }
+
+            enum CodingKeys: String, CodingKey {
+                case id, aid, bvid, cid, title, arc, page
+            }
+
+            init(
+                id: Int,
+                aid: Int,
+                bvid: String? = nil,
+                cid: Int,
+                title: String,
+                arc: Archive? = nil,
+                page: VideoPage? = nil
+            ) {
+                self.id = id
+                self.aid = aid
+                self.bvid = bvid
+                self.cid = cid
+                self.title = title
+                self.arc = arc
+                self.page = page
+            }
+
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                id = (try? container.decode(Int.self, forKey: .id)) ?? 0
+                aid = (try? container.decode(Int.self, forKey: .aid)) ?? 0
+                bvid = (try? container.decodeIfPresent(String.self, forKey: .bvid)) ?? nil
+                cid = (try? container.decode(Int.self, forKey: .cid)) ?? 0
+                title = (try? container.decode(String.self, forKey: .title)) ?? ""
+                arc = (try? container.decodeIfPresent(Archive.self, forKey: .arc)) ?? nil
+                page = (try? container.decodeIfPresent(VideoPage.self, forKey: .page)) ?? nil
+            }
+        }
     }
 }
 
@@ -142,27 +423,109 @@ struct OnlineTotalResult: Decodable, Sendable {
     let count: String?
 }
 
+struct VibrationAssetMetadata: Decodable, Sendable, Equatable {
+    let url: String?
+    let file: String?
+
+    var resolvedURL: String? {
+        MobileCoverSelection.firstUsable(url, file)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case url
+        case file
+        case vibrateURL = "vibrate_url"
+        case vibrationURL = "vibration_url"
+        case vibrateFile = "vibrate_file"
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        url = MobileCoverSelection.firstUsable(
+            try? container.decodeIfPresent(String.self, forKey: .url),
+            try? container.decodeIfPresent(String.self, forKey: .vibrateURL),
+            try? container.decodeIfPresent(String.self, forKey: .vibrationURL)
+        )
+        file = MobileCoverSelection.firstUsable(
+            try? container.decodeIfPresent(String.self, forKey: .file),
+            try? container.decodeIfPresent(String.self, forKey: .vibrateFile)
+        )
+    }
+}
+
+struct PlayEventVibrationBox: Decodable, Sendable, Equatable {
+    let shake: VibrationAssetMetadata?
+    let vibration: VibrationAssetMetadata?
+
+    var resolvedURL: String? {
+        MobileCoverSelection.firstUsable(shake?.resolvedURL, vibration?.resolvedURL)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case shake
+        case vibration
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        shake = (try? container.decodeIfPresent(VibrationAssetMetadata.self, forKey: .shake)) ?? nil
+        vibration = (try? container.decodeIfPresent(VibrationAssetMetadata.self, forKey: .vibration)) ?? nil
+    }
+}
+
 struct PlayerV2Info: Decodable, Sendable {
     let lastPlayTime: Int?
     let lastPlayCid: Int?
     let subtitle: SubtitleBox?
     let viewPoints: [ViewPoint]?
     let dmMask: DanmakuMaskInfo?
+    let interaction: InteractionInfo?
+    var vibrationFileURL: String?
+
+    struct InteractionInfo: Decodable, Sendable, Equatable {
+        let graphVersion: Int?
+        let msg: String?
+        let mark: Int?
+        let historyNode: HistoryNode?
+
+        struct HistoryNode: Decodable, Sendable, Equatable {
+            let nodeId: Int?
+            let title: String?
+            let cid: Int?
+
+            enum CodingKeys: String, CodingKey {
+                case nodeId = "node_id"
+                case title
+                case cid
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case graphVersion = "graph_version"
+            case msg
+            case mark
+            case historyNode = "history_node"
+        }
+    }
 
     struct ViewPoint: Decodable, Sendable, Equatable {
         let from: Double?
         let to: Double?
         let imgURL: String?
+        let content: String?
 
-        init(from: Double?, to: Double?, imgURL: String?) {
+        init(from: Double?, to: Double?, imgURL: String?, content: String? = nil) {
             self.from = from
             self.to = to
             self.imgURL = imgURL
+            self.content = content
         }
 
         private enum CodingKeys: String, CodingKey {
             case from
             case to
+            case content
+            case title
             case fromTime = "from_time"
             case toTime = "to_time"
             case imgURL = "imgUrl"
@@ -176,6 +539,7 @@ struct PlayerV2Info: Decodable, Sendable {
                 from = nil
                 to = nil
                 imgURL = nil
+                content = nil
                 return
             }
             from = Self.decodeDouble(
@@ -190,6 +554,11 @@ struct PlayerV2Info: Decodable, Sendable {
                 in: container,
                 keys: [.imgURL, .imgURLSnake, .imageURL, .imageURLSnake]
             )
+            let rawContent = Self.decodeString(
+                in: container,
+                keys: [.content, .title]
+            )?.trimmingCharacters(in: .whitespacesAndNewlines)
+            content = rawContent.flatMap { $0.isEmpty ? nil : $0 }
         }
 
         private static func decodeDouble(
@@ -224,15 +593,90 @@ struct PlayerV2Info: Decodable, Sendable {
     struct SubtitleBox: Decodable, Sendable {
         let subtitles: [SubtitleItem]?
 
-        struct SubtitleItem: Decodable, Sendable {
+        struct SubtitleItem: Decodable, Sendable, Equatable {
+            let id: Int64?
+            let idStr: String?
             let lan: String?
             let lanDoc: String?
             let subtitleUrl: String?
+            let aiType: Int?
+            let aiStatus: Int?
+
+            var isAIGenerated: Bool {
+                (aiType ?? 0) > 0 || (lan?.hasPrefix("ai-") == true)
+            }
+
+            var displayTitle: String {
+                let trimmed = lanDoc?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let trimmed, !trimmed.isEmpty {
+                    return trimmed
+                }
+                return lan ?? "?"
+            }
+
+            var menuDisplayTitle: String {
+                let base = displayTitle
+                if isAIGenerated, !base.localizedCaseInsensitiveContains("AI") {
+                    return "\(base) (AI)"
+                }
+                return base
+            }
+
+            init(
+                lan: String?,
+                lanDoc: String?,
+                subtitleUrl: String?,
+                id: Int64? = nil,
+                idStr: String? = nil,
+                aiType: Int? = nil,
+                aiStatus: Int? = nil
+            ) {
+                self.id = id
+                self.idStr = idStr
+                self.lan = lan
+                self.lanDoc = lanDoc
+                self.subtitleUrl = subtitleUrl
+                self.aiType = aiType
+                self.aiStatus = aiStatus
+            }
 
             enum CodingKeys: String, CodingKey {
+                case id
+                case idStr = "id_str"
                 case lan
                 case lanDoc = "lan_doc"
                 case subtitleUrl = "subtitle_url"
+                case subtitleUrlV2 = "subtitle_url_v2"
+                case aiType = "ai_type"
+                case aiStatus = "ai_status"
+            }
+
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                if let decodedID = try? container.decodeIfPresent(Int64.self, forKey: .id) {
+                    id = decodedID
+                } else if let decodedIDString = try? container.decodeIfPresent(String.self, forKey: .id),
+                          let parsedID = Int64(decodedIDString) {
+                    id = parsedID
+                } else {
+                    id = nil
+                }
+                idStr = try? container.decodeIfPresent(String.self, forKey: .idStr)
+                lan = try container.decodeIfPresent(String.self, forKey: .lan)
+                lanDoc = try container.decodeIfPresent(String.self, forKey: .lanDoc)
+                let primaryURL = (try? container.decodeIfPresent(String.self, forKey: .subtitleUrl))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallbackURL = (try? container.decodeIfPresent(String.self, forKey: .subtitleUrlV2))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let primaryURL, !primaryURL.isEmpty {
+                    subtitleUrl = primaryURL
+                } else if let fallbackURL, !fallbackURL.isEmpty {
+                    subtitleUrl = fallbackURL
+                } else {
+                    subtitleUrl = nil
+                }
+                aiType = try? container.decodeIfPresent(Int.self, forKey: .aiType)
+                aiStatus = try? container.decodeIfPresent(Int.self, forKey: .aiStatus)
             }
         }
     }
@@ -243,6 +687,14 @@ struct PlayerV2Info: Decodable, Sendable {
         case lastPlayCid = "last_play_cid"
         case viewPoints = "view_points"
         case dmMask = "dm_mask"
+        case interaction
+        case vibration
+        case vibrateURL = "vibrate_url"
+        case vibrationURL = "vibration_url"
+        case vibrateFile = "vibrate_file"
+        case shake
+        case event
+        case elec
     }
 
     init(from decoder: Decoder) throws {
@@ -251,6 +703,26 @@ struct PlayerV2Info: Decodable, Sendable {
         lastPlayCid = try container.decodeIfPresent(Int.self, forKey: .lastPlayCid)
         subtitle = try container.decodeIfPresent(SubtitleBox.self, forKey: .subtitle)
         dmMask = (try? container.decodeIfPresent(DanmakuMaskInfo.self, forKey: .dmMask)) ?? nil
+        interaction = (try? container.decodeIfPresent(InteractionInfo.self, forKey: .interaction)) ?? nil
+
+        let vibrationBox = (try? container.decodeIfPresent(VibrationAssetMetadata.self, forKey: .vibration)) ?? nil
+        let vibrateURL = (try? container.decodeIfPresent(String.self, forKey: .vibrateURL)) ?? nil
+        let vibrationURL = (try? container.decodeIfPresent(String.self, forKey: .vibrationURL)) ?? nil
+        let vibrateFile = (try? container.decodeIfPresent(String.self, forKey: .vibrateFile)) ?? nil
+        let shakeBox = (try? container.decodeIfPresent(VibrationAssetMetadata.self, forKey: .shake)) ?? nil
+        let eventBox = (try? container.decodeIfPresent(PlayEventVibrationBox.self, forKey: .event)) ?? nil
+        let elecBox = (try? container.decodeIfPresent(PlayEventVibrationBox.self, forKey: .elec)) ?? nil
+        let elecAsset = (try? container.decodeIfPresent(VibrationAssetMetadata.self, forKey: .elec)) ?? nil
+        vibrationFileURL = MobileCoverSelection.firstUsable(
+            vibrationBox?.resolvedURL,
+            vibrateURL,
+            vibrationURL,
+            vibrateFile,
+            shakeBox?.resolvedURL,
+            eventBox?.resolvedURL,
+            elecBox?.resolvedURL,
+            elecAsset?.resolvedURL
+        )
 
         guard var points = try? container.nestedUnkeyedContainer(forKey: .viewPoints) else {
             viewPoints = nil
@@ -284,6 +756,7 @@ struct VideoCard: Decodable, Sendable, Identifiable {
     let pic: String
     let cover43: String?
     let duration: Int
+    let dimension: VideoInfo.Dimension?
     let owner: VideoInfo.VideoOwner
     let stat: VideoInfo.VideoStat
 
@@ -298,6 +771,7 @@ struct PlayURLResult: Decodable, Sendable {
     let acceptQuality: [Int]?
     let dash: DashInfo?
     let durl: [DurlInfo]?
+    var vibrationFileURL: String?
 
     enum QualitySource: Equatable, Sendable {
         case explicit
@@ -370,12 +844,25 @@ struct PlayURLResult: Decodable, Sendable {
             )
         }
 
+        let eventVibration = (try? container.decodeIfPresent(PlayEventVibrationBox.self, forKey: .event)) ?? nil
+        let shakeVibration = (try? container.decodeIfPresent(VibrationAssetMetadata.self, forKey: .shake)) ?? nil
+        let vibrationBox = (try? container.decodeIfPresent(VibrationAssetMetadata.self, forKey: .vibration)) ?? nil
+        let vibrateURL = (try? container.decodeIfPresent(String.self, forKey: .vibrateURL)) ?? nil
+        let vibrationURL = (try? container.decodeIfPresent(String.self, forKey: .vibrationURL)) ?? nil
+
         self.quality = qualityResolution.quality
         self.qualitySource = qualityResolution.source
         self.acceptQuality = acceptQuality
         self.dash = dash
         self.durl = durl
         self.clipInfo = clipInfo
+        self.vibrationFileURL = MobileCoverSelection.firstUsable(
+            eventVibration?.resolvedURL,
+            shakeVibration?.resolvedURL,
+            vibrationBox?.resolvedURL,
+            vibrateURL,
+            vibrationURL
+        )
     }
 
     struct DashInfo: Decodable, Sendable {
@@ -431,6 +918,11 @@ struct PlayURLResult: Decodable, Sendable {
         case dash
         case durl
         case clipInfo = "clip_info"
+        case event
+        case shake
+        case vibration
+        case vibrateURL = "vibrate_url"
+        case vibrationURL = "vibration_url"
     }
 }
 
@@ -863,6 +1355,10 @@ struct RecommendResult: Decodable, Sendable {
             MobileCoverSelection.firstUsable(pic4By3, cover43)
         }
 
+        var aspectRatioHint: CGFloat? {
+            BiliAspectRatioURIParser.parseAspectRatio(from: uri)
+        }
+
         enum CodingKeys: String, CodingKey {
             case id, bvid, title, pic, duration, owner, stat, cover43
             case pic4By3 = "pic_4_3"
@@ -1114,6 +1610,12 @@ struct HistoryResult: Decodable, Sendable {
     let cursor: HistoryCursor?
 
     struct HistoryItem: Decodable, Sendable, Identifiable {
+        struct HistoryEntry: Decodable, Sendable {
+            let oid: Int?
+            let bvid: String?
+            let business: String?
+        }
+
         let kid: Int
         let title: String
         let cover: String
@@ -1123,11 +1625,28 @@ struct HistoryResult: Decodable, Sendable {
         let progress: Int
         let duration: Int
         let badge: String?
+        let history: HistoryEntry?
 
         var id: Int { kid }
 
+        var bvid: String? {
+            guard let value = history?.bvid, !value.isEmpty else { return nil }
+            return value
+        }
+
+        var historyBusiness: String {
+            let value = history?.business?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return value.isEmpty ? "archive" : value
+        }
+
+        var isWatched: Bool {
+            if progress == -1 { return true }
+            guard duration > 0, progress > 0 else { return false }
+            return duration > 5 ? progress >= duration - 5 : progress >= duration
+        }
+
         enum CodingKeys: String, CodingKey {
-            case kid, title, cover, progress, duration, badge
+            case kid, title, cover, progress, duration, badge, history
             case authorName = "author_name"
             case authorMid = "author_mid"
             case viewAt = "view_at"
@@ -1170,27 +1689,178 @@ struct WatchLaterResult: Decodable, Sendable {
         let title: String
         let pic: String
         let duration: Int?
+        let dimension: VideoInfo.Dimension?
         let owner: VideoInfo.VideoOwner?
         let stat: VideoInfo.VideoStat?
+        let progress: Int?
+        let state: Int?
 
         var id: Int { aid }
+
+        var isWatched: Bool {
+            guard let progress else { return false }
+            if progress == -1 { return true }
+            guard let duration, duration > 0, progress > 0 else { return false }
+            return duration > 5 ? progress >= duration - 5 : progress >= duration
+        }
+
+        var watchProgressFraction: Double? {
+            guard let progress, progress != 0, let duration, duration > 0 else { return nil }
+            return FormatUtils.historyProgressFraction(progress: progress, duration: duration)
+        }
+
+        var isUnavailable: Bool {
+            if let state, state < 0 { return true }
+            return false
+        }
     }
 }
 
 struct FavoriteFolderResult: Decodable, Sendable {
     let list: [FavoriteFolder]?
     let count: Int?
+    let hasMore: Bool?
 
     struct FavoriteFolder: Decodable, Sendable, Identifiable {
         let id: Int
         let title: String
         let mediaCount: Int?
+        let attr: Int?
+        let mid: Int?
+        let cover: String?
+        let upper: FavoriteContentResult.FavoriteMedia.Upper?
+        let type: Int?
+        let intro: String?
+
+        init(
+            id: Int,
+            title: String,
+            mediaCount: Int? = nil,
+            attr: Int? = nil,
+            mid: Int? = nil,
+            cover: String? = nil,
+            upper: FavoriteContentResult.FavoriteMedia.Upper? = nil,
+            type: Int? = nil,
+            intro: String? = nil
+        ) {
+            self.id = id
+            self.title = title
+            self.mediaCount = mediaCount
+            self.attr = attr
+            self.mid = mid
+            self.cover = cover
+            self.upper = upper
+            self.type = type
+            self.intro = intro
+        }
+
+        var isPrivate: Bool {
+            ((attr ?? 0) & 1) == 1
+        }
+
+        var isDefault: Bool {
+            guard let attr else { return false }
+            return ((attr >> 1) & 1) == 0
+        }
+
+        var isCollectedSeason: Bool {
+            type == 21
+        }
 
         enum CodingKeys: String, CodingKey {
-            case id, title
+            case id, title, attr, mid, cover, upper, type, intro
             case mediaCount = "media_count"
         }
     }
+
+    enum CodingKeys: String, CodingKey {
+        case list, count
+        case hasMore = "has_more"
+    }
+}
+
+struct FavoriteResourceBrief: Decodable, Sendable, Identifiable, Equatable, Hashable {
+    let id: Int
+    let type: Int
+    let bvid: String?
+
+    var resourceKey: String { "\(type):\(id)" }
+    var isVideo: Bool { type == 2 && id > 0 }
+
+    init(id: Int, type: Int = 2, bvid: String? = nil) {
+        self.id = id
+        self.type = type
+        self.bvid = bvid?.isEmpty == false ? bvid : nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, bvid
+        case bvId = "bv_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        type = try container.decodeIfPresent(Int.self, forKey: .type) ?? 2
+        let primaryBvid = (try? container.decodeIfPresent(String.self, forKey: .bvid))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let alternateBvid = (try? container.decodeIfPresent(String.self, forKey: .bvId))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let primaryBvid, !primaryBvid.isEmpty {
+            bvid = primaryBvid
+        } else if let alternateBvid, !alternateBvid.isEmpty {
+            bvid = alternateBvid
+        } else {
+            bvid = nil
+        }
+    }
+}
+
+struct FavoriteFolderCreateResponse: Decodable, Sendable {
+    let id: Int?
+    let fid: Int?
+    let title: String?
+    let mediaCount: Int?
+    let attr: Int?
+    let mid: Int?
+    let cover: String?
+    let upper: FavoriteContentResult.FavoriteMedia.Upper?
+    let type: Int?
+    let intro: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, fid, title, attr, mid, cover, upper, type, intro
+        case mediaCount = "media_count"
+    }
+
+    func resolvedFolder(
+        fallbackTitle: String,
+        fallbackIntro: String,
+        fallbackIsPrivate: Bool
+    ) -> FavoriteFolderResult.FavoriteFolder? {
+        guard let id, id > 0 else { return nil }
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = (trimmedTitle?.isEmpty == false ? trimmedTitle : nil) ?? fallbackTitle
+        let resolvedAttr = attr ?? (fallbackIsPrivate ? 23 : 22)
+        return FavoriteFolderResult.FavoriteFolder(
+            id: id,
+            title: resolvedTitle,
+            mediaCount: mediaCount ?? 0,
+            attr: resolvedAttr,
+            mid: mid ?? upper?.mid,
+            cover: cover,
+            upper: upper,
+            type: type,
+            intro: intro ?? fallbackIntro
+        )
+    }
+}
+
+struct FavoritePartitionCount: Decodable, Sendable, Identifiable, Equatable {
+    let tid: Int
+    let name: String
+    let count: Int
+    var id: Int { tid }
 }
 
 struct FavoriteContentResult: Decodable, Sendable {
@@ -1202,6 +1872,14 @@ struct FavoriteContentResult: Decodable, Sendable {
         let id: Int?
         let mid: Int?
         let attr: Int?
+        let title: String?
+        let mediaCount: Int?
+        let intro: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, mid, attr, title, intro
+            case mediaCount = "media_count"
+        }
     }
 
     struct FavoriteMedia: Decodable, Sendable, Identifiable {
@@ -1213,6 +1891,7 @@ struct FavoriteContentResult: Decodable, Sendable {
         let intro: String?
         let page: Int?
         let duration: Int?
+        let dimension: VideoInfo.Dimension?
         let upper: Upper?
         let cntInfo: CntInfo?
         let bvid: String?
@@ -1238,7 +1917,7 @@ struct FavoriteContentResult: Decodable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case id, type, attr, title, cover, intro, page, duration, upper, bvid
+            case id, type, attr, title, cover, intro, page, duration, dimension, upper, bvid
             case cntInfo = "cnt_info"
         }
     }
@@ -2723,11 +3402,34 @@ struct CommentResult: Decodable, Sendable {
             struct JumpTarget: Decodable, Sendable {
                 let title: String?
                 let pcUrl: String?
+                let appUrlSchema: String?
 
                 enum CodingKeys: String, CodingKey {
                     case title
                     case pcUrl = "pc_url"
+                    case appUrlSchema = "app_url_schema"
                 }
+            }
+
+            private static let commentURLRegex = try? NSRegularExpression(
+                pattern: #"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+"#
+            )
+            private static let commentAVRegex = try? NSRegularExpression(
+                pattern: #"(?<![A-Za-z0-9])([Aa][Vv]\d{1,12})(?![A-Za-z0-9])"#
+            )
+
+            private static func normalizedJumpURL(_ raw: String?) -> URL? {
+                guard let raw else { return nil }
+                var trimmed = HTMLEntityDecoder.decode(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                if trimmed.hasPrefix("//") {
+                    trimmed = "https:" + trimmed
+                }
+                let lower = trimmed.lowercased()
+                guard lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("bilibili://") else {
+                    return nil
+                }
+                return URL(string: trimmed) ?? URL(string: trimmed, encodingInvalidCharacters: true)
             }
 
             private static func prepareLinks(
@@ -2737,12 +3439,20 @@ struct CommentResult: Decodable, Sendable {
                 members: [AtMember]?
             ) -> [String: URL] {
                 var out: [String: URL] = [:]
-                for (key, target) in jumpUrl ?? [:] {
-                    if key.hasPrefix("http"), let url = URL(string: key) {
+                for (rawKey, target) in jumpUrl ?? [:] {
+                    let key = HTMLEntityDecoder.decode(rawKey)
+                    guard !key.isEmpty else { continue }
+                    if let url = normalizedJumpURL(key) {
                         out[key] = url
-                    } else if let pc = target.pcUrl, pc.hasPrefix("http"), let url = URL(string: pc) {
+                    } else if let url = normalizedJumpURL(target.pcUrl) {
                         out[key] = url
-                    } else if key.hasPrefix("BV"), let url = URL(string: "https://www.bilibili.com/video/\(key)") {
+                    } else if let url = normalizedJumpURL(target.appUrlSchema) {
+                        out[key] = url
+                    } else if let bvid = BiliLinkResolver.normalizedBVID(key),
+                              let url = URL(string: "https://www.bilibili.com/video/\(bvid)") {
+                        out[key] = url
+                    } else if let aid = BiliLinkResolver.parsedAID(key, allowBareNumeric: false),
+                              let url = URL(string: "https://www.bilibili.com/video/av\(aid)") {
                         out[key] = url
                     }
                 }
@@ -2757,8 +3467,32 @@ struct CommentResult: Decodable, Sendable {
                         out["@\(name)"] = URL(string: "https://space.bilibili.com/\(mid)")
                     }
                 }
+                let nsMessage = message as NSString
+                let fullRange = NSRange(location: 0, length: nsMessage.length)
+                if let commentURLRegex {
+                    for match in commentURLRegex.matches(in: message, range: fullRange) {
+                        var raw = nsMessage.substring(with: match.range)
+                        while let last = raw.last, ".,;:!?)]}。，！？；：】」》）".contains(last) {
+                            raw.removeLast()
+                        }
+                        if out[raw] == nil, let url = URL(string: raw) {
+                            out[raw] = url
+                        }
+                    }
+                }
                 for key in message.bvIDs where out[key] == nil {
-                    out[key] = URL(string: "https://www.bilibili.com/video/\(key)")
+                    if let bvid = BiliLinkResolver.normalizedBVID(key) {
+                        out[key] = URL(string: "https://www.bilibili.com/video/\(bvid)")
+                    }
+                }
+                if let commentAVRegex {
+                    for match in commentAVRegex.matches(in: message, range: fullRange) {
+                        let token = nsMessage.substring(with: match.range(at: 1))
+                        if out[token] == nil,
+                           let aid = BiliLinkResolver.parsedAID(token, allowBareNumeric: false) {
+                            out[token] = URL(string: "https://www.bilibili.com/video/av\(aid)")
+                        }
+                    }
                 }
                 return out
             }
@@ -2950,6 +3684,13 @@ extension Array where Element == CommentResult.CommentItem {
 }
 
 struct LikeResult: Decodable, Sendable {}
+
+struct TripleLikeResult: Decodable, Sendable, Equatable {
+    let like: Bool?
+    let coin: Bool?
+    let fav: Bool?
+    let multiply: Int?
+}
 
 struct CoinResult: Decodable, Sendable {
     let like: Bool?
@@ -3249,7 +3990,9 @@ extension String {
         return self
     }
 
-    private static let bvIDRegex = try? NSRegularExpression(pattern: "BV[0-9A-Za-z]{10}")
+    private static let bvIDRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])([Bb][Vv][A-HJ-NP-Za-km-z1-9]{10})(?![A-Za-z0-9])"#
+    )
 
     var bvIDs: [String] {
         guard let regex = Self.bvIDRegex else { return [] }
@@ -3956,6 +4699,7 @@ struct RankingResult: Decodable, Sendable {
         let pic: String
         let cover43: String?
         let duration: Int?
+        let dimension: VideoInfo.Dimension?
         let owner: VideoInfo.VideoOwner?
         let stat: VideoInfo.VideoStat?
         let score: Int?
@@ -4085,10 +4829,44 @@ struct PGCSeasonInfo: Decodable, Sendable {
     let stat: Stat?
     let newEp: NewEP?
     let episodes: [Episode]?
+    let sections: [Section]?
     let seasons: [SeasonBrief]?
     let styles: [String]?
     let areas: [Area]?
     let userStatus: UserStatus?
+
+    struct Section: Decodable, Sendable {
+        let id: Int?
+        let title: String?
+        let type: Int?
+        let episodes: [Episode]?
+    }
+
+    var allEpisodes: [Episode] {
+        var combined = episodes ?? []
+        if let sections {
+            for section in sections {
+                if let sectionEpisodes = section.episodes {
+                    combined.append(contentsOf: sectionEpisodes)
+                }
+            }
+        }
+        return combined
+    }
+
+    func episode(withId episodeId: Int) -> Episode? {
+        if let mainMatch = episodes?.first(where: { $0.id == episodeId }) {
+            return mainMatch
+        }
+        if let sections {
+            for section in sections {
+                if let sectionMatch = section.episodes?.first(where: { $0.id == episodeId }) {
+                    return sectionMatch
+                }
+            }
+        }
+        return nil
+    }
 
     struct UserStatus: Decodable, Sendable {
         let progress: WatchProgress?
@@ -4180,9 +4958,31 @@ struct PGCSeasonInfo: Decodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, title, cover, evaluate, subtitle, rating, stat, episodes, seasons, styles, areas
+        case section, sections
         case seasonId = "season_id"
         case newEp = "new_ep"
         case userStatus = "user_status"
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        seasonId = try container.decodeIfPresent(Int.self, forKey: .seasonId)
+        type = try container.decodeIfPresent(Int.self, forKey: .type)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        cover = try container.decodeIfPresent(String.self, forKey: .cover)
+        evaluate = try container.decodeIfPresent(String.self, forKey: .evaluate)
+        subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
+        rating = try container.decodeIfPresent(Rating.self, forKey: .rating)
+        stat = try container.decodeIfPresent(Stat.self, forKey: .stat)
+        newEp = try container.decodeIfPresent(NewEP.self, forKey: .newEp)
+        episodes = try container.decodeIfPresent([Episode].self, forKey: .episodes)
+        let singularSections = try? container.decodeIfPresent([Section].self, forKey: .section)
+        let pluralSections = try? container.decodeIfPresent([Section].self, forKey: .sections)
+        sections = singularSections ?? pluralSections
+        seasons = try container.decodeIfPresent([SeasonBrief].self, forKey: .seasons)
+        styles = try container.decodeIfPresent([String].self, forKey: .styles)
+        areas = try container.decodeIfPresent([Area].self, forKey: .areas)
+        userStatus = try container.decodeIfPresent(UserStatus.self, forKey: .userStatus)
     }
 }
 
@@ -4247,6 +5047,7 @@ struct SpaceArchive: Decodable, Sendable, Identifiable {
     let title: String?
     let pic: String?
     let duration: Int?
+    let dimension: VideoInfo.Dimension?
     let owner: Owner?
     let stat: Stat?
 
@@ -4313,6 +5114,20 @@ struct BangumiFollowResult: Decodable, Sendable {
 
         enum NestedKeys: String, CodingKey {
             case indexShow = "index_show"
+        }
+
+        init(
+            seasonId: Int,
+            title: String? = nil,
+            cover: String? = nil,
+            newEpShow: String? = nil,
+            progressText: String? = nil
+        ) {
+            self.seasonId = seasonId
+            self.title = title
+            self.cover = cover
+            self.newEpShow = newEpShow
+            self.progressText = progressText
         }
 
         init(from decoder: Decoder) throws {

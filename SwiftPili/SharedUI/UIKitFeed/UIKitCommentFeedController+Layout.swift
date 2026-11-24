@@ -3,8 +3,8 @@ import UIKit
 
 extension UIKitCommentFeedViewController {
     private var resolvedRowColumnWidth: CGFloat? {
-        guard currentColumnWidth > 1 else { return hostEnvironment.rowCardColumnWidth }
-        if let outer = hostEnvironment.rowCardColumnWidth, outer.isFinite, outer > 1 {
+        guard currentColumnWidth > 1 else { return hostEnvironment.snapshot.rowCardColumnWidth }
+        if let outer = hostEnvironment.snapshot.rowCardColumnWidth, outer.isFinite, outer > 1 {
             return min(outer, currentColumnWidth)
         }
         return currentColumnWidth
@@ -110,11 +110,49 @@ extension UIKitCommentFeedViewController {
         }
     }
 
+    private func snapshotStructureMatches(
+        _ currentSnapshot: NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>
+    ) -> Bool {
+        var expectedSections: [CommentFeedSectionKey] = []
+        expectedSections.reserveCapacity(4)
+        if !orderedHeaderIDs.isEmpty { expectedSections.append(.header) }
+        if !orderedItemIDs.isEmpty {
+            expectedSections.append(.items)
+        } else if config.skeletonCount > 0 {
+            expectedSections.append(.skeletons)
+        }
+        if config.footerContent != nil { expectedSections.append(.footer) }
+        guard currentSnapshot.sectionIdentifiers == expectedSections else { return false }
+
+        if !orderedHeaderIDs.isEmpty {
+            let existingHeaders = currentSnapshot.itemIdentifiers(inSection: .header)
+            guard existingHeaders.count == orderedHeaderIDs.count else { return false }
+            for (existing, id) in zip(existingHeaders, orderedHeaderIDs) where existing != .header(id) {
+                return false
+            }
+        }
+        if !orderedItemIDs.isEmpty {
+            let existingItems = currentSnapshot.itemIdentifiers(inSection: .items)
+            guard existingItems.count == orderedItemIDs.count else { return false }
+            for (existing, id) in zip(existingItems, orderedItemIDs) where existing != .item(id) {
+                return false
+            }
+        } else if config.skeletonCount > 0 {
+            guard currentSnapshot.numberOfItems(inSection: .skeletons) == config.skeletonCount else {
+                return false
+            }
+        }
+        return true
+    }
+
     private func buildSnapshot(
         currentSnapshot: NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>,
         reconfigureKeys: [CommentFeedCellKey],
         reconfigureAll: Bool
     ) -> NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>? {
+        if !reconfigureAll, reconfigureKeys.isEmpty, snapshotStructureMatches(currentSnapshot) {
+            return nil
+        }
         var snapshot = NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>()
         if !orderedHeaderIDs.isEmpty {
             snapshot.appendSections([.header])
@@ -131,15 +169,16 @@ extension UIKitCommentFeedViewController {
             snapshot.appendSections([.footer])
             snapshot.appendItems([.footer], toSection: .footer)
         }
-        let existing = Set(currentSnapshot.itemIdentifiers)
         var hasReconfigureTargets = false
         if reconfigureAll {
+            let existing = Set(currentSnapshot.itemIdentifiers)
             let targets = snapshot.itemIdentifiers.filter { existing.contains($0) }
             if !targets.isEmpty {
                 snapshot.reconfigureItems(targets)
                 hasReconfigureTargets = true
             }
         } else if !reconfigureKeys.isEmpty {
+            let existing = Set(currentSnapshot.itemIdentifiers)
             let valid = Set(snapshot.itemIdentifiers)
             var seen: Set<CommentFeedCellKey> = []
             let targets = reconfigureKeys.filter {
@@ -200,7 +239,7 @@ extension UIKitCommentFeedViewController {
     }
 
     private func shouldReconfigureAllItems(for input: CommentFeedSnapshotDiffInput) -> Bool {
-        environmentsDiffer(input.oldEnv, input.newEnv)
+        input.oldEnv != input.newEnv
             || input.oldConfig.showsItemDividers != input.newConfig.showsItemDividers
             || input.oldConfig.dividerLeadingInset != input.newConfig.dividerLeadingInset
             || (input.newConfig.showsItemDividers && input.oldConfig.itemSpacing != input.newConfig.itemSpacing)
@@ -322,10 +361,32 @@ private extension UIKitCommentFeedViewController {
         }
         let env = hostEnvironment
         let width = resolvedRowColumnWidth
+        let openURL = OpenURLAction { [weak self] url in
+            guard let action = self?.hostEnvironment.openURL else { return .systemAction }
+            action(url)
+            return .handled
+        }
+        let liveContentLinkContext: ContentLinkContext? = env.contentLinkContext.map { current in
+            current.forwarded(
+                isCurrent: { [weak self] in
+                    self?.hostEnvironment.contentLinkContext?.isCurrent() ?? false
+                },
+                beforeNavigate: { [weak self] in
+                    self?.hostEnvironment.contentLinkContext?.beforeNavigate()
+                }
+            )
+        }
         cell.contentConfiguration = UIHostingConfiguration {
             body
-                .environment(\.self, env)
-                .rowCardColumnWidth(width)
+                .modifier(CommentFeedHostedEnvironmentModifier(
+                    snapshot: env.snapshot,
+                    rawEnvironment: env.rawEnvironment,
+                    resolvedColumnWidth: width,
+                    coordinator: env.coordinator,
+                    noticeCenter: env.noticeCenter,
+                    contentLinkContext: liveContentLinkContext,
+                    openURL: openURL
+                ))
         }
         .margins(.all, 0)
         .background(.clear)
@@ -357,13 +418,33 @@ private extension UIKitCommentFeedViewController {
             }
         }
     }
+}
 
-    func environmentsDiffer(_ lhs: EnvironmentValues, _ rhs: EnvironmentValues) -> Bool {
-        lhs.colorScheme != rhs.colorScheme
-            || lhs.dynamicTypeSize != rhs.dynamicTypeSize
-            || lhs.horizontalSizeClass != rhs.horizontalSizeClass
-            || lhs.appSurface != rhs.appSurface
-            || lhs.layoutDirection != rhs.layoutDirection
-            || lhs.rowCardColumnWidth != rhs.rowCardColumnWidth
+private struct CommentFeedHostedEnvironmentModifier: ViewModifier {
+    let snapshot: CommentFeedEnvironmentSnapshot
+    let rawEnvironment: EnvironmentValues
+    let resolvedColumnWidth: CGFloat?
+    let coordinator: AppCoordinator?
+    let noticeCenter: AppNoticeCenter?
+    let contentLinkContext: ContentLinkContext?
+    let openURL: OpenURLAction
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.self, rawEnvironment)
+            .environment(\.colorScheme, snapshot.colorScheme)
+            .environment(\.dynamicTypeSize, snapshot.dynamicTypeSize)
+            .environment(\.horizontalSizeClass, snapshot.horizontalSizeClass)
+            .environment(\.appSurface, snapshot.appSurface)
+            .environment(\.layoutDirection, snapshot.layoutDirection)
+            .environment(\.displayScale, snapshot.displayScale)
+            .environment(\.locale, snapshot.locale)
+            .environment(\.contentLinkDefersToParent, snapshot.contentLinkDefersToParent)
+            .environment(\.navigationZoomNamespace, snapshot.navigationZoomNamespace)
+            .environment(\.contentLinkContext, contentLinkContext)
+            .environment(\.openURL, openURL)
+            .environment(\.appNoticeCenter, noticeCenter)
+            .rowCardColumnWidth(resolvedColumnWidth)
+            .environment(coordinator)
     }
 }

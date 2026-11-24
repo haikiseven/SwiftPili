@@ -31,14 +31,38 @@ struct EmoteTextFont: Equatable {
 
     static let inlineAttachment: Font = Font(UIFont.systemFont(ofSize: 0.1))
 
+    private struct FontCacheKey: Hashable, Sendable {
+        let size: CGFloat
+        let weightRaw: CGFloat
+        let textStyleRaw: String
+        let categoryRaw: String
+    }
+
+    private static let scaledFontCache = OSAllocatedUnfairLock(
+        uncheckedState: [FontCacheKey: UIFont]()
+    )
+
     var uiFont: UIFont {
         scaledFont(compatibleWith: nil)
     }
 
     func uiFont(for dynamicTypeSize: DynamicTypeSize) -> UIFont {
-        scaledFont(compatibleWith: UITraitCollection(
-            preferredContentSizeCategory: dynamicTypeSize.uiContentSizeCategory
-        ))
+        let category = dynamicTypeSize.uiContentSizeCategory
+        let key = FontCacheKey(
+            size: size,
+            weightRaw: weight.rawValue,
+            textStyleRaw: textStyle.rawValue,
+            categoryRaw: category.rawValue
+        )
+        if let cached = Self.scaledFontCache.withLockUnchecked({ $0[key] }) {
+            return cached
+        }
+        let font = scaledFont(compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
+        Self.scaledFontCache.withLockUnchecked { cache in
+            if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
+            cache[key] = font
+        }
+        return font
     }
 
     private func scaledFont(compatibleWith traits: UITraitCollection?) -> UIFont {
@@ -105,19 +129,31 @@ actor EmoteImageLoader {
 
     private static let maxEntries = 256
 
+    private struct CacheKey: Hashable, Sendable {
+        let url: String
+        let heightTenths: Int
+        let baselineHundredths: Int
+
+        init(_ urlString: String, height: CGFloat, baselineFromBottom: CGFloat) {
+            url = urlString
+            heightTenths = Int((height * 10).rounded())
+            baselineHundredths = Int((baselineFromBottom * 100).rounded())
+        }
+    }
+
     private struct ResidentState: Sendable {
-        var map: [String: UIImage] = [:]
-        var accessGen: [String: UInt64] = [:]
+        var map: [CacheKey: UIImage] = [:]
+        var accessGen: [CacheKey: UInt64] = [:]
         var nextGen: UInt64 = 0
 
-        mutating func get(_ key: String) -> UIImage? {
+        mutating func get(_ key: CacheKey) -> UIImage? {
             guard let image = map[key] else { return nil }
             nextGen &+= 1
             accessGen[key] = nextGen
             return image
         }
 
-        mutating func store(_ key: String, image: UIImage, maxEntries: Int) {
+        mutating func store(_ key: CacheKey, image: UIImage, maxEntries: Int) {
             map[key] = image
             nextGen &+= 1
             accessGen[key] = nextGen
@@ -130,12 +166,12 @@ actor EmoteImageLoader {
     }
 
     private let resident = OSAllocatedUnfairLock(initialState: ResidentState())
-    private var inflight: [String: Task<UIImage?, Never>] = [:]
+    private var inflight: [CacheKey: Task<UIImage?, Never>] = [:]
 
     func image(
         for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0, scale: CGFloat = 3.0
     ) async -> UIImage? {
-        let key = Self.key(urlString, height: height, baselineFromBottom: baselineFromBottom)
+        let key = CacheKey(urlString, height: height, baselineFromBottom: baselineFromBottom)
         if let hit = resident.withLock({ $0.get(key) }) { return hit }
         if let task = inflight[key] { return await task.value }
 
@@ -154,14 +190,8 @@ actor EmoteImageLoader {
     nonisolated func residentImage(
         for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0
     ) -> UIImage? {
-        let key = Self.key(urlString, height: height, baselineFromBottom: baselineFromBottom)
+        let key = CacheKey(urlString, height: height, baselineFromBottom: baselineFromBottom)
         return resident.withLock { $0.get(key) }
-    }
-
-    private nonisolated static func key(
-        _ urlString: String, height: CGFloat, baselineFromBottom: CGFloat
-    ) -> String {
-        "\(urlString)@\(String(format: "%.1f", height))@\(String(format: "%.2f", baselineFromBottom))"
     }
 
     private nonisolated static func loadAndDecode(
@@ -275,17 +305,10 @@ private struct EmoteTextContentIdentity: Equatable {
     }
 
     private static func literallyEqual(_ lhs: String, _ rhs: String) -> Bool {
-        var lhs = lhs
-        var rhs = rhs
-        return lhs.withUTF8 { left in
-            rhs.withUTF8 { right in
-                left.count == right.count && (
-                    left.baseAddress.flatMap { leftBase in
-                        right.baseAddress.map { memcmp(leftBase, $0, left.count) == 0 }
-                    } ?? true
-                )
-            }
-        }
+        let left = lhs.utf8
+        let right = rhs.utf8
+        guard left.count == right.count else { return false }
+        return left.elementsEqual(right)
     }
 
     private static func literallyEqual<Value>(
@@ -389,8 +412,141 @@ private enum EmoteTextOverflowVerdicts {
     }
 }
 
+@MainActor
+final class LinkAwareTapScope {
+    weak var parent: LinkAwareTapScope?
+    private var descendantClaimedAt: CFTimeInterval = -.greatestFiniteMagnitude
+    private var subtreeSuppressedAt: CFTimeInterval = -.greatestFiniteMagnitude
+    private var pendingToken: UInt64 = 0
+
+    func attach(parent: LinkAwareTapScope?) {
+        guard parent !== self else { return }
+        self.parent = parent
+    }
+
+    func claimFromDescendant() {
+        descendantClaimedAt = CACurrentMediaTime()
+        pendingToken &+= 1
+        parent?.claimFromDescendant()
+    }
+
+    func suppressAroundGesture() {
+        let now = CACurrentMediaTime()
+        descendantClaimedAt = now
+        subtreeSuppressedAt = now
+        pendingToken &+= 1
+        parent?.claimFromDescendant()
+    }
+
+    private func isSuppressedByAncestor(at now: CFTimeInterval) -> Bool {
+        if now - subtreeSuppressedAt < 0.12 { return true }
+        return parent?.isSuppressedByAncestor(at: now) ?? false
+    }
+
+    private func isBlocked(at now: CFTimeInterval) -> Bool {
+        if now - descendantClaimedAt < 0.08 { return true }
+        return isSuppressedByAncestor(at: now)
+    }
+
+    func scheduleFallbackTap(_ action: @escaping @MainActor () -> Void) {
+        let now = CACurrentMediaTime()
+        guard !isBlocked(at: now) else { return }
+        parent?.claimFromDescendant()
+        pendingToken &+= 1
+        let token = pendingToken
+        scheduleMainRunloopTurn { [weak self] in
+            guard let self,
+                  self.pendingToken == token,
+                  !self.isBlocked(at: CACurrentMediaTime()) else { return }
+            action()
+        }
+    }
+}
+
+private struct LinkAwareTapScopeKey: EnvironmentKey {
+    static let defaultValue: LinkAwareTapScope? = nil
+}
+
+extension EnvironmentValues {
+    var linkAwareTapScope: LinkAwareTapScope? {
+        get { self[LinkAwareTapScopeKey.self] }
+        set { self[LinkAwareTapScopeKey.self] = newValue }
+    }
+}
+
+private struct LinkAwareTapModifier: ViewModifier {
+    let isEnabled: Bool
+    let action: @MainActor () -> Void
+    @Environment(\.openURL) private var openURL
+    @Environment(\.linkAwareTapScope) private var parentScope
+    @State private var scope = LinkAwareTapScope()
+
+    func body(content: Content) -> some View {
+        let _ = scope.attach(parent: parentScope)
+        content
+            .environment(\.linkAwareTapScope, scope)
+            .environment(\.openURL, OpenURLAction { url in
+                scope.claimFromDescendant()
+                if EmoteText.handleSeekURL(url) { return .handled }
+                openURL(url)
+                return .handled
+            })
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    guard isEnabled else { return }
+                    scope.scheduleFallbackTap(action)
+                },
+                including: isEnabled ? .all : .subviews
+            )
+    }
+}
+
+private struct LinkAwareLongPressModifier: ViewModifier {
+    let minimumDuration: Double
+    let action: @MainActor () -> Void
+    @Environment(\.linkAwareTapScope) private var parentScope
+    @State private var scope = LinkAwareTapScope()
+    @State private var longPressFired = false
+
+    func body(content: Content) -> some View {
+        let _ = scope.attach(parent: parentScope)
+        content
+            .environment(\.linkAwareTapScope, scope)
+            .onLongPressGesture(minimumDuration: minimumDuration) {
+                longPressFired = true
+                scope.suppressAroundGesture()
+                action()
+            } onPressingChanged: { pressing in
+                if pressing {
+                    longPressFired = false
+                } else if longPressFired {
+                    scope.suppressAroundGesture()
+                    longPressFired = false
+                }
+            }
+    }
+}
+
+extension View {
+    func linkAwareTap(
+        isEnabled: Bool = true,
+        perform action: @escaping @MainActor () -> Void
+    ) -> some View {
+        modifier(LinkAwareTapModifier(isEnabled: isEnabled, action: action))
+    }
+
+    func linkAwareLongPress(
+        minimumDuration: Double = 0.4,
+        perform action: @escaping @MainActor () -> Void
+    ) -> some View {
+        modifier(LinkAwareLongPressModifier(minimumDuration: minimumDuration, action: action))
+    }
+}
+
 private struct EmoteTextCollapsibleContent: View {
     @AppMotion private var motion
+    @Environment(\.linkAwareTapScope) private var parentTapScope
     let text: Text
     let limit: Int
     @Binding var isExpanded: Bool
@@ -443,14 +599,13 @@ private struct EmoteTextCollapsibleContent: View {
                         .accessibilityHidden(true)
                     }
                 }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    guard isTruncated || isExpanded else { return }
+                .linkAwareTap(isEnabled: isTruncated || isExpanded) {
                     withAnimation(motion.animation(normal: .easeInOut(duration: 0.2))) { isExpanded.toggle() }
                 }
 
             if isTruncated || isExpanded {
                 Button {
+                    parentTapScope?.claimFromDescendant()
                     withAnimation(motion.animation(normal: .easeInOut(duration: 0.2))) { isExpanded.toggle() }
                 } label: {
                     (isExpanded ? Text("Show Less") : Text("Show More"))
@@ -495,6 +650,8 @@ struct EmoteText: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.openURL) private var openURL
+    @Environment(\.linkAwareTapScope) private var linkAwareTapScope
     @State private var rendered: Text?
     @State private var fallbackMemo = EmoteTextFallbackMemo()
     @State private var residentMemo = EmoteTextResidentMemo<RenderKey>()
@@ -560,7 +717,6 @@ struct EmoteText: View {
     private var resolvedFont: UIFont { font.uiFont(for: dynamicTypeSize) }
 
     var body: some View {
-        let _ = UIHitchMonitor.countBody("emote")
         let metrics = resolvedFont
         let inputs = RenderInputs(
             content: preparedContent,
@@ -595,6 +751,14 @@ struct EmoteText: View {
                 text.fixedSize(horizontal: false, vertical: true)
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            if Self.handleSeekURL(url) {
+                linkAwareTapScope?.claimFromDescendant()
+                return .handled
+            }
+            openURL(url)
+            return .handled
+        })
         .task(id: key) {
             guard !Task.isCancelled else { return }
             guard !inputs.emotes.isEmpty else {
@@ -640,6 +804,7 @@ struct EmoteText: View {
     private static func referencedEmotes(
         in message: String, emotes: [String: String]
     ) -> [(token: String, url: String)] {
+        guard !emotes.isEmpty, message.utf8.contains(0x5B) else { return [] }
         var matches: [(token: String, url: String)] = []
         var seen: Set<String> = []
         var remaining = Substring(message)
@@ -741,31 +906,45 @@ struct EmoteText: View {
     }
 
     nonisolated private static let timestampRegex = try? NSRegularExpression(
-        pattern: "(?<![0-9:])([0-9]{1,2}):([0-5][0-9])(?::([0-5][0-9]))?(?![0-9:])"
+        pattern: "(?<![A-Za-z0-9:.])(?:([0-9]{1,2}):([0-5][0-9]):([0-5][0-9])|([0-5]?[0-9]):([0-5][0-9]))(?![A-Za-z0-9:]|\\.[0-9])"
     )
 
     nonisolated private static let timestampCache = OSAllocatedUnfairLock(
         initialState: [String: [String: URL]]()
     )
 
+    nonisolated private static func hasDigitColonDigit(_ text: String) -> Bool {
+        var prevIsDigit = false
+        var sawDigitColon = false
+        for byte in text.utf8 {
+            let isDigit = byte >= 0x30 && byte <= 0x39
+            if sawDigitColon, isDigit { return true }
+            sawDigitColon = prevIsDigit && byte == 0x3A // ':'
+            prevIsDigit = isDigit
+        }
+        return false
+    }
+
     nonisolated static func timestampLinks(in text: String) -> [String: URL] {
-        guard text.contains(":") || text.contains("：") else { return [:] }
+        guard hasDigitColonDigit(text) else { return [:] }
         if let cached = timestampCache.withLock({ $0[text] }) { return cached }
         guard let regex = timestampRegex else { return [:] }
         var found: [String: URL] = [:]
         let ns = text as NSString
         for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
             let token = ns.substring(with: match.range)
-            let first = Int(ns.substring(with: match.range(at: 1))) ?? 0
-            let second = Int(ns.substring(with: match.range(at: 2))) ?? 0
             let seconds: Int
-            if match.range(at: 3).location != NSNotFound {
-                let third = Int(ns.substring(with: match.range(at: 3))) ?? 0
-                seconds = first * 3600 + second * 60 + third
+            if match.range(at: 1).location != NSNotFound {
+                let hours = Int(ns.substring(with: match.range(at: 1))) ?? 0
+                let minutes = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                let secs = Int(ns.substring(with: match.range(at: 3))) ?? 0
+                seconds = hours * 3600 + minutes * 60 + secs
             } else {
-                seconds = first * 60 + second
+                let minutes = Int(ns.substring(with: match.range(at: 4))) ?? 0
+                let secs = Int(ns.substring(with: match.range(at: 5))) ?? 0
+                seconds = minutes * 60 + secs
             }
-            found[token] = URL(string: "swiftpili://seek/\(seconds)")
+            found[token] = URL(string: "swiftpili://seek?t=\(seconds)")
         }
         let links = found
         timestampCache.withLock {
@@ -773,6 +952,48 @@ struct EmoteText: View {
             $0[text] = links
         }
         return links
+    }
+
+    nonisolated static func seekSeconds(from url: URL) -> TimeInterval? {
+        guard url.scheme?.lowercased() == "swiftpili",
+              url.host()?.lowercased() == "seek" else { return nil }
+        if let rawQuery = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "t" })?
+            .value,
+           let seconds = Double(rawQuery),
+           seconds.isFinite,
+           seconds >= 0 {
+            return seconds
+        }
+        let last = url.lastPathComponent
+        if !last.isEmpty, last != "/",
+           let seconds = Double(last),
+           seconds.isFinite,
+           seconds >= 0 {
+            return seconds
+        }
+        return nil
+    }
+
+    @MainActor
+    @discardableResult
+    static func handleSeekURL(_ url: URL) -> Bool {
+        guard let seconds = seekSeconds(from: url) else { return false }
+        if let player = PlayerViewModel.existingShared,
+           player.mode.isSeekable,
+           player.currentURL != nil,
+           player.duration <= 0 || seconds <= player.duration {
+            PlayerLog.log("[Player] timestamp tapped → seek \(Int(seconds))s")
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            player.seek(to: seconds)
+            if !player.isPlaying {
+                player.play()
+            }
+        } else {
+            PlayerLog.log("[Player] timestamp ignored (no seekable playback or out of range)")
+        }
+        return true
     }
 
     struct LinkRun: Equatable, Sendable {
@@ -783,6 +1004,28 @@ struct EmoteText: View {
     nonisolated static func linkRuns(_ text: String, links: [String: URL]) -> [LinkRun] {
         guard !text.isEmpty else { return [] }
         guard !links.isEmpty else { return [LinkRun(text: text, url: nil)] }
+
+        if links.count == 1, let (key, url) = links.first, !key.isEmpty {
+            if text == key {
+                return [LinkRun(text: text, url: url)]
+            }
+            var runs: [LinkRun] = []
+            var searchStart = text.startIndex
+            while let range = text.range(of: key, options: .literal, range: searchStart ..< text.endIndex) {
+                if searchStart < range.lowerBound {
+                    runs.append(LinkRun(text: String(text[searchStart ..< range.lowerBound]), url: nil))
+                }
+                runs.append(LinkRun(text: key, url: url))
+                searchStart = range.upperBound
+            }
+            if runs.isEmpty {
+                return [LinkRun(text: text, url: nil)]
+            }
+            if searchStart < text.endIndex {
+                runs.append(LinkRun(text: String(text[searchStart...]), url: nil))
+            }
+            return runs
+        }
 
         var buckets: [Character: [(key: String, url: URL)]] = [:]
         for (key, url) in links {
@@ -827,7 +1070,13 @@ struct EmoteText: View {
         cache: EmoteLinkRunCache = .shared
     ) -> Text {
         guard !links.isEmpty, !text.isEmpty else { return Text(verbatim: text) }
-        let runs = UIHitchMonitor.measure("linkify") { cache.runs(text, links: links) }
+        if links.count == 1, let url = links[text] {
+            var attributed = AttributedString(text)
+            attributed.link = url
+            attributed.foregroundColor = accent
+            return Text(attributed)
+        }
+        let runs = cache.runs(text, links: links)
         guard runs.contains(where: { $0.url != nil }) else { return Text(verbatim: text) }
         var result = Text(verbatim: "")
         for run in runs {

@@ -15,8 +15,8 @@ enum CommentFeedCellKey: Hashable, Sendable {
 struct CommentFeedSnapshotDiffInput {
     let oldConfig: UIKitCommentFeedConfiguration
     let newConfig: UIKitCommentFeedConfiguration
-    let oldEnv: EnvironmentValues
-    let newEnv: EnvironmentValues
+    let oldEnv: CommentFeedEnvironmentSnapshot
+    let newEnv: CommentFeedEnvironmentSnapshot
     let oldOrderedIDs: [AnyHashableSendable]
     let oldItemByID: [AnyHashableSendable: UIKitCommentFeedItem]
     let oldHeaderByID: [AnyHashableSendable: UIKitCommentFeedItem]
@@ -40,7 +40,7 @@ final class UIKitCommentFeedViewController: UIViewController,
     var dataSource: UICollectionViewDiffableDataSource<CommentFeedSectionKey, CommentFeedCellKey>?
 
     var config = UIKitCommentFeedConfiguration()
-    var hostEnvironment = EnvironmentValues()
+    var hostEnvironment = CommentFeedEnvironment()
     var orderedHeaderIDs: [AnyHashableSendable] = []
     var headerByID: [AnyHashableSendable: UIKitCommentFeedItem] = [:]
     var orderedItemIDs: [AnyHashableSendable] = []
@@ -132,14 +132,14 @@ final class UIKitCommentFeedViewController: UIViewController,
 
     func apply(
         config newConfig: UIKitCommentFeedConfiguration,
-        hostEnvironment newEnv: EnvironmentValues,
+        environment newEnv: CommentFeedEnvironment,
         externalBottomSafeAreaInset newBottomInset: CGFloat
     ) {
         let diffInput = CommentFeedSnapshotDiffInput(
             oldConfig: config,
             newConfig: newConfig,
-            oldEnv: hostEnvironment,
-            newEnv: newEnv,
+            oldEnv: hostEnvironment.snapshot,
+            newEnv: newEnv.snapshot,
             oldOrderedIDs: orderedItemIDs,
             oldItemByID: itemByID,
             oldHeaderByID: headerByID
@@ -147,7 +147,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 
         config = newConfig
         hostEnvironment = newEnv
-        applyEnvironmentTraits(newEnv)
+        applyEnvironmentTraits(newEnv.snapshot)
         collectionView.showsVerticalScrollIndicator = newConfig.showsScrollIndicators
         collectionView.keyboardDismissMode = newConfig.keyboardDismissMode
 
@@ -218,22 +218,6 @@ final class UIKitCommentFeedViewController: UIViewController,
         config.onScrollOffsetChange?(offset)
     }
 
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        if ImageDiagnostics.isEnabled { ImageDiagnostics.isScrolling = true }
-    }
-
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if ImageDiagnostics.isEnabled, !decelerate { ImageDiagnostics.isScrolling = false }
-    }
-
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        if ImageDiagnostics.isEnabled { ImageDiagnostics.isScrolling = false }
-    }
-
-    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        if ImageDiagnostics.isEnabled { ImageDiagnostics.isScrolling = false }
-    }
-
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
         prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
             self?.prefetchRequests(for: indexPath) ?? []
@@ -248,7 +232,9 @@ final class UIKitCommentFeedViewController: UIViewController,
 private extension UIKitCommentFeedViewController {
     func rebuildCaches(from newConfig: UIKitCommentFeedConfiguration) {
         var headers: [AnyHashableSendable] = []
+        headers.reserveCapacity(newConfig.headerItems.count)
         var headerMap: [AnyHashableSendable: UIKitCommentFeedItem] = [:]
+        headerMap.reserveCapacity(newConfig.headerItems.count)
         for item in newConfig.headerItems where headerMap[item.id] == nil {
             headers.append(item.id)
             headerMap[item.id] = item
@@ -257,8 +243,11 @@ private extension UIKitCommentFeedViewController {
         headerByID = headerMap
 
         var ids: [AnyHashableSendable] = []
+        ids.reserveCapacity(newConfig.items.count)
         var itemsMap: [AnyHashableSendable: UIKitCommentFeedItem] = [:]
+        itemsMap.reserveCapacity(newConfig.items.count)
         var indexMap: [AnyHashableSendable: Int] = [:]
+        indexMap.reserveCapacity(newConfig.items.count)
         for item in newConfig.items where itemsMap[item.id] == nil {
             indexMap[item.id] = ids.count
             ids.append(item.id)
@@ -269,8 +258,8 @@ private extension UIKitCommentFeedViewController {
         itemIndexByID = indexMap
     }
 
-    func applyEnvironmentTraits(_ env: EnvironmentValues) {
-        let style: UIUserInterfaceStyle = env.colorScheme == .dark ? .dark : .light
+    func applyEnvironmentTraits(_ snapshot: CommentFeedEnvironmentSnapshot) {
+        let style: UIUserInterfaceStyle = snapshot.colorScheme == .dark ? .dark : .light
         if overrideUserInterfaceStyle != style {
             overrideUserInterfaceStyle = style
         }

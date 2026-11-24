@@ -3,10 +3,11 @@ import UIKit
 
 struct DetailCoverEdgePopHost: UIViewRepresentable {
     let isAtRoot: Bool
+    var isBlocked: @MainActor () -> Bool = { false }
     let onPop: @MainActor () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isAtRoot: isAtRoot, onPop: onPop)
+        Coordinator(isAtRoot: isAtRoot, isBlocked: isBlocked, onPop: onPop)
     }
 
     func makeUIView(context: Context) -> AnchorView {
@@ -23,6 +24,7 @@ struct DetailCoverEdgePopHost: UIViewRepresentable {
 
     func updateUIView(_ view: AnchorView, context: Context) {
         context.coordinator.isAtRoot = isAtRoot
+        context.coordinator.isBlocked = isBlocked
         context.coordinator.onPop = onPop
         context.coordinator.attachIfNeeded(from: view)
     }
@@ -54,6 +56,7 @@ struct DetailCoverEdgePopHost: UIViewRepresentable {
         var isAtRoot: Bool {
             didSet { recognizer.isEnabled = isAtRoot }
         }
+        var isBlocked: @MainActor () -> Bool
         var onPop: @MainActor () -> Void
 
         private let recognizer = UIScreenEdgePanGestureRecognizer()
@@ -65,8 +68,13 @@ struct DetailCoverEdgePopHost: UIViewRepresentable {
         private var savedShadowRadius: CGFloat = 0
         private var savedShadowOffset: CGSize = .zero
 
-        init(isAtRoot: Bool, onPop: @escaping @MainActor () -> Void) {
+        init(
+            isAtRoot: Bool,
+            isBlocked: @escaping @MainActor () -> Bool,
+            onPop: @escaping @MainActor () -> Void
+        ) {
             self.isAtRoot = isAtRoot
+            self.isBlocked = isBlocked
             self.onPop = onPop
             super.init()
             recognizer.edges = .left
@@ -123,7 +131,7 @@ struct DetailCoverEdgePopHost: UIViewRepresentable {
 
         @objc private func handleEdgePan(_ sender: UIScreenEdgePanGestureRecognizer) {
             guard !isFinishingPop, let targetView = sender.view else { return }
-            guard isAtRoot, !PlayerViewModel.shared.isFullscreen else {
+            guard isAtRoot, !isBlocked() else {
                 cancelDrag(on: targetView, animated: false)
                 return
             }
@@ -147,7 +155,13 @@ struct DetailCoverEdgePopHost: UIViewRepresentable {
                 let shouldPop = translation > max(Self.popTranslationThreshold, width * 0.22)
                     || velocity > Self.popVelocityThreshold
                 if shouldPop {
-                    finishHorizontalPop(on: targetView, width: width, isRTL: isRTL)
+                    finishHorizontalPop(
+                        on: targetView,
+                        width: width,
+                        clampedTranslation: max(0, translation),
+                        velocity: velocity,
+                        isRTL: isRTL
+                    )
                 } else {
                     cancelDrag(on: targetView, animated: true)
                 }
@@ -169,12 +183,23 @@ struct DetailCoverEdgePopHost: UIViewRepresentable {
             view.layer.shadowOffset = CGSize(width: -4, height: 0)
         }
 
-        private func finishHorizontalPop(on view: UIView, width: CGFloat, isRTL: Bool) {
+        private func finishHorizontalPop(
+            on view: UIView,
+            width: CGFloat,
+            clampedTranslation: CGFloat,
+            velocity: CGFloat,
+            isRTL: Bool
+        ) {
             isDragging = false
             isFinishingPop = true
             let exitX = isRTL ? -width : width
             let complete: @MainActor () -> Void = { [weak self, weak view] in
-                guard let self else { return }
+                guard let self, self.isFinishingPop else { return }
+                guard self.isAtRoot else {
+                    self.isFinishingPop = false
+                    if let view { self.restoreVisualState(on: view) }
+                    return
+                }
                 view?.isHidden = true
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
@@ -188,8 +213,13 @@ struct DetailCoverEdgePopHost: UIViewRepresentable {
                 complete()
                 return
             }
+            let remaining = max(0, width - clampedTranslation)
+            let baseDuration: TimeInterval = 0.22
+            let velocityDuration = velocity > 0 ? TimeInterval(remaining / velocity) : baseDuration
+            let distanceDuration = baseDuration * TimeInterval(remaining / max(width, 1)) + 0.04
+            let duration = max(0.08, min(baseDuration, min(velocityDuration, distanceDuration)))
             UIView.animate(
-                withDuration: 0.22,
+                withDuration: duration,
                 delay: 0,
                 options: [.curveEaseOut, .beginFromCurrentState]
             ) {
@@ -224,13 +254,14 @@ struct DetailCoverEdgePopHost: UIViewRepresentable {
 
         private func restoreVisualState(on view: UIView) {
             view.transform = .identity
+            view.isHidden = false
             view.layer.shadowOpacity = savedShadowOpacity
             view.layer.shadowRadius = savedShadowRadius
             view.layer.shadowOffset = savedShadowOffset
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard isAtRoot, !isFinishingPop, !PlayerViewModel.shared.isFullscreen,
+            guard isAtRoot, !isFinishingPop, !isBlocked(),
                   coverController?.presentedViewController == nil,
                   let edgePan = gestureRecognizer as? UIScreenEdgePanGestureRecognizer else {
                 return false
@@ -252,7 +283,7 @@ struct DetailCoverEdgePopHost: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            guard isAtRoot, !PlayerViewModel.shared.isFullscreen,
+            guard isAtRoot, !isBlocked(),
                   coverController?.presentedViewController == nil,
                   otherGestureRecognizer !== gestureRecognizer else {
                 return false

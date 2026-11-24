@@ -15,7 +15,7 @@ enum Route: Hashable {
     case offlinePager(OfflinePortraitPagingContext, zoom: RouteZoomSource = .none)
     case messages
     case chat(talkerId: Int, name: String, face: String?)
-    case favoriteDetail(Int, String)
+    case favoriteDetail(Int, String, isSeason: Bool = false)
     case bangumiDetail(Int, zoom: RouteZoomSource = .none)
     case momentDetail(String)
     case articleReader(Int)

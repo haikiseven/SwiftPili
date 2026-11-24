@@ -8,7 +8,7 @@ enum AppAdaptiveSheetSizing {
 
 extension View {
     func appAdaptiveSheet(
-        compactDetents: Set<PresentationDetent> = [.medium, .large],
+        compactDetents: Set<PresentationDetent>? = nil,
         padSizing: AppAdaptiveSheetSizing = .form,
         dragIndicator: Visibility = .visible
     ) -> some View {
@@ -21,7 +21,7 @@ extension View {
 }
 
 private struct AppAdaptiveSheetModifier: ViewModifier {
-    let compactDetents: Set<PresentationDetent>
+    let compactDetents: Set<PresentationDetent>?
     let padSizing: AppAdaptiveSheetSizing
     let dragIndicator: Visibility
 
@@ -29,18 +29,30 @@ private struct AppAdaptiveSheetModifier: ViewModifier {
         AppWindowMetrics.current?.traitCollection.horizontalSizeClass ?? .unspecified
 
     private var usesRegularPadSizing: Bool {
-        guard UIDevice.current.userInterfaceIdiom == .pad else { return false }
+        guard DeviceCapability.supportsPadFormSheetPresentation else { return false }
         let effective = windowHorizontalSizeClass == .unspecified
             ? (AppWindowMetrics.current?.traitCollection.horizontalSizeClass ?? .unspecified)
             : windowHorizontalSizeClass
         return effective == .regular
     }
 
+    private var resolvedCompactDetents: Set<PresentationDetent> {
+        if let compactDetents {
+            return compactDetents
+        }
+        switch padSizing {
+        case .form:
+            return [.medium]
+        case .page:
+            return [.large]
+        }
+    }
+
     @ViewBuilder
     func body(content: Content) -> some View {
         sizedContent(content)
             .background {
-                if UIDevice.current.userInterfaceIdiom == .pad {
+                if DeviceCapability.supportsPadFormSheetPresentation {
                     WindowHorizontalSizeClassProbe { sizeClass in
                         if windowHorizontalSizeClass != sizeClass {
                             windowHorizontalSizeClass = sizeClass
@@ -68,7 +80,7 @@ private struct AppAdaptiveSheetModifier: ViewModifier {
             }
         } else {
             content
-                .presentationDetents(compactDetents)
+                .presentationDetents(resolvedCompactDetents)
                 .presentationDragIndicator(dragIndicator)
         }
     }

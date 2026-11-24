@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 @MainActor
@@ -10,11 +11,14 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         let ownerName: String
         let viewCount: Int
         var publishedAt: Int?
+        var achievementBadge: String? = nil
+        var editorialNote: String? = nil
         let columnWidth: CGFloat
         let coverPresentation: CoverPresentation
     }
 
     private let coverBox = UIKitCoverBoxView()
+    private let achievementBadgeView = UIKitMediaBadgeView(horizontalPadding: 6, verticalPadding: 2)
     private let overlayBar = UIStackView()
     private let playIcon = UIImageView(image: UIImage(systemName: "play.fill"))
     private let viewsLabel = UILabel()
@@ -24,6 +28,7 @@ final class UIKitGridVideoCell: UICollectionViewCell {
     private let titleSlotView = UIView()
     private let titleLabel = UILabel()
     private let ownerLabel = UILabel()
+    private let editorialNoteLabel = UILabel()
 
     private var coverHeightConstraint: NSLayoutConstraint?
     private var titleSlotMinHeightConstraint: NSLayoutConstraint?
@@ -55,6 +60,10 @@ final class UIKitGridVideoCell: UICollectionViewCell {
             showsBorder: true
         )
         contentView.addSubview(coverBox)
+
+        achievementBadgeView.translatesAutoresizingMaskIntoConstraints = false
+        achievementBadgeView.isHidden = true
+        coverBox.addSubview(achievementBadgeView)
 
         overlayBar.translatesAutoresizingMaskIntoConstraints = false
         overlayBar.axis = .horizontal
@@ -115,8 +124,16 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         ownerLabel.adjustsFontForContentSizeCategory = true
         ownerLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
+        editorialNoteLabel.numberOfLines = 2
+        editorialNoteLabel.lineBreakMode = .byTruncatingTail
+        editorialNoteLabel.textColor = .tertiaryLabel
+        editorialNoteLabel.adjustsFontForContentSizeCategory = true
+        editorialNoteLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        editorialNoteLabel.isHidden = true
+
         textStack.addArrangedSubview(titleSlotView)
         textStack.addArrangedSubview(ownerLabel)
+        textStack.addArrangedSubview(editorialNoteLabel)
 
         let coverHeight = coverBox.heightAnchor.constraint(equalToConstant: 112)
         coverHeightConstraint = coverHeight
@@ -126,6 +143,9 @@ final class UIKitGridVideoCell: UICollectionViewCell {
             coverBox.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             coverBox.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             coverHeight,
+            achievementBadgeView.topAnchor.constraint(equalTo: coverBox.topAnchor, constant: 6),
+            achievementBadgeView.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor, constant: 6),
+            achievementBadgeView.trailingAnchor.constraint(lessThanOrEqualTo: coverBox.trailingAnchor, constant: -6),
             overlayBar.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor, constant: 8),
             overlayBar.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -8),
             overlayBar.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -6),
@@ -154,6 +174,18 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         coverBox.setCover(request: request)
 
         let traits = traitCollection
+        if let badge = model.achievementBadge?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !badge.isEmpty {
+            achievementBadgeView.configurePill(
+                text: badge,
+                backgroundColor: UIColor(AccentStore.shared.semanticAccent),
+                textColor: .white,
+                traitCollection: traits
+            )
+        } else {
+            achievementBadgeView.isHidden = true
+        }
+
         let badgeFont = UIKitFeedFont.font(
             for: .overlayBadge,
             weight: .medium,
@@ -195,8 +227,23 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         ownerLabel.isHidden = subtitle == nil
         ownerLabel.text = subtitle
 
-        var parts = [model.title]
+        let trimmedNote = model.editorialNote?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedNote, !trimmedNote.isEmpty {
+            editorialNoteLabel.isHidden = false
+            editorialNoteLabel.text = trimmedNote
+            editorialNoteLabel.font = UIKitFeedFont.font(for: .libraryRowFooter, traitCollection: traits)
+        } else {
+            editorialNoteLabel.isHidden = true
+            editorialNoteLabel.text = nil
+        }
+
+        var parts: [String] = []
+        if let badge = model.achievementBadge?.trimmingCharacters(in: .whitespacesAndNewlines), !badge.isEmpty {
+            parts.append(badge)
+        }
+        parts.append(model.title)
         if let subtitle { parts.append(subtitle) }
+        if let trimmedNote, !trimmedNote.isEmpty { parts.append(trimmedNote) }
         parts.append(FormatUtils.viewCount(model.viewCount))
         if let resolvedDuration { parts.append(resolvedDuration) }
         accessibilityLabel = parts.joined(separator: ", ")
@@ -205,8 +252,11 @@ final class UIKitGridVideoCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         coverBox.resetCover()
+        achievementBadgeView.isHidden = true
         titleLabel.text = nil
         ownerLabel.text = nil
+        editorialNoteLabel.text = nil
+        editorialNoteLabel.isHidden = true
         viewsLabel.text = nil
         durationLabel.text = nil
         accessibilityLabel = nil

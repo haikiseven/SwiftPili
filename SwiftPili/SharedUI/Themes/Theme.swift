@@ -3,6 +3,7 @@ import UIKit
 
 enum AccentTheme: String, CaseIterable, Identifiable {
     case bilibiliPink = "Bilibili Pink"
+    case blue = "System Blue"
     case pink = "Pink"
     case green = "Green"
     case orange = "Orange"
@@ -15,10 +16,22 @@ enum AccentTheme: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .bilibiliPink: Color(red: 0.984, green: 0.447, blue: 0.600)
+        case .blue: Color(uiColor: .systemBlue)
         case .pink: Color(red: 0.988, green: 0.690, blue: 0.851)
         case .green: Color(red: 0.392, green: 0.745, blue: 0.490)
         case .orange: Color(red: 0.949, green: 0.616, blue: 0.294)
         case .red: Color(red: 0.906, green: 0.376, blue: 0.376)
+        }
+    }
+
+    var alternateIconName: String? {
+        switch self {
+        case .bilibiliPink: nil
+        case .blue: "AppIconBlue"
+        case .pink: "AppIconPink"
+        case .green: "AppIconGreen"
+        case .orange: "AppIconOrange"
+        case .red: "AppIconRed"
         }
     }
 
@@ -36,6 +49,35 @@ enum AccentTheme: String, CaseIterable, Identifiable {
             } else {
                 UserDefaults.standard.removeObject(forKey: storageKey)
             }
+        }
+    }
+}
+
+@MainActor
+enum AppIconSync {
+    static let storageKey = "sync_app_icon_with_accent"
+
+    static var isEnabled: Bool {
+        get {
+            UserDefaults.standard.object(forKey: storageKey) as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: storageKey)
+        }
+    }
+
+    static func targetIconName(for theme: AccentTheme?) -> String? {
+        (theme ?? .bilibiliPink).alternateIconName
+    }
+
+    static func syncIfEnabled(for theme: AccentTheme?) {
+        guard isEnabled else { return }
+        let application = UIApplication.shared
+        guard application.supportsAlternateIcons else { return }
+        let targetName = targetIconName(for: theme)
+        guard application.alternateIconName != targetName else { return }
+        Task { @MainActor in
+            try? await application.setAlternateIconName(targetName)
         }
     }
 }

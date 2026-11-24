@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct VideoNavigationAdmission: Equatable, Sendable {
     private(set) var pendingTarget: VideoID?
@@ -41,10 +42,22 @@ enum BangumiRouteSurfacePolicy {
 final class AppCoordinator {
     let contentLinks = ContentLinkController()
     @ObservationIgnored var rootLinkContext: ContentLinkContext?
+    @ObservationIgnored var activeCoverLinkContext: ContentLinkContext?
     var contentLinkNavigationRevision: UInt64 = 0
 
-    private var routePlayer: PlayerViewModel? {
-        PlayerViewModel.existingShared
+    @ObservationIgnored
+    private let playbackHookProvider: @MainActor () -> (any NavigationPlaybackHook)?
+
+    init(
+        playbackHookProvider: @escaping @MainActor () -> (any NavigationPlaybackHook)? = {
+            PlayerViewModel.existingShared
+        }
+    ) {
+        self.playbackHookProvider = playbackHookProvider
+    }
+
+    private var routePlayer: (any NavigationPlaybackHook)? {
+        playbackHookProvider()
     }
 
     var selectedTab: AppTab = .home {
@@ -70,39 +83,18 @@ final class AppCoordinator {
         loginPresentation = LoginPresentation()
     }
 
-    var homeStack: [Route] = [] {
+    private var tabStacks: [AppTab: [Route]] = [:] {
         willSet {
-            if homeStack != newValue { noteContentLinkNavigationChange() }
-            guard selectedSidebarRow == nil, selectedTab == .home else { return }
-            notifyPlayerRouteChange(to: playerDestination(stack: newValue, tab: .home))
+            let changed = AppTab.allCases.contains { (tabStacks[$0] ?? []) != (newValue[$0] ?? []) }
+            if changed { noteContentLinkNavigationChange() }
+            guard selectedSidebarRow == nil else { return }
+            let oldActive = tabStacks[selectedTab] ?? []
+            let newActive = newValue[selectedTab] ?? []
+            guard oldActive != newActive else { return }
+            notifyPlayerRouteChange(to: playerDestination(stack: newActive, tab: selectedTab))
         }
-    }
-    var dynamicsStack: [Route] = [] {
-        willSet {
-            if dynamicsStack != newValue { noteContentLinkNavigationChange() }
-            guard selectedSidebarRow == nil, selectedTab == .dynamics else { return }
-            notifyPlayerRouteChange(to: playerDestination(stack: newValue, tab: .dynamics))
-        }
-    }
-    var liveStack: [Route] = [] {
-        willSet {
-            if liveStack != newValue { noteContentLinkNavigationChange() }
-            guard selectedSidebarRow == nil, selectedTab == .live else { return }
-            notifyPlayerRouteChange(to: playerDestination(stack: newValue, tab: .live))
-        }
-    }
-    var mineStack: [Route] = [] {
-        willSet {
-            if mineStack != newValue { noteContentLinkNavigationChange() }
-            guard selectedSidebarRow == nil, selectedTab == .mine else { return }
-            notifyPlayerRouteChange(to: playerDestination(stack: newValue, tab: .mine))
-        }
-    }
-    var searchStack: [Route] = [] {
-        willSet {
-            if searchStack != newValue { noteContentLinkNavigationChange() }
-            guard selectedSidebarRow == nil, selectedTab == .search else { return }
-            notifyPlayerRouteChange(to: playerDestination(stack: newValue, tab: .search))
+        didSet {
+            reconcileMiniPlayerMountedOriginAndInlineTargets()
         }
     }
 
@@ -135,15 +127,105 @@ final class AppCoordinator {
                 tab: row.parentTab, sidebarID: row.id
             ))
         }
+        didSet {
+            reconcileMiniPlayerMountedOriginAndInlineTargets()
+        }
     }
     @ObservationIgnored
     private var layoutMigrationDepth = 0
+
+    private struct InlineVideoTargetEntry: Equatable {
+        let baseVideoID: VideoID
+        let liveTarget: VideoRouteTarget
+    }
+
+    @ObservationIgnored
+    private var inlineVideoTargetsByPosition: [PlayerRoutePosition: InlineVideoTargetEntry] = [:]
+
+    func updateInlineVideoTarget(
+        _ liveTarget: VideoRouteTarget?,
+        forBaseVideoID baseVideoID: VideoID,
+        at position: PlayerRoutePosition?
+    ) {
+        guard let position else { return }
+        if let liveTarget, liveTarget.videoID != baseVideoID {
+            inlineVideoTargetsByPosition[position] = InlineVideoTargetEntry(
+                baseVideoID: baseVideoID,
+                liveTarget: liveTarget.withoutZoom
+            )
+        } else {
+            inlineVideoTargetsByPosition.removeValue(forKey: position)
+        }
+    }
+
+    func inlineVideoTarget(
+        at position: PlayerRoutePosition,
+        baseRoute: Route?
+    ) -> VideoRouteTarget? {
+        guard case .videoDetail(let baseTarget) = baseRoute,
+              let entry = inlineVideoTargetsByPosition[position],
+              entry.baseVideoID == baseTarget.videoID else {
+            return nil
+        }
+        return entry.liveTarget
+    }
+
+    private func route(at position: PlayerRoutePosition) -> Route? {
+        if let sidebarID = position.sidebarID,
+           let row = SidebarDestination.myContent.first(where: { $0.id == sidebarID }) {
+            let folded = SidebarDestination.folded(row, rowStack: sidebarRowStack(for: row))
+            if folded.indices.contains(position.depth) {
+                return folded[position.depth]
+            }
+        }
+        let tabStack = stack(for: position.tab)
+        if tabStack.indices.contains(position.depth) {
+            return tabStack[position.depth]
+        }
+        return nil
+    }
+
+    private func reconcileMiniPlayerMountedOriginAndInlineTargets() {
+        guard layoutMigrationDepth == 0 else { return }
+        if !inlineVideoTargetsByPosition.isEmpty {
+            inlineVideoTargetsByPosition = inlineVideoTargetsByPosition.filter { position, entry in
+                guard let currentRoute = route(at: position),
+                      case .videoDetail(let baseTarget) = currentRoute else {
+                    return false
+                }
+                return baseTarget.videoID == entry.baseVideoID
+            }
+        }
+        if let miniPlayer = PlayerViewModel.existingShared?.miniPlayer,
+           let session = miniPlayer.activeSession,
+           let mounted = session.mountedOriginScreenRoute,
+           let position = session.originPosition {
+            let stillMounted = route(at: position).flatMap(PlayerScreenRoute.init(route:)) == mounted
+            if !stillMounted {
+                miniPlayer.clearMountedOrigin(matching: session.ownerLease)
+            }
+        }
+    }
 
     private func notifyPlayerRouteChange(to destination: PlayerRouteDestination?) {
         guard layoutMigrationDepth == 0 else { return }
         let previous = activePlayerDestination
         guard previous != destination else { return }
-        routePlayer?.playerRouteWillChange(from: previous, to: destination)
+        let departingRoute: Route? = if let previous {
+            if let top = activeTopRoute,
+               let liveTarget = inlineVideoTarget(at: previous.position, baseRoute: top) {
+                .videoDetail(liveTarget)
+            } else {
+                activeTopRoute
+            }
+        } else {
+            nil
+        }
+        routePlayer?.playerRouteWillChange(
+            from: previous,
+            to: destination,
+            departingRoute: departingRoute
+        )
     }
 
     private func playerDestination(
@@ -239,33 +321,27 @@ final class AppCoordinator {
             && stack.count < old.count
         if shouldPark {
             let departedOwner = routePlayer?.parkOutgoingRouteStill()
-            switch tab {
-            case .home: homeStack = stack
-            case .dynamics: dynamicsStack = stack
-            case .live: liveStack = stack
-            case .mine: mineStack = stack
-            case .search: searchStack = stack
-            }
+            tabStacks[tab] = stack
             if let departedOwner {
                 routePlayer?.retireDepartedRouteStill(owner: departedOwner)
             }
             return
         }
-        switch tab {
-        case .home: homeStack = stack
-        case .dynamics: dynamicsStack = stack
-        case .live: liveStack = stack
-        case .mine: mineStack = stack
-        case .search: searchStack = stack
-        }
+        tabStacks[tab] = stack
     }
 
-    private func setSidebarRowStack(_ stack: [Route], for row: SidebarDestination) {
+    private func setSidebarRowStack(
+        _ stack: [Route],
+        for row: SidebarDestination,
+        parkBeforeWrite: Bool = true
+    ) {
         let old = sidebarRowStacks[row.id] ?? []
         if layoutMigrationDepth == 0, selectedSidebarRow?.id == row.id, stack.count < old.count {
             videoNavigationAdmission.cancel()
         }
-        let departedOwner = selectedSidebarRow?.id == row.id && stack.count < old.count
+        let departedOwner = parkBeforeWrite
+            && selectedSidebarRow?.id == row.id
+            && stack.count < old.count
             ? routePlayer?.parkOutgoingRouteStill()
             : nil
         sidebarRowStacks[row.id] = stack
@@ -308,13 +384,7 @@ final class AppCoordinator {
     }
 
     func stack(for tab: AppTab) -> [Route] {
-        switch tab {
-        case .home: homeStack
-        case .dynamics: dynamicsStack
-        case .live: liveStack
-        case .mine: mineStack
-        case .search: searchStack
-        }
+        tabStacks[tab] ?? []
     }
 
     private var activeTopRoute: Route? {
@@ -369,30 +439,8 @@ final class AppCoordinator {
     }
 
     func handleTabReselect(_ tab: AppTab) {
-        var popping = false
-        switch tab {
-        case .home:
-            guard !homeStack.isEmpty else { break }
-            popping = true
-            setStack([], for: .home)
-        case .dynamics:
-            guard !dynamicsStack.isEmpty else { break }
-            popping = true
-            setStack([], for: .dynamics)
-        case .live:
-            guard !liveStack.isEmpty else { break }
-            popping = true
-            setStack([], for: .live)
-        case .mine:
-            guard !mineStack.isEmpty else { break }
-            popping = true
-            setStack([], for: .mine)
-        case .search:
-            guard !searchStack.isEmpty else { break }
-            popping = true
-            setStack([], for: .search)
-        }
-        if popping {
+        if !stack(for: tab).isEmpty {
+            setStack([], for: tab)
             videoNavigationAdmission.cancel()
             pendingCommentNavigation = nil
             return
@@ -401,8 +449,6 @@ final class AppCoordinator {
     }
 
     func goBack() {
-        let costSpan = UIHitchMonitor.beginSpan("nav.back")
-        defer { UIHitchMonitor.endSpan(costSpan) }
         videoNavigationAdmission.cancel()
         pendingCommentNavigation = nil
         if let row = selectedSidebarRow {
@@ -431,17 +477,28 @@ final class AppCoordinator {
         pendingCommentNavigation = nil
         routePlayer?.endCurrentOwnerPlayback()
         routePlayer?.clearAllOutgoingRouteStills()
+        if selectedTab != .home {
+            tabStacks[selectedTab] = []
+        }
+        tabStacks[.home] = []
         selectedSidebarRow = nil
         sidebarRowStacks.removeAll()
-        switch selectedTab {
-        case .home: break
-        case .dynamics: dynamicsStack = []
-        case .live: liveStack = []
-        case .mine: mineStack = []
-        case .search: searchStack = []
-        }
-        homeStack = []
+        inlineVideoTargetsByPosition.removeAll()
         selectedTab = .home
+    }
+
+    func resetForAccountChange() {
+        contentLinks.cancel()
+        videoNavigationAdmission.cancel()
+        pendingCommentNavigation = nil
+        routePlayer?.endCurrentOwnerPlayback()
+        routePlayer?.clearAllOutgoingRouteStills()
+        tabStacks.removeAll()
+        selectedSidebarRow = nil
+        sidebarRowStacks.removeAll()
+        inlineVideoTargetsByPosition.removeAll()
+        selectedTab = .home
+        loginPresentation = nil
     }
 
     func navigate(to route: Route) {
@@ -449,28 +506,209 @@ final class AppCoordinator {
             navigateToVideo(target)
             return
         }
+        if route == .downloads {
+            navigateToDownloads()
+            return
+        }
         contentLinks.cancel()
         pendingCommentNavigation = nil
         append(route)
     }
 
-    private func append(_ route: Route) {
-        let costSpan = UIHitchMonitor.beginSpan("nav.push")
-        defer { UIHitchMonitor.endSpan(costSpan) }
-        if activePlayerDestination != nil {
-            routePlayer?.parkOutgoingRouteStill()
-        }
-        if let row = selectedSidebarRow {
-            sidebarRowStacks[row.id, default: []].append(route)
+    private func navigateToDownloads() {
+        contentLinks.cancel()
+        pendingCommentNavigation = nil
+        if let player = PlayerViewModel.existingShared,
+           player.isFullscreen || player.isFullscreenPresentationActive {
+            player.exitFullscreen()
+            Task { @MainActor [weak self] in
+                let deadline = ContinuousClock.now + .milliseconds(450)
+                while let currentPlayer = PlayerViewModel.existingShared,
+                      currentPlayer.isFullscreenPresentationActive,
+                      ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
+                self?.commitNavigateToDownloads()
+            }
             return
         }
-        switch selectedTab {
-        case .home: homeStack.append(route)
-        case .dynamics: dynamicsStack.append(route)
-        case .live: liveStack.append(route)
-        case .mine: mineStack.append(route)
-        case .search: searchStack.append(route)
+        commitNavigateToDownloads()
+    }
+
+    private func commitNavigateToDownloads() {
+        if activeTopRoute == .downloads {
+            return
         }
+        if let row = selectedSidebarRow {
+            if row.root == .downloads {
+                setSidebarRowStack([], for: row)
+                return
+            }
+            let current = sidebarRowStack(for: row)
+            if let existingIndex = current.lastIndex(of: .downloads) {
+                setSidebarRowStack(Array(current.prefix(through: existingIndex)), for: row)
+                return
+            }
+            append(.downloads)
+            return
+        }
+
+        let current = stack(for: selectedTab)
+        if let existingIndex = current.lastIndex(of: .downloads) {
+            setStack(Array(current.prefix(through: existingIndex)), for: selectedTab)
+            return
+        }
+        append(.downloads)
+    }
+
+    private func routeMatchesMiniPlayerSession(
+        _ route: Route,
+        atDepth depth: Int,
+        tab: AppTab,
+        sidebarID: String?,
+        session: InAppMiniPlayerSession
+    ) -> Bool {
+        if PlayerScreenRoute(route: route) == session.originScreenRoute {
+            return true
+        }
+        if let mounted = session.mountedOriginScreenRoute,
+           let originPosition = session.originPosition,
+           originPosition.tab == tab,
+           originPosition.sidebarID == sidebarID,
+           originPosition.depth == depth,
+           PlayerScreenRoute(route: route) == mounted {
+            return true
+        }
+        return false
+    }
+
+    func restoreFromMiniPlayer(_ session: InAppMiniPlayerSession) {
+        contentLinks.cancel()
+        pendingCommentNavigation = nil
+        videoNavigationAdmission.cancel()
+
+        if let position = session.originPosition {
+            if let sidebarID = position.sidebarID,
+               let row = SidebarDestination.myContent.first(where: { $0.id == sidebarID }),
+               selectedSidebarRow != row,
+               !sidebarRowStack(for: row).isEmpty {
+                let rowStack = sidebarRowStack(for: row)
+                if let index = rowStack.indices.last(where: { idx in
+                    routeMatchesMiniPlayerSession(
+                        rowStack[idx],
+                        atDepth: idx + 1,
+                        tab: row.parentTab,
+                        sidebarID: row.id,
+                        session: session
+                    )
+                }) {
+                    if index < rowStack.count - 1 {
+                        setSidebarRowStack(
+                            Array(rowStack.prefix(through: index)),
+                            for: row,
+                            parkBeforeWrite: false
+                        )
+                    }
+                    selectedSidebarRow = row
+                    selectedTab = row.parentTab
+                    return
+                }
+            }
+            if selectedSidebarRow != nil || selectedTab != position.tab {
+                let tabStack = stack(for: position.tab)
+                let unfoldedSidebarID = SidebarDestination.unfolded(
+                    tab: position.tab,
+                    stack: tabStack
+                )?.row.id
+                if let index = tabStack.indices.last(where: { idx in
+                    routeMatchesMiniPlayerSession(
+                        tabStack[idx],
+                        atDepth: idx,
+                        tab: position.tab,
+                        sidebarID: unfoldedSidebarID,
+                        session: session
+                    )
+                }) {
+                    if index < tabStack.count - 1 {
+                        setStack(
+                            Array(tabStack.prefix(through: index)),
+                            for: position.tab,
+                            parkBeforeWrite: false
+                        )
+                    }
+                    if selectedTab != position.tab {
+                        selectedTab = position.tab
+                    }
+                    if selectedSidebarRow != nil {
+                        selectedSidebarRow = nil
+                    }
+                    return
+                }
+            }
+        }
+
+        if let row = selectedSidebarRow {
+            let current = sidebarRowStack(for: row)
+            if let index = current.indices.last(where: { idx in
+                routeMatchesMiniPlayerSession(
+                    current[idx],
+                    atDepth: idx + 1,
+                    tab: row.parentTab,
+                    sidebarID: row.id,
+                    session: session
+                )
+            }) {
+                if index < current.count - 1 {
+                    setSidebarRowStack(
+                        Array(current.prefix(through: index)),
+                        for: row,
+                        parkBeforeWrite: false
+                    )
+                }
+                return
+            }
+        } else {
+            let current = stack(for: selectedTab)
+            let unfoldedSidebarID = SidebarDestination.unfolded(
+                tab: selectedTab,
+                stack: current
+            )?.row.id
+            if let index = current.indices.last(where: { idx in
+                routeMatchesMiniPlayerSession(
+                    current[idx],
+                    atDepth: idx,
+                    tab: selectedTab,
+                    sidebarID: unfoldedSidebarID,
+                    session: session
+                )
+            }) {
+                if index < current.count - 1 {
+                    setStack(
+                        Array(current.prefix(through: index)),
+                        for: selectedTab,
+                        parkBeforeWrite: false
+                    )
+                }
+                return
+            }
+        }
+
+        navigate(to: session.originRoute.withoutZoom)
+    }
+
+    private func append(_ route: Route) {
+        let resolvedRoute: Route
+        if activePlayerDestination != nil {
+            routePlayer?.parkOutgoingRouteStill()
+            resolvedRoute = route.withoutZoom
+        } else {
+            resolvedRoute = route
+        }
+        if let row = selectedSidebarRow {
+            sidebarRowStacks[row.id, default: []].append(resolvedRoute)
+            return
+        }
+        tabStacks[selectedTab, default: []].append(resolvedRoute)
     }
 
     @discardableResult
@@ -517,6 +755,10 @@ final class AppCoordinator {
     }
 
     private func isActiveVideoDestination(_ videoID: VideoID) -> Bool {
+        if let destination = activePlayerDestination,
+           let liveTarget = inlineVideoTarget(at: destination.position, baseRoute: activeTopRoute) {
+            return liveTarget.videoID == videoID
+        }
         switch activeTopRoute {
         case .videoDetail(let target):
             return target.videoID == videoID
@@ -539,7 +781,15 @@ final class AppCoordinator {
     }
 
     func handle(url: URL, context: ContentLinkContext? = nil) {
-        _ = openContentURL(url, context: context)
+        if BiliURLParser.handlesContent(url) {
+            _ = openContentURL(url, context: context)
+            return
+        }
+        contentLinks.cancel()
+        guard (context ?? activeCoverLinkContext ?? rootLinkContext)?.isCurrent() != false else { return }
+        if BiliLinkHostPolicy.isSupportedScheme(url.scheme) {
+            UIApplication.shared.open(url)
+        }
     }
 
     // MARK: - Clipboard suggestion
@@ -561,14 +811,19 @@ final class AppCoordinator {
             return
         }
         clipboardSuggestion = suggestion
-        PlayerLog.log("[BiliLink] clipboard suggestion: \(suggestion.target)")
+        PlayerLog.log("[BiliLink] clipboard suggestion: \(suggestion.action)")
     }
 
     func acceptClipboardSuggestion() {
         guard let suggestion = clipboardSuggestion else { return }
         clipboardGate.noteHandled(content: suggestion.sourceContent)
         clipboardSuggestion = nil
-        navigate(to: suggestion.target.route)
+        switch suggestion.action {
+        case .target(let target):
+            navigate(to: target.route)
+        case .shortLink(let url):
+            _ = openContentURL(url)
+        }
     }
 
     func dismissClipboardSuggestion() {
@@ -625,8 +880,8 @@ extension AppCoordinator {
         case .chat(let talkerId, let name, let face):
             ChatView(talkerId: talkerId, name: name, face: face)
                 .toolbar(.visible, for: .navigationBar)
-        case .favoriteDetail(let mediaId, let title):
-            FavoriteDetailView(mediaId: mediaId, title: title)
+        case .favoriteDetail(let mediaId, let title, let isSeason):
+            FavoriteDetailView(mediaId: mediaId, title: title, isSeason: isSeason)
                 .toolbar(.visible, for: .navigationBar)
         case .bangumiDetail(let seasonId, let zoom):
             BangumiDetailView(seasonId: seasonId, routePosition: routePosition)

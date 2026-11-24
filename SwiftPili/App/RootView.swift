@@ -3,6 +3,8 @@ import SwiftUI
 import UIKit
 struct RootView: View {
     @Environment(AppCoordinator.self) var coordinator
+    @Environment(AppNoticeCenter.self) private var noticeCenter: AppNoticeCenter?
+    @Environment(\.appSceneID) private var appSceneID
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @AppMotion private var motion
     @AppStorage("sidebar-customization") var tabCustomization: TabViewCustomization
@@ -17,6 +19,9 @@ struct RootView: View {
     private var semanticAccent: Color { AccentStore.shared.semanticAccent }
     @ViewBuilder
     private func bottomChrome(showsSurface: Bool) -> some View {
+        let chromeTransition = showsSurface
+            ? motion.transition(normal: .move(edge: .bottom).combined(with: .opacity))
+            : motion.transition(normal: .opacity)
         ZStack {
             if let suggestion = coordinator.clipboardSuggestion {
                 ClipboardLinkBanner(
@@ -26,13 +31,14 @@ struct RootView: View {
                     open: { coordinator.acceptClipboardSuggestion() },
                     dismiss: { coordinator.dismissClipboardSuggestion() }
                 )
-                .transition(motion.transition(normal: .move(edge: .bottom).combined(with: .opacity)))
-            } else {
+                .transition(chromeTransition)
+            } else if DownloadManager.shared.hasInFlightDownloads {
                 DownloadProgressCapsuleHost(
                     accent: semanticAccent,
                     open: { coordinator.navigate(to: .downloads) },
                     showsSurface: showsSurface
                 )
+                .transition(chromeTransition)
             }
         }
         .animation(motion.animation(normal: .snappy(duration: 0.22)), value: coordinator.clipboardSuggestion)
@@ -40,37 +46,44 @@ struct RootView: View {
     private var hasBottomChrome: Bool {
         coordinator.clipboardSuggestion != nil || DownloadManager.shared.hasInFlightDownloads
     }
+    private var usesRegularDetailHost: Bool {
+        showsSidebar
+    }
     private var detailPresentationInput: RootDetailPresentationState.Input {
-        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let eligible = usesRegularDetailHost
         return .init(
-            navigation: isPad ? coordinator.detailNavigation : nil,
-            navigationRevision: isPad ? coordinator.contentLinkNavigationRevision : 0,
+            navigation: eligible ? coordinator.detailNavigation : nil,
+            navigationRevision: eligible ? coordinator.contentLinkNavigationRevision : 0,
             accountRevision: AccountManager.shared.identityRevision,
-            isEligible: isPad
+            isEligible: eligible
         )
     }
     var hidesDetailInRootShell: Bool {
         detailPresentation.hidesDetailInRootShell(for: detailPresentationInput)
     }
-    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
-    @ViewBuilder
     private var navigationContent: some View {
-        if isPad {
-            rootShell
-                .fullScreenCover(
-                    isPresented: detailCoverPresented,
-                    onDismiss: { retainedCoverRoot = nil },
-                    content: { detailCover }
-                )
-        } else {
-            rootShell
-        }
+        rootShell
+            .fullScreenCover(
+                isPresented: detailCoverPresented,
+                onDismiss: {
+                    retainedCoverRoot = nil
+                    detailPresentation.noteCoverDismissed(currentInput: detailPresentationInput)
+                },
+                content: {
+                    detailCover.modifier(
+                        DetailCoverLinkModifier(coordinator: coordinator) { url, context in
+                            handleOpenURL(url, context: context)
+                        }
+                    )
+                }
+            )
     }
 
     @ViewBuilder
     private var detailCover: some View {
         if let root = detailPresentation.navigation?.root ?? retainedCoverRoot {
+            let coverGeneration = detailPresentation.generation
             let isAtRoot = detailPresentation.isVisible
                 && detailPresentation.navigation != nil
                 && detailCoverPath(root: root).wrappedValue.isEmpty
@@ -97,14 +110,30 @@ struct RootView: View {
                     }
             }
             .background {
-                DetailCoverEdgePopHost(isAtRoot: isAtRoot) {
+                DetailCoverEdgePopHost(
+                    isAtRoot: isAtRoot,
+                    isBlocked: { PlayerViewModel.existingShared?.chrome.isFullscreen ?? false }
+                ) {
+                    detailPresentation.markEdgePopCompleted(
+                        root: root,
+                        generation: coverGeneration
+                    )
                     coordinator.goBack()
+                    detailPresentation.reconcile(
+                        detailPresentationInput,
+                        entryAnimation: nil,
+                        exitAnimation: nil,
+                        currentInput: { detailPresentationInput }
+                    )
                 }
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
+            .environment(\.appSceneID, appSceneID)
             .environment(coordinator)
+            .environment(noticeCenter)
+            .environment(\.appNoticeCenter, noticeCenter)
             .environment(\.navigationZoomNamespace, navigationZoomNamespace)
             .modifier(CoverZoom(
                 sourceID: motion.reducesGeometry ? nil : root.route.zoomSourceID,
@@ -112,15 +141,26 @@ struct RootView: View {
             ))
             .id(root)
             .onAppear { retainedCoverRoot = root }
+            .overlay {
+                InAppMiniPlayerOverlay(
+                    topBarClearance: 52,
+                    bottomBarClearance: 20,
+                    horizontalMargin: 16,
+                    isCovered: !detailCoverPresented.wrappedValue || coordinator.activePlayerDestination != nil
+                )
+            }
             .appNoticeOverlay()
         }
     }
 
     private func detailPage(_ occurrence: DetailRouteOccurrence) -> some View {
         coordinator.destination(for: occurrence.route, position: occurrence.position)
-            .imageDiagnosticsScreen("Root.detail")
-            .imageDiagnosticsScrollTracking()
             .accentContentBoundary()
+    }
+
+    private var hasMountedDetailCover: Bool {
+        (detailPresentation.navigation?.root ?? retainedCoverRoot) != nil
+            || detailCoverPresented.wrappedValue
     }
 
     private var rootShell: some View {
@@ -128,12 +168,25 @@ struct RootView: View {
             .tabViewStyle(.sidebarAdaptable)
             .tabViewCustomization($tabCustomization)
             .glassTabBarBehaviour()
-            .appBottomChrome(isPresented: hasBottomChrome) { showsSurface in
+            .appBottomChrome(
+                isPresented: hasBottomChrome,
+                bottomOverlayPadding: showsSidebar ? 16 : 58
+            ) { showsSurface in
                 bottomChrome(showsSurface: showsSurface)
             }
             .allowsHitTesting(!detailPresentation.projectionHeld)
             .accessibilityHidden(detailPresentation.projectionHeld)
-            .appNoticeOverlay(bottomPadding: UIDevice.current.userInterfaceIdiom == .phone ? 54 : 8)
+            .overlay {
+                if !hasMountedDetailCover {
+                    InAppMiniPlayerOverlay(
+                        topBarClearance: showsSidebar ? 16 : 52,
+                        bottomBarClearance: showsSidebar ? 20 : (hasBottomChrome ? 120 : 68),
+                        horizontalMargin: showsSidebar ? 16 : 12,
+                        isCovered: detailCoverPresented.wrappedValue
+                    )
+                }
+            }
+            .appNoticeOverlay(bottomPadding: showsSidebar ? 8 : 54)
     }
 
     private var detailCoverPresented: Binding<Bool> {
@@ -194,6 +247,23 @@ struct RootView: View {
         }
     }
 
+    private func handleOpenURL(_ url: URL, context: ContentLinkContext) -> OpenURLAction.Result {
+        coordinator.contentLinks.cancel()
+        if url.scheme == "swiftpili", url.host() == "seek" {
+            let player = PlayerViewModel.shared
+            if let seconds = Double(url.lastPathComponent),
+               player.mode == .vod, player.currentURL != nil,
+               player.duration > 0, seconds < player.duration {
+                PlayerLog.log("[Player] comment timestamp tapped → seek \(Int(seconds))s")
+                player.seek(to: seconds)
+            } else {
+                PlayerLog.log("[Player] comment timestamp ignored (no VOD playing or out of range)")
+            }
+            return .handled
+        }
+        return coordinator.openContentURL(url, context: context)
+    }
+
     var body: some View {
         navigationContent
         .environment(\.navigationZoomNamespace, navigationZoomNamespace)
@@ -210,18 +280,13 @@ struct RootView: View {
                 coordinator.noteContentLinkNavigationChange()
             }
             if ShellNavigationPolicy.showsSidebar(
-                isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                isPad: DeviceCapability.supportsPadDetailSplit,
                 isRegularWidth: new == .regular
             ) {
                 coordinator.unfoldSidebarSelection()
             } else {
                 coordinator.foldSidebarSelection()
             }
-        }
-        .overlay(alignment: .topTrailing) {
-            ImageDiagnosticsOverlay()
-                .padding(.top, 4)
-                .padding(.trailing, 6)
         }
         .onReceive(
             NotificationCenter.default.publisher(
@@ -237,30 +302,21 @@ struct RootView: View {
             #endif
         }
         .tint(navigationTint)
-        .id(AccountManager.shared.activeMid ?? "logged-out")
         .onOpenURL { url in
-            coordinator.handle(url: url, context: contentLinkLifetime.capture())
+            coordinator.handle(
+                url: url,
+                context: coordinator.activeCoverLinkContext ?? contentLinkLifetime.capture()
+            )
         }
         .environment(\.contentLinkContext, contentLinkLifetime.capture())
         .environment(\.openURL, OpenURLAction { url in
-            coordinator.contentLinks.cancel()
-            if url.scheme == "swiftpili", url.host() == "seek" {
-                let player = PlayerViewModel.shared
-                if let seconds = Double(url.lastPathComponent),
-                   player.mode == .vod, player.currentURL != nil,
-                   player.duration > 0, seconds < player.duration {
-                    PlayerLog.log("[Player] comment timestamp tapped → seek \(Int(seconds))s")
-                    player.seek(to: seconds)
-                } else {
-                    PlayerLog.log("[Player] comment timestamp ignored (no VOD playing or out of range)")
-                }
-                return .handled
-            }
-            return coordinator.openContentURL(url, context: contentLinkLifetime.capture())
+            handleOpenURL(url, context: contentLinkLifetime.capture())
         })
-        .overlay(alignment: .top) {
-            ContentLinkFeedback(controller: coordinator.contentLinks, scopeID: contentLinkLifetime.id)
-        }
+        .contentLinkFeedback(
+            controller: coordinator.contentLinks,
+            scopeID: contentLinkLifetime.id,
+            bottomPadding: showsSidebar ? 8 : 54
+        )
         .onAppear {
             contentLinkLifetime.activate()
             coordinator.rootLinkContext = contentLinkLifetime.capture()
@@ -277,10 +333,9 @@ struct RootView: View {
             contentLinkLifetime.deactivate()
             coordinator.contentLinks.cancel(lifetimeID: contentLinkLifetime.id)
         }
-        .onChange(of: AccountManager.shared.identityRevision) { coordinator.contentLinks.cancel() }
         .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
         .onChange(of: FullscreenLoginHandoff.shared.isReady) { _, ready in
-            if ready, FullscreenLoginHandoff.shared.consume() {
+            if ready, FullscreenLoginHandoff.shared.consume(for: appSceneID) {
                 coordinator.presentLogin()
             }
         }
@@ -304,7 +359,7 @@ struct RootView: View {
 private extension View {
     @ViewBuilder
     func glassTabBarBehaviour() -> some View {
-        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
+        if #available(iOS 26.0, *), DeviceCapability.usesPhoneTabBarMinimization {
             tabBarMinimizeBehavior(.onScrollDown)
         } else {
             self
@@ -316,6 +371,7 @@ private extension View {
     @ViewBuilder
     func appBottomChrome(
         isPresented: Bool,
+        bottomOverlayPadding: CGFloat = 58,
         @ViewBuilder content: @escaping (_ showsSurface: Bool) -> some View
     ) -> some View {
         if #available(iOS 26.1, *) {
@@ -329,10 +385,40 @@ private extension View {
                 if isPresented {
                     content(true)
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 58)
+                        .padding(.bottom, bottomOverlayPadding)
                 }
             }
         }
+    }
+}
+
+private struct DetailCoverLinkModifier: ViewModifier {
+    let coordinator: AppCoordinator
+    let handleOpenURL: @MainActor (URL, ContentLinkContext) -> OpenURLAction.Result
+    @State private var lifetime = ContentLinkLifetime()
+
+    func body(content: Content) -> some View {
+        let context = lifetime.capture()
+        content
+            .environment(\.contentLinkContext, context)
+            .environment(\.openURL, OpenURLAction { url in
+                handleOpenURL(url, lifetime.capture())
+            })
+            .contentLinkFeedback(
+                controller: coordinator.contentLinks,
+                scopeID: lifetime.id
+            )
+            .onAppear {
+                lifetime.activate()
+                coordinator.activeCoverLinkContext = lifetime.capture()
+            }
+            .onDisappear {
+                lifetime.deactivate()
+                if coordinator.activeCoverLinkContext?.presentationID == lifetime.id {
+                    coordinator.activeCoverLinkContext = nil
+                }
+                coordinator.contentLinks.cancel(lifetimeID: lifetime.id)
+            }
     }
 }
 

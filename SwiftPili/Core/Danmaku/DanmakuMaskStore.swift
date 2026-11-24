@@ -65,6 +65,7 @@ final class DanmakuMaskStore {
             return
         }
         let current = index.segment(containing: mediaTime) ?? 0
+        if windowIsQuiet(current: current, segmentCount: index.count, now: now) { return }
         let plan = DanmakuMaskWindow.plan(
             current: current,
             segmentCount: index.count,
@@ -103,6 +104,26 @@ final class DanmakuMaskStore {
 
     private func isEligible(_ key: Int, at now: TimeInterval) -> Bool {
         failures[key].map { $0.isEligible(at: now) } ?? true
+    }
+
+    private func windowIsQuiet(current: Int, segmentCount: Int, now: TimeInterval) -> Bool {
+        let count = max(0, segmentCount)
+        func isSettled(_ key: Int) -> Bool {
+            if segments[key] != nil || inFlight[key] != nil { return true }
+            if let failure = failures[key], !failure.isEligible(at: now) { return true }
+            return false
+        }
+        if current >= 0, current < count, !isSettled(current) { return false }
+        let next = current + 1
+        if next >= 0, next < count, !isSettled(next) { return false }
+        let prev = current - 1
+        for key in segments.keys {
+            if key < 0 || key >= count || key < prev || key > next { return false }
+        }
+        for key in inFlight.keys where key != Self.indexKey {
+            if key < 0 || key >= count || (key != current && key != next) { return false }
+        }
+        return true
     }
 
     private func start(
@@ -152,10 +173,11 @@ final class DanmakuMaskStore {
         let declaredEnd = index.declaredEnd(of: key)
         do {
             let compressed = try await range(from: bytes.from, through: bytes.through)
+            guard !Task.isCancelled, inFlight[key]?.request == request, self.index == index else { return }
             let decoded = try await Task.detached(priority: .utility) {
                 try DanmakuMaskFormat.segment(compressed, index: key, start: start, declaredEnd: declaredEnd)
             }.value
-            guard !Task.isCancelled, self.index == index else { return }
+            guard !Task.isCancelled, inFlight[key]?.request == request, self.index == index else { return }
             failures.removeValue(forKey: key)
             segments[key] = decoded
             let width = Int(decoded.canvas.width)
@@ -166,6 +188,7 @@ final class DanmakuMaskStore {
             )
             onChange?()
         } catch {
+            guard !Task.isCancelled, inFlight[key]?.request == request, self.index == index else { return }
             fail(key, error)
         }
     }
