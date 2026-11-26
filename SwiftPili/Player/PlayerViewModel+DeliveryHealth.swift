@@ -18,63 +18,96 @@ extension PlayerViewModel {
         byteRateSampler.reset()
         pipelineGoodput = 0
         if stats.networkSpeed != 0 { stats.networkSpeed = 0 }
+
+        let samplingStartedAt = CACurrentMediaTime()
+        let initialReading = currentByteRateReading()
+        byteRateSampler.seed(initialReading, at: samplingStartedAt)
+
         let fence = NetworkSpeedSamplingFence(streamGeneration: loadGeneration)
         speedSampleTask = Task { @MainActor [weak self] in
+            var lastSlowTickAt = samplingStartedAt
+            var lastHealthPipelineBytes = initialReading.pipelineBytes
+
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+                let useFastCadence: Bool
+                if let player = self,
+                   fence.accepts(currentStreamGeneration: player.loadGeneration) {
+                    useFastCadence = player.shouldUseFastSpeedSampling(
+                        now: CACurrentMediaTime(),
+                        startedAt: samplingStartedAt
+                    )
+                } else {
+                    return
+                }
+                try? await Task.sleep(for: useFastCadence ? .milliseconds(250) : .seconds(1))
                 guard let self, !Task.isCancelled,
                       fence.accepts(currentStreamGeneration: self.loadGeneration) else { return }
-                self.sampleMultiConnectionDisplay()
-                self.sampleNetworkSpeed()
-                self.stressTick()
+
+                let tickNow = CACurrentMediaTime()
+                let reading = self.currentByteRateReading()
+                let slowElapsed = tickNow - lastSlowTickAt
+                let shouldRunSlowTick = slowElapsed >= 0.95
+
+                let healthGoodput: Double?
+                if shouldRunSlowTick {
+                    if reading.pipelineBytes >= lastHealthPipelineBytes, slowElapsed > 0 {
+                        healthGoodput = Double(reading.pipelineBytes - lastHealthPipelineBytes) / slowElapsed
+                    } else {
+                        healthGoodput = nil
+                    }
+                    lastSlowTickAt = tickNow
+                    lastHealthPipelineBytes = reading.pipelineBytes
+                } else {
+                    healthGoodput = nil
+                }
+
+                if shouldRunSlowTick {
+                    self.sampleMultiConnectionDisplay()
+                }
+                self.publishNetworkSpeedSample(
+                    reading,
+                    at: tickNow,
+                    evaluateHealth: shouldRunSlowTick,
+                    healthGoodputOverride: healthGoodput
+                )
+                if shouldRunSlowTick {
+                    self.stressTick()
+                }
             }
         }
     }
 
-    private func sampleNetworkSpeed() {
-        PowerProfiler.tick(.netSampler)
+    private func shouldUseFastSpeedSampling(now: TimeInterval, startedAt: TimeInterval) -> Bool {
+        if isBuffering { return true }
+        if now - startedAt < 4.0 { return true }
+        if lastStreamStartAt > 0, now - lastStreamStartAt < 4.0 { return true }
+        return PlayerPlaybackPreferences.loadingDisplayMode == .seekBarCapsule
+            || UserDefaults.standard.bool(forKey: "show_network_speed")
+    }
+
+    private func currentByteRateReading() -> PlaybackByteRateSampler.Reading {
         let info = backend.dynamicInfo
-        let reading = PlaybackByteRateSampler.Reading(
+        return PlaybackByteRateSampler.Reading(
             networkBytes: info?.networkBytesReceived ?? 0,
             pipelineBytes: info?.bytesRead ?? 0
         )
-        publishNetworkSpeedSample(reading, at: CACurrentMediaTime())
     }
 
-    func publishNetworkSpeedSample(_ reading: PlaybackByteRateSampler.Reading, at now: TimeInterval) {
+    func publishNetworkSpeedSample(
+        _ reading: PlaybackByteRateSampler.Reading,
+        at now: TimeInterval,
+        evaluateHealth: Bool = true,
+        healthGoodputOverride: Double? = nil
+    ) {
         guard let rates = byteRateSampler.sample(reading, at: now) else { return }
         if rates.pipelineAdvanced { lastBytesAdvanceAt = now }
         pipelineGoodput = rates.goodput
         if let network = rates.network, stats.networkSpeed != network {
             stats.networkSpeed = network
         }
-        evaluateDeliveryHealth(goodput: rates.goodput)
-        pushFreezeWatchdogSample()
-    }
-
-    private func pushFreezeWatchdogSample() {
-        FreezeWatchdog.notePlayer(FreezePlayerSample(
-            streamID: "\(mode)#\(playerGeneration)",
-            mode: "\(mode)",
-            engine: backendKind.shortLabel,
-            state: isBuffering ? "buffering" : (isPlaying ? "playing" : "paused"),
-            expectsProgress: isPlaying
-                && !isBuffering
-                && pendingSeekTarget == nil
-                && !currentPlaybackTerminalState.isTerminal,
-            mediaTime: mediaTime,
-            displayTime: displayTime,
-            fps: stats.fps,
-            clockSource: backendKind == .demandPaced ? "audio-drain" : "libvlc-internal",
-            runway: backend.bufferedContentAhead,
-            videoRunway: backend.videoDeliveryRunway,
-            available: bufferedTime,
-            networkKBs: Int(stats.networkSpeed / 1024),
-            goodputKBs: Int(pipelineGoodput / 1024),
-            quality: "\(currentQuality)",
-            host: stats.videoHost,
-            recovery: budget.summary
-        ))
+        if evaluateHealth {
+            evaluateDeliveryHealth(goodput: healthGoodputOverride ?? rates.goodput)
+        }
     }
 
     // MARK: - Smart CDN delivery health (phase 1)

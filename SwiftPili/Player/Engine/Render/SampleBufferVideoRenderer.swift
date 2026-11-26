@@ -37,6 +37,8 @@ enum DemandFramePresentationResult {
     case enqueued
     case waitingOnEnhancement
     case blockedOnASBD
+    case recoveredNeedsRefeed
+    case terminalFault(MediaRuntimeFault)
 }
 
 @MainActor
@@ -47,12 +49,41 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
     private let displayView: SampleBufferDisplayView
     private let presentationHoldView: PresentationImageHoldView
     private let synchronizer = AVSampleBufferRenderSynchronizer()
+    private static let maxPendingEnhancedFrames = 12
+    private static let maxPendingEnhancedStartFrames = 8
+    private static let forceMaxPendingEnhancedFrames = 18
+    private static let forceMaxPendingEnhancedStartFrames = 12
+
+    private var effectiveMaxPendingEnhancedFrames: Int {
+        postProcessor.configuration.isForceInterpolationActive
+            ? Self.forceMaxPendingEnhancedFrames
+            : Self.maxPendingEnhancedFrames
+    }
+
+    private var effectiveMaxPendingEnhancedStartFrames: Int {
+        postProcessor.configuration.isForceInterpolationActive
+            ? Self.forceMaxPendingEnhancedStartFrames
+            : Self.maxPendingEnhancedStartFrames
+    }
+
+    private struct PendingEnhancedFrame {
+        var frame: MediaVideoFrame
+        let isMidpoint: Bool
+        let sampleDurationOverride: TimeInterval?
+        var fallbackOriginal: MediaVideoFrame?
+        var commitsPresentationProgress: Bool
+    }
+
     private let postProcessor = VideoFramePostProcessor()
     private var enhancementAttempt: EnhancementAttempt?
-    private var enhancementDeadlineWake: Task<Void, Never>?
+    private var busyWaitState: BusyWaitState?
+    private var enhancementDeadlineTimer: EnhancementDeadlineTimer?
+    private var enhancementDeadlineTarget: EnhancementDeadlineTarget?
     private var nextEnhancementID: UInt64 = 0
     private var enhancementBoundary: UInt64 = 0
     private var enhancementReference: MediaVideoFrame?
+    private var pendingEnhancedOutput: [PendingEnhancedFrame] = []
+    private var pendingOutputDrainWake: (@MainActor () -> Void)?
     private var demandOutputFloor: TimeInterval = 0
     private var enhancementDiagnostics = EnhancementDiagnostics()
     private let thumbnailContext = CIContext()
@@ -82,7 +113,12 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
     private(set) var lastEnqueuedPTS: TimeInterval?
     private var presentationProgressSerial: UInt64 = 0
     private var lastPresentationProgressUptime: TimeInterval?
-    private let mediaTimescale: CMTimeScale = 600
+    private let mediaTimescale: CMTimeScale = 60_000
+    private var consecutiveRendererFaultCount = 0
+    private static let terminalRendererFaultThreshold = 3
+    private var hasTerminalRendererFault: Bool {
+        consecutiveRendererFaultCount >= Self.terminalRendererFaultThreshold
+    }
     private var mediaDataWhenReadyHandler: (() -> Void)?
     private var isRequestingMediaData = false
     private var didLogFirstEnqueueDisplaySnapshot = false
@@ -222,7 +258,9 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
             view.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
         ])
         let holdView = PresentationImageHoldView(frame: .zero)
-        holdView.backgroundColor = .black
+        holdView.backgroundColor = .clear
+        holdView.isOpaque = false
+        holdView.sampleBufferLayer.backgroundColor = UIColor.clear.cgColor
         holdView.isHidden = true
         holdView.isUserInteractionEnabled = false
         holdView.translatesAutoresizingMaskIntoConstraints = false
@@ -374,7 +412,17 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
             duration: duration,
             isPlaying: isPlaying
         )
+        if #available(iOS 15.0, *) {
+            pipController?.canStartPictureInPictureAutomaticallyFromInline = isPlaying
+        }
         pipController?.invalidatePlaybackState()
+    }
+
+    var allowsAutomaticPiPFromInline: Bool {
+        if #available(iOS 15.0, *), let pipController {
+            return pipController.canStartPictureInPictureAutomaticallyFromInline
+        }
+        return pipPlaybackDelegate.isPlaying
     }
 
     private func preparePiPControllerIfPossible() {
@@ -390,7 +438,7 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
                 playbackDelegate: pipPlaybackDelegate
             )
             let controller = AVPictureInPictureController(contentSource: contentSource)
-            controller.canStartPictureInPictureAutomaticallyFromInline = true
+            controller.canStartPictureInPictureAutomaticallyFromInline = pipPlaybackDelegate.isPlaying
             controller.delegate = self
             pipController = controller
             pipPlaybackDelegate.bind(to: controller)
@@ -545,21 +593,33 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         )
     }
 
-    // MARK: - A2-α display
+    // MARK: - Presentation horizon
 
-    private struct DisplayNativeSample {
-        let owner: MediaDisplayLease
-        let presentationTime: CMTime
-        let presentationDuration: CMTime
+    private var maxEnqueuedPresentationEnd: TimeInterval = 0
+
+    func enqueuedAheadSeconds(from mediaTime: TimeInterval) -> TimeInterval {
+        guard mediaTime.isFinite else { return 0 }
+        var horizon = maxEnqueuedPresentationEnd.isFinite ? maxEnqueuedPresentationEnd : 0
+        if let lastPending = pendingEnhancedOutput.last,
+           let pendingEnd = finitePresentationIntervalEnd(
+               start: lastPending.frame.pts,
+               duration: lastPending.frame.duration
+           ) {
+            horizon = max(horizon, pendingEnd)
+        }
+        return max(0, horizon - max(0, mediaTime))
     }
-    private var displayNative: [DisplayNativeSample] = []
 
     var videoEnhancementConfiguration: VideoEnhancementConfiguration {
         get { postProcessor.configuration }
         set {
-            guard postProcessor.configuration != newValue else { return }
-            postProcessor.configuration = newValue
-            retireEnhancement(wakeWaitingDrain: true)
+            let change = postProcessor.updateConfiguration(newValue)
+            switch change {
+            case .unchanged, .shaderUniformOnly, .interpolationBackendAliasOnly, .interpolationBackendHotSwap:
+                break
+            case .fullPipelineReset:
+                retireEnhancement(wakeWaitingDrain: true)
+            }
         }
     }
 
@@ -567,11 +627,18 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         postProcessor.telemetry
     }
 
+    /// Presentation lookahead requested by video enhancement (dynamic, memory-pressure-aware when active; `0.3 s` otherwise).
+    var preferredPresentLeadSeconds: TimeInterval {
+        postProcessor.configuration.isRequested ? postProcessor.preferredPresentLeadSeconds : 0.3
+    }
+
+    /// No-op retained for engine call-site compatibility; lightweight prewarm triggers once Frame 0 settles.
+    func prewarmEnhancementIfNeeded(with _: MediaVideoFrame) {}
+
     func setDisplayPlayback(rate: Float, mediaTime: TimeInterval) {
-        displayNative.removeAll { ($0.owner.interval?.upper.seconds ?? mediaTime) <= mediaTime }
         let native = displayView.sampleBufferLayer.sampleBufferRenderer
         let rendererFault = native.status == .failed || native.requiresFlushToResumeDecoding
-        if rendererFault { displayNative.removeAll() }
+        if rendererFault { maxEnqueuedPresentationEnd = 0 }
         attachSynchronizerIfNeeded()
         let safeRate = rate.isFinite ? max(0, rate) : 0
         if rendererFault || displayRate != safeRate {
@@ -585,8 +652,6 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
     }
 
     func present(_ frame: MediaVideoFrame) throws {
-        let costSpan = UIHitchMonitor.beginSpan("render.present")
-        defer { UIHitchMonitor.endSpan(costSpan) }
         try validatePresentationFrame(frame)
         retireEnhancement()
         attachSynchronizerIfNeeded()
@@ -622,64 +687,79 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
     private func recoverFaultedRenderer(_ renderer: AVSampleBufferVideoRenderer) -> Bool {
         guard renderer.status == .failed || renderer.requiresFlushToResumeDecoding else { return false }
         retireEnhancement()
-        displayNative.removeAll()
+        maxEnqueuedPresentationEnd = 0
         renderer.flush()
         flushCount += 1
+        consecutiveRendererFaultCount = 0
         presentationProofState.clearCandidate()
         return true
+    }
+
+    private func recordRendererFault(
+        _ renderer: AVSampleBufferVideoRenderer,
+        reason: String
+    ) -> DemandFramePresentationResult {
+        consecutiveRendererFaultCount += 1
+        guard hasTerminalRendererFault else { return .recoveredNeedsRefeed }
+        let code = (renderer.error as NSError?)?.code ?? 0
+        let fault = MediaRuntimeFault(
+            subsystem: .videoRenderer,
+            stage: .render,
+            classification: .malfunction,
+            recoverability: .automaticSourceAwareReopen,
+            diagnostics: MediaRuntimeFaultDiagnostics(
+                status: Int32(code),
+                label: "asbd-fault",
+                details: "\(reason) count=\(consecutiveRendererFaultCount)"
+            )
+        )
+        return .terminalFault(fault)
     }
 
     private func enqueueSingleFrame(
         _ frame: MediaVideoFrame,
         renderer: AVSampleBufferVideoRenderer,
-        isMidpoint: Bool
+        isMidpoint: Bool,
+        sampleDurationOverride: TimeInterval? = nil,
+        commitsProgress: Bool? = nil
     ) throws -> NativeFrameAdmission {
-        let makeSpan = UIHitchMonitor.beginSpan("render.makeSample")
-        let sample: CMSampleBuffer
-        do {
-            sample = try Self.makeSampleBuffer(
-                pixelBuffer: frame.pixelBuffer,
-                pts: frame.pts,
-                duration: frame.duration,
-                timescale: mediaTimescale
-            )
-        } catch {
-            UIHitchMonitor.endSpan(makeSpan)
-            throw error
-        }
-        UIHitchMonitor.endSpan(makeSpan)
+        let shouldCommitProgress = commitsProgress ?? !isMidpoint
         guard !recoverFaultedRenderer(renderer) else { return .rendererFault }
         let isReadyForMoreMediaData = renderer.isReadyForMoreMediaData
         guard isReadyForMoreMediaData else { return .blocked }
+        let sample = try Self.makeSampleBuffer(
+            pixelBuffer: frame.pixelBuffer,
+            pts: frame.pts,
+            duration: sampleDurationOverride ?? frame.duration,
+            timescale: mediaTimescale
+        )
 
-        UIHitchMonitor.measureCounted("render.enqueue") { renderer.enqueue(sample) }
+        renderer.enqueue(sample)
         guard !recoverFaultedRenderer(renderer) else { return .rendererFault }
+        if shouldCommitProgress { consecutiveRendererFaultCount = 0 }
         latestAmbientPixelBuffer = frame.pixelBuffer
-        guard !isMidpoint else {
-            SurfaceMoveProbe.noteFrameEnqueued()
+        guard shouldCommitProgress else {
             return .enqueued
         }
-        if let owner = frame.displayCoverage {
-            displayNative.append(DisplayNativeSample(
-                owner: owner, presentationTime: CMSampleBufferGetPresentationTimeStamp(sample),
-                presentationDuration: CMSampleBufferGetDuration(sample)
-            ))
+        if let end = finitePresentationIntervalEnd(start: frame.pts, duration: frame.duration) {
+            maxEnqueuedPresentationEnd = max(maxEnqueuedPresentationEnd, end)
         }
-        SurfaceMoveProbe.noteFrameEnqueued()
         presentCount += 1
         lastEnqueuedPTS = frame.pts
         presentationProgressSerial &+= 1
         if presentationProgressSerial == 0 { presentationProgressSerial = 1 }
         lastPresentationProgressUptime = ProcessInfo.processInfo.systemUptime
-        reduceAndPublishPresentationProof(
-            framePTS: frame.pts,
-            frameDuration: frame.duration,
-            surfaceReadiness: currentPresentationSurfaceReadiness(),
-            rendererHealthy: renderer.status != .failed
-                && !renderer.requiresFlushToResumeDecoding,
-            expectedHoldID: presentationImageHoldState?.id
-        )
-        if !didLogFirstEnqueueDisplaySnapshot {
+        if presentationProofState.isAwaiting {
+            reduceAndPublishPresentationProof(
+                framePTS: frame.pts,
+                frameDuration: frame.duration,
+                surfaceReadiness: currentPresentationSurfaceReadiness(),
+                rendererHealthy: renderer.status != .failed
+                    && !renderer.requiresFlushToResumeDecoding,
+                expectedHoldID: presentationImageHoldState?.id
+            )
+        }
+        if !isMidpoint, !didLogFirstEnqueueDisplaySnapshot {
             didLogFirstEnqueueDisplaySnapshot = true
             let surfaceReadiness = currentPresentationSurfaceReadiness()
             let displayReady = surfaceReadiness.displayLayerReady ? "1" : "0"
@@ -707,28 +787,9 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         CMTimeGetSeconds(synchronizer.currentTime())
     }
 
-    func sampleDisplayClockAndRetireCompletedEvidence() -> TimeInterval {
-        let displayTime = synchronizer.currentTime()
-        let seconds = CMTimeGetSeconds(displayTime)
-        guard displayTime.isValid, displayTime.isNumeric, seconds.isFinite else { return seconds }
-        displayNative.removeAll { sample in
-            let duration = sample.presentationDuration
-            guard sample.presentationTime.isValid, sample.presentationTime.isNumeric,
-                  sample.presentationTime.epoch == displayTime.epoch,
-                  duration.isValid, duration.isNumeric, duration.epoch == 0,
-                  duration.value > 0 else { return false }
-            let end = CMTimeAdd(sample.presentationTime, duration)
-            guard end.isValid, end.isNumeric, end.epoch == displayTime.epoch,
-                  CMTimeGetSeconds(end).isFinite else { return false }
-            return CMTimeCompare(end, displayTime) <= 0
-        }
-        return seconds
-    }
-
     var isReadyForMoreMediaData: Bool {
-        let costSpan = UIHitchMonitor.beginSpan("render.ready")
-        defer { UIHitchMonitor.endSpan(costSpan) }
         attachSynchronizerIfNeeded()
+        guard !hasTerminalRendererFault else { return false }
         let renderer = displayView.sampleBufferLayer.sampleBufferRenderer
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
             return true
@@ -766,16 +827,30 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         return ready ? .attachedButUnproven : .missingSurface
     }
 
-    func currentDisplayedImage() -> UIImage? {
-        let costSpan = UIHitchMonitor.beginSpan("still.total")
-        defer { UIHitchMonitor.endSpan(costSpan) }
+    func currentDisplayedFrameCaptureSource() -> DisplayedFrameCaptureSource? {
         let renderer = displayView.sampleBufferLayer.sampleBufferRenderer
-        let pixelBuffer = UIHitchMonitor.measureCounted("still.pixels") {
-            frontmostNonWarmPresentationPixelBuffer()
-                ?? renderer.displayedPixelBuffer()
-        }
+        let pixelBuffer = frontmostNonWarmPresentationPixelBuffer()
+            ?? renderer.displayedPixelBuffer()
         guard let pixelBuffer else { return nil }
-        let image = CIImage(cvPixelBuffer: pixelBuffer)
+        return DisplayedFrameCaptureSource(
+            pixelBuffer: pixelBuffer,
+            displayScale: max(resolvedDisplayScale(), 1)
+        )
+    }
+
+    private func resolvedDisplayScale() -> CGFloat {
+        if let windowScale = displayView.window?.windowScene?.screen.scale, windowScale > 0 {
+            return windowScale
+        }
+        if displayView.traitCollection.displayScale > 0 {
+            return displayView.traitCollection.displayScale
+        }
+        return AppWindowMetrics.current?.windowScene?.screen.scale ?? 2
+    }
+
+    func currentDisplayedImage() -> UIImage? {
+        guard let source = currentDisplayedFrameCaptureSource() else { return nil }
+        let image = CIImage(cvPixelBuffer: source.pixelBuffer)
         let extent = image.extent.integral
         guard extent.width > 0, extent.height > 0 else { return nil }
         let maxDimension: CGFloat = 640
@@ -783,15 +858,13 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         let scaled = scale < 1
             ? image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             : image
-        let cgImage = UIHitchMonitor.measureCounted("still.image") {
-            thumbnailContext.createCGImage(scaled, from: scaled.extent.integral)
-        }
+        let cgImage = thumbnailContext.createCGImage(scaled, from: scaled.extent.integral)
         guard let cgImage else {
             return nil
         }
         return UIImage(
             cgImage: cgImage,
-            scale: UIScreen.main.scale,
+            scale: source.displayScale,
             orientation: .up
         )
     }
@@ -908,7 +981,7 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         retireEnhancement()
         presentationProofState.clear()
         let renderer = displayView.sampleBufferLayer.sampleBufferRenderer
-        displayNative.removeAll()
+        maxEnqueuedPresentationEnd = 0
         renderer.flush(
             removingDisplayedImage: false,
             completionHandler: nil
@@ -948,9 +1021,10 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         if generationChanged
             || renderer.status == .failed
             || renderer.requiresFlushToResumeDecoding {
-            displayNative.removeAll()
+            maxEnqueuedPresentationEnd = 0
             renderer.flush()
             flushCount += 1
+            consecutiveRendererFaultCount = 0
         }
         inlineRenderGeneration = renderGeneration
         let floor = mediaFloor ?? mediaTime
@@ -983,9 +1057,10 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         ))
         displayRate = 0
         lastDisplayMediaTime = pinned
-        displayNative.removeAll()
+        maxEnqueuedPresentationEnd = 0
         renderer.flush()
         flushCount += 1
+        consecutiveRendererFaultCount = 0
         presentationProofState.clearCandidateAndFloor()
         presentationProofFloor = nil
         didLogFirstEnqueueDisplaySnapshot = false
@@ -1095,26 +1170,71 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 
     // MARK: - Path A redesign step 3: ASBD-pull present feed
 
+    private var wantsNativeMediaDataRequest: Bool {
+        mediaDataWhenReadyHandler != nil || !pendingEnhancedOutput.isEmpty
+    }
+
+    private var pendingOutputWakeThreshold: Int {
+        enhancementAttempt != nil
+            ? Self.maxPendingEnhancedFrames
+            : (Self.maxPendingEnhancedStartFrames + 1)
+    }
+
+    private func syncNativeMediaDataRequest() {
+        let renderer = displayView.sampleBufferLayer.sampleBufferRenderer
+        if wantsNativeMediaDataRequest {
+            guard !isRequestingMediaData else { return }
+            attachSynchronizerIfNeeded()
+            isRequestingMediaData = true
+            renderer.requestMediaDataWhenReady(on: DispatchQueue.main) { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.handleNativeMediaDataWhenReady()
+                }
+            }
+        } else {
+            guard isRequestingMediaData else { return }
+            isRequestingMediaData = false
+            renderer.stopRequestingMediaData()
+        }
+    }
+
+    private func handleNativeMediaDataWhenReady() {
+        guard isRequestingMediaData else { return }
+        let renderer = displayView.sampleBufferLayer.sampleBufferRenderer
+        let savedWake = pendingOutputDrainWake
+        if !pendingEnhancedOutput.isEmpty {
+            let drainOutcome = drainPendingEnhancedOutput(renderer: renderer)
+            if drainOutcome == .rendererFault {
+                if let handler = mediaDataWhenReadyHandler {
+                    handler()
+                } else if let savedWake {
+                    savedWake()
+                }
+                syncNativeMediaDataRequest()
+                return
+            }
+        }
+        if pendingEnhancedOutput.count < pendingOutputWakeThreshold {
+            let wake = pendingOutputDrainWake
+            pendingOutputDrainWake = nil
+            if let handler = mediaDataWhenReadyHandler {
+                handler()
+            } else if let wake {
+                wake()
+            }
+        }
+        syncNativeMediaDataRequest()
+    }
+
     func requestMediaDataWhenReady(_ handler: @escaping () -> Void) {
         attachSynchronizerIfNeeded()
         mediaDataWhenReadyHandler = handler
-        guard !isRequestingMediaData else { return }
-        isRequestingMediaData = true
-        let renderer = displayView.sampleBufferLayer.sampleBufferRenderer
-        renderer.requestMediaDataWhenReady(on: DispatchQueue.main) { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                guard self.isRequestingMediaData else { return }
-                self.mediaDataWhenReadyHandler?()
-            }
-        }
+        syncNativeMediaDataRequest()
     }
 
     func stopRequestingMediaData() {
         mediaDataWhenReadyHandler = nil
-        guard isRequestingMediaData else { return }
-        isRequestingMediaData = false
-        displayView.sampleBufferLayer.sampleBufferRenderer.stopRequestingMediaData()
+        syncNativeMediaDataRequest()
     }
 
     func flush() {
@@ -1151,13 +1271,21 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
     ) {
         retireEnhancement()
         stopRequestingMediaData()
-        synchronizer.setRate(0, time: CMTime(
-            seconds: lastDisplayMediaTime,
-            preferredTimescale: mediaTimescale
-        ))
+        consecutiveRendererFaultCount = 0
+        let current = synchronizer.currentTime()
+        let currentSeconds = CMTimeGetSeconds(current)
+        let pinTime: CMTime
+        if current.isValid, current.isNumeric, currentSeconds.isFinite {
+            pinTime = current
+            lastDisplayMediaTime = max(0, currentSeconds)
+        } else {
+            pinTime = CMTime(seconds: lastDisplayMediaTime, preferredTimescale: mediaTimescale)
+        }
+        synchronizer.setRate(0, time: pinTime)
         displayRate = 0
-        displayNative.removeAll()
+        maxEnqueuedPresentationEnd = 0
         latestAmbientPixelBuffer = nil
+        hasAmbientAccumulation = false
         flushRenderer(displayView.sampleBufferLayer.sampleBufferRenderer)
         flushCount += 1
         presentationProofState.clearCandidateAndFloor()
@@ -1167,6 +1295,7 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 
     func invalidate() {
         retireEnhancement()
+        enhancementDeadlineTimer = nil
         postProcessor.tearDown()
         stopPiP()
         updatePiPPlaybackState(currentTime: 0, duration: 0, isPlaying: false)
@@ -1175,7 +1304,8 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         synchronizer.setRate(0, time: .zero)
         displayRate = 0
         lastDisplayMediaTime = 0
-        displayNative.removeAll()
+        consecutiveRendererFaultCount = 0
+        maxEnqueuedPresentationEnd = 0
         latestAmbientPixelBuffer = nil
         hasAmbientAccumulation = false
         displayView.sampleBufferLayer.sampleBufferRenderer.flush(
@@ -1299,6 +1429,7 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
     }
 
     private func presentationSurfaceGeometryDidChange() {
+        updateEnhancementDisplaySurface()
         let currentWindow = displayView.window
         let currentBounds = displayView.bounds.size
         let windowChanged = lastPresentationWindow !== currentWindow
@@ -1333,6 +1464,18 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         }
         displayView.sampleBufferLayer.videoGravity = gravity
         presentationHoldView.sampleBufferLayer.videoGravity = gravity
+        updateEnhancementDisplaySurface()
+    }
+
+    /// Lets super resolution cap its output to what the layer can actually show.
+    private func updateEnhancementDisplaySurface() {
+        let bounds = displayView.bounds
+        let scale = displayView.window?.screen.scale ?? displayView.traitCollection.displayScale
+        guard bounds.width > 0, bounds.height > 0, scale > 0 else { return }
+        postProcessor.displaySurface = VideoEnhancementDisplaySurface(
+            pixelWidth: Int((bounds.width * scale).rounded()), pixelHeight: Int((bounds.height * scale).rounded()),
+            fills: scaleMode != .fit
+        )
     }
 
     private func frontmostNonWarmPresentationPixelBuffer() -> CVPixelBuffer? {
@@ -1669,13 +1812,42 @@ extension SampleBufferVideoRenderer {
 
     private enum MidpointAdmission {
         case pending
-        case ready([PostProcessFrameBox])
-        case resolved(admittedCount: Int)
+        case draining(remaining: [PostProcessFrameBox], admittedCount: Int, lastAdmitted: MediaVideoFrame?)
+        case resolved(admittedCount: Int, lastAdmitted: MediaVideoFrame?)
 
         var isResolved: Bool {
             if case .resolved = self { return true }
             return false
         }
+
+        var admittedCount: Int {
+            switch self {
+            case .pending: 0
+            case let .draining(_, count, _), let .resolved(count, _): count
+            }
+        }
+
+        var lastAdmitted: MediaVideoFrame? {
+            switch self {
+            case .pending: nil
+            case let .draining(_, _, last), let .resolved(_, last): last
+            }
+        }
+    }
+
+    private enum MidpointDrainOutcome {
+        case completed
+        case rendererFault
+    }
+
+    private enum PendingOutputDrainOutcome {
+        case drained
+        case blocked
+        case rendererFault
+    }
+
+    private var lastQueuedPTS: TimeInterval? {
+        pendingEnhancedOutput.last?.frame.pts ?? lastEnqueuedPTS
     }
 
     private enum EnhancedOriginalAdmission {
@@ -1684,32 +1856,51 @@ extension SampleBufferVideoRenderer {
         case ready(MediaVideoFrame)
     }
 
+    private enum EnhancementDeadlineTarget: Equatable {
+        case attempt(id: UInt64, boundary: UInt64)
+        case busyWait(frame: EnhancementFrameIdentity, boundary: UInt64)
+    }
+
+    private struct BusyWaitState {
+        let frame: EnhancementFrameIdentity
+        let boundary: UInt64
+        let deadline: ContinuousClock.Instant
+        let wake: @MainActor () -> Void
+    }
+
     private struct EnhancementAttempt {
         let id: UInt64
         let frame: EnhancementFrameIdentity
+        let reference: MediaVideoFrame
         let deadlines: VideoEnhancementDeadlines
         let canUpscale: Bool
+        let committedPlan: VideoFrameInterpolationPlan?
+        let activeOriginalDuration: TimeInterval?
         let wake: @MainActor () -> Void
         var state = EnhancementState.processing
         var midpoint: MidpointAdmission
 
         var workDeadline: ContinuousClock.Instant { deadlines.workDeadline(upscaling: canUpscale) }
 
-        var admittedMidpointCount: Int {
-            if case let .resolved(count) = midpoint { return count }
-            return 0
-        }
+        var admittedMidpointCount: Int { midpoint.admittedCount }
+
+        var lastAdmittedMidpoint: MediaVideoFrame? { midpoint.lastAdmitted }
     }
 
     private struct EnhancementPresentation {
         let original: MediaVideoFrame
         let reference: MediaVideoFrame
+        let admission: VideoEnhancementAdmission
         let mediaTime: TimeInterval
         let playbackRate: Double
-        let canUpscale: Bool
         let originalDelay: TimeInterval?
-        let hasInterpolationPlan: Bool
         let midpointDelay: TimeInterval?
+
+        var canUpscale: Bool { admission.canUpscale }
+        var interpolationPlan: VideoFrameInterpolationPlan? { admission.interpolationPlan }
+        var interpolationBypassReason: String? { admission.interpolationBypassReason }
+        var activeOriginalDuration: TimeInterval? { admission.activeOriginalDuration }
+        var hasInterpolationPlan: Bool { admission.hasInterpolationPhases }
     }
 
     private struct EnhancementDiagnostics {
@@ -1737,66 +1928,244 @@ extension SampleBufferVideoRenderer {
         playbackRate: Double,
         onEnhancementWake: @escaping @MainActor () -> Void
     ) throws -> DemandFramePresentationResult {
-        let costSpan = UIHitchMonitor.beginSpan("render.present")
-        defer { UIHitchMonitor.endSpan(costSpan) }
         try validatePresentationFrame(frame)
         guard frame.pts + 1e-9 >= demandOutputFloor else {
             throw MediaEngineError.renderFailed("frame below current Demand output floor")
         }
         attachSynchronizerIfNeeded()
         let renderer = displayView.sampleBufferLayer.sampleBufferRenderer
-        _ = recoverFaultedRenderer(renderer)
+        if hasTerminalRendererFault {
+            return recordRendererFault(renderer, reason: "ASBD terminal fault")
+        }
+        if recoverFaultedRenderer(renderer) {
+            return recordRendererFault(renderer, reason: "ASBD fault before enqueue")
+        }
+        if !pendingEnhancedOutput.isEmpty {
+            if drainPendingEnhancedOutput(renderer: renderer) == .rendererFault {
+                return recordRendererFault(renderer, reason: "ASBD fault draining pending enhancement output")
+            }
+            syncNativeMediaDataRequest()
+        }
         discardEnhancementForReplacedHead(frame)
-        guard renderer.isReadyForMoreMediaData else { return noteNativeWait() }
-        guard let request = enhancementPresentation(frame, mediaTime: mediaTime, rate: playbackRate) else {
-            return try admitOriginal(frame, renderer: renderer)
+        if !renderer.isReadyForMoreMediaData {
+            let canPipelineEnhancement: Bool
+            if tracksEnhancementAdmissions {
+                if enhancementAttempt != nil {
+                    canPipelineEnhancement = pendingEnhancedOutput.count < effectiveMaxPendingEnhancedFrames
+                } else {
+                    canPipelineEnhancement = pendingEnhancedOutput.count <= effectiveMaxPendingEnhancedStartFrames
+                }
+            } else {
+                canPipelineEnhancement = false
+            }
+            guard canPipelineEnhancement else {
+                if !pendingEnhancedOutput.isEmpty {
+                    pendingOutputDrainWake = onEnhancementWake
+                    syncNativeMediaDataRequest()
+                }
+                return noteNativeWait()
+            }
         }
+        pendingOutputDrainWake = nil
         if let attempt = enhancementAttempt {
-            return try resumeEnhancement(attempt, request: request, renderer: renderer)
+            return try resumeEnhancement(
+                attempt,
+                frame: frame,
+                mediaTime: mediaTime,
+                playbackRate: playbackRate,
+                renderer: renderer
+            )
         }
+        let admission: VideoEnhancementAdmission
+        switch postProcessor.evaluateAdmission(
+            for: frame,
+            previous: enhancementReference,
+            playbackRate: playbackRate
+        ) {
+        case let .eligible(resolved):
+            admission = resolved
+        case let .ineligible(bypassReason, activeOriginalDuration):
+            if tracksSuperResolutionAdmissions {
+                enhancementDiagnostics.superResolution.noteBypass(bypassReason ?? "Enhancement disabled")
+            }
+            return try admitOriginal(
+                frame,
+                renderer: renderer,
+                playbackRate: playbackRate,
+                activeOriginalDuration: activeOriginalDuration
+            )
+        }
+        if let plan = admission.interpolationPlan, plan.phases.isEmpty {
+            if !plan.emitsOriginal, lastQueuedPTS != nil, !admission.canUpscale {
+                recordSkippedOriginalAdmission(frame, committedPlan: plan, playbackRate: playbackRate)
+                return .enqueued
+            }
+            if plan.emitsOriginal, !admission.canUpscale {
+                return try admitOriginal(
+                    frame,
+                    renderer: renderer,
+                    committedPlan: plan,
+                    playbackRate: playbackRate,
+                    activeOriginalDuration: admission.activeOriginalDuration
+                )
+            }
+        }
+        guard let reference = enhancementReference,
+              let request = makeEnhancementPresentation(
+                  frame: frame,
+                  reference: reference,
+                  admission: admission,
+                  mediaTime: mediaTime,
+                  rate: playbackRate
+              ) else {
+            return try admitOriginal(
+                frame,
+                renderer: renderer,
+                playbackRate: playbackRate,
+                activeOriginalDuration: admission.activeOriginalDuration
+            )
+        }
+        let hasEligibleWork = request.canUpscale || request.midpointDelay != nil
+        if postProcessor.isBusy, hasEligibleWork {
+            let forceFI = postProcessor.configuration.isForceInterpolationActive
+            let minRunway: TimeInterval = forceFI ? 0.002 : 0.015
+            let waitRunway = request.canUpscale ? request.originalDelay : (request.midpointDelay ?? request.originalDelay)
+            if let waitRunway, waitRunway > minRunway {
+                parkForBusyWorker(
+                    frame: frame,
+                    originalDelay: waitRunway,
+                    forceInterpolation: forceFI,
+                    wake: onEnhancementWake
+                )
+                return .waitingOnEnhancement
+            }
+            clearBusyWaitState()
+            let busyReason = recordBusyWorkerBypass(for: request)
+            postProcessor.noteBypass(busyReason)
+            return try admitOriginal(
+                frame,
+                renderer: renderer,
+                playbackRate: playbackRate,
+                activeOriginalDuration: admission.activeOriginalDuration
+            )
+        }
+        clearBusyWaitState()
         guard let deadlines = enhancementDeadlines(for: request) else {
-            return try admitOriginal(frame, renderer: renderer)
+            return try admitOriginal(
+                frame,
+                renderer: renderer,
+                playbackRate: playbackRate,
+                activeOriginalDuration: admission.activeOriginalDuration
+            )
         }
         startEnhancement(request, deadlines: deadlines, wake: onEnhancementWake)
         return .waitingOnEnhancement
     }
 
     private func discardEnhancementForReplacedHead(_ frame: MediaVideoFrame) {
-        guard let attempt = enhancementAttempt, attempt.frame != EnhancementFrameIdentity(frame) else { return }
+        let identity = EnhancementFrameIdentity(frame)
+        if let busy = busyWaitState, busy.frame != identity {
+            clearBusyWaitState()
+        }
+        guard let attempt = enhancementAttempt, attempt.frame != identity else { return }
         clearEnhancementAttempt()
         postProcessor.flush()
     }
 
-    private func enhancementPresentation(
-        _ frame: MediaVideoFrame, mediaTime: TimeInterval, rate: Double
-    ) -> EnhancementPresentation? {
-        let canProcess = postProcessor.canProcess(frame)
-        guard canProcess, let reference = enhancementReference else {
-            if tracksSuperResolutionAdmissions {
-                let reason = canProcess ? "No accepted reference" : postProcessor.telemetry.bypassReason
-                enhancementDiagnostics.superResolution.noteBypass(reason ?? "Enhancement disabled")
-            }
-            abandonEnhancementOutput()
-            return nil
+    private func parkForBusyWorker(
+        frame: MediaVideoFrame,
+        originalDelay: TimeInterval,
+        forceInterpolation: Bool = false,
+        wake: @escaping @MainActor () -> Void
+    ) {
+        let boundary = enhancementBoundary
+        let identity = EnhancementFrameIdentity(frame)
+        let reserve: TimeInterval = forceInterpolation ? 0.002 : 0.010
+        let floorWait: TimeInterval = forceInterpolation ? 0.002 : 0.005
+        let waitSeconds = max(floorWait, originalDelay - reserve)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(waitSeconds))
+        busyWaitState = BusyWaitState(
+            frame: identity,
+            boundary: boundary,
+            deadline: deadline,
+            wake: wake
+        )
+        postProcessor.notifyWhenIdle { [weak self] in
+            self?.wakeFromBusyWorker(boundary: boundary)
         }
-        let earliestMidpointPTS = postProcessor.interpolationPlan(previous: reference, current: frame)?.pts.first
+        armEnhancementDeadlineWake(
+            until: deadline,
+            target: .busyWait(frame: identity, boundary: boundary)
+        )
+    }
+
+    private func wakeFromBusyWorker(boundary: UInt64) {
+        guard enhancementBoundary == boundary,
+              let busy = busyWaitState,
+              busy.boundary == boundary else {
+            return
+        }
+        clearBusyWaitState()
+        busy.wake()
+    }
+
+    private func clearBusyWaitState() {
+        let hadBusyWait = busyWaitState != nil
+        busyWaitState = nil
+        if hadBusyWait {
+            postProcessor.clearIdleCallback()
+            if case .busyWait = enhancementDeadlineTarget {
+                cancelEnhancementDeadlineWake()
+            }
+        }
+    }
+
+    private func recordBusyWorkerBypass(for request: EnhancementPresentation) -> String {
+        if postProcessor.isWarming {
+            let reason = "Enhancement warming up"
+            if request.midpointDelay != nil {
+                enhancementDiagnostics.lastInterpolationBypass = reason
+            }
+            if request.canUpscale {
+                enhancementDiagnostics.superResolution.noteBypass(reason)
+            }
+            return reason
+        }
+        enhancementDiagnostics.workerBusy += 1
+        if request.midpointDelay != nil {
+            enhancementDiagnostics.lastInterpolationBypass = "Interpolation worker busy"
+        }
+        let busyReason = "Enhancement worker busy"
+        if request.canUpscale {
+            enhancementDiagnostics.superResolution.noteBypass(busyReason)
+        }
+        return busyReason
+    }
+
+    private func makeEnhancementPresentation(
+        frame: MediaVideoFrame,
+        reference: MediaVideoFrame,
+        admission: VideoEnhancementAdmission,
+        mediaTime: TimeInterval,
+        rate: Double
+    ) -> EnhancementPresentation? {
+        let earliestMidpointPTS = admission.interpolationPlan?.pts.first
         guard let clock = enhancementClock(mediaTime: mediaTime, rate: rate) else {
-            let canStillAdmitMidpoints = enhancementAttempt.map { !$0.midpoint.isResolved }
-                ?? (earliestMidpointPTS != nil)
-            if canStillAdmitMidpoints {
+            if earliestMidpointPTS != nil {
                 enhancementDiagnostics.lastInterpolationBypass = "Playback clock unavailable"
             }
             if tracksSuperResolutionAdmissions {
                 enhancementDiagnostics.superResolution.noteBypass("Playback clock unavailable")
             }
-            abandonEnhancementOutput()
             return nil
         }
         return EnhancementPresentation(
-            original: frame, reference: reference, mediaTime: mediaTime, playbackRate: rate,
-            canUpscale: postProcessor.canUpscale(frame),
+            original: frame,
+            reference: reference,
+            admission: admission,
+            mediaTime: mediaTime,
+            playbackRate: rate,
             originalDelay: enhancementDelay(pts: frame.pts, clock: clock, rate: rate),
-            hasInterpolationPlan: earliestMidpointPTS != nil,
             midpointDelay: earliestMidpointPTS.flatMap { enhancementDelay(pts: $0, clock: clock, rate: rate) }
         )
     }
@@ -1811,17 +2180,15 @@ extension SampleBufferVideoRenderer {
             return nil
         }
         guard request.midpointDelay != nil || request.canUpscale else {
-            let reason = request.hasInterpolationPlan ? generationDeadlineReason : "No eligible interpolation plan"
+            let reason = request.hasInterpolationPlan
+                ? generationDeadlineReason
+                : (request.interpolationBypassReason ?? "Frame timing gap")
             postProcessor.noteBypass(reason)
             return nil
         }
         guard !postProcessor.isBusy else {
-            enhancementDiagnostics.workerBusy += 1
-            if request.midpointDelay != nil {
-                enhancementDiagnostics.lastInterpolationBypass = "Interpolation worker busy"
-            }
-            if request.canUpscale { enhancementDiagnostics.superResolution.noteBypass("Enhancement worker busy") }
-            postProcessor.noteBypass("Enhancement worker busy")
+            let busyReason = recordBusyWorkerBypass(for: request)
+            postProcessor.noteBypass(busyReason)
             return nil
         }
         let now = ContinuousClock.now
@@ -1840,8 +2207,9 @@ extension SampleBufferVideoRenderer {
 
     private func enhancementDelay(pts: TimeInterval, clock: TimeInterval, rate: Double) -> TimeInterval? {
         guard clock.isFinite, rate.isFinite, rate > 0, displayRate > 0 else { return nil }
-        let delay = (pts - clock) / rate - 0.008
-        return delay.isFinite && delay > 0 ? min(delay, 0.3) : nil
+        let safetyMargin: TimeInterval = postProcessor.configuration.isForceInterpolationActive ? 0.002 : 0.008
+        let delay = (pts - clock) / rate - safetyMargin
+        return delay.isFinite && delay > 0 ? min(delay, preferredPresentLeadSeconds) : nil
     }
 
     private func startEnhancement(
@@ -1853,28 +2221,79 @@ extension SampleBufferVideoRenderer {
         let id = nextEnhancementID
         let boundary = enhancementBoundary
         let attempt = EnhancementAttempt(
-            id: id, frame: EnhancementFrameIdentity(request.original), deadlines: deadlines,
-            canUpscale: request.canUpscale, wake: wake,
-            midpoint: deadlines.midpoint == nil ? .resolved(admittedCount: 0) : .pending
+            id: id,
+            frame: EnhancementFrameIdentity(request.original),
+            reference: request.reference,
+            deadlines: deadlines,
+            canUpscale: request.canUpscale,
+            committedPlan: request.interpolationPlan,
+            activeOriginalDuration: request.activeOriginalDuration,
+            wake: wake,
+            midpoint: deadlines.midpoint == nil ? .resolved(admittedCount: 0, lastAdmitted: nil) : .pending
         )
         enhancementAttempt = attempt
-        let workDeadline = attempt.workDeadline
         enhancementDiagnostics.submissions += 1
         postProcessor.submit(
-            request.original, previous: request.reference, deadlines: deadlines
+            request.original,
+            previous: request.reference,
+            admission: request.admission,
+            playbackRate: request.playbackRate,
+            deadlines: deadlines
         ) { [weak self] update in
             guard let self, self.enhancementBoundary == boundary else { return }
             self.receiveEnhancementUpdate(update, id: id)
         }
-        enhancementDeadlineWake = Task { @MainActor [weak self] in
-            do {
-                try await ContinuousClock().sleep(until: workDeadline)
-            } catch { return }
-            guard let self, !Task.isCancelled, self.enhancementBoundary == boundary,
-                  let attempt = self.enhancementAttempt,
-                  attempt.id == id, case .processing = attempt.state else { return }
-            self.expireEnhancement(attempt)
+        armEnhancementDeadlineWake(until: attempt.workDeadline, target: .attempt(id: id, boundary: boundary))
+    }
+
+    private func armEnhancementDeadlineWake(
+        until deadline: ContinuousClock.Instant,
+        target: EnhancementDeadlineTarget
+    ) {
+        enhancementDeadlineTarget = target
+        let timer = enhancementDeadlineTimer ?? {
+            let created = EnhancementDeadlineTimer { [weak self] in
+                self?.handleEnhancementDeadlineWake()
+            }
+            enhancementDeadlineTimer = created
+            return created
+        }()
+        timer.arm(until: deadline)
+    }
+
+    private func handleEnhancementDeadlineWake() {
+        guard let target = enhancementDeadlineTarget else { return }
+        enhancementDeadlineTarget = nil
+        switch target {
+        case let .attempt(id, boundary):
+            guard enhancementBoundary == boundary,
+                  let attempt = enhancementAttempt,
+                  attempt.id == id,
+                  case .processing = attempt.state else { return }
+            if ContinuousClock.now < attempt.workDeadline {
+                armEnhancementDeadlineWake(
+                    until: attempt.workDeadline,
+                    target: .attempt(id: attempt.id, boundary: boundary)
+                )
+                return
+            }
+            expireEnhancement(attempt)
             attempt.wake()
+        case let .busyWait(frame, boundary):
+            guard enhancementAttempt == nil,
+                  enhancementBoundary == boundary,
+                  let busy = busyWaitState,
+                  busy.boundary == boundary,
+                  busy.frame == frame else { return }
+            if ContinuousClock.now < busy.deadline {
+                armEnhancementDeadlineWake(
+                    until: busy.deadline,
+                    target: .busyWait(frame: frame, boundary: boundary)
+                )
+                return
+            }
+            clearBusyWaitState()
+            busy.wake()
         }
     }
 
@@ -1889,7 +2308,7 @@ extension SampleBufferVideoRenderer {
         switch update {
         case let .midpointReady(midpoints):
             guard case .pending = attempt.midpoint, !midpoints.isEmpty else { return }
-            attempt.midpoint = .ready(midpoints)
+            attempt.midpoint = .draining(remaining: midpoints, admittedCount: 0, lastAdmitted: nil)
             enhancementAttempt = attempt
         case let .finished(result):
             receiveCompletedEnhancement(result, attempt: attempt)
@@ -1906,7 +2325,9 @@ extension SampleBufferVideoRenderer {
         }
         var completed = attempt
         if case .pending = completed.midpoint {
-            completed.midpoint = result.midpoints.isEmpty ? .resolved(admittedCount: 0) : .ready(result.midpoints)
+            completed.midpoint = result.midpoints.isEmpty
+                ? .resolved(admittedCount: 0, lastAdmitted: nil)
+                : .draining(remaining: result.midpoints, admittedCount: 0, lastAdmitted: nil)
         }
         cancelEnhancementDeadlineWake()
         let enhancedOriginal: EnhancedOriginalAdmission
@@ -1925,7 +2346,10 @@ extension SampleBufferVideoRenderer {
         var expired = attempt
         if case .pending = expired.midpoint {
             enhancementDiagnostics.noteInterpolationDeadline("Interpolation generation deadline")
-            expired.midpoint = .resolved(admittedCount: 0)
+            expired.midpoint = .resolved(admittedCount: 0, lastAdmitted: nil)
+        } else if case let .draining(_, admittedCount, lastAdmitted) = expired.midpoint {
+            expired.midpoint = .resolved(admittedCount: admittedCount, lastAdmitted: lastAdmitted)
+            if attempt.canUpscale { enhancementDiagnostics.deadlinesMissed += 1 }
         } else if attempt.canUpscale {
             enhancementDiagnostics.deadlinesMissed += 1
         }
@@ -1936,7 +2360,10 @@ extension SampleBufferVideoRenderer {
 
     private func abandonEnhancementOutput() {
         guard var attempt = enhancementAttempt else { return }
-        attempt.midpoint = .resolved(admittedCount: attempt.admittedMidpointCount)
+        attempt.midpoint = .resolved(
+            admittedCount: attempt.admittedMidpointCount,
+            lastAdmitted: attempt.lastAdmittedMidpoint
+        )
         bypassEnhancement(attempt)
     }
 
@@ -1946,17 +2373,17 @@ extension SampleBufferVideoRenderer {
         enhancementAttempt = bypassed
         if case .bypassed = attempt.state { return }
         cancelEnhancementDeadlineWake()
-        postProcessor.flush()
     }
 
     private func cancelEnhancementDeadlineWake() {
-        enhancementDeadlineWake?.cancel()
-        enhancementDeadlineWake = nil
+        enhancementDeadlineTarget = nil
+        enhancementDeadlineTimer?.disarm()
     }
 
     private func clearEnhancementAttempt() {
         cancelEnhancementDeadlineWake()
         enhancementAttempt = nil
+        clearBusyWaitState()
     }
 
     private func retireEnhancement(wakeWaitingDrain: Bool = false) {
@@ -1964,83 +2391,269 @@ extension SampleBufferVideoRenderer {
             if case .processing = attempt.state { return attempt }
             return nil
         }
+        let busyWake = busyWaitState?.wake
+        let pendingWake = pendingOutputDrainWake
+        if enhancementAttempt != nil || enhancementReference != nil || busyWaitState != nil
+            || !pendingEnhancedOutput.isEmpty {
+            postProcessor.noteDiscontinuity()
+        }
         enhancementBoundary &+= 1
         enhancementDiagnostics = EnhancementDiagnostics(lastReport: enhancementDiagnostics.lastReport)
         clearEnhancementAttempt()
+        pendingEnhancedOutput.removeAll()
+        pendingOutputDrainWake = nil
+        syncNativeMediaDataRequest()
         enhancementReference = nil
         postProcessor.flush()
-        if wakeWaitingDrain, let waiting {
-            Task { @MainActor in waiting.wake() }
+        if wakeWaitingDrain {
+            if let waiting {
+                Task { @MainActor in waiting.wake() }
+            } else if let busyWake {
+                Task { @MainActor in busyWake() }
+            } else if let pendingWake {
+                Task { @MainActor in pendingWake() }
+            }
         }
     }
 
     private func resumeEnhancement(
         _ attempt: EnhancementAttempt,
-        request: EnhancementPresentation,
+        frame: MediaVideoFrame,
+        mediaTime: TimeInterval,
+        playbackRate: Double,
         renderer: AVSampleBufferVideoRenderer
     ) throws -> DemandFramePresentationResult {
-        var current = attempt
-        guard admitMidpointsIfUsable(&current, request: request, renderer: renderer) else {
-            return try admitOriginal(request.original, renderer: renderer)
+        let forceFI = postProcessor.configuration.isForceInterpolationActive
+        let thermalBlocked = VideoEnhancementGuardrails.isThermalBlocked(forceFrameInterpolation: forceFI)
+        let memoryBlocked = VideoEnhancementGuardrails.isUnderMemoryPressure && !forceFI
+        if thermalBlocked || memoryBlocked {
+            let reason = thermalBlocked ? "Thermal throttling" : "Memory pressure"
+            postProcessor.noteBypass(reason)
+            if tracksSuperResolutionAdmissions {
+                enhancementDiagnostics.superResolution.noteBypass(reason)
+            }
+            abandonEnhancementOutput()
+            return try admitOriginal(frame, renderer: renderer, playbackRate: playbackRate)
         }
-        enhancementAttempt = current
+        guard let clock = enhancementClock(mediaTime: mediaTime, rate: playbackRate) else {
+            if !attempt.midpoint.isResolved {
+                enhancementDiagnostics.lastInterpolationBypass = "Playback clock unavailable"
+            }
+            if tracksSuperResolutionAdmissions {
+                enhancementDiagnostics.superResolution.noteBypass("Playback clock unavailable")
+            }
+            abandonEnhancementOutput()
+            return try admitOriginal(
+                frame,
+                renderer: renderer,
+                playbackRate: playbackRate,
+                activeOriginalDuration: attempt.activeOriginalDuration
+            )
+        }
+        let originalDelay = enhancementDelay(pts: frame.pts, clock: clock, rate: playbackRate)
+        let midpointDelay = attempt.committedPlan?.pts.first.flatMap {
+            enhancementDelay(pts: $0, clock: clock, rate: playbackRate)
+        }
+        var current = attempt
+        switch admitMidpointsIfUsable(
+            &current,
+            original: frame,
+            reference: attempt.reference,
+            clock: clock,
+            playbackRate: playbackRate,
+            renderer: renderer
+        ) {
+        case .completed:
+            enhancementAttempt = current
+        case .rendererFault:
+            return try admitOriginal(
+                frame,
+                renderer: renderer,
+                playbackRate: playbackRate,
+                activeOriginalDuration: attempt.activeOriginalDuration
+            )
+        }
         switch current.state {
         case .processing:
-            let delay = request.canUpscale ? request.originalDelay : request.midpointDelay
+            let delay = current.canUpscale ? originalDelay : midpointDelay
             if delay != nil, ContinuousClock.now < current.workDeadline { return .waitingOnEnhancement }
             expireEnhancement(current)
         case let .ready(result, enhancedOriginal):
             return try admitCompletedEnhancement(
-                result, enhancedOriginal: enhancedOriginal, attempt: current, request: request, renderer: renderer
+                result,
+                enhancedOriginal: enhancedOriginal,
+                attempt: current,
+                original: frame,
+                originalDelay: originalDelay,
+                playbackRate: playbackRate,
+                renderer: renderer
             )
         case .bypassed:
             break
         }
-        return try admitOriginal(request.original, renderer: renderer)
+        return try admitOriginal(
+            frame,
+            renderer: renderer,
+            midpointCount: current.admittedMidpointCount,
+            committedPlan: current.committedPlan,
+            playbackRate: playbackRate,
+            activeOriginalDuration: current.activeOriginalDuration
+        )
+    }
+
+    @discardableResult
+    private func drainPendingEnhancedOutput(
+        renderer: AVSampleBufferVideoRenderer
+    ) -> PendingOutputDrainOutcome {
+        guard !pendingEnhancedOutput.isEmpty else { return .drained }
+        if recoverFaultedRenderer(renderer) {
+            return .rendererFault
+        }
+        let clock = displayClockSeconds
+        let canDropLateMidpoints = clock.isFinite && displayRate > 0 && synchronizer.rate > 0
+        var headIndex = 0
+        defer {
+            if headIndex > 0 {
+                if headIndex >= pendingEnhancedOutput.count {
+                    pendingEnhancedOutput.removeAll(keepingCapacity: true)
+                } else {
+                    pendingEnhancedOutput.removeFirst(headIndex)
+                }
+            }
+        }
+        while headIndex < pendingEnhancedOutput.count {
+            let item = pendingEnhancedOutput[headIndex]
+            if item.isMidpoint, !item.commitsPresentationProgress,
+               canDropLateMidpoints, item.frame.pts < clock - 0.004 {
+                enhancementDiagnostics.noteInterpolationDeadline("Interpolation presentation deadline")
+                headIndex += 1
+                continue
+            }
+            guard renderer.isReadyForMoreMediaData else {
+                return .blocked
+            }
+            if let fallbackOriginal = item.fallbackOriginal {
+                switch enqueueOptionalFrame(
+                    item.frame,
+                    renderer: renderer,
+                    isMidpoint: item.isMidpoint,
+                    sampleDurationOverride: item.sampleDurationOverride,
+                    commitsProgress: item.commitsPresentationProgress
+                ) {
+                case .enqueued:
+                    headIndex += 1
+                case .blocked:
+                    return .blocked
+                case .rendererFault:
+                    headIndex = 0
+                    return .rendererFault
+                case nil:
+                    enhancementDiagnostics.superResolution.rejected += 1
+                    pendingEnhancedOutput[headIndex] = PendingEnhancedFrame(
+                        frame: fallbackOriginal,
+                        isMidpoint: false,
+                        sampleDurationOverride: item.sampleDurationOverride,
+                        fallbackOriginal: nil,
+                        commitsPresentationProgress: true
+                    )
+                    switch enqueueOptionalFrame(
+                        fallbackOriginal,
+                        renderer: renderer,
+                        isMidpoint: false,
+                        sampleDurationOverride: item.sampleDurationOverride,
+                        commitsProgress: true
+                    ) {
+                    case .enqueued:
+                        headIndex += 1
+                    case .blocked:
+                        return .blocked
+                    case .rendererFault:
+                        headIndex = 0
+                        return .rendererFault
+                    case nil:
+                        headIndex += 1
+                    }
+                }
+            } else {
+                switch enqueueOptionalFrame(
+                    item.frame,
+                    renderer: renderer,
+                    isMidpoint: item.isMidpoint,
+                    sampleDurationOverride: item.sampleDurationOverride,
+                    commitsProgress: item.commitsPresentationProgress
+                ) {
+                case .enqueued:
+                    headIndex += 1
+                case .blocked:
+                    return .blocked
+                case .rendererFault:
+                    headIndex = 0
+                    return .rendererFault
+                case nil:
+                    headIndex += 1
+                }
+            }
+        }
+        return .drained
     }
 
     private func admitMidpointsIfUsable(
         _ attempt: inout EnhancementAttempt,
-        request: EnhancementPresentation,
+        original: MediaVideoFrame,
+        reference: MediaVideoFrame,
+        clock: TimeInterval,
+        playbackRate: Double,
         renderer: AVSampleBufferVideoRenderer
-    ) -> Bool {
-        guard case let .ready(candidates) = attempt.midpoint else { return true }
-        var admittedCount = 0
-        var lastAdmitted: MediaVideoFrame?
-        phases: for candidate in candidates {
-            let midpoint = candidate.frame
-            let previousPTS = lastAdmitted?.pts ?? request.reference.pts
-            guard isUsableMidpoint(midpoint, after: previousPTS, before: request.original.pts) else { continue }
-            guard isMidpointTimely(midpoint, request: request) else { continue }
-            switch enqueueOptionalFrame(midpoint, renderer: renderer, isMidpoint: true) {
-            case .enqueued:
-                admittedCount += 1
-                lastAdmitted = midpoint
-            case .blocked:
-                enhancementDiagnostics.nativeWaits += 1
-                break phases
-            case nil:
-                continue
-            case .rendererFault:
-                return false
+    ) -> MidpointDrainOutcome {
+        guard case let .draining(remaining, initialAdmittedCount, initialLastAdmitted) = attempt.midpoint else {
+            return .completed
+        }
+        var admittedCount = initialAdmittedCount
+        var lastAdmitted = initialLastAdmitted
+        var newlyAdmitted = 0
+        for item in remaining {
+            let midpoint = item.frame
+            let basePreviousPTS = lastAdmitted?.pts ?? reference.pts
+            let previousPTS = lastQueuedPTS.map { max(basePreviousPTS, $0) } ?? basePreviousPTS
+            guard isUsableMidpoint(midpoint, after: previousPTS, before: original.pts) else { continue }
+            guard isMidpointTimely(midpoint, clock: clock, playbackRate: playbackRate) else { continue }
+            pendingEnhancedOutput.append(PendingEnhancedFrame(
+                frame: midpoint,
+                isMidpoint: true,
+                sampleDurationOverride: nil,
+                fallbackOriginal: nil,
+                commitsPresentationProgress: false
+            ))
+            admittedCount += 1
+            newlyAdmitted += 1
+            lastAdmitted = midpoint
+        }
+        attempt.midpoint = .resolved(admittedCount: admittedCount, lastAdmitted: lastAdmitted)
+        if newlyAdmitted > 0 {
+            if drainPendingEnhancedOutput(renderer: renderer) == .rendererFault {
+                return .rendererFault
+            }
+            syncNativeMediaDataRequest()
+            if let lastAdmitted {
+                enhancementDiagnostics.midpointsEnqueued += newlyAdmitted
+                postProcessor.noteMidpointAccepted(
+                    lastAdmitted,
+                    previous: reference,
+                    original: original,
+                    acceptedCount: admittedCount,
+                    plan: attempt.committedPlan
+                )
             }
         }
-        attempt.midpoint = .resolved(admittedCount: admittedCount)
-        enhancementDiagnostics.midpointsEnqueued += admittedCount
-        if let lastAdmitted {
-            postProcessor.noteMidpointAccepted(
-                lastAdmitted, previous: request.reference, original: request.original, acceptedCount: admittedCount
-            )
-        }
-        return true
+        return .completed
     }
 
-    private func isMidpointTimely(_ midpoint: MediaVideoFrame, request: EnhancementPresentation) -> Bool {
-        guard let clock = enhancementClock(mediaTime: request.mediaTime, rate: request.playbackRate) else {
-            enhancementDiagnostics.lastInterpolationBypass = "Playback clock unavailable"
-            return false
-        }
-        guard enhancementDelay(pts: midpoint.pts, clock: clock, rate: request.playbackRate) != nil else {
+    private func isMidpointTimely(
+        _ midpoint: MediaVideoFrame,
+        clock: TimeInterval,
+        playbackRate: Double
+    ) -> Bool {
+        guard enhancementDelay(pts: midpoint.pts, clock: clock, rate: playbackRate) != nil else {
             enhancementDiagnostics.noteInterpolationDeadline("Interpolation presentation deadline")
             return false
         }
@@ -2051,26 +2664,127 @@ extension SampleBufferVideoRenderer {
         _ result: VideoFrameEnhancementResult,
         enhancedOriginal: EnhancedOriginalAdmission,
         attempt: EnhancementAttempt,
-        request: EnhancementPresentation,
+        original: MediaVideoFrame,
+        originalDelay: TimeInterval?,
+        playbackRate: Double,
         renderer: AVSampleBufferVideoRenderer
     ) throws -> DemandFramePresentationResult {
+        if attempt.committedPlan?.emitsOriginal == false,
+           attempt.admittedMidpointCount > 0,
+           let lastMidpoint = attempt.lastAdmittedMidpoint {
+            return completeMidpointOnlyEnhancement(
+                original: original,
+                lastMidpoint: lastMidpoint,
+                result: result,
+                midpointCount: attempt.admittedMidpointCount,
+                committedPlan: attempt.committedPlan,
+                playbackRate: playbackRate,
+                renderer: renderer
+            )
+        }
         var candidate = enhancedOriginal
         if case .ready = enhancedOriginal {
-            var retry = EnhancedOriginalAdmission.unavailable
-            if !request.canUpscale {
+            if !attempt.canUpscale {
                 candidate = .unavailable
-            } else if request.originalDelay == nil || ContinuousClock.now >= attempt.deadlines.original {
+            } else if originalDelay == nil || ContinuousClock.now >= attempt.deadlines.original {
                 candidate = .late
-                retry = .late
             }
-            var consumed = attempt
-            consumed.state = .ready(result, enhancedOriginal: retry)
-            enhancementAttempt = consumed
         }
-        return try admitOriginal(
-            request.original, renderer: renderer, enhancedOriginal: candidate,
-            result: result, midpointCount: attempt.admittedMidpointCount
+        let outcome = try admitOriginal(
+            original,
+            renderer: renderer,
+            enhancedOriginal: candidate,
+            result: result,
+            midpointCount: attempt.admittedMidpointCount,
+            committedPlan: attempt.committedPlan,
+            playbackRate: playbackRate,
+            activeOriginalDuration: attempt.activeOriginalDuration
         )
+        if case .blockedOnASBD = outcome, case .ready = enhancedOriginal {
+            switch candidate {
+            case .ready:
+                break
+            case .late, .unavailable:
+                var updated = attempt
+                updated.state = .ready(result, enhancedOriginal: candidate)
+                enhancementAttempt = updated
+            }
+        }
+        return outcome
+    }
+
+    private func completeMidpointOnlyEnhancement(
+        original: MediaVideoFrame,
+        lastMidpoint: MediaVideoFrame,
+        result: VideoFrameEnhancementResult,
+        midpointCount: Int,
+        committedPlan: VideoFrameInterpolationPlan?,
+        playbackRate: Double,
+        renderer: AVSampleBufferVideoRenderer
+    ) -> DemandFramePresentationResult {
+        let boundary = enhancementBoundary
+        let lastPendingIndex = pendingEnhancedOutput.indices.last
+        let lastMidpointStillPending = lastPendingIndex.map { idx in
+            let item = pendingEnhancedOutput[idx]
+            return item.isMidpoint && item.frame.pts == lastMidpoint.pts
+        } ?? false
+        if lastMidpointStillPending, let lastPendingIndex {
+            pendingEnhancedOutput[lastPendingIndex].commitsPresentationProgress = true
+            syncNativeMediaDataRequest()
+        } else {
+            consecutiveRendererFaultCount = 0
+            if let end = finitePresentationIntervalEnd(start: lastMidpoint.pts, duration: lastMidpoint.duration) {
+                maxEnqueuedPresentationEnd = max(maxEnqueuedPresentationEnd, end)
+            }
+            presentCount += 1
+            lastEnqueuedPTS = lastMidpoint.pts
+            presentationProgressSerial &+= 1
+            if presentationProgressSerial == 0 { presentationProgressSerial = 1 }
+            lastPresentationProgressUptime = ProcessInfo.processInfo.systemUptime
+            if presentationProofState.isAwaiting {
+                reduceAndPublishPresentationProof(
+                    framePTS: lastMidpoint.pts,
+                    frameDuration: lastMidpoint.duration,
+                    surfaceReadiness: currentPresentationSurfaceReadiness(),
+                    rendererHealthy: renderer.status != .failed
+                        && !renderer.requiresFlushToResumeDecoding,
+                    expectedHoldID: presentationImageHoldState?.id
+                )
+            }
+        }
+        if enhancementBoundary == boundary {
+            recordOriginalAdmission(
+                original,
+                result: result,
+                midpointCount: midpointCount,
+                upscaled: nil,
+                emittedOriginal: false,
+                committedPlan: committedPlan,
+                playbackRate: playbackRate
+            )
+        }
+        return .enqueued
+    }
+
+    private func recordSkippedOriginalAdmission(
+        _ original: MediaVideoFrame,
+        committedPlan: VideoFrameInterpolationPlan,
+        playbackRate: Double
+    ) {
+        clearEnhancementAttempt()
+        postProcessor.noteOriginalPresented(
+            original,
+            result: nil,
+            midpointCount: 0,
+            upscaled: nil,
+            emittedOriginal: false,
+            committedPlan: committedPlan,
+            playbackRate: playbackRate
+        )
+        guard tracksEnhancementAdmissions else { return }
+        enhancementReference = original
+        postProcessor.prewarmIfNeeded(with: original, playbackRate: playbackRate)
+        reportEnhancementDiagnosticsIfNeeded()
     }
 
     private func isUsableMidpoint(
@@ -2086,14 +2800,31 @@ extension SampleBufferVideoRenderer {
     }
 
     private func enqueueOptionalFrame(
-        _ frame: MediaVideoFrame, renderer: AVSampleBufferVideoRenderer, isMidpoint: Bool
+        _ frame: MediaVideoFrame,
+        renderer: AVSampleBufferVideoRenderer,
+        isMidpoint: Bool,
+        sampleDurationOverride: TimeInterval? = nil,
+        commitsProgress: Bool? = nil
     ) -> NativeFrameAdmission? {
         do {
-            return try enqueueSingleFrame(frame, renderer: renderer, isMidpoint: isMidpoint)
+            return try enqueueSingleFrame(
+                frame,
+                renderer: renderer,
+                isMidpoint: isMidpoint,
+                sampleDurationOverride: sampleDurationOverride,
+                commitsProgress: commitsProgress
+            )
         } catch {
             postProcessor.noteBypass("Invalid enhancement output")
             return nil
         }
+    }
+
+    private func invalidateEnhancedOriginalCandidate() {
+        guard var attempt = enhancementAttempt,
+              case let .ready(result, .ready) = attempt.state else { return }
+        attempt.state = .ready(result, enhancedOriginal: .unavailable)
+        enhancementAttempt = attempt
     }
 
     private func admitOriginal(
@@ -2101,28 +2832,114 @@ extension SampleBufferVideoRenderer {
         renderer: AVSampleBufferVideoRenderer,
         enhancedOriginal: EnhancedOriginalAdmission = .unavailable,
         result: VideoFrameEnhancementResult? = nil,
-        midpointCount: Int = 0
+        midpointCount: Int = 0,
+        committedPlan: VideoFrameInterpolationPlan? = nil,
+        playbackRate: Double? = nil,
+        activeOriginalDuration: TimeInterval? = nil
     ) throws -> DemandFramePresentationResult {
         let boundary = enhancementBoundary
+        let effectiveRate = playbackRate ?? (displayRate > 0 ? Double(displayRate) : 1.0)
+        let sampleDurationOverride: TimeInterval?
+        if let committedPlan,
+           committedPlan.outputFrameDuration.isFinite,
+           committedPlan.outputFrameDuration > 0,
+           committedPlan.outputFrameDuration < original.duration {
+            sampleDurationOverride = committedPlan.outputFrameDuration
+        } else if let activeOriginalDuration,
+                  activeOriginalDuration.isFinite,
+                  activeOriginalDuration > 0,
+                  activeOriginalDuration < original.duration {
+            sampleDurationOverride = activeOriginalDuration
+        } else {
+            sampleDurationOverride = nil
+        }
+
+        let shouldQueueForPipeline = !pendingEnhancedOutput.isEmpty
+            || (!renderer.isReadyForMoreMediaData && tracksEnhancementAdmissions && (result != nil || midpointCount > 0))
+        if shouldQueueForPipeline {
+            let pendingItem: PendingEnhancedFrame
+            let admittedEnhancedOriginal: MediaVideoFrame?
+            if case let .ready(candidate) = enhancedOriginal {
+                pendingItem = PendingEnhancedFrame(
+                    frame: candidate,
+                    isMidpoint: false,
+                    sampleDurationOverride: sampleDurationOverride,
+                    fallbackOriginal: original,
+                    commitsPresentationProgress: true
+                )
+                admittedEnhancedOriginal = candidate
+            } else {
+                pendingItem = PendingEnhancedFrame(
+                    frame: original,
+                    isMidpoint: false,
+                    sampleDurationOverride: sampleDurationOverride,
+                    fallbackOriginal: nil,
+                    commitsPresentationProgress: true
+                )
+                admittedEnhancedOriginal = nil
+            }
+            pendingEnhancedOutput.append(pendingItem)
+            if drainPendingEnhancedOutput(renderer: renderer) == .rendererFault {
+                return recordRendererFault(renderer, reason: "ASBD fault draining pending enhancement output")
+            }
+            syncNativeMediaDataRequest()
+            if enhancementBoundary == boundary {
+                if case .late = enhancedOriginal {
+                    enhancementDiagnostics.superResolution.late += 1
+                }
+                recordOriginalAdmission(
+                    original,
+                    result: result,
+                    midpointCount: midpointCount,
+                    upscaled: admittedEnhancedOriginal,
+                    emittedOriginal: true,
+                    committedPlan: committedPlan,
+                    playbackRate: effectiveRate
+                )
+            }
+            return .enqueued
+        }
+
         var admittedEnhancedOriginal: MediaVideoFrame?
         if case let .ready(candidate) = enhancedOriginal {
-            switch enqueueOptionalFrame(candidate, renderer: renderer, isMidpoint: false) {
+            switch enqueueOptionalFrame(
+                candidate,
+                renderer: renderer,
+                isMidpoint: false,
+                sampleDurationOverride: sampleDurationOverride
+            ) {
             case .enqueued: admittedEnhancedOriginal = candidate
             case .blocked: return noteNativeWait()
-            case .rendererFault, nil: enhancementDiagnostics.superResolution.rejected += 1
+            case .rendererFault: return recordRendererFault(renderer, reason: "ASBD fault on enhanced frame")
+            case nil:
+                enhancementDiagnostics.superResolution.rejected += 1
+                invalidateEnhancedOriginalCandidate()
             }
         }
         if admittedEnhancedOriginal == nil {
-            switch try enqueueSingleFrame(original, renderer: renderer, isMidpoint: false) {
+            switch try enqueueSingleFrame(
+                original,
+                renderer: renderer,
+                isMidpoint: false,
+                sampleDurationOverride: sampleDurationOverride
+            ) {
             case .enqueued: break
             case .blocked: return noteNativeWait()
-            case .rendererFault: throw MediaEngineError.renderFailed("ASBD fault during presentation")
+            case .rendererFault: return recordRendererFault(renderer, reason: "ASBD fault on original frame")
             }
         }
         if enhancementBoundary == boundary {
-            if case .late = enhancedOriginal { enhancementDiagnostics.superResolution.late += 1 }
+            if case .late = enhancedOriginal {
+                enhancementDiagnostics.superResolution.late += 1
+            }
             recordOriginalAdmission(
-                original, result: result, midpointCount: midpointCount, upscaled: admittedEnhancedOriginal
+                original,
+                result: result,
+                midpointCount: midpointCount,
+                upscaled: admittedEnhancedOriginal,
+                emittedOriginal: true,
+                committedPlan: committedPlan,
+                playbackRate: effectiveRate
             )
         }
         return .enqueued
@@ -2141,18 +2958,35 @@ extension SampleBufferVideoRenderer {
         _ original: MediaVideoFrame,
         result: VideoFrameEnhancementResult?,
         midpointCount: Int,
-        upscaled: MediaVideoFrame?
+        upscaled: MediaVideoFrame?,
+        emittedOriginal: Bool = true,
+        committedPlan: VideoFrameInterpolationPlan? = nil,
+        playbackRate: Double = 1.0
     ) {
         clearEnhancementAttempt()
-        if let result {
-            postProcessor.noteAccepted(result, midpointCount: midpointCount, enhancedOriginal: upscaled != nil)
-        }
+        postProcessor.noteOriginalPresented(
+            original,
+            result: result,
+            midpointCount: midpointCount,
+            upscaled: upscaled,
+            emittedOriginal: emittedOriginal,
+            committedPlan: committedPlan,
+            playbackRate: playbackRate
+        )
         guard tracksEnhancementAdmissions else { return }
         enhancementReference = original
-        enhancementDiagnostics.originalsEnqueued += 1
+        postProcessor.prewarmIfNeeded(with: original, playbackRate: playbackRate)
+        if emittedOriginal {
+            enhancementDiagnostics.originalsEnqueued += 1
+        }
         if let upscaled {
             enhancementDiagnostics.superResolution.noteEnqueued(
                 input: original.pixelBuffer, output: upscaled.pixelBuffer
+            )
+        } else if !emittedOriginal, midpointCount > 0, result?.midpointsUpscaled == true,
+                  let midpointBuffer = result?.midpoints.first?.frame.pixelBuffer {
+            enhancementDiagnostics.superResolution.noteEnqueued(
+                input: original.pixelBuffer, output: midpointBuffer
             )
         }
         reportEnhancementDiagnosticsIfNeeded()
@@ -2183,6 +3017,48 @@ extension SampleBufferVideoRenderer {
                 "fiBypass=\(value.lastInterpolationBypass ?? "none") " +
                 value.superResolution.summary(configuredMode: config.superResolutionMode)
         )
+    }
+}
+
+/// Single reusable main-queue `DispatchSourceTimer` for enhancement deadline wakeups,
+/// eliminating per-frame `Task` + `ContinuousClock.sleep` allocation and cancellation storms.
+@MainActor
+private final class EnhancementDeadlineTimer {
+    private let source: DispatchSourceTimer
+
+    init(onFire: @escaping @MainActor () -> Void) {
+        let timer = DispatchSource.makeTimerSource(flags: [], queue: .main)
+        timer.schedule(deadline: .distantFuture)
+        timer.setEventHandler {
+            MainActor.assumeIsolated {
+                onFire()
+            }
+        }
+        timer.resume()
+        source = timer
+    }
+
+    deinit {
+        source.cancel()
+    }
+
+    func arm(until deadline: ContinuousClock.Instant) {
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        if remaining <= .zero {
+            source.schedule(deadline: .now(), repeating: .never, leeway: .milliseconds(1))
+            return
+        }
+        let secs = min(Int64(60), remaining.components.seconds)
+        let nanos = secs * 1_000_000_000 + remaining.components.attoseconds / 1_000_000_000
+        source.schedule(
+            deadline: .now() + .nanoseconds(Int(clamping: max(1, nanos))),
+            repeating: .never,
+            leeway: .milliseconds(2)
+        )
+    }
+
+    func disarm() {
+        source.schedule(deadline: .distantFuture)
     }
 }
 
@@ -2229,13 +3105,11 @@ final class SampleBufferDisplayView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        SurfaceMoveProbe.noteWindowMembership(inWindow: window != nil, generation: -1)
         onPresentationSurfaceChanged?()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        SurfaceMoveProbe.noteDisplaySized(bounds: bounds)
         onPresentationSurfaceChanged?()
     }
 
@@ -2333,6 +3207,7 @@ final class EnginePiPPlaybackDelegate: NSObject, @preconcurrency AVPictureInPict
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
     private(set) var isPaused = true
+    var isPlaying: Bool { !isPaused }
     weak var transportDelegate: (any EnginePiPTransportDelegate)?
     private weak var currentController: AVPictureInPictureController?
 

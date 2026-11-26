@@ -47,23 +47,69 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     @ObservationIgnored
     var backendInstances: [PlayerEngineKind: PlayerBackend] = [:]
 
-    var isPlaying = false {
-        willSet { if !newValue { revokeEqualizerMaintenancePermission() } }
+    // MARK: - Modular Sub-Stores (Isolated Observation Scopes)
+
+    @ObservationIgnored
+    let clock = PlaybackClockState()
+    @ObservationIgnored
+    let chrome = PlayerChromeState()
+    @ObservationIgnored
+    let routeOwnership = PlayerRouteOwnershipCoordinator()
+    @ObservationIgnored
+    let session = PlayerSessionState()
+    @ObservationIgnored
+    let miniPlayer = InAppMiniPlayerState.shared
+    @ObservationIgnored
+    let sleepTimer = PlayerSleepTimer()
+
+    var isMiniPlayerActive: Bool {
+        miniPlayer.isActive
     }
 
-    var mediaTime: TimeInterval = 0
+    // MARK: - Session State Facade
 
-    @ObservationIgnored
-    var bufferedTimeStorage: TimeInterval = 0
-    @ObservationIgnored
-    var bufferedTimeProjection = BufferedTimeUIProjection()
-    @ObservationIgnored
-    var bufferedDisplayDiagnostic: BufferedDisplayDiagnosticSample?
-    var bufferedTime: TimeInterval {
-        get {
-            access(keyPath: \.bufferedTime)
-            return bufferedTimeStorage
+    var isPlaying: Bool {
+        get { session.isPlaying }
+        set {
+            if !newValue { revokeEqualizerMaintenancePermission() }
+            session.isPlaying = newValue
         }
+    }
+
+    var hasRenderedFirstFrame: Bool {
+        get { session.hasRenderedFirstFrame }
+        set { session.hasRenderedFirstFrame = newValue }
+    }
+
+    // MARK: - Playback Clock State Facade
+
+    var mediaTime: TimeInterval {
+        get { clock.mediaTime }
+        set { clock.mediaTime = newValue }
+    }
+
+    var mediaTimeMovedAt: TimeInterval {
+        get { clock.mediaTimeMovedAt }
+        set { clock.mediaTimeMovedAt = newValue }
+    }
+
+    var bufferedTimeStorage: TimeInterval {
+        get { clock.bufferedTimeStorage }
+        set { clock.bufferedTimeStorage = newValue }
+    }
+
+    var bufferedTimeProjection: BufferedTimeUIProjection {
+        get { clock.bufferedTimeProjection }
+        set { clock.bufferedTimeProjection = newValue }
+    }
+
+    var bufferedDisplayDiagnostic: BufferedDisplayDiagnosticSample? {
+        get { clock.bufferedDisplayDiagnostic }
+        set { clock.bufferedDisplayDiagnostic = newValue }
+    }
+
+    var bufferedTime: TimeInterval {
+        get { clock.bufferedTime }
         set {
             let value = Self.normalizedBufferedTime(newValue)
             resetBufferedTime(raw: value, displayedEnd: value > 0 ? value : nil)
@@ -73,19 +119,46 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     var canPublishBufferedDisplay: Bool { !terminalOpenFailure && error == nil }
 
     var displayedBufferedRange: BufferedDisplayRange? {
-        access(keyPath: \.bufferedTime)
-        return canPublishBufferedDisplay ? bufferedTimeProjection.publishedRange : nil
+        let range = clock.publishedBufferedRange
+        return canPublishBufferedDisplay ? range : nil
     }
 
     var displayedBufferedTime: TimeInterval? { displayedBufferedRange?.end }
-    var duration: TimeInterval = 0
-    var isBuffering = false
-    var unavailability: PlaybackUnavailability?
-    var playbackRate: Float = 1.0
-    var currentQuality: Int = 116 {
-        willSet { if newValue != currentQuality { revokeEqualizerMaintenancePermission() } }
+
+    var duration: TimeInterval {
+        get { clock.duration }
+        set { clock.duration = newValue }
     }
-    var isFullscreen = false
+
+    var isBuffering: Bool {
+        get { clock.isBuffering }
+        set { clock.isBuffering = newValue }
+    }
+
+    var unavailability: PlaybackUnavailability? {
+        get { session.unavailability }
+        set { session.unavailability = newValue }
+    }
+
+    var playbackRate: Float {
+        get { session.playbackRate }
+        set { session.playbackRate = newValue }
+    }
+
+    var currentQuality: Int {
+        get { session.currentQuality }
+        set {
+            if newValue != session.currentQuality { revokeEqualizerMaintenancePermission() }
+            session.currentQuality = newValue
+        }
+    }
+
+    // MARK: - Chrome State Facade
+
+    var isFullscreen: Bool {
+        get { chrome.isFullscreen }
+        set { chrome.isFullscreen = newValue }
+    }
 
     @ObservationIgnored
     var fullscreenTransition = FullscreenTransitionCoalescer()
@@ -95,26 +168,133 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
     @ObservationIgnored
     var fullscreenPresentationReceipt: PlayerPresentationReceipt?
-    var isPortraitContent = false
+
+    var isPortraitContent: Bool {
+        get { chrome.isPortraitContent }
+        set { chrome.isPortraitContent = newValue }
+    }
+
+    var videoAspectRatio: CGFloat? {
+        get { chrome.videoAspectRatio }
+        set { chrome.videoAspectRatio = newValue }
+    }
+
+    var portraitPureViewEnabled: Bool {
+        get { chrome.portraitPureViewEnabled }
+        set { chrome.portraitPureViewEnabled = newValue }
+    }
+
+    var portraitFullscreenContext: PlayerPortraitFullscreenContext? {
+        get { chrome.portraitFullscreenContext }
+        set { chrome.portraitFullscreenContext = newValue }
+    }
+
+    var isInlinePortraitImmersiveActive: Bool {
+        get { chrome.isInlinePortraitImmersiveActive }
+        set { chrome.isInlinePortraitImmersiveActive = newValue }
+    }
+
+    var onRequestInlinePortraitImmersive: (@MainActor (Bool) -> Bool)? {
+        get { chrome.onRequestInlinePortraitImmersive }
+        set { chrome.onRequestInlinePortraitImmersive = newValue }
+    }
+
+    func applyAspectRatioHint(_ aspect: CGFloat?) {
+        guard let normalized = DetailPlayerGeometry.normalizedAspect(aspect) else { return }
+        guard !portraitPropagation.hasValidVideoGeometry else { return }
+        if let current = videoAspectRatio {
+            if abs(current - normalized) >= 0.005 {
+                videoAspectRatio = normalized
+            }
+        } else {
+            videoAspectRatio = normalized
+        }
+        isPortraitContent = DeviceCapability.usesCompactPortraitVideoFraming
+            && DetailPlayerGeometry.isPortraitAspect(normalized, fallback: isPortraitContent)
+    }
 
     var danmakuPortraitHint: Bool? {
         guard mode == .vod else { return nil }
         return portraitPropagation.apiHint
     }
-    var inlineCondensed = false
-    var portraitCondenseLocked = false
-    var showControls = true
-    var showStats = false
-    var ambientModeEnabled = ExperimentalSettingsPolicy.isAllowed(.ambient)
-    var videoSuperResolutionMode: VideoSuperResolutionMode = ExperimentalSettingsPolicy.videoEnhancementEnabled
-        ? VideoEnhancementPreferences.defaultSRMode
-        : .off
-    var videoFrameInterpolationEnabled = ExperimentalSettingsPolicy.videoEnhancementEnabled
-        ? VideoEnhancementPreferences.defaultFrameInterpolationEnabled
-        : false
-    var videoInterpolationRate = ExperimentalSettingsStore.shared.videoEnhancementDefaultRate
-    var videoSuperResolutionScale = ExperimentalSettingsStore.shared.videoEnhancementDefaultScale
-    var equalizerConfiguration = PlayerEqualizerPreferences.equalizerConfiguration
+
+    var inlineCondensed: Bool {
+        get { chrome.inlineCondensed }
+        set { chrome.inlineCondensed = newValue }
+    }
+
+    var portraitCondenseLocked: Bool {
+        get { chrome.portraitCondenseLocked }
+        set { chrome.portraitCondenseLocked = newValue }
+    }
+
+    var showControls: Bool {
+        get { chrome.showControls }
+        set { chrome.showControls = newValue }
+    }
+
+    var showStats: Bool {
+        get { chrome.showStats }
+        set { chrome.showStats = newValue }
+    }
+
+    var isCenterBufferingOverlayPresented: Bool {
+        chrome.isCenterBufferingOverlayPresented
+    }
+
+    func setCenterBufferingOverlayPresented(_ presented: Bool, id: UUID) {
+        if presented {
+            if !chrome.activeCenterBufferingOverlayIDs.contains(id) {
+                chrome.activeCenterBufferingOverlayIDs.insert(id)
+            }
+        } else if chrome.activeCenterBufferingOverlayIDs.contains(id) {
+            chrome.activeCenterBufferingOverlayIDs.remove(id)
+        }
+    }
+
+    var ambientModeEnabled: Bool {
+        get { chrome.ambientModeEnabled }
+        set { chrome.ambientModeEnabled = newValue }
+    }
+
+    var videoSuperResolutionMode: VideoSuperResolutionMode {
+        get { session.videoSuperResolutionMode }
+        set { session.videoSuperResolutionMode = newValue }
+    }
+
+    var videoFrameInterpolationEnabled: Bool {
+        get { session.videoFrameInterpolationEnabled }
+        set { session.videoFrameInterpolationEnabled = newValue }
+    }
+
+    var videoInterpolationRate: VideoInterpolationRate {
+        get { session.videoInterpolationRate }
+        set { session.videoInterpolationRate = newValue }
+    }
+
+    var videoSuperResolutionScale: VideoSuperResolutionScale {
+        get { session.videoSuperResolutionScale }
+        set { session.videoSuperResolutionScale = newValue }
+    }
+
+    var videoSuperResolutionSharpness: VideoSuperResolutionSharpness {
+        get { session.videoSuperResolutionSharpness }
+        set { session.videoSuperResolutionSharpness = newValue }
+    }
+
+    var videoSuperResolutionSplitCompare: Bool {
+        get { session.videoSuperResolutionSplitCompare }
+        set { session.videoSuperResolutionSplitCompare = newValue }
+    }
+
+    /// Defaults last applied to the per-player choices above; tuning-only changes don't reset them.
+    @ObservationIgnored var appliedVideoEnhancementDefaults = VideoEnhancementDefaultsSnapshot.current
+
+    var equalizerConfiguration: PlayerEqualizerConfiguration {
+        get { session.equalizerConfiguration }
+        set { session.equalizerConfiguration = newValue }
+    }
+
     @ObservationIgnored var currentEqualizerMaintenancePermit: AudioMaintenancePermit?
 
     var equalizerStatus: PlayerEqualizerStatus { backend.equalizerStatus }
@@ -133,26 +313,80 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         if !ExperimentalSettingsPolicy.isAllowed(.equalizer) { effective.enabled = false }
         return effective
     }
-    var ambientCoverURL: String?
-    @ObservationIgnored
-    var ambientOwnerLease: PlayerOwnerLease?
-    var ambientStoryboard: [PlayerAmbientStoryboardFrame] = []
-    @ObservationIgnored
-    var ambientStoryboardOwnerLease: PlayerOwnerLease?
-    @ObservationIgnored
-    var ambientStoryboardLoadGeneration: Int?
-    @ObservationIgnored var ambientStoryboardContent: PlayerAmbientStoryboardLoader.Content?
-    @ObservationIgnored
-    var ambientSelectionMediaTime: TimeInterval?
-    @ObservationIgnored var ambientSelectionContent: PlayerAmbientStoryboardLoader.Content?
-    var ambientSelectionSource: PlayerAmbientSource?
-    var ambientVideoLoadedOwner: PlayerOwnerLease?
-    var ambientLiveImage: UIImage?
-    var ambientLiveFrameSerial: UInt64 = 0
-    @ObservationIgnored
-    var lastAmbientLiveSampleWall: TimeInterval = 0
-    let ambientStoryboardLoader = PlayerAmbientStoryboardLoader()
-    @ObservationIgnored var ambientStoryboardRequest: PlayerAmbientStoryboardLoader.Request?
+
+    var ambientCoverURL: String? {
+        get { chrome.ambientCoverURL }
+        set { chrome.ambientCoverURL = newValue }
+    }
+
+    var ambientOwnerLease: PlayerOwnerLease? {
+        get { chrome.ambientOwnerLease }
+        set { chrome.ambientOwnerLease = newValue }
+    }
+
+    var ambientStoryboard: [PlayerAmbientStoryboardFrame] {
+        get { chrome.ambientStoryboard }
+        set { chrome.ambientStoryboard = newValue }
+    }
+
+    var ambientStoryboardOwnerLease: PlayerOwnerLease? {
+        get { chrome.ambientStoryboardOwnerLease }
+        set { chrome.ambientStoryboardOwnerLease = newValue }
+    }
+
+    var ambientStoryboardLoadGeneration: Int? {
+        get { chrome.ambientStoryboardLoadGeneration }
+        set { chrome.ambientStoryboardLoadGeneration = newValue }
+    }
+
+    var ambientStoryboardContent: PlayerAmbientStoryboardLoader.Content? {
+        get { chrome.ambientStoryboardContent }
+        set { chrome.ambientStoryboardContent = newValue }
+    }
+
+    var ambientSelectionMediaTime: TimeInterval? {
+        get { chrome.ambientSelectionMediaTime }
+        set { chrome.ambientSelectionMediaTime = newValue }
+    }
+
+    var ambientSelectionContent: PlayerAmbientStoryboardLoader.Content? {
+        get { chrome.ambientSelectionContent }
+        set { chrome.ambientSelectionContent = newValue }
+    }
+
+    var ambientSelectionSource: PlayerAmbientSource? {
+        get { chrome.ambientSelectionSource }
+        set { chrome.ambientSelectionSource = newValue }
+    }
+
+    var ambientVideoLoadedOwner: PlayerOwnerLease? {
+        get { chrome.ambientVideoLoadedOwner }
+        set { chrome.ambientVideoLoadedOwner = newValue }
+    }
+
+    var ambientLiveImage: UIImage? {
+        get { chrome.ambientLiveImage }
+        set { chrome.ambientLiveImage = newValue }
+    }
+
+    var ambientLiveFrameSerial: UInt64 {
+        get { chrome.ambientLiveFrameSerial }
+        set { chrome.ambientLiveFrameSerial = newValue }
+    }
+
+    var lastAmbientLiveSampleWall: TimeInterval {
+        get { chrome.lastAmbientLiveSampleWall }
+        set { chrome.lastAmbientLiveSampleWall = newValue }
+    }
+
+    var ambientStoryboardLoader: PlayerAmbientStoryboardLoader {
+        chrome.ambientStoryboardLoader
+    }
+
+    var ambientStoryboardRequest: PlayerAmbientStoryboardLoader.Request? {
+        get { chrome.ambientStoryboardRequest }
+        set { chrome.ambientStoryboardRequest = newValue }
+    }
 
     var ambientSource: PlayerAmbientSource? {
         guard let request = ambientStoryboardRequest,
@@ -162,24 +396,50 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         return ambientSelectionSource
     }
 
-    var mode: PlayerMode = .vod {
-        willSet { if newValue != mode { revokeEqualizerMaintenancePermission() } }
-        didSet {
+    var mode: PlayerMode {
+        get { session.mode }
+        set {
+            let oldValue = session.mode
+            if newValue != oldValue {
+                revokeEqualizerMaintenancePermission()
+                if oldValue == .live {
+                    cancelLiveRecoveryTasks(resetAttempts: true, clearBackups: true)
+                }
+            }
+            session.mode = newValue
+            if newValue == .live {
+                sleepTimer.clearEndOfVideoIfUnsupported()
+            }
             retireRecoveryCoverIfAuthorityChanged()
-            guard mode != oldValue, mode != .vod else { return }
-            releaseDanmaku()
+            guard newValue != oldValue else { return }
+            switch newValue {
+            case .vod:
+                if playbackQueue?.isOfflineQueue == true {
+                    clearPlaybackQueue()
+                }
+            case .offline:
+                if playbackQueue?.isOfflineQueue == false {
+                    clearPlaybackQueue()
+                }
+                releaseDanmaku()
+            case .live:
+                clearPlaybackQueue()
+                releaseDanmaku()
+            }
         }
     }
+
     var error: String? {
-        willSet {
+        get { session.error }
+        set {
             if newValue != nil {
                 backgroundExecution.end(reason: "playback-error")
                 revokeEqualizerMaintenancePermission()
+                cancelLiveRecoveryTasks(resetAttempts: false)
             }
-        }
-        didSet {
-            if error != nil { retireCDNFrameCover() }
-            if error != nil, let recoveryCover {
+            session.error = newValue
+            if session.error != nil { retireCDNFrameCover() }
+            if session.error != nil, let recoveryCover {
                 clearRecoveryCover(matching: recoveryCover.identity)
             }
         }
@@ -210,106 +470,219 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     @ObservationIgnored var multiConnectionRateResetAt: TimeInterval = 0
     @ObservationIgnored var multiConnectionPayloadSampler = MultiConnectionPayloadSampler()
     @ObservationIgnored var multiConnectionTelemetry = MultiConnectionTelemetry.unsupported
-    var availableQualities: [(id: Int, desc: String)] = []
-    var availableCodecs: [VideoCodecPreference] = []
-    var availableAudioTiers: [AudioQualityTier] = []
-    var playingAudioTier: AudioQualityTier?
+    var availableQualities: [(id: Int, desc: String)] {
+        get { session.availableQualities }
+        set { session.availableQualities = newValue }
+    }
+
+    var availableCodecs: [VideoCodecPreference] {
+        get { session.availableCodecs }
+        set { session.availableCodecs = newValue }
+    }
+
+    var availableAudioTiers: [AudioQualityTier] {
+        get { session.availableAudioTiers }
+        set { session.availableAudioTiers = newValue }
+    }
+
+    var playingAudioTier: AudioQualityTier? {
+        get { session.playingAudioTier }
+        set { session.playingAudioTier = newValue }
+    }
+
     @ObservationIgnored
     var audioTierOverride: AudioQualityTier?
+
     var currentURL: URL? {
-        willSet { if newValue != currentURL { revokeEqualizerMaintenancePermission() } }
+        get { session.currentURL }
+        set {
+            if newValue != session.currentURL { revokeEqualizerMaintenancePermission() }
+            session.currentURL = newValue
+        }
     }
+
     var currentDASHAudioURL: URL? {
-        willSet { if newValue != currentDASHAudioURL { revokeEqualizerMaintenancePermission() } }
+        get { session.currentDASHAudioURL }
+        set {
+            if newValue != session.currentDASHAudioURL { revokeEqualizerMaintenancePermission() }
+            session.currentDASHAudioURL = newValue
+        }
     }
+
     @ObservationIgnored var multiConnectionVideoURLs: [String] = []
     @ObservationIgnored var multiConnectionAudioURLs: [String] = []
     @ObservationIgnored var multiConnectionQuietWindows = MultiConnectionQuietWindows()
     @ObservationIgnored var multiConnectionWasEnabled = false
     @ObservationIgnored var multiConnectionLoadClass: MultiConnectionNetworkClass?
     @ObservationIgnored private var multiConnectionSweepObserver: CDNMeasurementObservation?
-    var ownerKey = "" {
-        willSet {
-            if newValue != ownerKey {
+
+    // MARK: - Route Ownership Facade
+
+    var ownerKey: String {
+        get { routeOwnership.ownerKey }
+        set {
+            if newValue != routeOwnership.ownerKey {
+                cancelEndedAutoAdvance()
+                clearAllEndedRecommendations()
                 backgroundExecution.end(reason: "owner-change")
                 revokeEqualizerMaintenancePermission()
+                cancelLiveRecoveryTasks(resetAttempts: true, clearBackups: true)
+            }
+            routeOwnership.ownerKey = newValue
+            if newValue.isEmpty {
+                clearNowPlayingTrackCommands()
             }
         }
     }
-    var ownerLeaseGeneration: UInt64 = 0 {
-        willSet {
+
+    var ownerLeaseGeneration: UInt64 {
+        get { routeOwnership.ownerLeaseGeneration }
+        set {
+            cancelEndedAutoAdvance()
+            clearAllEndedRecommendations()
             backgroundExecution.end(reason: "owner-lease-change")
             revokeEqualizerMaintenancePermission()
+            cancelLiveRecoveryTasks(resetAttempts: true, clearBackups: true)
+            routeOwnership.ownerLeaseGeneration = newValue
         }
     }
-    @ObservationIgnored
-    var presentationResetPendingForOwnerChange = false
-    var surfaceAuthority = PlayerSurfaceAuthority()
-    var activeSurfaceLease: PlayerSurfaceLease?
-    var deferredPiPOwnerExit = DeferredPiPOwnerExit()
+
+    var activeSceneID: UUID? {
+        get { routeOwnership.activeSceneID }
+        set { routeOwnership.activeSceneID = newValue }
+    }
+
+    var presentationResetPendingForOwnerChange: Bool {
+        get { routeOwnership.presentationResetPendingForOwnerChange }
+        set { routeOwnership.presentationResetPendingForOwnerChange = newValue }
+    }
+
+    var surfaceAuthority: PlayerSurfaceAuthority {
+        get { routeOwnership.surfaceAuthority }
+        set { routeOwnership.surfaceAuthority = newValue }
+    }
+
+    var activeSurfaceLease: PlayerSurfaceLease? {
+        get { routeOwnership.activeSurfaceLease }
+        set { routeOwnership.activeSurfaceLease = newValue }
+    }
+
+    var deferredPiPOwnerExit: DeferredPiPOwnerExit {
+        get { routeOwnership.deferredPiPOwnerExit }
+        set { routeOwnership.deferredPiPOwnerExit = newValue }
+    }
+
     @ObservationIgnored
     var portraitPropagation = PlayerPortraitPropagationState(
         mode: .vod,
         apiHint: nil,
         initialIsPortrait: false
     )
-    var playerGeneration = 0
+
+    var playerGeneration: Int {
+        get { routeOwnership.playerGeneration }
+        set { routeOwnership.playerGeneration = newValue }
+    }
+
     @ObservationIgnored
     weak var renderAttachment: (any PlayerRenderAttachment)?
     @ObservationIgnored
     var renderAttachmentSurfaceLease: PlayerSurfaceLease?
-    var inlineReturnTarget: PlayerInlineReturnTarget?
+
+    var inlineReturnTarget: PlayerInlineReturnTarget? {
+        get { routeOwnership.inlineReturnTarget }
+        set { routeOwnership.inlineReturnTarget = newValue }
+    }
 
     var currentAid: Int? {
-        willSet {
-            if newValue != currentAid {
+        get { session.currentAid }
+        set {
+            if newValue != session.currentAid {
+                cancelEndedAutoAdvance()
                 backgroundExecution.end(reason: "content-change")
                 revokeEqualizerMaintenancePermission()
             }
+            session.currentAid = newValue
+            retireRecoveryCoverIfAuthorityChanged()
         }
-        didSet { retireRecoveryCoverIfAuthorityChanged() }
     }
+
     var currentCid: Int? {
-        willSet {
-            if newValue != currentCid {
+        get { session.currentCid }
+        set {
+            let oldValue = session.currentCid
+            if newValue != oldValue {
+                cancelEndedAutoAdvance()
                 backgroundExecution.end(reason: "part-change")
                 revokeEqualizerMaintenancePermission()
             }
-        }
-        didSet {
+            session.currentCid = newValue
             retireRecoveryCoverIfAuthorityChanged()
-            guard currentCid != oldValue, currentCid == nil else { return }
+            guard newValue != oldValue, newValue == nil else { return }
             releaseDanmaku()
         }
     }
 
-    var currentBvid: String?
-    var offlineAsset: OfflinePlaybackAsset? {
-        willSet { if newValue != offlineAsset { revokeEqualizerMaintenancePermission() } }
+    var currentBvid: String? {
+        get { session.currentBvid }
+        set { session.currentBvid = newValue }
     }
+
+    var offlineAsset: OfflinePlaybackAsset? {
+        get { session.offlineAsset }
+        set {
+            if newValue != session.offlineAsset { revokeEqualizerMaintenancePermission() }
+            session.offlineAsset = newValue
+        }
+    }
+
     @ObservationIgnored
     var offlineDecoderLabelTask: Task<Void, Never>?
     @ObservationIgnored
     var offlineDecoderLabelRequestID: UUID?
+
     var currentRoomID: Int? {
-        willSet { if newValue != currentRoomID { revokeEqualizerMaintenancePermission() } }
+        get { session.currentRoomID }
+        set {
+            if newValue != session.currentRoomID {
+                revokeEqualizerMaintenancePermission()
+                cancelLiveRecoveryTasks(resetAttempts: true, clearBackups: true)
+            }
+            session.currentRoomID = newValue
+        }
     }
-    var currentLiveQuality = LiveAPI.defaultLiveQuality {
-        willSet { if newValue != currentLiveQuality { revokeEqualizerMaintenancePermission() } }
+
+    var currentLiveQuality: Int {
+        get { session.currentLiveQuality }
+        set {
+            if newValue != session.currentLiveQuality { revokeEqualizerMaintenancePermission() }
+            session.currentLiveQuality = newValue
+        }
     }
-    var historyReportTask: Task<Void, Never>?
-    var offlineProgressTask: Task<Void, Never>?
-    var playbackWatchdogTask: Task<Void, Never>?
-    var lastWatchdogTime: TimeInterval = -1
-    var currentFault: PlaybackFault?
-    var faultTicks = 0
-    var healthOutcome: (reason: String, ticks: Int)?
+    @ObservationIgnored var historyReportTask: Task<Void, Never>?
+    @ObservationIgnored var offlineProgressTask: Task<Void, Never>?
+    @ObservationIgnored var playbackWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored var lastWatchdogTime: TimeInterval = -1
+    @ObservationIgnored var currentFault: PlaybackFault?
+    @ObservationIgnored var faultTicks = 0
+    @ObservationIgnored var healthOutcome: (reason: String, ticks: Int)?
     static let healthOutcomeHeartbeatTicks = 12
     @ObservationIgnored var coalescedRecoveryWatchdog: (token: UInt64, ticks: Int)?
     static let maxCoalescedWatchdogTicks = 3
-    var budget = RecoveryBudget()
+    @ObservationIgnored var budget = RecoveryBudget()
     @ObservationIgnored var streamRecovery: StreamRecoveryCycle?
     @ObservationIgnored var streamSourceRequestAdmission: (@MainActor @Sendable () -> Bool)?
+
+    static let maxLiveRefreshReconnects = 4
+    static let liveRefreshBackoffSeconds: [TimeInterval] = [2, 4, 8, 12]
+    static let liveStabilityResetSeconds: TimeInterval = 10
+    @ObservationIgnored var liveBackupURLs: [URL] = []
+    @ObservationIgnored var liveActiveSourceKind: DemandLiveSourceKind?
+    @ObservationIgnored var liveReconnectAttempts = 0
+    @ObservationIgnored var liveRecoveryGeneration: UInt64 = 0
+    @ObservationIgnored var liveReconnectTask: Task<Void, Never>?
+    @ObservationIgnored var liveStabilityResetTask: Task<Void, Never>?
+    @ObservationIgnored var liveNeedsReconnectOnResume = false
 
     @ObservationIgnored let backgroundExecution = PlayerBackgroundExecution()
     struct NativeAudioRepairAttempt: Equatable {
@@ -334,24 +707,47 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         willSet { if newValue { revokeEqualizerMaintenancePermission() } }
     }
 
-    var isDASHMode = false
-    var currentVideoIsAV1 = false
+    var isDASHMode: Bool {
+        get { session.isDASHMode }
+        set { session.isDASHMode = newValue }
+    }
+
+    var currentVideoIsAV1: Bool {
+        get { session.currentVideoIsAV1 }
+        set { session.currentVideoIsAV1 = newValue }
+    }
+
     @ObservationIgnored
     var lastOnPlayAt: CFTimeInterval = 0
-    var lastDisplayUpdate: CFTimeInterval = 0
+
+    var lastDisplayUpdate: CFTimeInterval {
+        get { clock.lastDisplayUpdate }
+        set { clock.lastDisplayUpdate = newValue }
+    }
+
     enum PlaybackIntent {
         case playing
         case pausedByUser
         case pausedBySystem
     }
 
-    var playbackIntent: PlaybackIntent = .playing {
-        willSet {
+    var playbackIntent: PlaybackIntent {
+        get { session.playbackIntent }
+        set {
             if newValue != .playing {
                 backgroundExecution.end(reason: "intent-paused")
                 revokeEqualizerMaintenancePermission()
                 suspendStreamRecovery()
+                if newValue == .pausedByUser {
+                    let hadPendingLiveReconnect = liveReconnectTask != nil
+                    cancelLiveRecoveryTasks(resetAttempts: false)
+                    if hadPendingLiveReconnect {
+                        liveNeedsReconnectOnResume = true
+                        isBuffering = false
+                    }
+                }
             }
+            session.playbackIntent = newValue
         }
     }
     var userWantsPlaying: Bool { playbackIntent != .pausedByUser }
@@ -371,18 +767,42 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
             resetMultiConnectionRate()
             publishMultiConnectionDisplay(rate: nil)
             syncDanmakuTransport()
-        }
-    }
-    var playbackTerminalState: PlaybackTerminalState = .active {
-        willSet {
-            if newValue.isTerminal {
-                backgroundExecution.end(reason: "terminal")
-                revokeEqualizerMaintenancePermission()
+            if InteractiveVideoController.shared.isActive(for: currentOwnerLease, aid: currentAid) {
+                InteractiveVideoController.shared.setPlaybackRunning(isPlaying)
             }
         }
     }
 
+    var playbackTerminalState: PlaybackTerminalState {
+        get { session.playbackTerminalState }
+        set {
+            if !newValue.isNaturalEnd {
+                cancelEndedAutoAdvance()
+            }
+            if newValue.isTerminal {
+                backgroundExecution.end(reason: "terminal")
+                revokeEqualizerMaintenancePermission()
+                cancelLiveRecoveryTasks(resetAttempts: false)
+            }
+            session.playbackTerminalState = newValue
+        }
+    }
+
     var playbackEnded: Bool { playbackTerminalState.isNaturalEnd }
+
+    var endedAutoAdvance: PlayerEndedAutoAdvanceState? {
+        get { session.endedAutoAdvance }
+        set { session.endedAutoAdvance = newValue }
+    }
+
+    var endedAutoAdvanceRemainingSeconds: Int? { endedAutoAdvance?.remainingSeconds }
+    var endedAutoAdvanceTitle: String? { endedAutoAdvance?.title }
+    var endedAutoAdvanceCoverURL: String? { endedAutoAdvance?.coverURL }
+
+    var endedRecommendations: [PlayerEndedRecommendation] {
+        get { session.endedRecommendations }
+        set { session.endedRecommendations = newValue }
+    }
 
     var currentPlaybackTerminalState: PlaybackTerminalState {
         if playbackTerminalState.isTerminal { return playbackTerminalState }
@@ -398,29 +818,31 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     var cdnSwitchIntentGeneration: UInt64 = 0
     var cdnFrameCover: CDNFrameCoverPolicy?
     var freezeFrame: UIImage?
-    var freezeFrameSetAt: CFTimeInterval = 0
-    var freezeFrameAwaitingFreshProof = false
-    var freezeFrameExpectedSessionGeneration: UInt64?
-    var freezeFrameIdentity: UInt64 = 0
+    @ObservationIgnored var freezeFrameAwaitingFreshProof = false
+    @ObservationIgnored var freezeFrameExpectedSessionGeneration: UInt64?
+    @ObservationIgnored var freezeFrameIdentity: UInt64 = 0
     var currentFreezeFrameIdentity: UInt64 { freezeFrameIdentity }
     var recoveryCover: PlayerRecoveryCover?
-    static let freezeFrameSafetyTimeout: CFTimeInterval = 8
-    @ObservationIgnored
-    var transitionCoverExpiry = PlayerTransitionCoverExpiry()
-    var outgoingRouteStills: [String: UIImage] = [:]
-    @ObservationIgnored
-    var outgoingRouteStillExpiry = PlayerOutgoingRouteStillExpiry()
-    @ObservationIgnored
-    var departedRouteStillOwners: [String] = []
-    var outgoingRouteStill: OutgoingRouteStill?
-    var lastSeekRequest: TimeInterval?
+    @ObservationIgnored var freezeFrameExpiryTask: Task<Void, Never>?
 
-    var fpsEverLive = false
+    var outgoingRouteStills: [String: UIImage] {
+        get { routeOwnership.outgoingRouteStills }
+        set { routeOwnership.outgoingRouteStills = newValue }
+    }
 
-    var clockEverAdvancedThisStream = false
+    var departedRouteStillOwners: [String] {
+        get { routeOwnership.departedRouteStillOwners }
+        set { routeOwnership.departedRouteStillOwners = newValue }
+    }
+
+    @ObservationIgnored var lastSeekRequest: TimeInterval?
+
+    @ObservationIgnored var fpsEverLive = false
+
+    @ObservationIgnored var clockEverAdvancedThisStream = false
     static let primingCeiling: TimeInterval = 15
 
-    var lastBytesAdvanceAt: TimeInterval = 0
+    @ObservationIgnored var lastBytesAdvanceAt: TimeInterval = 0
     static let dataFlowWindow: TimeInterval = 3
     static let bufferedRunwayFloor: TimeInterval = 1.5
 
@@ -434,23 +856,30 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     var muteAuthority = MuteAuthority()
 
     var isSeekInFlight: Bool { backend.pendingSeekTarget != nil }
-    var pendingSeekTarget: TimeInterval?
-    var pendingSeekTask: Task<Void, Never>?
-    var reopenSeekTask: Task<Void, Never>?
-    var resumeAtTime: TimeInterval?
 
-    var lastLoadStartPosition: TimeInterval = 0
+    var pendingSeekTarget: TimeInterval? {
+        get { clock.pendingSeekTarget }
+        set { clock.pendingSeekTarget = newValue }
+    }
 
-    var resumeIsFromHistory = false
-    var pendingRestartNotice = false
+    @ObservationIgnored var pendingSeekTask: Task<Void, Never>?
+    @ObservationIgnored var reopenSeekTask: Task<Void, Never>?
+    @ObservationIgnored var activeSeekToken: SeekSettlementToken?
+    @ObservationIgnored var resumeAtTime: TimeInterval?
+
+    @ObservationIgnored var lastLoadStartPosition: TimeInterval = 0
+
+    @ObservationIgnored var resumeIsFromHistory = false
+    @ObservationIgnored var pendingHistoryResumeNotice: PendingHistoryResumeNotice?
+    @ObservationIgnored var pendingPartLocationNotice: Int?
 
     var recoveryPosition: TimeInterval {
         pendingSeekTarget ?? durableResumeTarget ?? resumeAtTime ?? mediaTime
     }
 
-    var durableResumeTarget: TimeInterval?
-    var durableResumeArmedFrom: TimeInterval = 0
-    var durableResumeArmedAtWall: CFTimeInterval = 0
+    @ObservationIgnored var durableResumeTarget: TimeInterval?
+    @ObservationIgnored var durableResumeArmedFrom: TimeInterval = 0
+    @ObservationIgnored var durableResumeArmedAtWall: CFTimeInterval = 0
     static let durableResumeStaleness: CFTimeInterval = 90
 
     var resumeTargetTime: TimeInterval {
@@ -458,13 +887,18 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     }
 
     static let nearEndFreezeThreshold: TimeInterval = NearEndClockPolicy.freezeThreshold
-    var nearEndStallWallStart: CFTimeInterval?
-    var nearEndStallMediaStart: TimeInterval?
-    var nearEndDisplayTime: TimeInterval?
-    var nearEndStallDriveTask: Task<Void, Never>?
-    var nearEndFreezeArmTask: Task<Void, Never>?
-    var nearEndFreezeCandidateMedia: TimeInterval?
-    var nearEndStallLogged = false
+    @ObservationIgnored var nearEndStallWallStart: CFTimeInterval?
+    @ObservationIgnored var nearEndStallMediaStart: TimeInterval?
+
+    var nearEndDisplayTime: TimeInterval? {
+        get { clock.nearEndDisplayTime }
+        set { clock.nearEndDisplayTime = newValue }
+    }
+
+    @ObservationIgnored var nearEndStallDriveTask: Task<Void, Never>?
+    @ObservationIgnored var nearEndFreezeArmTask: Task<Void, Never>?
+    @ObservationIgnored var nearEndFreezeCandidateMedia: TimeInterval?
+    @ObservationIgnored var nearEndStallLogged = false
 
     struct SettledSeekDisplaySample: Equatable {
         let position: TimeInterval
@@ -474,7 +908,11 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         let owner: String
         let url: URL?
     }
-    var settledSeekDisplaySample: SettledSeekDisplaySample?
+
+    var settledSeekDisplaySample: SettledSeekDisplaySample? {
+        get { clock.settledSeekDisplaySample }
+        set { clock.settledSeekDisplaySample = newValue }
+    }
     @ObservationIgnored var nativeSeekCompletedRequestSerial: UInt64?
 
     var settledSeekDisplayTime: TimeInterval? {
@@ -570,20 +1008,12 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
                 ? "\(String(format: "%.1f", timing.target))s"
                 : "n/a"
             self?.stats.lastSeek =
-                "\(timing.path) → \(target) · " +
-                "clk \(timing.settleMs) · " +
-                "vis \(timing.visibleMs.map(String.init) ?? "–") · " +
+                "\(timing.path) → \(target) | " +
+                "clk \(timing.settleMs), " +
+                "vis \(timing.visibleMs.map(String.init) ?? "–"), " +
                 "run \(timing.runUpMs.map(String.init) ?? "–") ms"
         }
         Self.startNetworkMonitor()
-
-        PowerProfiler.shared.playerMetrics = { [weak self] in
-            guard let self, self.currentURL != nil else { return nil }
-            return "fps=\(String(format: "%.1f", self.stats.fps))"
-                + " dec=\(self.stats.decoderType)"
-                + " net=\(Int(self.stats.networkSpeed / 1024))KB/s"
-                + (self.mode == .live ? " live" : "")
-        }
 
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -628,7 +1058,6 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
                 guard vm.usesDemandPresentationContinuity else { return }
                 vm.backend.noteDemandPiPEnvironmentWillResignActive()
                 vm.markDemandBackgroundStage("resign", startsTransition: true)
-                PlayerViewModel.probeMainThreadAcrossTransition()
             }
         }
 
@@ -680,6 +1109,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
             MainActor.assumeIsolated {
                 let vm = PlayerViewModel.shared
                 vm.reconcileAmbientStoryboard()
+                vm.synchronizeForegroundEnvironment()
                 if vm.resumeStreamRecoveryIfNeeded() { return }
                 vm.scheduleForegroundLivenessCheck()
             }
@@ -784,6 +1214,8 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     var lifecycleReadinessFence: LifecycleReadinessFence?
     @ObservationIgnored
     var nonLifecycleRecoveryTicket: DecoderRecoveryAdmission.Ticket?
+    @ObservationIgnored
+    var nonLifecycleRecoveryTask: (token: UInt64, task: Task<Void, Never>)?
 
     var usesDemandPresentationContinuity: Bool {
         activeBackendKind == .demandPaced
@@ -847,7 +1279,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
     // MARK: - Now Playing (PiP / Lock Screen / Control Center)
 
-    var lastNowPlayingPushAt: CFTimeInterval = 0
+    @ObservationIgnored var lastNowPlayingPushAt: CFTimeInterval = 0
     @ObservationIgnored
     lazy var nowPlayingStateEdgeAdapter: NowPlayingStateEdgeAdapter = {
         NowPlayingStateEdgeAdapter(
@@ -861,6 +1293,23 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     @ObservationIgnored
     let playbackTerminalSettlement = PlaybackTerminalSettlement()
     var nowPlayingMeta: (title: String, artist: String, cover: String?)?
+
+    struct NowPlayingTrackCommandSnapshot: Sendable, Equatable {
+        var owner: PlayerOwnerLease?
+        var canPlayNext: Bool
+        var canPlayPrevious: Bool
+    }
+
+    @ObservationIgnored
+    let nowPlayingTrackCommandState = OSAllocatedUnfairLock(
+        initialState: NowPlayingTrackCommandSnapshot(
+            owner: nil,
+            canPlayNext: false,
+            canPlayPrevious: false
+        )
+    )
+    @ObservationIgnored var nowPlayingNextTrackTarget: Any?
+    @ObservationIgnored var nowPlayingPreviousTrackTarget: Any?
 
     var nowPlayingCommandsAreActionable: Bool {
         currentOwnerLease != nil
@@ -885,18 +1334,69 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
     // MARK: - Playback Order & Hold Fast-Forward
 
-    var playbackOrder = PlayerPlaybackPreferences.playbackOrder {
-        didSet { PlayerPlaybackPreferences.playbackOrder = playbackOrder }
+    var playbackOrder: PlaybackOrder {
+        get { session.playbackOrder }
+        set {
+            session.playbackOrder = newValue
+            PlayerPlaybackPreferences.playbackOrder = newValue
+            if newValue != .playNext {
+                cancelEndedAutoAdvance()
+            }
+        }
     }
 
-    var onPlaybackEnded: (() -> Void)?
+    var playbackQueue: PlaybackQueueContext? {
+        didSet {
+            syncNowPlayingTrackCommands()
+        }
+    }
 
-    var onPreviousEpisode: (() -> Void)?
-    var onNextEpisode: (() -> Void)?
+    @ObservationIgnored var liveQueueNavigationHandler: ((Int) -> Bool)?
+    @ObservationIgnored var liveQueueItemSelectionHandler: (@MainActor (PlaybackQueueItem) -> Bool)?
+    @ObservationIgnored var isSyncingQueueCallbacks = false
+    @ObservationIgnored var hasExternalPreviousEpisodeCallback = false
+    @ObservationIgnored var hasExternalNextEpisodeCallback = false
+    @ObservationIgnored var hasExternalPlaybackEndedCallback = false
+    @ObservationIgnored var isAutonomousQueueAdvanceInFlight = false
+    @ObservationIgnored var isInteractiveBranchTransitionInFlight = false
+    @ObservationIgnored var autonomousQueueAdvanceTask: Task<Void, Never>?
+    @ObservationIgnored var autonomousQueueAdvanceGeneration: UInt64 = 0
+    @ObservationIgnored var endedAutoAdvanceTask: Task<Void, Never>?
+    @ObservationIgnored var endedAutoAdvanceGeneration: UInt64 = 0
+    @ObservationIgnored var onSelectEndedRecommendation: ((PlayerEndedRecommendation) -> Void)?
+
+    var onPlaybackEnded: (() -> Void)? {
+        didSet {
+            if !isSyncingQueueCallbacks {
+                hasExternalPlaybackEndedCallback = onPlaybackEnded != nil
+            }
+        }
+    }
+
+    var onPreviousEpisode: (() -> Void)? {
+        didSet {
+            if !isSyncingQueueCallbacks {
+                hasExternalPreviousEpisodeCallback = onPreviousEpisode != nil
+            }
+            syncNowPlayingTrackCommands()
+        }
+    }
+
+    var onNextEpisode: (() -> Void)? {
+        didSet {
+            if !isSyncingQueueCallbacks {
+                hasExternalNextEpisodeCallback = onNextEpisode != nil
+            }
+            syncNowPlayingTrackCommands()
+        }
+    }
 
     var pgcSeasonContext: (sid: Int, type: Int?)?
 
-    var rateBeforeHold: Float?
+    var rateBeforeHold: Float? {
+        get { session.rateBeforeHold }
+        set { session.rateBeforeHold = newValue }
+    }
 
     var isHoldFastForwarding: Bool { rateBeforeHold != nil }
 
@@ -906,8 +1406,12 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
     // MARK: - Video Scale Mode (fullscreen aspect options)
 
-    var scaleMode: VideoScaleMode = .fit {
-        didSet { applyScaleMode() }
+    var scaleMode: VideoScaleMode {
+        get { session.scaleMode }
+        set {
+            session.scaleMode = newValue
+            applyScaleMode()
+        }
     }
 
     // MARK: - CC Subtitles (x/player/wbi/v2 subtitle list)
@@ -1012,7 +1516,10 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
     static let danmakuMode7LifetimeCeiling: TimeInterval = 10
 
-    var fullscreenDanmakuComposerPresented = false
+    var fullscreenDanmakuComposerPresented: Bool {
+        get { chrome.fullscreenDanmakuComposerPresented }
+        set { chrome.fullscreenDanmakuComposerPresented = newValue }
+    }
 
     var fullscreenDanmakuSendFailure: String?
     var fullscreenDanmakuSendFailureDraft: String?
@@ -1044,10 +1551,12 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     }
 
     var danmakuCanDoVisibleWork: Bool {
-        Self.danmakuVisibleWorkAdmits(currentPlaybackTerminalState) && danmakuServerAllowsVisibleWork
+        let sourceAdmitted = (mode.usesOnlineVODServices && currentURL?.isFileURL == false)
+            || (hasRegisteredOfflineDanmaku && currentURL?.isFileURL == true)
+        return Self.danmakuVisibleWorkAdmits(currentPlaybackTerminalState) && danmakuServerAllowsVisibleWork
             && danmakuApplicationActive && UIApplication.shared.applicationState == .active
             && danmakuSink != nil
-            && mode.usesOnlineVODServices && currentURL?.isFileURL == false
+            && sourceAdmitted
             && DanmakuFeatureGate.isEnabled()
             && danmakuSessionLedger.liveSession(for: currentCid)?.owner == ownerKey
     }
@@ -1090,15 +1599,16 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     }
 
     var skipSegments: [(label: String, start: Double, end: Double)] = []
-    var skipNotice: String?
-    var skipNoticeTask: Task<Void, Never>?
-    var lastAutoSkipAt: CFTimeInterval = 0
-    var autoSkippedSegmentKeys: Set<String> = []
+    var activeNoticeBanner: PlayerNoticeBanner?
+    var skipNotice: String? { activeNoticeBanner?.text }
+    @ObservationIgnored var skipNoticeTask: Task<Void, Never>?
+    @ObservationIgnored var lastAutoSkipAt: CFTimeInterval = 0
+    @ObservationIgnored var autoSkippedSegmentKeys: Set<String> = []
 
     // MARK: - SponsorBlock auto-skip
 
-    var sponsorSkippedUUIDs: Set<String> = []
-    var lastSponsorSkipAt: CFTimeInterval = 0
+    @ObservationIgnored var sponsorSkippedUUIDs: Set<String> = []
+    @ObservationIgnored var lastSponsorSkipAt: CFTimeInterval = 0
 
     var pendingSponsorManualSegment: SponsorSegment?
 
@@ -1138,8 +1648,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     }
 
     var currentOwnerLease: PlayerOwnerLease? {
-        guard !ownerKey.isEmpty else { return nil }
-        return PlayerOwnerLease(owner: ownerKey, generation: ownerLeaseGeneration)
+        routeOwnership.currentOwnerLease
     }
 
     // MARK: - VOD
@@ -1149,13 +1658,22 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         case pgc(epId: Int)
     }
 
-    var currentSource: StreamSource = .ugc {
-        willSet { if newValue != currentSource { revokeEqualizerMaintenancePermission() } }
-        didSet { retireRecoveryCoverIfAuthorityChanged() }
+    var currentSource: StreamSource {
+        get { session.currentSource }
+        set {
+            if newValue != session.currentSource { revokeEqualizerMaintenancePermission() }
+            session.currentSource = newValue
+            retireRecoveryCoverIfAuthorityChanged()
+        }
     }
 
-    var loadGeneration = 0 {
-        willSet { revokeEqualizerMaintenancePermission() }
+    var loadGeneration: Int {
+        get { session.loadGeneration }
+        set {
+            cancelEndedAutoAdvance()
+            revokeEqualizerMaintenancePermission()
+            session.loadGeneration = newValue
+        }
     }
     var lastCDNLogGeneration = -1
     var startupTraceToken: StartupTrace.Token?
@@ -1169,6 +1687,12 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
             return
         }
         guard !explicitPlayReloadInFlight, authorizeAudioPlayback() else { return }
+        if InteractiveVideoController.shared.isActive(for: currentOwnerLease, aid: currentAid),
+           InteractiveVideoController.shared.isAwaitingEndChoice {
+            PlayerLog.log("[Stein] play() during EOF choice hold — replaying current clip")
+            replayCurrentInteractiveClip()
+            return
+        }
         synchronizeTerminalAdmissionFromBackend()
         if playbackTerminalState == .ended {
             playbackIntent = .playing
@@ -1178,6 +1702,34 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         if streamRecoveryOwnsWork {
             playbackIntent = .playing
             if resumeStreamRecoveryIfNeeded() { return }
+        }
+        if mode == .live, liveReconnectTask != nil {
+            playbackIntent = .playing
+            isBuffering = true
+            return
+        }
+        if mode == .live, liveNeedsReconnectOnResume,
+           let roomID = currentRoomID, let ownerLease = currentOwnerLease {
+            liveNeedsReconnectOnResume = false
+            playbackIntent = .playing
+            playbackTerminalState = .active
+            terminalOpenFailure = false
+            error = nil
+            isBuffering = true
+            let quality = currentLiveQuality
+            PlayerLog.log("[LiveRecovery] resuming paused live reconnect room=\(roomID) qn=\(quality)")
+            Task { @MainActor [weak self] in
+                guard let self, self.isCurrentOwner(ownerLease) else { return }
+                _ = await self.loadLive(
+                    roomID: roomID,
+                    quality: quality,
+                    playInfo: nil,
+                    preservePlayState: false,
+                    owner: ownerLease.owner,
+                    ownerLease: ownerLease
+                )
+            }
+            return
         }
         guard PlayerTransportControlPolicy.allowsPlay(
             afterTerminalOpenFailure: terminalOpenFailure
@@ -1269,7 +1821,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         }
         if mode.usesOnlineVODServices,
            historyReportTask == nil || historyReportTask!.isCancelled {
-            startHistoryReporting()
+            startHistoryReporting(preservingSession: true)
         }
         if mode == .offline, offlineProgressTask?.isCancelled ?? true {
             startOfflineProgressPersistence()
@@ -1279,6 +1831,11 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     func pause() {
         playbackIntent = .pausedByUser
         updateDemandVideoLivenessContext()
+        if mode == .vod {
+            reportHistoryNow()
+        } else if mode == .offline {
+            persistOfflineProgressNow()
+        }
         suspendPlayback()
     }
 
@@ -1289,6 +1846,8 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
            let fence = makeDemandPresentationFence(epoch: lifecycleRecovery.ensureDemandPresentationEpoch()) {
             dispatchDemandPresentation(.transportSuppressed(fence: fence))
         }
+        activeSeekToken?.settle(.failed)
+        activeSeekToken = nil
         backend.pause()
         pendingSeekTarget = nil
         pendingSeekTask?.cancel()
@@ -1313,15 +1872,15 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         case handedOff
     }
 
-    @ObservationIgnored
-    var lastReportedSurfaceSize: CGSize = .zero
-    @ObservationIgnored
-    var lastReportedVerticalSizeClass = "nil"
+    var hideControlsTask: Task<Void, Never>? {
+        get { chrome.hideControlsTask }
+        set { chrome.hideControlsTask = newValue }
+    }
 
-    @ObservationIgnored
-    var hideControlsTask: Task<Void, Never>?
-
-    var danmakuSettingsHold = false
+    var danmakuSettingsHold: Bool {
+        get { chrome.danmakuSettingsHold }
+        set { chrome.danmakuSettingsHold = newValue }
+    }
 
     func stop(
         reason: PlayerTeardownReason = .ownerExit,
@@ -1329,9 +1888,11 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         mediaResetID: UUID? = nil,
         recoveryCoverIdentity: UInt64? = nil,
         cdnSwitchID: UUID? = nil,
-        streamRetryID: UUID? = nil
+        streamRetryID: UUID? = nil,
+        preservingLiveReconnect: Bool = false
     ) {
         prepareBackgroundExecutionForStop(reason)
+        cancelLiveRecoveryTasks(resetAttempts: !preservingLiveReconnect, clearBackups: true)
         let preservesStreamRecovery = preservesStreamRetryForReload(id: streamRetryID, reason: reason)
         revokeEqualizerMaintenancePermission()
         let preservesRecoveryCover = reason == .internalReload
@@ -1353,8 +1914,25 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
         advanceGeneration("stop:\(reason)")
         if !reason.preservesPresentation {
+            let preservesMiniPlayerForSeamlessTransition = (
+                isAutonomousQueueAdvanceInFlight || isInteractiveBranchTransitionInFlight
+            )
+                && reason == .newContentOwnership
+                && miniPlayer.activeSession.map { isCurrentOwner($0.ownerLease) } == true
+            if !preservesMiniPlayerForSeamlessTransition {
+                miniPlayer.clearAll()
+            }
+            hasRenderedFirstFrame = false
             fullscreenTransition = FullscreenTransitionCoalescer()
-            if isFullscreen { exitFullscreen() }
+            let preservesFullscreenForSameOwnerLoad = reason == .newContentOwnership
+                && !presentationResetPendingForOwnerChange
+                && fullscreenPresentationReceipt.map { isCurrentOwner($0.context.ownerLease) } == true
+            if isFullscreen,
+               !isAutonomousQueueAdvanceInFlight,
+               !isInteractiveBranchTransitionInFlight,
+               !preservesFullscreenForSameOwnerLoad {
+                exitFullscreen()
+            }
         }
         PlayerLog.log(
             "[Player] stop(reason=\(reason)) — tearing down old players " +
@@ -1382,6 +1960,8 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
             lifecycleRecovery.invalidate()
             decoderRecoveryAdmission.invalidate()
             nonLifecycleRecoveryTicket = nil
+            nonLifecycleRecoveryTask?.task.cancel()
+            nonLifecycleRecoveryTask = nil
             coalescedRecoveryWatchdog = nil
         }
         playbackWatchdogTask?.cancel()
@@ -1394,7 +1974,6 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         byteRateSampler.reset()
         pipelineGoodput = 0
         resetMultiConnectionDisplay()
-        FreezeWatchdog.clearPlayer()
         let keepCounters = reason.preservesPresentation
         let lastStartup = stats.lastStartup
         let lastSeek = stats.lastSeek
@@ -1409,6 +1988,8 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         pendingSeekTask = nil
         pendingSeekTarget = nil
         settledSeekDisplaySample = nil
+        activeSeekToken?.settle(.failed)
+        activeSeekToken = nil
         reopenSeekTask?.cancel()
         reopenSeekTask = nil
         videoProbeTask?.cancel()
@@ -1426,6 +2007,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         }
         updateIsPlaying(transportRunning: false)
         isBuffering = false
+        cancelEndedAutoAdvance()
         clearNearEndStall()
         mediaTime = 0
         bufferedTime = 0
@@ -1441,10 +2023,18 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         needsReloadBeforeExplicitPlay = false
         isDASHMode = false
         skipSegments = []
-        skipNotice = nil
+        pendingHistoryResumeNotice = nil
+        pendingPartLocationNotice = nil
+        dismissNoticeBanner()
         pendingSponsorManualSegment = nil
         sponsorMutedUUID = nil
-        releaseAllMute()
+        if reason == .ownerExit {
+            releaseAllMute()
+        } else {
+            setMute(.sponsorSegment, false)
+            setMute(.seekTravel, false)
+            reassertMuteOnActiveBackend()
+        }
         availableQualities = []
         availableCodecs = []
         availableAudioTiers = []
@@ -1456,16 +2046,31 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         subtitleText = nil
         suspendDanmakuSession(reason: reason)
         currentBvid = nil
-        onPlaybackEnded = nil
-        onPreviousEpisode = nil
-        onNextEpisode = nil
+        if reason == .ownerExit {
+            session.decodeFallback = PlayerDecodeFallbackState()
+            clearPlaybackQueue()
+        }
+        if !reason.preservesPresentation {
+            clearAllEndedRecommendations()
+            onPlaybackEnded = nil
+            onPreviousEpisode = nil
+            onNextEpisode = nil
+            if reason == .ownerExit {
+                liveQueueNavigationHandler = nil
+                liveQueueItemSelectionHandler = nil
+            }
+        }
         if let stoppingOwner {
             _ = NowPlayingCenter.shared.deactivate(owner: stoppingOwner)
+        }
+        if !isAutonomousQueueAdvanceInFlight && !isInteractiveBranchTransitionInFlight {
+            clearNowPlayingTrackCommands()
         }
     }
 
     var watchdogStandDownReason: String? {
         if streamRecoveryOwnsWork { return "standdown/stream-recovery" }
+        if cdnSwitchInFlight { return "standdown/cdn-switch" }
         if !mode.usesPlaybackWatchdog { return "standdown/mode-\(mode)" }
         if !userWantsPlaying { return "standdown/user-paused" }
         if audioSessionInterrupted { return "standdown/audio-interrupted" }
@@ -1497,19 +2102,19 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
     // MARK: - Smart CDN & delivery state
 
-    var lastStreamStartAt: TimeInterval = 0
+    @ObservationIgnored var lastStreamStartAt: TimeInterval = 0
 
-    var speedSampleTask: Task<Void, Never>?
+    @ObservationIgnored var speedSampleTask: Task<Void, Never>?
     @ObservationIgnored var byteRateSampler = PlaybackByteRateSampler()
     @ObservationIgnored var pipelineGoodput: Double = 0
 
-    var streamNominalBitrate = 0
+    @ObservationIgnored var streamNominalBitrate = 0
 
-    var unhealthySamples = 0
-    var lastRunway: TimeInterval = 0
+    @ObservationIgnored var unhealthySamples = 0
+    @ObservationIgnored var lastRunway: TimeInterval = 0
 
     var videoHostProbes: [String: VideoHostProbe] = [:]
-    var videoProbeTask: Task<Void, Never>?
+    @ObservationIgnored var videoProbeTask: Task<Void, Never>?
     @ObservationIgnored var videoProbeExperimentalAccess: ExperimentalAccessReceipt?
 
     @ObservationIgnored
@@ -1517,21 +2122,22 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
     // MARK: - Stress diagnostics
 
-    var stressLogTick = 0
+    @ObservationIgnored var stressLogTick = 0
 
-    var lastDropSample: (count: Int, at: CFTimeInterval)?
-    var pendingBufferHealth: TimeInterval?
-    var cachedResolutionSize: CGSize = .zero
+    @ObservationIgnored var lastDropSample: (count: Int, at: CFTimeInterval)?
+    @ObservationIgnored var lastEnhancementTelemetryRefresh: CFTimeInterval = 0
+    @ObservationIgnored var pendingBufferHealth: TimeInterval?
+    @ObservationIgnored var cachedResolutionSize: CGSize = .zero
 
-    var lastReportedProgress = -1
-    var historyPassIsOpen = false
-    var historyStartTs = 0
-    var lastReportClock: CFTimeInterval = 0
-    var completionMarkerReported = false
+    @ObservationIgnored var lastReportedProgress = -1
+    @ObservationIgnored var historyPassIsOpen = false
+    @ObservationIgnored var historyStartTs = 0
+    @ObservationIgnored var lastReportClock: CFTimeInterval = 0
+    @ObservationIgnored var completionMarkerReported = false
 
-    var historyReportMid: String?
+    @ObservationIgnored var historyReportMid: String?
 
-    var lastPersistedOfflineSecond = -1
+    @ObservationIgnored var lastPersistedOfflineSecond = -1
     static let qualityMap: [Int: String] = [
         127: "8K", 126: String(localized: "Dolby Vision"), 125: "HDR",
         120: "4K", 116: "1080P60", 112: "1080P+",

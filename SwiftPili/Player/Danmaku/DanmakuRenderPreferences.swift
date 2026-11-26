@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum DanmakuPresentation: Sendable, Equatable {
     case inline
@@ -6,6 +7,65 @@ enum DanmakuPresentation: Sendable, Equatable {
 }
 
 struct DanmakuRenderPreferences: Equatable, Sendable {
+    private final class StandardCache: Sendable {
+        struct Snapshot: Sendable {
+            var preferences: DanmakuRenderPreferences?
+            var smartMask: Bool?
+        }
+
+        static let shared = StandardCache()
+        private let state = OSAllocatedUnfairLock(initialState: Snapshot())
+        private nonisolated(unsafe) let observers: [NSObjectProtocol]
+
+        private init() {
+            let state = self.state
+            let clear: @Sendable (Notification) -> Void = { _ in
+                state.withLock {
+                    $0.preferences = nil
+                    $0.smartMask = nil
+                }
+            }
+            let token1 = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: UserDefaults.standard,
+                queue: nil,
+                using: clear
+            )
+            let token2 = NotificationCenter.default.addObserver(
+                forName: .danmakuPreferencesCommit,
+                object: nil,
+                queue: nil,
+                using: clear
+            )
+            observers = [token1, token2]
+        }
+
+        func invalidate() {
+            state.withLock {
+                $0.preferences = nil
+                $0.smartMask = nil
+            }
+        }
+
+        func preferences(loader: () -> DanmakuRenderPreferences) -> DanmakuRenderPreferences {
+            if let cached = state.withLock({ $0.preferences }) {
+                return cached
+            }
+            let loaded = loader()
+            state.withLock { $0.preferences = loaded }
+            return loaded
+        }
+
+        func smartMask(loader: () -> Bool) -> Bool {
+            if let cached = state.withLock({ $0.smartMask }) {
+                return cached
+            }
+            let loaded = loader()
+            state.withLock { $0.smartMask = loaded }
+            return loaded
+        }
+    }
+
     static let opacityKey = "danmaku_opacity"
     static let fontScaleKey = "danmaku_font_scale"
     static let fullscreenFontScaleKey = "danmaku_font_scale_fullscreen"
@@ -15,6 +75,9 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
             defaults.set(load(defaults).fullscreenFontScale, forKey: fullscreenFontScaleKey)
         }
         defaults.set(value, forKey: fontScaleKey)
+        if defaults === UserDefaults.standard {
+            StandardCache.shared.invalidate()
+        }
     }
     static let scrollLifetimeKey = "danmaku_scroll_lifetime"
     static let displayAreaKey = "danmaku_display_area"
@@ -25,6 +88,7 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
     static let smartMaskKey = "danmaku_smart_mask"
     static let defaultSmartMask = true
     static let blockKeywordsKey = "danmaku_block_keywords"
+    static let blockSenderHashesKey = "danmaku_block_sender_hashes"
 
     static let opacityRange: ClosedRange<Double> = 0 ... 1
     static let fontScaleRange: ClosedRange<Double> = 0.5 ... 2
@@ -77,7 +141,18 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
     var showsTop: Bool
     var showsBottom: Bool
     var avoidsOverlap: Bool
-    var blockedKeywords: [String]
+    var blockedKeywords: [String] {
+        didSet {
+            foldedBlockedKeywords = Self.foldKeywords(blockedKeywords)
+        }
+    }
+    var blockedSenderHashes: [String] {
+        didSet {
+            normalizedBlockedSenderHashes = Self.normalizeSenderHashes(blockedSenderHashes)
+        }
+    }
+    private var foldedBlockedKeywords: [String]
+    private var normalizedBlockedSenderHashes: Set<String>
 
     init(
         opacity: Double,
@@ -89,7 +164,8 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
         showsTop: Bool,
         showsBottom: Bool,
         avoidsOverlap: Bool = defaultAvoidOverlap,
-        blockedKeywords: [String] = []
+        blockedKeywords: [String] = [],
+        blockedSenderHashes: [String] = []
     ) {
         self.opacity = opacity
         self.fontScale = fontScale
@@ -101,6 +177,9 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
         self.showsBottom = showsBottom
         self.avoidsOverlap = avoidsOverlap
         self.blockedKeywords = blockedKeywords
+        self.blockedSenderHashes = blockedSenderHashes
+        self.foldedBlockedKeywords = Self.foldKeywords(blockedKeywords)
+        self.normalizedBlockedSenderHashes = Self.normalizeSenderHashes(blockedSenderHashes)
     }
 
     static let `default` = DanmakuRenderPreferences(
@@ -115,6 +194,13 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
     )
 
     static func load(_ defaults: UserDefaults = .standard) -> DanmakuRenderPreferences {
+        if defaults === UserDefaults.standard {
+            return StandardCache.shared.preferences { loadUncached(defaults) }
+        }
+        return loadUncached(defaults)
+    }
+
+    private static func loadUncached(_ defaults: UserDefaults) -> DanmakuRenderPreferences {
         if defaults === UserDefaults.standard,
            !defaults.bool(forKey: displayTuningMigrationV2Key) {
             defaults.set(true, forKey: displayTuningMigrationV2Key)
@@ -147,7 +233,8 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
             showsTop: bool(defaults, showTopKey, true),
             showsBottom: bool(defaults, showBottomKey, true),
             avoidsOverlap: bool(defaults, avoidOverlapKey, defaultAvoidOverlap),
-            blockedKeywords: keywords(defaults)
+            blockedKeywords: keywords(defaults),
+            blockedSenderHashes: senderHashes(defaults)
         )
     }
 
@@ -240,6 +327,7 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
             || showsBottom != previous.showsBottom
             || avoidsOverlap != previous.avoidsOverlap
             || blockedKeywords != previous.blockedKeywords
+            || blockedSenderHashes != previous.blockedSenderHashes
     }
 
     func fontScale(for presentation: DanmakuPresentation) -> Double {
@@ -256,14 +344,43 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
     }
 
     func blocks(_ text: String) -> Bool {
+        guard !foldedBlockedKeywords.isEmpty else { return false }
         let haystack = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-        for keyword in blockedKeywords {
-            let needle = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !needle.isEmpty else { continue }
-            let folded = needle.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        for folded in foldedBlockedKeywords {
             if haystack.contains(folded) { return true }
         }
         return false
+    }
+
+    private static func foldKeywords(_ keywords: [String]) -> [String] {
+        guard !keywords.isEmpty else { return [] }
+        var folded: [String] = []
+        folded.reserveCapacity(keywords.count)
+        for keyword in keywords {
+            let needle = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !needle.isEmpty else { continue }
+            folded.append(needle.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil))
+        }
+        return folded
+    }
+
+    func blocksSender(_ midHash: String) -> Bool {
+        guard !normalizedBlockedSenderHashes.isEmpty else { return false }
+        let trimmed = midHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        return normalizedBlockedSenderHashes.contains(trimmed)
+    }
+
+    private static func normalizeSenderHashes(_ hashes: [String]) -> Set<String> {
+        guard !hashes.isEmpty else { return [] }
+        var normalized: Set<String> = []
+        normalized.reserveCapacity(hashes.count)
+        for hash in hashes {
+            let trimmed = hash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !trimmed.isEmpty else { continue }
+            normalized.insert(trimmed)
+        }
+        return normalized
     }
 
     func admits(_ kind: DanmakuRenderKind) -> Bool {
@@ -285,13 +402,80 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
         let kind = item.renderKind
         guard kind != .unsupported else { return false }
         if item.isSelfSent { return true }
+        if !item.midHash.isEmpty, blocksSender(item.midHash) { return false }
         guard admits(kind) else { return false }
         if kind != .advanced, blocks(item.content) { return false }
         return true
     }
 
+    @discardableResult
+    static func addBlockedSenderHash(
+        _ midHash: String,
+        in defaults: UserDefaults = .standard
+    ) -> Bool {
+        let trimmed = midHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        var existing = senderHashes(defaults)
+        guard !existing.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+            return false
+        }
+        existing.append(trimmed)
+        defaults.set(existing, forKey: blockSenderHashesKey)
+        notifyStandardMutation(in: defaults)
+        return true
+    }
+
+    @discardableResult
+    static func removeBlockedSenderHash(
+        _ midHash: String,
+        in defaults: UserDefaults = .standard
+    ) -> Bool {
+        let trimmed = midHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        var existing = senderHashes(defaults)
+        let originalCount = existing.count
+        existing.removeAll { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        guard existing.count != originalCount else { return false }
+        defaults.set(existing, forKey: blockSenderHashesKey)
+        notifyStandardMutation(in: defaults)
+        return true
+    }
+
+    static func clearBlockedSenderHashes(in defaults: UserDefaults = .standard) {
+        defaults.set([String](), forKey: blockSenderHashesKey)
+        notifyStandardMutation(in: defaults)
+    }
+
+    @discardableResult
+    static func addBlockedKeyword(
+        _ keyword: String,
+        in defaults: UserDefaults = .standard
+    ) -> Bool {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        var existing = keywords(defaults)
+        guard !existing.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+            return false
+        }
+        existing.append(trimmed)
+        defaults.set(existing, forKey: blockKeywordsKey)
+        notifyStandardMutation(in: defaults)
+        return true
+    }
+
+    private static func notifyStandardMutation(in defaults: UserDefaults) {
+        guard defaults === UserDefaults.standard else { return }
+        StandardCache.shared.invalidate()
+        NotificationCenter.default.post(name: .danmakuPreferencesCommit, object: nil)
+    }
+
     private static func keywords(_ defaults: UserDefaults) -> [String] {
         let raw = defaults.stringArray(forKey: blockKeywordsKey) ?? []
+        return raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    private static func senderHashes(_ defaults: UserDefaults) -> [String] {
+        let raw = defaults.stringArray(forKey: blockSenderHashesKey) ?? []
         return raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
@@ -308,7 +492,12 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
     }
 
     static func smartMaskEnabled(_ defaults: UserDefaults = .standard) -> Bool {
-        bool(defaults, smartMaskKey, defaultSmartMask)
+        if defaults === UserDefaults.standard {
+            return StandardCache.shared.smartMask {
+                bool(defaults, smartMaskKey, defaultSmartMask)
+            }
+        }
+        return bool(defaults, smartMaskKey, defaultSmartMask)
     }
 
     private static func bool(_ defaults: UserDefaults, _ key: String, _ fallback: Bool) -> Bool {

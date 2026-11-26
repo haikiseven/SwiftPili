@@ -4,7 +4,6 @@ struct AudioPCMAppend: Sendable {
     let sampleRate: Double
     let channels: Int
     let outputFloor: TimeInterval
-    let displayCoverage: MediaDisplayLease?
 }
 
 struct AudioTimelineContinuity: Equatable, Sendable {
@@ -53,10 +52,8 @@ struct AudioTimelineBuffer: Sendable {
     private(set) var sampleRate: Double
     private(set) var channels: Int
     private(set) var endPTS: TimeInterval?
-    private var displayEnd: MediaDisplayTime?
     private(set) var insertedGapFrameCount = 0
     private(set) var droppedOverlapFrameCount = 0
-    private var displaySpans = AudioDisplaySpanRoster()
 
     init(
         defaultSampleRate: Double,
@@ -84,10 +81,8 @@ struct AudioTimelineBuffer: Sendable {
         sampleRate = defaultSampleRate
         channels = defaultChannels
         endPTS = nil
-        displayEnd = nil
         insertedGapFrameCount = 0
         droppedOverlapFrameCount = 0
-        displaySpans.removeAll()
     }
 
     mutating func append(
@@ -132,27 +127,102 @@ struct AudioTimelineBuffer: Sendable {
               channels > 0,
               abs(sampleRate - self.sampleRate) <= 0.5,
               channels == self.channels
-        else { return AudioSupplyPull(frames: 0, displaySpans: []) }
+        else { return AudioSupplyPull(frames: 0) }
 
-        let startFrame = readIndex / channels
-        var framesWritten = 0
-        while framesWritten < frameCount {
-            let samplesLeft = samples.count - readIndex
-            guard samplesLeft >= channels else { break }
-            let destination = framesWritten * channels
-            let source = readIndex
-            for channel in 0..<channels {
-                output[destination + channel] = samples[source + channel]
-            }
-            readIndex += channels
-            framesWritten += 1
+        let samplesLeft = samples.count - readIndex
+        let availableFrames = samplesLeft / channels
+        let framesToCopy = min(frameCount, availableFrames)
+        guard framesToCopy > 0 else { return AudioSupplyPull(frames: 0) }
+
+        let sampleCount = framesToCopy * channels
+        samples.withUnsafeBufferPointer { source in
+            guard let base = source.baseAddress else { return }
+            output.update(from: base.advanced(by: readIndex), count: sampleCount)
         }
-        let spans = displaySpans.take(
-            in: startFrame..<(startFrame + framesWritten),
-            sampleRate: sampleRate
-        )
+        readIndex += sampleCount
         compactIfNeeded()
-        return AudioSupplyPull(frames: framesWritten, displaySpans: spans)
+        return AudioSupplyPull(frames: framesToCopy)
+    }
+
+    /// Copies currently unread buffered PCM starting at the read head (`readHeadPTS`),
+    /// downmixed to mono Float32 chunks suitable for seeding live speech recognition
+    /// immediately upon mid-playback activation.
+    func snapshotUnreadMonoChunks(
+        maxSeconds: TimeInterval = 12.0,
+        chunkFrames: Int = 8_192
+    ) -> [AudioPCMSubtitleChunk] {
+        guard channels > 0,
+              sampleRate.isFinite,
+              sampleRate > 0,
+              let endPTS,
+              endPTS.isFinite else {
+            return []
+        }
+        let samplesLeft = samples.count - readIndex
+        guard samplesLeft >= channels else { return [] }
+
+        let totalUnreadFrames = samplesLeft / channels
+        let framesToCopy: Int
+        if maxSeconds.isFinite, maxSeconds > 0 {
+            let maxFrames = Int((maxSeconds * sampleRate).rounded(.down))
+            framesToCopy = min(totalUnreadFrames, max(0, maxFrames))
+        } else {
+            framesToCopy = totalUnreadFrames
+        }
+        guard framesToCopy > 0 else { return [] }
+
+        let readHeadPTS = max(0, endPTS - Double(totalUnreadFrames) / sampleRate)
+        let strideFrames = max(256, chunkFrames)
+        let ch = channels
+        let sr = sampleRate
+
+        var chunks: [AudioPCMSubtitleChunk] = []
+        chunks.reserveCapacity((framesToCopy + strideFrames - 1) / strideFrames)
+
+        samples.withUnsafeBufferPointer { source in
+            guard let base = source.baseAddress else { return }
+            var frameOffset = 0
+            while frameOffset < framesToCopy {
+                let count = min(strideFrames, framesToCopy - frameOffset)
+                let startSample = readIndex + frameOffset * ch
+                let mono: [Float]
+                if ch == 1 {
+                    mono = Array(UnsafeBufferPointer(start: base.advanced(by: startSample), count: count))
+                } else {
+                    mono = [Float](unsafeUninitializedCapacity: count) { out, initializedCount in
+                        if ch == 2 {
+                            var src = startSample
+                            for i in 0..<count {
+                                out[i] = (base[src] + base[src + 1]) * 0.5
+                                src += 2
+                            }
+                        } else {
+                            let invCh = 1.0 / Float(ch)
+                            var src = startSample
+                            for i in 0..<count {
+                                var sum: Float = 0
+                                for c in 0..<ch {
+                                    sum += base[src + c]
+                                }
+                                out[i] = sum * invCh
+                                src += ch
+                            }
+                        }
+                        initializedCount = count
+                    }
+                }
+                let chunkPTS = readHeadPTS + Double(frameOffset) / sr
+                chunks.append(
+                    AudioPCMSubtitleChunk(
+                        monoSamples: mono,
+                        pts: chunkPTS,
+                        sampleRate: sr
+                    )
+                )
+                frameOffset += count
+            }
+        }
+        return chunks
     }
 
     private func rejected(_ rejection: Rejection) -> AppendResult {
@@ -216,13 +286,6 @@ struct AudioTimelineBuffer: Sendable {
         let appendedFrameCount = appendedSampleCount / context.channels
         let timelineEnd = continuity.startPTS + Double(appendedFrameCount) / context.sampleRate
         endPTS = timelineEnd
-        recordAcceptedDisplay(
-            timelineEnd: timelineEnd,
-            appendedFrameCount: appendedFrameCount,
-            continuity: continuity,
-            expectedStartPTS: expectedStartPTS,
-            context: context
-        )
         return acceptedAppend(
             appendedFrameCount: appendedFrameCount,
             trimmed: droppedSampleFrames,
@@ -241,17 +304,28 @@ struct AudioTimelineBuffer: Sendable {
     }
 
     private mutating func compactIfNeeded() {
-        let waste = readIndex
-        guard waste >= 16_384, waste * 2 >= samples.count else { return }
-        samples.removeFirst(waste)
-        readIndex = 0
-        displaySpans.shiftConsumed(frames: waste / max(1, channels))
+        if readIndex >= samples.count {
+            if !samples.isEmpty {
+                samples.removeAll(keepingCapacity: true)
+            }
+            readIndex = 0
+            return
+        }
+        let ch = max(1, channels)
+        let discardCandidates = readIndex
+        guard discardCandidates >= 16_384, discardCandidates * 2 >= samples.count else { return }
+        let discardFrames = discardCandidates / ch
+        let discardSamples = discardFrames * ch
+        guard discardSamples > 0 else { return }
+        samples.removeFirst(discardSamples)
+        readIndex -= discardSamples
     }
 }
 
 private extension AudioTimelineBuffer {
     mutating func prepareFormat(_ context: AudioPCMAppend) -> Rejection? {
-        if samples.isEmpty || readIndex >= samples.count {
+        let formatMismatch = abs(context.sampleRate - sampleRate) > 0.5 || context.channels != channels
+        if samples.isEmpty || (readIndex >= samples.count && formatMismatch) {
             samples.removeAll(keepingCapacity: true)
             readIndex = 0
             sampleRate = defaultSampleRate
@@ -365,31 +439,6 @@ private extension AudioTimelineBuffer {
             expectedStartPTS: expectedStartPTS,
             timelineDelta: continuity.delta,
             rejection: nil
-        )
-    }
-
-    mutating func recordAcceptedDisplay(
-        timelineEnd: TimeInterval,
-        appendedFrameCount: Int,
-        continuity: ContinuityPlan,
-        expectedStartPTS: TimeInterval,
-        context: AudioPCMAppend
-    ) {
-        let start = (displayEnd ?? MediaDisplayTime(seconds: expectedStartPTS))?.adding(
-            frames: continuity.gapFrames, sampleRate: context.sampleRate
-        )
-        let interval = MediaDisplayInterval.pcm(
-            start: start, frames: appendedFrameCount, rate: context.sampleRate
-        )
-        displayEnd = interval?.upper
-        displaySpans.record(
-            lease: context.displayCoverage,
-            interval: interval,
-            startFrame: samples.count / context.channels - appendedFrameCount,
-            frames: appendedFrameCount,
-            acceptedTail: AudioDisplayAcceptedTail(
-                timelineEnd: timelineEnd, outputFloor: context.outputFloor, continuity: timelineContinuity
-            )
         )
     }
 

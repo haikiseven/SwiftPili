@@ -26,6 +26,11 @@ extension PlayerViewModel {
         noteDanmakuApplicationActivityChanged(isActive: false)
         synchronizeTerminalAdmissionFromBackend()
         snapshotNowPlayingForBackground()
+        if mode == .vod {
+            reportHistoryNow()
+        } else if mode == .offline {
+            persistOfflineProgressNow()
+        }
         guard !standDownLifecycleForTerminalPlayback() else { return }
         markDemandBackgroundStage("enterBG")
         updateDemandVideoLivenessContext()
@@ -109,16 +114,20 @@ extension PlayerViewModel {
         scheduleLifecycleRecovery(action)
     }
 
-    func scheduleForegroundLivenessCheck() {
+    func synchronizeForegroundEnvironment() {
         backgroundExecution.end(reason: "foreground")
         handleNativeAudioOutputChange()
-        danmakuApplicationActive = UIApplication.shared.applicationState == .active
-        synchronizeTerminalAdmissionFromBackend()
-        guard !standDownLifecycleForTerminalPlayback() else {
-            noteDanmakuApplicationActivityChanged(isActive: danmakuApplicationActive)
-            return
+        let isActive = UIApplication.shared.applicationState == .active
+        if isActive {
+            lifecycleRecovery.presentationApplicationPhase = .active
         }
-        noteDanmakuApplicationActivityChanged(isActive: danmakuApplicationActive)
+        synchronizeTerminalAdmissionFromBackend()
+        _ = standDownLifecycleForTerminalPlayback()
+        noteDanmakuApplicationActivityChanged(isActive: isActive)
+    }
+
+    func scheduleForegroundLivenessCheck() {
+        guard !currentPlaybackTerminalState.isTerminal else { return }
         if usesDemandPresentationContinuity {
             let epoch = lifecycleRecovery.ensureDemandPresentationEpoch()
             let destination = lifecycleRecovery.foregroundPresentationDestination
@@ -307,9 +316,14 @@ extension PlayerViewModel {
     @discardableResult
     func syncDemandPresentationCornerRadius() -> CGFloat {
         guard usesDemandPresentationContinuity else { return 0 }
-        let radius = PlayerPresentationCornerPolicy.cornerRadius(
+        let baseRadius = PlayerPresentationCornerPolicy.cornerRadius(
             isPiPRestoringInline: lifecycleRecovery.isPiPRestoringInline
         )
+        let isMiniSurface = renderAttachmentSurfaceLease?.role == .miniPlayer
+            || activeSurfaceLease?.role == .miniPlayer
+        let radius = isMiniSurface
+            ? max(baseRadius, InAppMiniPlayerLayoutPolicy.cornerRadius)
+            : baseRadius
         backend.setDemandPresentationCornerRadius(radius)
         renderAttachment?.setPresentationCornerRadius(radius)
         return radius

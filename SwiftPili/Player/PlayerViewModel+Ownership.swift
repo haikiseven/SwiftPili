@@ -15,6 +15,7 @@ extension PlayerViewModel {
         resetRecoveryBudget()
         cdnFallbackActive = false
         if ownerKey != owner {
+            hasRenderedFirstFrame = false
             suspendDanmakuVisibleWork()
             clearFreezeFrame()
             if let outgoingOwner = currentOwnerLease {
@@ -29,6 +30,11 @@ extension PlayerViewModel {
             deferredPiPOwnerExit.cancel()
             PlayerLog.log("[Player] render view claimed by \(owner) (was \(ownerKey.isEmpty ? "-" : ownerKey))")
             ownerKey = owner
+            videoAspectRatio = nil
+            portraitPureViewEnabled = false
+            portraitFullscreenContext = nil
+            isInlinePortraitImmersiveActive = false
+            onRequestInlinePortraitImmersive = nil
             ambientCoverURL = nil
             ambientStoryboardRequest = nil
             ambientStoryboardLoader.retire(keepingArtwork: false)
@@ -43,24 +49,90 @@ extension PlayerViewModel {
     }
 
     func claimOwnerLease(owner: String) -> PlayerOwnerLease {
+        claimOwnerLease(owner: owner, sceneID: nil)
+    }
+
+    func claimOwnerLease(owner: String, sceneID: UUID?) -> PlayerOwnerLease {
         retireFullscreenPresentation()
-        let retainsRunningSession = !ownerKey.isEmpty
+        let outgoingOwner = currentOwnerLease
+        let isMiniPlayerReturnMigration = !ownerKey.isEmpty
+            && ownerKey != owner
+            && shouldPreserveSessionForMiniPlayerReturn(incomingOwner: owner)
+        let isMiniPlayerReturnSameOwner = !ownerKey.isEmpty
             && ownerKey == owner
-            && currentOwnerLease != nil
+            && miniPlayer.returnHandoff != nil
+            && outgoingOwner == miniPlayer.returnHandoff?.previousOwnerLease
+        let isMiniPlayerReturn = isMiniPlayerReturnMigration || isMiniPlayerReturnSameOwner
+        if !isMiniPlayerReturn {
+            if miniPlayer.isActive {
+                miniPlayer.clearAll()
+            } else if miniPlayer.returnHandoff != nil {
+                miniPlayer.clearReturnHandoff()
+            }
+        }
+        let retainsRunningSession = !ownerKey.isEmpty
+            && (ownerKey == owner || isMiniPlayerReturnMigration)
+            && outgoingOwner != nil
+            && (sceneID == nil || routeOwnership.activeSceneID == nil || routeOwnership.activeSceneID == sceneID)
         if !retainsRunningSession {
+            hasRenderedFirstFrame = false
             invalidateSurfaceSlot(reason: "owner-lease-replacement")
         }
         mediaResetRecovery.invalidate()
-        let keepsRunningSession = ownerKey == owner
-        let outgoingOwner = currentOwnerLease
+        let keepsRunningSession = ownerKey == owner || isMiniPlayerReturnMigration
         playerInfoHandoffPolicy.invalidate()
         pendingPlayerInfo = nil
-        claim(owner: owner)
+        if isMiniPlayerReturnMigration {
+            resetRecoveryBudget()
+            cdnFallbackActive = false
+            lifecycleRecoveryTask?.cancel()
+            lifecycleRecovery.invalidate()
+            invalidateLifecycleReadiness()
+            decoderRecoveryAdmission.invalidate()
+            nonLifecycleRecoveryTicket = nil
+            deferredPiPOwnerExit.cancel()
+            PlayerLog.log("[MiniPlayer] migrating live owner \(ownerKey) → \(owner)")
+            routeOwnership.ownerKey = owner
+        } else {
+            claim(owner: owner)
+        }
         if let recoveryCover { clearRecoveryCover(matching: recoveryCover.identity) }
         retireCDNFrameCover()
         ownerLeaseGeneration &+= 1
+        routeOwnership.activeSceneID = sceneID
+        let incomingOwner = PlayerOwnerLease(owner: owner, generation: ownerLeaseGeneration)
+        if isMiniPlayerReturn {
+            miniPlayer.markReturnHandoffAdopted(by: incomingOwner)
+            if ambientOwnerLease != nil {
+                ambientOwnerLease = incomingOwner
+            }
+            if ambientVideoLoadedOwner != nil {
+                ambientVideoLoadedOwner = incomingOwner
+            }
+            if let existingReq = ambientStoryboardRequest {
+                ambientStoryboardRequest = PlayerAmbientStoryboardLoader.Request(
+                    content: .init(
+                        aid: existingReq.content.aid,
+                        cid: existingReq.content.cid,
+                        owner: incomingOwner
+                    ),
+                    loadGeneration: existingReq.loadGeneration
+                )
+            }
+        }
+        if retainsRunningSession {
+            upgradeOrInvalidateSurfaceSlot(from: outgoingOwner, to: incomingOwner)
+        }
         if keepsRunningSession, let outgoingOwner {
             _ = NowPlayingCenter.shared.deactivate(owner: outgoingOwner)
+        }
+        if isMiniPlayerReturn {
+            if let meta = nowPlayingMeta {
+                setNowPlaying(title: meta.title, artist: meta.artist, cover: meta.cover)
+            }
+            if mode == .vod {
+                admitDanmakuSession(openingAt: mediaTime)
+            }
         }
         updateDemandVideoLivenessContext()
         lifecycleRecoveryTask?.cancel()
@@ -72,7 +144,7 @@ extension PlayerViewModel {
         nonLifecycleRecoveryTicket = nil
         deferredPiPOwnerExit.cancel()
         installEqualizerMaintenanceAdmission()
-        return PlayerOwnerLease(owner: owner, generation: ownerLeaseGeneration)
+        return incomingOwner
     }
 
     @discardableResult
@@ -91,10 +163,11 @@ extension PlayerViewModel {
     }
 
     func isCurrentOwner(_ lease: PlayerOwnerLease) -> Bool {
-        lease.matches(
-            currentOwner: ownerKey,
-            currentGeneration: ownerLeaseGeneration
-        )
+        routeOwnership.isCurrentOwner(lease, in: nil)
+    }
+
+    func isCurrentOwner(_ lease: PlayerOwnerLease, in sceneID: UUID?) -> Bool {
+        routeOwnership.isCurrentOwner(lease, in: sceneID)
     }
 
     @discardableResult
@@ -104,6 +177,10 @@ extension PlayerViewModel {
         if coverage.retainsLease,
            fullscreenPresentationReceipt?.context.ownerLease == currentOwnerLease {
             PlayerLog.log("[Player] owner retained by exact fullscreen presentation owner=\(owner)")
+            return .leaseRetained
+        }
+        if miniPlayer.retainsOwnerLease(currentOwnerLease) {
+            PlayerLog.log("[Player] owner retained by in-app mini-player owner=\(owner)")
             return .leaseRetained
         }
         invalidateSurfaceSlot(reason: "owner-exit")
@@ -143,6 +220,12 @@ extension PlayerViewModel {
             PlayerLog.log("[Player] owner exit parking session owner=\(owner)")
             stop(reason: .ownerExit, preservingParkedBackend: true)
             ownerKey = ""
+            routeOwnership.activeSceneID = nil
+            videoAspectRatio = nil
+            portraitPureViewEnabled = false
+            portraitFullscreenContext = nil
+            isInlinePortraitImmersiveActive = false
+            onRequestInlinePortraitImmersive = nil
             ambientCoverURL = nil
             ambientOwnerLease = nil
             ambientStoryboard = []
@@ -155,6 +238,12 @@ extension PlayerViewModel {
         PlayerLog.log("[Player] owner exit stopping owner=\(owner)")
         stop(reason: .ownerExit)
         ownerKey = ""
+        routeOwnership.activeSceneID = nil
+        videoAspectRatio = nil
+        portraitPureViewEnabled = false
+        portraitFullscreenContext = nil
+        isInlinePortraitImmersiveActive = false
+        onRequestInlinePortraitImmersive = nil
         ambientCoverURL = nil
         ambientOwnerLease = nil
         ambientStoryboard = []
@@ -177,6 +266,7 @@ extension PlayerViewModel {
     }
 
     func endCurrentOwnerPlayback() {
+        miniPlayer.clearAll()
         guard !ownerKey.isEmpty else { return }
         endOwnerPlayback(owner: ownerKey)
     }
@@ -185,6 +275,10 @@ extension PlayerViewModel {
     func pauseForRouteDeparture(lease: PlayerOwnerLease?) -> Bool {
         guard let lease, isCurrentOwner(lease) else { return false }
         guard playbackIntent == .playing else { return false }
+        if miniPlayer.retainsOwnerLease(lease) {
+            PlayerLog.log("[Route] departing owner kept playing owner=\(lease.owner) (in-app mini-player)")
+            return false
+        }
         if PlayerOwnerExitPolicy.shouldKeepPlayback(
             ownerMatches: true,
             hasObservedPiPLease: backend.hasObservedPiPLease,
@@ -201,6 +295,16 @@ extension PlayerViewModel {
 
     func endForeignOwnerForRouteActivation(incomingOwner: String) {
         guard !ownerKey.isEmpty, ownerKey != incomingOwner else { return }
+        if shouldPreserveSessionForMiniPlayerReturn(incomingOwner: incomingOwner) {
+            PlayerLog.log(
+                "[MiniPlayer] preserving live session across owner migration " +
+                "outgoing=\(ownerKey) incoming=\(incomingOwner)"
+            )
+            return
+        }
+        if miniPlayer.isActive {
+            miniPlayer.clearAll()
+        }
         PlayerLog.log("[Route] ending departing owner=\(ownerKey) before incoming=\(incomingOwner) claims")
         endOwnerPlayback(owner: ownerKey)
     }
@@ -218,6 +322,7 @@ struct PlayerOwnerLease: Equatable, Sendable {
 enum PlayerSurfaceRole: String, Equatable, Sendable {
     case inline
     case fullscreen
+    case miniPlayer
 }
 
 struct PlayerSurfaceLease: Equatable, Sendable {
@@ -286,6 +391,25 @@ struct PlayerSurfaceAuthority: Equatable, Sendable {
         else { return false }
         self.active = nil
         return true
+    }
+
+    mutating func rekeyOrInvalidate(
+        from outgoing: PlayerOwnerLease,
+        to incoming: PlayerOwnerLease,
+        hasAttachment: Bool
+    ) -> PlayerSurfaceLease? {
+        guard let active, active.ownerLease == outgoing, hasAttachment else {
+            self.active = nil
+            return nil
+        }
+        nextToken &+= 1
+        let upgraded = PlayerSurfaceLease(
+            ownerLease: incoming,
+            token: nextToken,
+            role: active.role
+        )
+        self.active = upgraded
+        return upgraded
     }
 }
 

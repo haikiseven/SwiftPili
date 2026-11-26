@@ -9,8 +9,8 @@ final class PlayerFullscreenHostGeometry {
     var frameInScreen: CGRect?
     var windowGeometry: PlayerWindowGeometry?
 
-    func update(from view: UIView) {
-        let size = view.bounds.size
+    func update(from view: UIView, stageSize: CGSize? = nil) {
+        let size = stageSize ?? view.bounds.size
         if size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1, containerSize != size {
             containerSize = size
         }
@@ -64,7 +64,10 @@ struct PlayerFullscreenHostContent: View {
     @State private var fullscreenDanmakuDraftReceipt: PlayerViewModel.FullscreenDanmakuDraftReceipt?
     private var keepsVODFullscreenDraft: Bool {
         if case .vod = receipt.context.source { return true }
-        return false
+        switch receipt.context.route {
+        case .video, .bangumi: return true
+        case .live, .offline: return false
+        }
     }
     private var isCurrentVODFullscreenDraft: Bool {
         fullscreenDanmakuDraftReceipt.map(player.isCurrentFullscreenDanmakuDraft) ?? false
@@ -74,79 +77,71 @@ struct PlayerFullscreenHostContent: View {
     @State private var fullscreenDanmakuSend = DanmakuComposerSendGate()
     private var fullscreenDanmakuSendInFlight: Bool { fullscreenDanmakuSend.isSending }
 
-    private var inlineRectInScreen: CGRect? {
-        player.inlineVideoRect(for: receipt, hostIdentity: hostIdentity, window: geometry.windowGeometry)
-    }
-
-    private var inlineTargetFrame: CGRect? {
-        guard UIDevice.current.userInterfaceIdiom == .pad,
-              !player.isFullscreen,
-              let inlineRect = inlineRectInScreen,
-              let windowFrame = geometry.frameInScreen,
-              windowFrame.minX.isFinite, windowFrame.minY.isFinite
-        else { return nil }
-        return CGRect(
-            x: inlineRect.minX - windowFrame.minX,
-            y: inlineRect.minY - windowFrame.minY,
-            width: inlineRect.width,
-            height: inlineRect.height
-        )
-    }
-
-    private var inlineTopInset: CGFloat? {
-        guard UIDevice.current.userInterfaceIdiom != .pad,
-              !player.isFullscreen,
-              let rect = inlineRectInScreen,
-              let windowFrame = geometry.frameInScreen,
-              rect.minY.isFinite, windowFrame.minY.isFinite
-        else { return nil }
-        let hostY = rect.minY - windowFrame.minY
-        return hostY.isFinite ? hostY : nil
-    }
-
     var body: some View {
         GeometryReader { proxy in
-            let resolvedSize = geometry.containerSize.width > 1 && geometry.containerSize.height > 1
-                ? geometry.containerSize
-                : proxy.size
+            let resolvedSize = proxy.size.width > 1 && proxy.size.height > 1
+                ? proxy.size
+                : geometry.containerSize
             let viewportAspect = PlayerFullscreenViewportPolicy.aspect(for: resolvedSize)
-            ZStack(alignment: inlineTargetFrame == nil && inlineTopInset == nil ? .center : .topLeading) {
-                player.isFullscreen ? Color.black : Color.clear
-                let playerSafeArea = EdgeInsets(
-                    top: geometry.safeAreaInsets.top,
-                    leading: geometry.safeAreaInsets.leading,
-                    bottom: min(geometry.safeAreaInsets.bottom, AppWindowMetrics.safeAreaInsets.bottom),
-                    trailing: geometry.safeAreaInsets.trailing
-                )
-                PlayerView(
-                    owner: receipt.context.ownerLease.owner, surfaceRole: .fullscreen,
-                    liveQualityControl: liveControls.qualityControl,
-                    fullscreenViewportAspect: viewportAspect,
-                    inlineViewportSize: inlineRectInScreen?.size,
-                    fullscreenSafeAreaInsets: playerSafeArea,
-                    screenLease: receipt.context.ownerLease,
-                    presentationReceipt: receipt, fullscreenHostIdentity: hostIdentity
-                )
-                    .frame(width: inlineTargetFrame?.width, height: inlineTargetFrame?.height)
-                    .frame(maxWidth: inlineTargetFrame == nil ? .infinity : nil,
-                           maxHeight: inlineTargetFrame == nil ? .infinity : nil)
-                    .offset(x: inlineTargetFrame?.minX ?? 0,
-                            y: inlineTargetFrame?.minY ?? inlineTopInset ?? 0)
-            }
+            let isLandscapeLocked = DeviceCapability.supportsOrientationLock
+                && AppOrientation.shared.mask.contains(.landscape)
+            let isLandscapeViewport = resolvedSize.width > resolvedSize.height * 1.02
+            let isPortraitImmersive = player.isPortraitContent
+                && player.mode != .live
+                && !isLandscapeLocked
+                && !isLandscapeViewport
+            let resolvedTopInset = isPortraitImmersive
+                ? max(geometry.safeAreaInsets.top, AppWindowMetrics.safeAreaInsets.top)
+                : max(0, geometry.safeAreaInsets.top)
+            let resolvedBottomInset = isPortraitImmersive
+                ? max(geometry.safeAreaInsets.bottom, AppWindowMetrics.safeAreaInsets.bottom)
+                : (geometry.safeAreaInsets.bottom > 0
+                    ? min(geometry.safeAreaInsets.bottom, AppWindowMetrics.safeAreaInsets.bottom)
+                    : 0)
+            let playerSafeArea = EdgeInsets(
+                top: resolvedTopInset,
+                leading: geometry.safeAreaInsets.leading,
+                bottom: resolvedBottomInset,
+                trailing: geometry.safeAreaInsets.trailing
+            )
+            PlayerView(
+                owner: receipt.context.ownerLease.owner, surfaceRole: .fullscreen,
+                liveQualityControl: liveControls.qualityControl,
+                fullscreenViewportAspect: viewportAspect,
+                fullscreenSafeAreaInsets: playerSafeArea,
+                screenLease: receipt.context.ownerLease,
+                presentationReceipt: receipt, fullscreenHostIdentity: hostIdentity
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea()
         .overlay(alignment: .bottom) {
             if isCurrentContext, player.mode.usesOnlineVODServices, player.fullscreenDanmakuComposerPresented,
                !keepsVODFullscreenDraft || isCurrentVODFullscreenDraft {
-                FullscreenDanmakuComposer(
-                    draft: $fullscreenDanmakuDraft,
-                    notice: nil,
-                    isSending: fullscreenDanmakuSendInFlight,
-                    keyboardFrame: fullscreenKeyboardFrame,
-                    onSubmit: submitFullscreenDanmaku,
-                    onClose: clearFullscreenDanmakuComposer,
-                    onFocusLost: fullscreenDanmakuComposerFocusLost
-                )
+                ZStack(alignment: .bottom) {
+                    Color.white.opacity(0.001)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            collapseFullscreenDanmakuComposerKeepingDraft()
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 6)
+                                .onEnded { _ in
+                                    collapseFullscreenDanmakuComposerKeepingDraft()
+                                }
+                        )
+
+                    FullscreenDanmakuComposer(
+                        draft: $fullscreenDanmakuDraft,
+                        notice: nil,
+                        isSending: fullscreenDanmakuSendInFlight,
+                        keyboardFrame: fullscreenKeyboardFrame,
+                        onSubmit: submitFullscreenDanmaku,
+                        onClose: clearFullscreenDanmakuComposer,
+                        onFocusLost: fullscreenDanmakuComposerFocusLost
+                    )
+                }
             }
         }
         .ignoresSafeArea()
@@ -165,16 +160,11 @@ struct PlayerFullscreenHostContent: View {
             else { return }
             presentFullscreenDanmakuNotice(message)
         }
-        .onReceive(
-            NotificationCenter.default.publisher(
-                for: UIResponder.keyboardWillChangeFrameNotification
-            )
-        ) { notification in
-            fullscreenKeyboardFrame = keyboardFrame(from: notification)
-        }
+        .modifier(LiveKeyboardFrameTracker(frame: $fullscreenKeyboardFrame))
         .onChange(of: player.isFullscreen) { _, isFullscreen in
             guard isCurrentContext else { return }
             if !isFullscreen {
+                player.portraitPureViewEnabled = false
                 handOffUnsentFullscreenDanmakuDraft()
                 dismissFullscreenDanmakuComposer()
             }
@@ -275,9 +265,22 @@ struct PlayerFullscreenHostContent: View {
         guard isCurrentContext else { return }
         guard !fullscreenDanmakuSendInFlight else { return }
         guard player.fullscreenDanmakuComposerPresented else { return }
+        collapseFullscreenDanmakuComposerKeepingDraft()
+    }
+
+    private func collapseFullscreenDanmakuComposerKeepingDraft() {
+        guard !fullscreenDanmakuSendInFlight else { return }
+        AppWindowMetrics.current?.endEditing(true)
         let text = fullscreenDanmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.isEmpty else { return }
-        clearFullscreenDanmakuComposer()
+        if text.isEmpty {
+            clearFullscreenDanmakuComposer()
+        } else {
+            handOffUnsentFullscreenDanmakuDraft()
+            fullscreenDanmakuNotice = nil
+            if isCurrentContext {
+                player.fullscreenDanmakuComposerPresented = false
+            }
+        }
     }
 
     private func presentFullscreenDanmakuNotice(_ message: String) {
@@ -310,14 +313,5 @@ struct PlayerFullscreenHostContent: View {
             fullscreenDanmakuDraft = ""
         }
         if isCurrentContext { player.fullscreenDanmakuComposerPresented = false }
-    }
-
-    private func keyboardFrame(from notification: Notification) -> CGRect? {
-        guard let value = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else {
-            return nil
-        }
-        let frame = value.cgRectValue
-        guard frame.width > 0, frame.height > 0 else { return nil }
-        return frame
     }
 }

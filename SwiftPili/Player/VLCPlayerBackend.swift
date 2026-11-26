@@ -130,8 +130,7 @@ final class VLCPlayerBackend: PlayerBackend {
     private var startupTraceToken: StartupTrace.Token?
 
     private(set) var pendingSeekTarget: TimeInterval?
-    private var pendingSeekCompletion: (@MainActor @Sendable (Bool) -> Void)?
-    private var seekTimeoutTask: Task<Void, Never>?
+    private var pendingSeekGate: SeekCompletionGate?
     private var seekIssuedAt: CFTimeInterval = 0
     private var seekProgressAt: CFTimeInterval = 0
     private var startPositionChecked = false
@@ -155,6 +154,15 @@ final class VLCPlayerBackend: PlayerBackend {
     var onStateChanged: (@MainActor @Sendable (PlayerStateEvent) -> Void)?
     var onTickWithGeneration: (@MainActor @Sendable (_ currentTime: TimeInterval, _ totalTime: TimeInterval, _ generation: UInt64, _ startupTraceToken: StartupTrace.Token?) -> Void)?
     var onBufferChanged: (@MainActor @Sendable (_ consumeTime: TimeInterval) -> Void)?
+    private var firstVideoFrameHandler: (@MainActor @Sendable (UInt64) -> Void)?
+    private var firstFrameDisplayedBaseline: UInt64 = 0
+    private var reportedFirstFrameGeneration: UInt64?
+
+    func setFirstVideoFrameHandler(
+        _ handler: (@MainActor @Sendable (UInt64) -> Void)?
+    ) {
+        firstVideoFrameHandler = handler
+    }
 
     // MARK: - Init
 
@@ -184,15 +192,15 @@ final class VLCPlayerBackend: PlayerBackend {
             guard changes.contains(.diagnostics) else { return }
             owner.applyDiagnosticLogPolicy()
         }
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            try? AVAudioSession.sharedInstance().setActive(true)
-        }
     }
 
     isolated deinit {
+        vlcLogTask?.cancel()
+        eventTask?.cancel()
         pipEventTask?.cancel()
+        pendingSeekTarget = nil
+        pendingSeekGate?.settle(false)
+        pendingSeekGate = nil
         videoHosting.invalidate()
     }
 
@@ -239,15 +247,8 @@ final class VLCPlayerBackend: PlayerBackend {
     }
 
     private func logPitchConfiguration() {
-        let pitchWanted = ExperimentalSettingsPolicy.diagnosticBool(
-            key: "pitch_corrected_rate",
-            saved: ExperimentalSettingsPolicy.diagnosticOverrides.audioOutputSpeed
-        )
         let instancePitch = instancePitchEngine.map { $0 ? "1" : "0" } ?? "unknown"
-        PlayerLog.log(
-            "[VLC] load aout=avsamplebuffer instance_pitch=\(instancePitch) "
-            + "desired_next_launch=\(pitchWanted ? 1 : 0) (instance arg; toggle needs app relaunch)"
-        )
+        PlayerLog.log("[VLC] load aout=avsamplebuffer instance_pitch=\(instancePitch)")
     }
 
     private func applyDiagnosticLogPolicy() {
@@ -289,20 +290,6 @@ final class VLCPlayerBackend: PlayerBackend {
         }
     }
 
-    static var prefetchFilterExperimentEnabled: Bool {
-        get {
-            ExperimentalSettingsPolicy.diagnosticBool(
-                key: "prefetch_filter_experiment",
-                saved: ExperimentalSettingsPolicy.diagnosticOverrides.prefetchFilter
-            )
-        }
-        set {
-            var overrides = ExperimentalSettingsStore.shared.snapshot.diagnosticOverrides
-            overrides.prefetchFilter = newValue
-            ExperimentalSettingsStore.shared.updateDiagnosticOverrides(overrides)
-        }
-    }
-
     func refreshMultiConnectionTelemetry() {}
 
     func setMultiConnectionQuiet(_ quiet: MultiConnectionQuiet) { _ = quiet }
@@ -338,6 +325,8 @@ final class VLCPlayerBackend: PlayerBackend {
         eventTask?.cancel()
 
         guard let media = try? Media(url: url) else {
+            pendingSeekTarget = nil
+            settlePendingSeek(false, reason: "mediaCreationFailed")
             onStateChanged?(.error(VLCError.mediaCreationFailed(source: url.absoluteString)))
             return
         }
@@ -366,17 +355,8 @@ final class VLCPlayerBackend: PlayerBackend {
             media.addOption(":file-caching=\(maxBufferMs)")
         }
 
-        if Self.prefetchFilterExperimentEnabled, !url.isFileURL {
+        if !url.isFileURL {
             media.addOption(":stream-filter=prefetch")
-            PlayerLog.log(
-                "[VLC] 🧪 prefetch stream filter armed (default 16 MiB ring; experiment; " +
-                """
-                setTimeSeek=\(ExperimentalSettingsPolicy.diagnosticBool(
-                    key: "settime_seek_experiment",
-                    saved: ExperimentalSettingsPolicy.diagnosticOverrides.setTimeSeek
-                ) ? "on" : "OFF — reopen seeks discard the ring"))
-                """
-            )
         }
 
         media.addOption(hardwareDecode ? ":avcodec-hw=any" : ":avcodec-hw=none")
@@ -408,12 +388,14 @@ final class VLCPlayerBackend: PlayerBackend {
         seekFromTime = 0
         let armSeekPhase = startPosition > 0.5 || isSeekReopen
         pendingSeekTarget = armSeekPhase ? startPosition : nil
-        settlePendingSeekCompletion(false, reason: "superseded by load()")
+        settlePendingSeek(false, reason: "superseded by load()")
         seekLanded = pendingSeekTarget != nil
         if armSeekPhase { seekIssuedAt = CACurrentMediaTime() }
         seekVisibleBaseline = (isSeekReopen && PlayerLog.isEnabled) ? 0 : nil
         startupVisibleBaseline = (startupTraceToken != nil && PlayerLog.isEnabled) ? 0 : nil
         startupVisibleArmedAt = CACurrentMediaTime()
+        firstFrameDisplayedBaseline = 0
+        reportedFirstFrameGeneration = nil
 
         startEventLoop(traceToken: startupTraceToken)
 
@@ -424,6 +406,8 @@ final class VLCPlayerBackend: PlayerBackend {
         do {
             try player.play(media)
         } catch {
+            pendingSeekTarget = nil
+            settlePendingSeek(false, reason: "playFailed")
             onStateChanged?(.error(error))
             return
         }
@@ -447,12 +431,11 @@ final class VLCPlayerBackend: PlayerBackend {
         PlayerLog.log("[VLC] stop() called, state=\(player.state)")
         eventTask?.cancel()
         eventTask = nil
-        seekTimeoutTask?.cancel()
-        seekTimeoutTask = nil
         pendingSeekTarget = nil
-        settlePendingSeekCompletion(false, reason: "stop()")
+        settlePendingSeek(false, reason: "stop()")
         seekVisibleBaseline = nil
         startupVisibleBaseline = nil
+        reportedFirstFrameGeneration = nil
         retainedLivenessObservation.cancel(reason: .stop)
         player.stop()
     }
@@ -476,10 +459,9 @@ final class VLCPlayerBackend: PlayerBackend {
 
     func seek(to time: TimeInterval, completion: (@MainActor @Sendable (Bool) -> Void)?) {
         PlayerLog.log("[VLC] seek(to: \(String(format: "%.1f", time))) called, state=\(player.state)")
-        seekTimeoutTask?.cancel()
-        pendingSeekCompletion?(false)
+        settlePendingSeek(false, reason: "superseded by seek()")
 
-        pendingSeekCompletion = completion
+        pendingSeekGate = SeekCompletionGate(completion: completion)
         seekVisibleBaseline = PlayerLog.isEnabled ? player.statistics?.displayedPictures : nil
         seekIssuedAt = CACurrentMediaTime()
         seekFromTime = lastTickTime
@@ -519,29 +501,32 @@ final class VLCPlayerBackend: PlayerBackend {
 
     private func startSeekSilenceWatchdog(targetForLog target: TimeInterval, context: String) {
         seekProgressAt = CACurrentMediaTime()
-        seekTimeoutTask?.cancel()
-        seekTimeoutTask = Task { [weak self] in
+        let gate = pendingSeekGate ?? SeekCompletionGate()
+        pendingSeekGate = gate
+        gate.timeoutTask?.cancel()
+        gate.timeoutTask = Task { [weak self, weak gate] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, let self, self.pendingSeekTarget != nil else { return }
+                guard !Task.isCancelled, let self, let gate,
+                      self.pendingSeekGate === gate, self.pendingSeekTarget != nil else { return }
                 let silent = CACurrentMediaTime() - self.seekProgressAt
                 guard silent >= Self.seekSilenceTimeout else { continue }
                 PlayerLog.log("[VLC] ⚠️ \(context) to \(String(format: "%.1f", target)) made no progress for \(Int(silent))s — abandoning as FAILED (clock is at \(String(format: "%.1f", self.lastTickTime)))")
                 SeekTrace.abort("silence-\(context)")
-                let cb = self.pendingSeekCompletion
                 self.pendingSeekTarget = nil
-                self.pendingSeekCompletion = nil
-                cb?(false)
+                self.settlePendingSeek(false, reason: "silence-\(context)")
                 return
             }
         }
     }
 
-    private func settlePendingSeekCompletion(_ finished: Bool, reason: String) {
-        guard let completion = pendingSeekCompletion else { return }
-        pendingSeekCompletion = nil
-        PlayerLog.log("[VLC] pending seek completion settled \(finished) (\(reason))")
-        completion(finished)
+    private func settlePendingSeek(_ finished: Bool, reason: String) {
+        guard let gate = pendingSeekGate else { return }
+        pendingSeekGate = nil
+        if gate.hasPendingWork {
+            PlayerLog.log("[VLC] pending seek completion settled \(finished) (\(reason))")
+        }
+        gate.settle(finished)
     }
 
     private static let seekSilenceTimeout: CFTimeInterval = 8
@@ -644,10 +629,11 @@ final class VLCPlayerBackend: PlayerBackend {
     }
 
     var playableTime: TimeInterval {
-        vlcAvailabilityHorizon(
+        let live = currentTime.isFinite ? max(0, currentTime) : 0
+        return vlcAvailabilityHorizon(
             inputIsLocalFile: inputIsLocalFile,
             mediaDuration: duration,
-            lastObservedPosition: lastTickTime
+            lastObservedPosition: max(lastTickTime, live)
         )
     }
 
@@ -658,6 +644,10 @@ final class VLCPlayerBackend: PlayerBackend {
     var playbackRate: Float {
         get { player.rate }
         set { try? player.setPlaybackRate(PlaybackRate(newValue)) }
+    }
+
+    var effectivePlaybackRate: Float {
+        isPlaying ? player.rate : 0
     }
 
     var volume: Float {
@@ -672,6 +662,12 @@ final class VLCPlayerBackend: PlayerBackend {
     var isMuted: Bool {
         get { player.isMuted }
         set { player.isMuted = newValue }
+    }
+
+    var supportsSystemSubtitleGeneration: Bool { false }
+
+    func setSubtitlePCMTap(_ tap: AudioPCMSubtitleTap?) {
+        _ = tap
     }
 
     // MARK: - Rendering
@@ -726,10 +722,11 @@ final class VLCPlayerBackend: PlayerBackend {
                 case .didStart:
                     self.updateObservedPiPLease(true)
                     PlayerLog.log("[PiP] observed lease started hostRevision=\(revision)")
-                    if !PlayerPlaybackPreferences.playbackContinuationConfiguration.allowsAutomaticPiP {
+                    if !PlayerPlaybackPreferences.playbackContinuationConfiguration.allowsAutomaticPiP
+                        || !self.isPlaying {
                         PlayerLog.log(
-                            "[PiP] ASSERT disabled configuration reached didStart " +
-                            "hostRevision=\(revision)"
+                            "[PiP] stopping unexpected PiP didStart " +
+                            "hostRevision=\(revision) playing=\(self.isPlaying ? 1 : 0)"
                         )
                         self.stopPiP()
                     }
@@ -744,8 +741,9 @@ final class VLCPlayerBackend: PlayerBackend {
     }
 
     func startPiP() {
-        guard PlayerPlaybackPreferences.playbackContinuationConfiguration.allowsAutomaticPiP else {
-            PlayerLog.log("[PiP] start ignored — continuation setting disabled")
+        guard PlayerPlaybackPreferences.playbackContinuationConfiguration.allowsAutomaticPiP,
+              isPlaying else {
+            PlayerLog.log("[PiP] start ignored — continuation disabled or playback not active")
             return
         }
         videoHosting.pictureInPictureController.start()
@@ -880,11 +878,14 @@ final class VLCPlayerBackend: PlayerBackend {
                 if pendingSeekTarget == nil {
                     onStateChanged?(.bufferFinished)
                 }
+                notifyFirstVideoFrameIfRendered(runtimeGeneration: runtimeGeneration)
             case .paused:
                 onStateChanged?(.paused)
             case .stopped, .stopping, .idle:
                 break
             case .error:
+                pendingSeekTarget = nil
+                settlePendingSeek(false, reason: "stateChanged(.error)")
                 onStateChanged?(.error(VLCError.playbackFailed(reason: "Playback error")))
             }
 
@@ -907,6 +908,7 @@ final class VLCPlayerBackend: PlayerBackend {
             } else {
                 PlayerLog.log("[VLC] event: bufferingProgress(\(String(format: "%.0f%%", fill * 100)))")
             }
+            notifyFirstVideoFrameIfRendered(runtimeGeneration: runtimeGeneration)
 
         case .timeChanged(let time):
             checkSeekVisibleFrame()
@@ -925,24 +927,30 @@ final class VLCPlayerBackend: PlayerBackend {
                     onStateChanged?(.bufferFinished)
                 }
             }
+            notifyFirstVideoFrameIfRendered(runtimeGeneration: runtimeGeneration)
             updateFPS()
             onTickWithGeneration?(t, duration, runtimeGeneration, traceToken)
 
         case .endReached:
             if pendingSeekTarget != nil {
                 PlayerLog.log("[VLC] event: endReached SWALLOWED (seek pending → false EOF)")
-            } else if lastKnownDuration > 0, lastKnownDuration - lastTickTime > 5 {
+            } else if lastKnownDuration > 0, lastKnownDuration - lastTickTime > NearEndClockPolicy.stallWindow {
                 PlayerLog.log("[VLC] ⚠️ premature endReached at \(String(format: "%.1f", lastTickTime))s of \(String(format: "%.1f", lastKnownDuration))s — treating as stream failure, not end-of-media")
                 onStateChanged?(.error(VLCError.playbackFailed(
                     reason: "stream ended early at \(String(format: "%.1f", lastTickTime))s of \(String(format: "%.1f", lastKnownDuration))s"
                 )))
             } else {
                 PlayerLog.log("[VLC] event: endReached (at \(String(format: "%.1f", lastTickTime))s of \(String(format: "%.1f", lastKnownDuration))s)")
+                if isPiPActive || hasObservedPiPLease {
+                    stopPiP()
+                }
                 onStateChanged?(.playedToTheEnd)
             }
 
         case .encounteredError:
             PlayerLog.log("[VLC] event: encounteredError")
+            pendingSeekTarget = nil
+            settlePendingSeek(false, reason: "encounteredError")
             onStateChanged?(.error(VLCError.playbackFailed(reason: "VLC error")))
 
         case .voutChanged(let count):
@@ -953,7 +961,9 @@ final class VLCPlayerBackend: PlayerBackend {
             let previous = activeVoutCount
             activeVoutCount = count
             PlayerLog.log("[VLC] event: voutChanged(\(count)), previous=\(previous)")
-            if count == 0, previous > 0 {
+            if count > 0 {
+                notifyFirstVideoFrameIfRendered(runtimeGeneration: runtimeGeneration)
+            } else if previous > 0 {
                 PlayerLog.log("[VLC] WARNING: video output lost (vout dropped to 0)")
             }
 
@@ -1033,6 +1043,18 @@ final class VLCPlayerBackend: PlayerBackend {
         PlayerLog.log("[VLC] ⚠️ opened at \(String(format: "%.1f", t))s but asked for \(String(format: "%.1f", loadStartOffset))s — :start-time may have been refused (F15; 0005 should prevent this)")
     }
 
+    private func notifyFirstVideoFrameIfRendered(runtimeGeneration: UInt64) {
+        guard runtimeGeneration == self.runtimeGeneration,
+              reportedFirstFrameGeneration != runtimeGeneration,
+              pendingSeekTarget == nil else { return }
+        let displayed = player.statistics?.displayedPictures ?? 0
+        let hasDisplayedPicture = displayed > firstFrameDisplayedBaseline
+        let hasActiveVoutAndClock = activeVoutCount > 0 && hasFiredReady && lastTickTime > 0.05
+        guard hasDisplayedPicture || hasActiveVoutAndClock else { return }
+        reportedFirstFrameGeneration = runtimeGeneration
+        firstVideoFrameHandler?(runtimeGeneration)
+    }
+
     private func checkStartupVisibleFrame() {
         guard let baseline = startupVisibleBaseline else { return }
         guard let token = startupTraceToken else {
@@ -1081,12 +1103,8 @@ final class VLCPlayerBackend: PlayerBackend {
 
         PlayerLog.log("[VLC] seek settled: real clock \(String(format: "%.2f", t))s reached target \(String(format: "%.2f", target))s")
         SeekTrace.mark("arrived")
-        seekTimeoutTask?.cancel()
-        seekTimeoutTask = nil
-        let cb = pendingSeekCompletion
         pendingSeekTarget = nil
-        pendingSeekCompletion = nil
-        cb?(true)
+        settlePendingSeek(true, reason: "arrived")
     }
 
     private func updateFPS() {
@@ -1130,23 +1148,14 @@ private enum VLCEngineHost {
         args.append("--aout=avsamplebuffer")
         args.append("--no-equalizer-vlcfreqs")
         args.append("--no-equalizer-2pass")
-        let pitchEngine = ExperimentalSettingsPolicy.diagnosticBool(
-            key: "pitch_corrected_rate",
-            saved: ExperimentalSettingsPolicy.diagnosticOverrides.audioOutputSpeed
-        )
-        args.append(pitchEngine ? "--avsb-pitch-engine" : "--no-avsb-pitch-engine")
-        if pitchEngine {
-            args.append("--slave-audio-lead-ms=6000")
-        }
-        PlayerLog.log(
-            "[VLC] instance aout=avsamplebuffer pitch_engine=\(pitchEngine ? "on" : "off")"
-            + (pitchEngine ? " slave-audio-lead-ms=6000 0015" : "")
-        )
+        args.append("--avsb-pitch-engine")
+        args.append("--slave-audio-lead-ms=6000")
+        PlayerLog.log("[VLC] instance aout=avsamplebuffer pitch_engine=on slave-audio-lead-ms=6000")
         if let instance = try? VLCInstance(arguments: args) {
             return Selection(
                 instance: instance,
                 supportsEqualizer: PlayerEqualizerArtifact.isLinkedSliceSupported,
-                pitchEngine: pitchEngine
+                pitchEngine: true
             )
         }
         PlayerLog.diagnostic(

@@ -56,7 +56,8 @@ extension PlayerViewModel {
                 await loadVOD(
                     aid: aid,
                     cid: cid,
-                    quality: request.trigger.replacementQuality ?? retainedQuality,
+                    quality: request.trigger.replacementQuality
+                        ?? (retainedQuality > 0 ? retainedQuality : Self.preferredQuality),
                     source: streamRecovery?.source ?? currentSource,
                     resumeAt: streamRequestID != nil ? position : nil,
                     preservePlayState: request.trigger != .manualRetry,
@@ -69,7 +70,7 @@ extension PlayerViewModel {
             await loadLive(
                 roomID: roomID,
                 quality: quality,
-                preservePlayState: true,
+                preservePlayState: request.trigger != .manualRetry,
                 owner: authority.owner,
                 ownerLease: PlayerOwnerLease(
                     owner: authority.owner,

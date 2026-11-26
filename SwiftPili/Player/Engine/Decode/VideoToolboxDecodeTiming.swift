@@ -1,6 +1,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import Synchronization
 
 protocol MediaVideoDecodeTimingReporting: AnyObject, Sendable {
     func setDecodeTimingEnabled(_ enabled: Bool)
@@ -57,6 +58,7 @@ struct MediaVideoDecodeTimingSnapshot: Equatable, Sendable {
 }
 
 final class MediaVideoDecodeTimingStore: @unchecked Sendable {
+    private let enabledAtomic = Atomic<Bool>(false)
     private let lock = NSLock()
     private var enabled = false
     private var value = MediaVideoDecodeTimingSnapshot()
@@ -69,11 +71,13 @@ final class MediaVideoDecodeTimingStore: @unchecked Sendable {
                 let next = value.observationID &+ 1
                 value = MediaVideoDecodeTimingSnapshot(observationID: next)
             }
+            enabledAtomic.store(enabled, ordering: .releasing)
         }
     }
 
     func observationID() -> UInt64? {
-        lock.withLock { enabled ? value.observationID : nil }
+        guard enabledAtomic.load(ordering: .acquiring) else { return nil }
+        return lock.withLock { enabled ? value.observationID : nil }
     }
 
     func snapshot() -> MediaVideoDecodeTimingSnapshot? {
@@ -124,43 +128,5 @@ struct VideoToolboxDecodeTimingTrace {
         advance(to: .postprocess, at: now)
         value.body = now - started
         return value
-    }
-}
-
-struct VideoToolboxOutputRecord {
-    let event: VideoToolboxTimingOutputEvent
-    let imageBuffer: CVPixelBuffer?
-    let callbackPTS: CMTime
-    let callbackDuration: CMTime
-}
-
-extension VideoToolboxOutputRecord {
-    func displayCoverage(packet: MediaPacket, resolution: VideoToolboxTimingResolution,
-                         submitted: CMSampleTimingInfo) -> MediaDisplayLease? {
-        guard let input = packet.displayCoverage?.interval else { return nil }
-        let lower: MediaDisplayTime?
-        let duration: MediaDisplayTime?
-        switch resolution {
-        case .callback:
-            lower = callbackPTS == submitted.presentationTimeStamp ? input.lower : Self.time(callbackPTS)
-            if callbackDuration == submitted.duration, callbackPTS == submitted.presentationTimeStamp {
-                return packet.displayCoverage?.producing(input)
-            }
-            duration = Self.time(callbackDuration)
-        case .oneToOneInputFallback:
-            lower = Self.time(callbackPTS) ?? input.lower
-            duration = Self.time(callbackDuration)
-            if duration == nil, lower == input.lower {
-                return packet.displayCoverage?.producing(input)
-            }
-        case .unknown:
-            return nil
-        }
-        return packet.displayCoverage?.producing(MediaDisplayInterval(lower, duration.flatMap { lower?.adding($0) }))
-    }
-
-    private static func time(_ value: CMTime) -> MediaDisplayTime? {
-        guard value.isValid, value.isNumeric, value.epoch == 0 else { return nil }
-        return MediaDisplayTime(value.value, scale: Int64(value.timescale))
     }
 }

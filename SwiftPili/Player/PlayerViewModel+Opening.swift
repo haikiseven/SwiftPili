@@ -47,6 +47,10 @@ extension PlayerViewModel {
             }
         }
         resetStreamDisplayForOpen(videoURL: url, audioURL: audioURL, isSeekReopen: isSeekReopen)
+        if !isSeekReopen, currentURL == nil {
+            hasRenderedFirstFrame = false
+        }
+        liveNeedsReconnectOnResume = false
         terminalOpenFailure = false
         admitDanmakuSession(openingAt: startAt)
         lastStreamStartAt = CACurrentMediaTime()
@@ -81,10 +85,7 @@ extension PlayerViewModel {
         }
         let openAt = PlayerBackendLoadConfiguration.openPosition(
             startAt,
-            useAbsoluteVLCSeek: ExperimentalSettingsPolicy.diagnosticBool(
-                key: "settime_seek_experiment", saved: ExperimentalSettingsPolicy.diagnosticOverrides.setTimeSeek
-            )
-                && mode == .vod && backendKind == .vlc
+            useAbsoluteVLCSeek: mode == .vod && backendKind == .vlc
         )
         if openAt != startAt, startAt > 2 || (streamRetryID != nil && startAt > 0) {
             resumeAtTime = startAt
@@ -142,6 +143,13 @@ extension PlayerViewModel {
         revokeEqualizerMaintenancePermission()
         loadBackend.equalizerConfiguration = effectiveEqualizerConfiguration
         syncVideoEnhancementToBackend(loadBackend)
+        if playbackIntent == .playing, audioSessionInterrupted,
+           audioSessionPolicy.interrupted || !authorizeAudioPlayback() {
+            if playbackIntent == .playing {
+                playbackIntent = .pausedBySystem
+            }
+            PlayerLog.log("[Player] playURL opening paused — audio session interrupted")
+        }
         let configuration = PlayerBackendLoadConfiguration(
             url: loadURL,
             audioURL: loadAudioURL,
@@ -160,6 +168,9 @@ extension PlayerViewModel {
             liveSource: liveSource
         )
         configuration.load(using: loadBackend)
+        if !userWantsPlaying || audioSessionInterrupted {
+            loadBackend.pause()
+        }
         if recoveryCover != nil {
             prepareRecoveryCoverForSuccessorLoad()
         } else if freezeFrameAwaitingFreshProof, usesDemandPresentationContinuity {
@@ -193,7 +204,9 @@ extension PlayerViewModel {
                 generation: backend.runtimeGeneration)
         }
         installEqualizerMaintenanceAdmission()
-        isDASHMode = audioURL != nil
+        if audioURL != nil {
+            isDASHMode = true
+        }
         if let context = decoderRecoveryContext() {
             decoderRecoveryAdmission.install(context)
         } else {
@@ -222,6 +235,7 @@ extension PlayerViewModel {
         if let meta = nowPlayingMeta {
             setNowPlaying(title: meta.title, artist: meta.artist, cover: meta.cover)
         }
+        flushPendingDecodeFallbackNoticeIfNeeded()
     }
 
     private func resetStreamDisplayForOpen(videoURL: URL, audioURL: URL?, isSeekReopen: Bool) {
@@ -246,6 +260,18 @@ extension PlayerViewModel {
 }
 
 extension PlayerViewModel {
+
+    func markFirstVideoFrameRendered() {
+        guard !terminalOpenFailure, error == nil else { return }
+        if !hasRenderedFirstFrame {
+            hasRenderedFirstFrame = true
+            PlayerLog.log("[Player] first video frame rendered owner=\(ownerKey.isEmpty ? "-" : ownerKey)")
+        }
+        if !ownerKey.isEmpty {
+            clearOutgoingRouteStill(owner: ownerKey)
+        }
+        notePresentationStarted()
+    }
 
     func notePresentationStarted() {
         guard !hasStartedPresenting else { return }

@@ -431,7 +431,12 @@ struct DecoderRecoveryAdmission: Equatable {
         }
 
         var spendsAutomaticRuntimeBudget: Bool {
-            isRuntimeFault
+            switch self {
+            case .runtimeFault, .differentEncode:
+                true
+            case .lifecycle, .manualRetry, .streamTransport:
+                false
+            }
         }
 
         var replacementQuality: Int? {
@@ -455,6 +460,18 @@ struct DecoderRecoveryAdmission: Equatable {
     struct Ticket: Equatable {
         let token: UInt64
         let request: Request
+        let originBackendGeneration: UInt64
+
+        init(
+            token: UInt64,
+            request: Request,
+            originBackendGeneration: UInt64? = nil
+        ) {
+            self.token = token
+            self.request = request
+            self.originBackendGeneration = originBackendGeneration
+                ?? request.context.backendGeneration
+        }
     }
 
     enum Rejection: Equatable {
@@ -508,7 +525,8 @@ struct DecoderRecoveryAdmission: Equatable {
                     trigger: ticket.request.trigger,
                     position: ticket.request.position,
                     fault: ticket.request.fault
-                )
+                ),
+                originBackendGeneration: ticket.originBackendGeneration
             )
             return
         }
@@ -539,6 +557,25 @@ struct DecoderRecoveryAdmission: Equatable {
         inFlight = nil
         runtimeBackoffUntil = 0
         lastLifecycleEpoch = nil
+    }
+
+    mutating func prepareForManualRetry(context: Context, now: TimeInterval) -> UInt64? {
+        let supersededToken = inFlight?.token
+        if let prior = inFlight {
+            let finished = finishAuthoritatively(
+                token: prior.token,
+                matchingAuthority: prior.request.context,
+                now: now,
+                outcome: .terminalLoaderFailure
+            )
+            if !finished || inFlight != nil {
+                invalidate()
+            }
+        }
+        if self.context != context {
+            install(context)
+        }
+        return supersededToken
     }
 
     mutating func admit(
@@ -581,12 +618,17 @@ struct DecoderRecoveryAdmission: Equatable {
             guard ticket.request.context == request.context else {
                 return .rejected(.staleContext)
             }
-            if let epoch = request.trigger.lifecycleEpoch {
-                if !markLifecycleEpoch(epoch), lastLifecycleEpoch != epoch {
-                    return .rejected(.lifecycleEpochAlreadySpent)
+            if request.trigger.isRuntimeFault,
+               request.context.backendGeneration != ticket.originBackendGeneration {
+                inFlight = nil
+            } else {
+                if let epoch = request.trigger.lifecycleEpoch {
+                    if !markLifecycleEpoch(epoch), lastLifecycleEpoch != epoch {
+                        return .rejected(.lifecycleEpochAlreadySpent)
+                    }
                 }
+                return .coalesced(ticket.token)
             }
-            return .coalesced(ticket.token)
         }
 
         switch request.trigger {
@@ -594,7 +636,7 @@ struct DecoderRecoveryAdmission: Equatable {
             guard markLifecycleEpoch(epoch) else {
                 return .rejected(.lifecycleEpochAlreadySpent)
             }
-        case .runtimeFault:
+        case .runtimeFault, .differentEncode:
             guard now >= runtimeBackoffUntil else {
                 return .rejected(.backoff)
             }
@@ -603,9 +645,9 @@ struct DecoderRecoveryAdmission: Equatable {
                     return .rejected(.budgetExhausted)
                 }
             }
-        case .differentEncode:
-            break
-        case .manualRetry, .streamTransport:
+        case .manualRetry:
+            runtimeBackoffUntil = 0
+        case .streamTransport:
             break
         }
 

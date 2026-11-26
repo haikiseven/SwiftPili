@@ -34,8 +34,8 @@ final class DemandPacedPlayerBackend: PlayerBackend {
     private struct SeekRequest {
         let serial: UInt64
         let target: TimeInterval
-        let completion: (@MainActor @Sendable (Bool) -> Void)?
-        let nativePiPRequest: EnginePiPSeekRequest?
+        let gate: SeekCompletionGate
+        let nativePiPOwnerGeneration: UInt64?
     }
 
     private struct RuntimeFaultDeliveryKey: Equatable {
@@ -64,6 +64,9 @@ final class DemandPacedPlayerBackend: PlayerBackend {
     private var observedPiPLeaseChangeHandler: (@MainActor @Sendable (Bool) -> Void)?
     private var pipTransportEdgeHandler:
         (@MainActor @Sendable (PlayerBackendPiPTransportEdge) -> Void)?
+    private var firstVideoFrameHandler: (@MainActor @Sendable (UInt64) -> Void)?
+    private var firstFrameBaselinePresentedCount = 0
+    private var reportedFirstFrameGeneration: UInt64?
     private var runtimeFaultHandler: (@MainActor @Sendable (MediaRuntimeFault) -> Void)?
     private var deliveredRuntimeFault: RuntimeFaultDeliveryKey?
     private var openTask: Task<Void, Never>?
@@ -134,10 +137,28 @@ final class DemandPacedPlayerBackend: PlayerBackend {
         set { session.audioMaintenanceAdmission = newValue }
     }
     func revokeAudioMaintenancePermission() { session.revokeAudioMaintenancePermission() }
+    var supportsSystemSubtitleGeneration: Bool { true }
+    func setSubtitlePCMTap(_ tap: AudioPCMSubtitleTap?) { session.setSubtitlePCMTap(tap) }
+    func snapshotUpcomingAudioForHaptics(maxSeconds: TimeInterval) -> [AudioPCMSubtitleChunk] {
+        session.snapshotUpcomingAudioForHaptics(maxSeconds: maxSeconds)
+    }
 
     var playbackRate: Float {
         get { session.playbackRate }
         set { session.playbackRate = newValue }
+    }
+
+    var effectivePlaybackRate: Float {
+        guard isPlaying, pendingSeekTarget == nil else { return 0 }
+        if session.queuedAudioRunway != nil {
+            switch audioOutputAvailability {
+            case .available, .fillOnly:
+                break
+            case .stopped, .pending, .unavailable:
+                return 0
+            }
+        }
+        return max(0, playbackRate)
     }
 
     var volume: Float = 1.0 {
@@ -177,6 +198,9 @@ final class DemandPacedPlayerBackend: PlayerBackend {
     var renderViewController: UIViewController? { session.videoHost }
     func currentDisplayedFrameForTransition() -> UIImage? {
         session.currentDisplayedFrameForTransition()
+    }
+    func currentDisplayedFrameCaptureSource() -> DisplayedFrameCaptureSource? {
+        session.currentDisplayedFrameCaptureSource()
     }
     func currentAmbientSampleImage(targetSize: CGSize) -> UIImage? {
         session.currentAmbientSampleImage(targetSize: targetSize)
@@ -349,6 +373,8 @@ final class DemandPacedPlayerBackend: PlayerBackend {
 
         runtimeGeneration &+= 1
         deliveredRuntimeFault = nil
+        firstFrameBaselinePresentedCount = 0
+        reportedFirstFrameGeneration = nil
 
         session.forceRetirePiP()
         invalidateSeekCoordinator()
@@ -427,6 +453,8 @@ final class DemandPacedPlayerBackend: PlayerBackend {
         }
         runtimeGeneration &+= 1
         deliveredRuntimeFault = nil
+        firstFrameBaselinePresentedCount = 0
+        reportedFirstFrameGeneration = nil
         openTask?.cancel()
         openTask = nil
         session.forceRetirePiP()
@@ -493,6 +521,8 @@ final class DemandPacedPlayerBackend: PlayerBackend {
     ) {
         runtimeGeneration &+= 1
         deliveredRuntimeFault = nil
+        firstFrameBaselinePresentedCount = session.stats.presentedVideoFrames
+        reportedFirstFrameGeneration = nil
         terminalFailure = false
         debugReportWasBuffering = false
         openTask?.cancel()
@@ -554,6 +584,8 @@ final class DemandPacedPlayerBackend: PlayerBackend {
         parkTTLTask = nil
         runtimeGeneration &+= 1
         deliveredRuntimeFault = nil
+        firstFrameBaselinePresentedCount = 0
+        reportedFirstFrameGeneration = nil
         openTask?.cancel()
         openTask = nil
         session.forceRetirePiP()
@@ -639,14 +671,19 @@ final class DemandPacedPlayerBackend: PlayerBackend {
         seekSerial &+= 1
         let replaced = queuedSeekRequest
         let request = SeekRequest(
-            serial: seekSerial, target: time, completion: completion,
-            nativePiPRequest: nativePiPRequest
+            serial: seekSerial,
+            target: time,
+            gate: SeekCompletionGate(
+                completion: completion,
+                nativePiPRequest: nativePiPRequest
+            ),
+            nativePiPOwnerGeneration: nativePiPRequest?.ownerGeneration
         )
         queuedSeekRequest = request
         pendingSeekTarget = time
         logSeekTrace(phase: "request", serial: request.serial, target: time)
         startSeekWorkerIfNeeded()
-        replaced?.nativePiPRequest?.finish(success: false)
+        replaced?.gate.settle(false)
     }
 
     private func startSeekWorkerIfNeeded() {
@@ -673,10 +710,9 @@ final class DemandPacedPlayerBackend: PlayerBackend {
 
         while epoch == seekEpoch, !Task.isCancelled, let request = queuedSeekRequest {
             queuedSeekRequest = nil
-            var nativeSucceeded = false
-            defer { request.nativePiPRequest?.finish(success: nativeSucceeded) }
-            if let native = request.nativePiPRequest,
-               native.ownerGeneration != runtimeGeneration || !session.isReady {
+            defer { request.gate.settle(false) }
+            if let ownerGen = request.nativePiPOwnerGeneration,
+               ownerGen != runtimeGeneration || !session.isReady {
                 if request.serial == seekSerial { pendingSeekTarget = nil }
                 continue
             }
@@ -704,9 +740,7 @@ final class DemandPacedPlayerBackend: PlayerBackend {
             activePreparedSeek = prepared
 
             guard request.serial == seekSerial,
-                  request.nativePiPRequest.map({
-                      $0.ownerGeneration == runtimeGeneration
-                  }) ?? true else {
+                  request.nativePiPOwnerGeneration.map({ $0 == runtimeGeneration }) ?? true else {
                 activePreparedSeek = nil
                 session.abortPreparedSeek(prepared)
                 logSeekTrace(
@@ -746,7 +780,7 @@ final class DemandPacedPlayerBackend: PlayerBackend {
                     ready: false,
                     result: false
                 )
-                request.completion?(false)
+                request.gate.settle(false)
                 continue
             }
 
@@ -763,8 +797,8 @@ final class DemandPacedPlayerBackend: PlayerBackend {
                     guard let self else { return false }
                     return self.seekEpoch == epoch
                         && self.seekSerial == request.serial
-                        && (request.nativePiPRequest.map {
-                            $0.ownerGeneration == self.runtimeGeneration
+                        && (request.nativePiPOwnerGeneration.map {
+                            $0 == self.runtimeGeneration
                         } ?? true)
                 }
             )
@@ -793,9 +827,7 @@ final class DemandPacedPlayerBackend: PlayerBackend {
             }
 
             guard request.serial == seekSerial,
-                  request.nativePiPRequest.map({
-                      $0.ownerGeneration == runtimeGeneration
-                  }) ?? true else {
+                  request.nativePiPOwnerGeneration.map({ $0 == runtimeGeneration }) ?? true else {
                 session.abortPreparedSeek(prepared)
                 logSeekTrace(
                     phase: "abort",
@@ -829,21 +861,18 @@ final class DemandPacedPlayerBackend: PlayerBackend {
                 ready: prepared.isReady,
                 result: ok
             )
-            request.completion?(ok)
-            nativeSucceeded = ok && epoch == seekEpoch && request.serial == seekSerial
+            request.gate.settle(ok && epoch == seekEpoch && request.serial == seekSerial)
         }
     }
 
     private func invalidateSeekCoordinator() {
         revokeAudioMaintenancePermission()
         if activePreparedSeek == nil,
-           let queued = queuedSeekRequest ?? (pendingSeekTarget.map {
-               SeekRequest(serial: seekSerial, target: $0, completion: nil, nativePiPRequest: nil)
-           }) {
+           let target = queuedSeekRequest?.target ?? pendingSeekTarget {
             logSeekTrace(
                 phase: "abort",
-                serial: queued.serial,
-                target: queued.target,
+                serial: queuedSeekRequest?.serial ?? seekSerial,
+                target: target,
                 ready: false,
                 result: false
             )
@@ -855,7 +884,7 @@ final class DemandPacedPlayerBackend: PlayerBackend {
         queuedSeekRequest = nil
         seekWorkerTask?.cancel()
         pendingSeekTarget = nil
-        discarded?.nativePiPRequest?.finish(success: false)
+        discarded?.gate.settle(false)
     }
 
     private func abortActivePreparedSeek() {
@@ -1036,10 +1065,41 @@ final class DemandPacedPlayerBackend: PlayerBackend {
         session.forceRetirePiP()
     }
 
+    func setFirstVideoFrameHandler(
+        _ handler: (@MainActor @Sendable (UInt64) -> Void)?
+    ) {
+        firstVideoFrameHandler = handler
+    }
+
     func setRuntimeFaultHandler(
         _ handler: (@MainActor @Sendable (MediaRuntimeFault) -> Void)?
     ) {
         runtimeFaultHandler = handler
+    }
+
+    private func notifyFirstVideoFrameIfRendered() {
+        guard reportedFirstFrameGeneration != runtimeGeneration,
+              parkedTicket == nil,
+              !terminalFailure,
+              isReadyToPlay,
+              pendingSeekTarget == nil else { return }
+        let presented = session.stats.presentedVideoFrames
+        guard presented > firstFrameBaselinePresentedCount else { return }
+        #if !targetEnvironment(simulator)
+        let readyForReveal: Bool = switch session.demandPresentationHealth {
+        case .visible:
+            true
+        case .attachedButUnproven, .needsFlush:
+            hasObservedPiPLease || presented >= firstFrameBaselinePresentedCount + 3
+        case .missingSurface, .warmSuspended:
+            hasObservedPiPLease
+        case .rendererFailed, .decoderInvalid:
+            false
+        }
+        guard readyForReveal else { return }
+        #endif
+        reportedFirstFrameGeneration = runtimeGeneration
+        firstVideoFrameHandler?(runtimeGeneration)
     }
 
     private func updateObservedPiPLease(_ active: Bool) {
@@ -1227,6 +1287,7 @@ final class DemandPacedPlayerBackend: PlayerBackend {
                 PlayerLog.log("[playback] buffering-exit mt=\(String(format: "%.2f", session.mediaTime))")
             }
             onStateChanged?(.bufferFinished)
+            notifyFirstVideoFrameIfRendered()
         case .paused:
             isPlaying = false
             onStateChanged?(.paused)
@@ -1282,7 +1343,11 @@ final class DemandPacedPlayerBackend: PlayerBackend {
             }
             runtimeFaultHandler?(fault)
         case .tick(let t, let d, _):
+            notifyFirstVideoFrameIfRendered()
             onTickWithGeneration?(t, d, runtimeGeneration, startupTraceToken)
+            publishDeliveryRunway()
+        case .buffered:
+            guard !terminalFailure, parkedTicket == nil else { return }
             publishDeliveryRunway()
         }
     }

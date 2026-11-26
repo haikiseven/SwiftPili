@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -16,23 +17,26 @@ struct PlayerRenderView: UIViewRepresentable {
     let presentationCornerRadius: CGFloat
 
     func makeUIView(context _: Context) -> PlayerContainerView {
-        SurfaceMoveProbe.noteMountStep("makeUIView")
-        return PlayerContainerView()
+        PlayerContainerView()
     }
 
     func updateUIView(_ container: PlayerContainerView, context _: Context) {
         let player = PlayerViewModel.shared
-        SurfaceMoveProbe.noteMountStep(
-            "updateUIView",
-            detail: "gen=\(generation) vc=\(viewController != nil ? 1 : 0)"
-        )
         guard generation == player.playerGeneration else { return }
         if player.registerRenderAttachment(container, surfaceLease: surfaceLease) {
+            let attachedGeneration = container.presentationSnapshot.renderGeneration ?? player.playerGeneration
             container.update(
                 hostedVC: player.backend.renderViewController,
-                generation: player.playerGeneration,
+                generation: attachedGeneration,
                 presentationCornerRadius: presentationCornerRadius
             )
+            container.syncHostedSurfaceLayoutIfNeeded()
+            if container.window != nil {
+                Task { @MainActor [weak player, weak container] in
+                    guard let player, let container else { return }
+                    player.renderAttachmentDidChange(container)
+                }
+            }
         } else {
             container.update(
                 hostedVC: nil,
@@ -40,7 +44,6 @@ struct PlayerRenderView: UIViewRepresentable {
                 presentationCornerRadius: 0
             )
         }
-        player.renderAttachmentDidChange(container)
     }
 
     static func dismantleUIView(_ container: PlayerContainerView, coordinator _: Void) {
@@ -58,6 +61,8 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
     private var attachedGeneration: Int?
     private var presentationCornerRadius: CGFloat = 0
     private var lastLoggedSurface: CGRect = .zero
+
+    var currentPresentationCornerRadius: CGFloat { presentationCornerRadius }
 
     private var recoveryCoverView: UIImageView?
     private var recoveryCoverIdentity: UInt64?
@@ -79,7 +84,8 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
         cover.alpha = 1
         cover.image = image
         cover.contentMode = .scaleAspectFit
-        cover.backgroundColor = .black
+        cover.backgroundColor = .clear
+        cover.isOpaque = false
         cover.isUserInteractionEnabled = false
         if cover.frame != bounds { cover.frame = bounds }
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -173,12 +179,6 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
         }
         let facts = surfaceFacts(incoming: next)
         let needsReattach = InlineSurfaceBindingPolicy.needsReattach(facts)
-        FullscreenTransitionDiagnostics.recordRenderContainer(
-            phase: "update",
-            generation: generation,
-            hasController: next != nil,
-            reattaches: needsReattach
-        )
         guard needsReattach else {
             let previousGeneration = attachedGeneration
             attachedGeneration = generation
@@ -194,32 +194,17 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
             return false
         }
         if hostedVC != nil {
-            FullscreenTransitionDiagnostics.recordRenderContainer(
-                phase: "detach",
-                generation: attachedGeneration ?? -1,
-                hasController: true,
-                reattaches: true
-            )
             PlayerLog.log(
                 "[Surface] inline detach generation=\(attachedGeneration ?? -1) " +
                     "attached=\(facts.hostedViewIsAttached ? 1 : 0) " +
                     "containment=\(facts.hasLiveContainment ? 1 : 0)"
             )
-            if facts.hostedViewIsAttached {
-                SurfaceMoveProbe.noteTeardown(generation: attachedGeneration ?? -1)
-            }
         }
         removeCurrentChild()
         hostedVC = next
         attachedGeneration = generation
         embedIfNeeded()
         if next != nil {
-            FullscreenTransitionDiagnostics.recordRenderContainer(
-                phase: "attach",
-                generation: generation,
-                hasController: true,
-                reattaches: true
-            )
             PlayerLog.log(
                 "[Surface] inline attached generation=\(generation) " +
                     "embedded=\(next?.view.superview === self ? 1 : 0) " +
@@ -252,30 +237,66 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        SurfaceMoveProbe.noteMountStep(
-            "container.didMoveToWindow",
-            detail: "window=\(window != nil ? 1 : 0)"
-        )
         embedIfNeeded()
+        syncHostedSurfaceLayoutIfNeeded()
         PlayerViewModel.shared.renderAttachmentDidChange(self)
+    }
+
+    func syncHostedSurfaceLayoutIfNeeded() {
+        guard window != nil, bounds.width > 1, bounds.height > 1 else { return }
+        embedIfNeeded()
+        if let hostedView = hostedVC?.view, hostedView.superview === self {
+            if hostedView.bounds.size != bounds.size {
+                if UIView.inheritedAnimationDuration == 0 {
+                    UIView.performWithoutAnimation {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        hostedView.frame = bounds
+                        layoutIfNeeded()
+                        hostedView.layoutIfNeeded()
+                        CATransaction.commit()
+                    }
+                } else {
+                    hostedView.frame = bounds
+                    layoutIfNeeded()
+                    hostedView.layoutIfNeeded()
+                }
+            } else {
+                hostedView.layoutIfNeeded()
+            }
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        UIHitchMonitor.count("surface")
+        if window != nil, bounds.width > 1, bounds.height > 1 {
+            embedIfNeeded()
+            if let hostedView = hostedVC?.view, hostedView.superview === self {
+                if hostedView.bounds.size != bounds.size {
+                    if UIView.inheritedAnimationDuration == 0 {
+                        UIView.performWithoutAnimation {
+                            CATransaction.begin()
+                            CATransaction.setDisableActions(true)
+                            hostedView.frame = bounds
+                            hostedView.layoutIfNeeded()
+                            CATransaction.commit()
+                        }
+                    } else {
+                        hostedView.frame = bounds
+                        hostedView.layoutIfNeeded()
+                    }
+                } else {
+                    hostedView.layoutIfNeeded()
+                }
+            }
+        }
         PlayerViewModel.shared.noteInlineVideoRect(from: self)
         PlayerViewModel.shared.renderAttachmentDidChange(self)
         logSurfaceIfMoved()
     }
 
     private func embedIfNeeded() {
-        guard let vc = hostedVC, window != nil else {
-            SurfaceMoveProbe.noteMountStep(
-                "embedIfNeeded.refused",
-                detail: "vc=\(hostedVC != nil ? 1 : 0) window=\(window != nil ? 1 : 0)"
-            )
-            return
-        }
+        guard let vc = hostedVC, window != nil else { return }
         if vc.view.superview === self, vc.parent != nil { return }
 
         if vc.view.superview === self {
@@ -292,11 +313,6 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
             vc.removeFromParent()
         }
 
-        SurfaceMoveProbe.noteEmbed(
-            generation: attachedGeneration ?? -1,
-            wasHosted: vc.view.superview != nil,
-            inWindow: window != nil
-        )
         if let parentVC = parentViewController {
             parentVC.addChild(vc)
             addSubview(vc.view)
@@ -305,6 +321,15 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
         } else {
             addSubview(vc.view)
             pinEdges(vc.view)
+        }
+        if bounds.width > 1, bounds.height > 1 {
+            UIView.performWithoutAnimation {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                vc.view.frame = bounds
+                vc.view.layoutIfNeeded()
+                CATransaction.commit()
+            }
         }
         if let recoveryCoverView { bringSubviewToFront(recoveryCoverView) }
     }
@@ -339,5 +364,55 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
             responder = next
         }
         return nil
+    }
+}
+
+struct PlayerInlineSlotProbe: UIViewRepresentable {
+    let cornerRadius: CGFloat
+
+    func makeUIView(context _: Context) -> InlineSlotProbeView {
+        InlineSlotProbeView(cornerRadius: cornerRadius)
+    }
+
+    func updateUIView(_ uiView: InlineSlotProbeView, context _: Context) {
+        uiView.cornerRadius = cornerRadius
+        uiView.scheduleGeometryReport()
+    }
+}
+
+final class InlineSlotProbeView: UIView {
+    var cornerRadius: CGFloat
+
+    init(cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("InlineSlotProbeView is created in code only")
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        reportGeometry()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        reportGeometry()
+    }
+
+    func scheduleGeometryReport() {
+        Task { @MainActor [weak self] in
+            self?.reportGeometry()
+        }
+    }
+
+    private func reportGeometry() {
+        guard window != nil, bounds.width > 1, bounds.height > 1 else { return }
+        PlayerViewModel.shared.noteInlineSlotGeometry(from: self, cornerRadius: cornerRadius)
     }
 }

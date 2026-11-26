@@ -1,9 +1,10 @@
 import Foundation
 
-struct MuteAuthority: Equatable {
+struct MuteAuthority: Equatable, Sendable {
     enum Reason: String, CaseIterable, Sendable {
         case sponsorSegment
         case seekTravel
+        case userMute
     }
 
     private(set) var reasons: Set<Reason> = []

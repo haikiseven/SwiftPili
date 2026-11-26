@@ -44,29 +44,13 @@ extension PlayerViewModel {
         var text = " bufUI=\(displayed) bufObs=sample bufAgeMs=\(String(format: "%.0f", age))"
         text += " bufRaw=\(Self.bufferDisplayEndpointText(observation.rawEndpoint))"
         guard let sample = observation.display else { return text + " bufPath=raw" }
-        text += " bufPath=\(sample.evidence == nil ? "established" : "evidence")"
         text += " bufAt=\(Self.bufferDisplayEndpointText(sample.position))"
         text += " bufOut=\(Self.bufferDisplayEndpointText(sample.bufferedThrough))"
         text += " bufTracks=\(sample.videoPresent ? "v" : "-")\(sample.audioPresent ? "a" : "-")"
         text += " bufWarm=\(sample.videoWarmSuspended ? 1 : 0)"
-        text += " bufVE=\(Self.bufferDisplayEndpointText(sample.evidence?.video))"
-        text += " bufAE=\(Self.bufferDisplayEndpointText(sample.evidence?.audio))"
-        text += " bufV=\(Self.bufferDisplayEndpointText(sample.resolved.video))"
-        text += " bufA=\(Self.bufferDisplayEndpointText(sample.resolved.audio))"
-        return text + audioDisplayJoinLogText(sample.evidence?.audioJoin)
-    }
-
-    private func audioDisplayJoinLogText(_ join: MediaAudioDisplayJoin?) -> String {
-        guard let join else { return "" }
-        let pcm = Self.exactBufferTimeText(join.pcmEnd)
-        let source = Self.exactBufferTimeText(join.sourceEnd)
-        let append = join.appendEnd.map { String(format: "%.9f", $0) } ?? "-"
-        return " bufAJoin=\(join.result.rawValue) bufAPCM=\(pcm) bufASrc=\(source) bufAAppend=\(append)"
-    }
-
-    private static func exactBufferTimeText(_ time: MediaDisplayTime?) -> String {
-        guard let time else { return "-" }
-        return "\(time.value)/\(time.scale)"
+        text += " bufV=\(Self.bufferDisplayEndpointText(sample.videoEnd))"
+        text += " bufA=\(Self.bufferDisplayEndpointText(sample.audioEnd))"
+        return text
     }
 
     private static func bufferDisplayEndpointText(_ value: TimeInterval?) -> String {
@@ -123,45 +107,6 @@ extension PlayerViewModel {
             )
         }
         demandBackgroundStageTape = nil
-    }
-
-    nonisolated static func probeMainThreadAcrossTransition() {
-        guard PlayerLog.isCapturing else { return }
-        Task.detached(priority: .userInitiated) {
-            guard PlayerLog.isCapturing else { return }
-            var running = 0
-            var waiting = 0
-            var other = 0
-            var peakUsage = 0.0
-            let deadline = ContinuousClock.now + .seconds(2)
-            let postedAt = ContinuousClock.now
-            nonisolated(unsafe) var hopMilliseconds = -1
-            DispatchQueue.main.async {
-                let elapsed = ContinuousClock.now - postedAt
-                hopMilliseconds = Int(elapsed.components.seconds * 1000
-                    + elapsed.components.attoseconds / 1_000_000_000_000_000)
-            }
-            while ContinuousClock.now < deadline {
-                guard PlayerLog.isCapturing else { return }
-                let sample = PowerProfiler.sampleSystem()
-                if let main = sample.threads.first(where: { $0.isMain }) {
-                    peakUsage = max(peakUsage, main.usage)
-                    switch main.runStateLabel {
-                    case "running": running += 1
-                    case "waiting": waiting += 1
-                    default: other += 1
-                    }
-                }
-                guard PlayerLog.isCapturing else { return }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            PlayerLog.log(
-                "[Lifecycle] background probe mainRunning=\(running) " +
-                "mainWaiting=\(waiting) mainOther=\(other) " +
-                "mainCpuPeak=\(Int(peakUsage))% " +
-                "mainQueueHop=\(hopMilliseconds)ms"
-            )
-        }
     }
 
     func markDemandForegroundStage(

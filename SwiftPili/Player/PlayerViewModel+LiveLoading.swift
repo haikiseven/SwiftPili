@@ -9,22 +9,31 @@ extension PlayerViewModel {
         roomID: Int,
         quality: Int = LiveAPI.defaultLiveQuality,
         playInfo preloaded: LivePlayInfo? = nil,
+        aspectRatioHint: CGFloat? = nil,
         preservePlayState: Bool = false,
         owner: String? = nil,
         ownerLease: PlayerOwnerLease? = nil,
-        mediaResetID: UUID? = nil
+        mediaResetID: UUID? = nil,
+        preservingLiveReconnect: Bool = false
     ) async -> Int? {
-        await Task {
+        let loadTask = Task {
             await performLoadLive(
                 roomID: roomID,
                 quality: quality,
                 playInfo: preloaded,
+                aspectRatioHint: aspectRatioHint,
                 preservePlayState: preservePlayState,
                 owner: owner,
                 ownerLease: ownerLease,
-                mediaResetID: mediaResetID
+                mediaResetID: mediaResetID,
+                preservingLiveReconnect: preservingLiveReconnect
             )
-        }.value
+        }
+        return await withTaskCancellationHandler {
+            await loadTask.value
+        } onCancel: {
+            loadTask.cancel()
+        }
     }
 
     private func openResolvedLiveTuple(
@@ -33,6 +42,8 @@ extension PlayerViewModel {
         hardwareCapabilities: VideoHardwareCapabilities.Snapshot
     ) -> Int {
         currentLiveQuality = resolved.actualQn
+        liveBackupURLs = resolved.backupURLs
+        liveActiveSourceKind = activeBackendKind == .demandPaced ? resolved.liveSourceKind : nil
         publishLiveQualityStats(resolved.actualQn, from: playInfo)
         stats.decoderType = decoderLabel(
             codecs: resolved.codecFourCC,
@@ -41,7 +52,24 @@ extension PlayerViewModel {
         stats.codec = resolved.codecFourCC
         isDASHMode = false
         currentVideoIsAV1 = resolved.metadata.codecName == "av1"
+        if !resolved.backupURLs.isEmpty {
+            PlayerLog.log(
+                "[LiveRecovery] retained \(resolved.backupURLs.count) same-format backup CDN URL(s) " +
+                "for \(resolved.metadata.tupleFamily) qn=\(resolved.actualQn)"
+            )
+        }
         playURL(resolved.url, liveSource: resolved.demandSource(for: currentOwnerLease))
+        if SubtitleStylePreferences.shared.autoSpeechMode != .off {
+            let gen = loadGeneration
+            let lease = currentOwnerLease
+            Task { @MainActor [weak self] in
+                await self?.applyPersistedSubtitlePreferences(
+                    for: [],
+                    expectedGeneration: gen,
+                    ownerLease: lease
+                )
+            }
+        }
         return resolved.actualQn
     }
 
@@ -94,10 +122,12 @@ extension PlayerViewModel {
         roomID: Int,
         quality: Int,
         playInfo preloaded: LivePlayInfo?,
+        aspectRatioHint: CGFloat? = nil,
         preservePlayState: Bool,
         owner: String?,
         ownerLease: PlayerOwnerLease?,
-        mediaResetID: UUID?
+        mediaResetID: UUID?,
+        preservingLiveReconnect: Bool
     ) async -> Int? {
         if let mediaResetID,
            !mediaResetRecovery.accepts(mediaResetID, owner: currentOwnerLease) { return nil }
@@ -118,8 +148,19 @@ extension PlayerViewModel {
             )
             return nil
         }
+        if let activeQuality = consumeMiniPlayerReturnIfLiveStream(
+            roomID: roomID,
+            ownerLease: ownerLease,
+            mediaResetID: mediaResetID,
+            preservingLiveReconnect: preservingLiveReconnect,
+            preservePlayState: preservePlayState
+        ) {
+            return activeQuality
+        }
         retireStartupTraceBeforeNonVODLoad(.live)
         let sameContent = mode == .live && currentRoomID == roomID
+        let initialAspectHint = DetailPlayerGeometry.normalizedAspect(aspectRatioHint)
+        let retainedAspectRatio = sameContent ? videoAspectRatio : nil
         let teardownReason = PlayerReloadPresentationPolicy.reason(
             targetMode: .live,
             currentMode: mode,
@@ -129,9 +170,16 @@ extension PlayerViewModel {
         playbackTerminalState = .active
         if !sameContent {
             nowPlayingMeta = nil
+            portraitPureViewEnabled = false
+            if portraitFullscreenContext?.ownerLease != ownerLease {
+                portraitFullscreenContext = nil
+            }
         }
-        terminalOpenFailure = true
-        stop(reason: teardownReason, mediaResetID: mediaResetID)
+        stop(
+            reason: teardownReason,
+            mediaResetID: mediaResetID,
+            preservingLiveReconnect: preservingLiveReconnect
+        )
         presentationResetPendingForOwnerChange = false
         resetMultiConnectionDisplay()
         loadGeneration += 1
@@ -148,15 +196,22 @@ extension PlayerViewModel {
         if !preservePlayState {
             playbackIntent = .playing
         }
+        terminalOpenFailure = false
         error = nil
         unavailability = nil
+        isBuffering = true
         availableQualities = []
         availableCodecs = []
         availableAudioTiers = []
         playingAudioTier = nil
         stats.quality = 0
         stats.qualityDesc = ""
+        videoAspectRatio = sameContent ? (retainedAspectRatio ?? initialAspectHint) : initialAspectHint
         seedLivePortraitOrientation(from: preloaded, sameContent: sameContent)
+        if !sameContent, preloaded?.isPortrait == nil, let initialAspectHint {
+            isPortraitContent = DeviceCapability.usesCompactPortraitVideoFraming
+                && DetailPlayerGeometry.isPortraitAspect(initialAspectHint, fallback: isPortraitContent)
+        }
         inlineCondensed = false
         portraitCondenseLocked = false
 
@@ -204,11 +259,25 @@ extension PlayerViewModel {
                 )
             }
 
-            guard let url = resolveLiveURL(playInfo) else {
+            guard let resolved = resolveLiveURLs(playInfo) else {
+                if playInfo.liveStatus == 1,
+                   let activeLease = currentOwnerLease,
+                   scheduleLiveRefreshReconnect(
+                       roomID: roomID,
+                       quality: quality,
+                       ownerLease: activeLease,
+                       reason: "no-live-stream-url"
+                   ) {
+                    return nil
+                }
                 guard settleResetPreOpenFailure(loadCompletion, retryable: true) else { return nil }
-                error = String(localized: "No live stream URL found")
+                settleTerminalFailure(TerminalFailurePayload(
+                    message: String(localized: "No live stream URL found")
+                ))
                 return nil
             }
+            liveBackupURLs = resolved.backupURLs
+            liveActiveSourceKind = nil
             publishLiveQualityStats(quality, from: playInfo)
             stats.decoderType = decoderLabel(
                 codecs: "avc1", hardwareSupported: hardwareCapabilities.supports(codecs: "avc1")
@@ -216,7 +285,12 @@ extension PlayerViewModel {
             stats.codec = "live"
             isDASHMode = false
             currentVideoIsAV1 = false
-            playURL(url)
+            if !resolved.backupURLs.isEmpty {
+                PlayerLog.log(
+                    "[LiveRecovery] retained \(resolved.backupURLs.count) same-format backup CDN URL(s) for vlc qn=\(quality)"
+                )
+            }
+            playURL(resolved.url)
             return quality
         } catch {
             guard mediaResetRecovery.allowsLoadCompletion(
@@ -234,6 +308,7 @@ extension PlayerViewModel {
                 loadCompletion, retryable: error.isCancellation || (refusal?.isRetryable ?? true)
             ) else { return nil }
             if error.isCancellation {
+                isBuffering = false
                 PlayerLog.log("[Player] loadLive cancelled (benign) — no error surfaced")
                 return nil
             }
@@ -241,9 +316,20 @@ extension PlayerViewModel {
                 markUnavailable(reason, detail: "loadLive")
                 return nil
             }
-            self.error = error.localizedDescription
-            isBuffering = false
-            PlayerLog.log("[Player] loadLive failed: \(error)")
+            if let activeLease = currentOwnerLease,
+               StreamTransportFailure.preserving(error, stage: .resolver)?.isEligible == true,
+               scheduleLiveRefreshReconnect(
+                   roomID: roomID,
+                   quality: quality,
+                   ownerLease: activeLease,
+                   reason: "getPlayInfo: \(error.localizedDescription)"
+               ) {
+                return nil
+            }
+            settleTerminalFailure(TerminalFailurePayload(
+                message: error.localizedDescription,
+                logMessage: "[Player] loadLive failed: \(error)"
+            ))
             return nil
         }
     }
@@ -287,6 +373,18 @@ extension PlayerViewModel {
 
         switch route {
         case .refused(let failure):
+            if failure.isRetryable,
+               playInfo.liveStatus == 1,
+               let roomID = currentRoomID,
+               let activeLease = currentOwnerLease,
+               scheduleLiveRefreshReconnect(
+                   roomID: roomID,
+                   quality: quality,
+                   ownerLease: activeLease,
+                   reason: "no-compatible-candidate"
+               ) {
+                return nil
+            }
             guard settleResetPreOpenFailure(
                 loadCompletion, retryable: failure.isRetryable
             ) else { return nil }
@@ -367,9 +465,34 @@ extension PlayerViewModel {
         }
     }
 
-    private func resolveLiveURL(_ info: LivePlayInfo) -> URL? {
+    private func resolveLiveURLs(_ info: LivePlayInfo) -> (url: URL, backupURLs: [URL])? {
         guard let streams = info.playurlInfo?.playurl?.stream, !streams.isEmpty else {
             PlayerLog.log("[Player] live: no streams in playInfo")
+            return nil
+        }
+
+        func orderedEndpoints(
+            for codec: LivePlayInfo.PlayurlInfo.Playurl.StreamInfo.FormatInfo.CodecInfo
+        ) -> (url: URL, backupURLs: [URL])? {
+            if let urlInfos = codec.urlInfo, !urlInfos.isEmpty {
+                let urls = urlInfos.compactMap { URL(string: $0.host + codec.baseUrl + $0.extra) }
+                guard let primary = urls.first else { return nil }
+                let primaryHost = primary.host?.lowercased()
+                var seen: Set<URL> = [primary]
+                var distinctHost: [URL] = []
+                var sameHost: [URL] = []
+                for candidate in urls.dropFirst() where seen.insert(candidate).inserted {
+                    if let primaryHost, candidate.host?.lowercased() != primaryHost {
+                        distinctHost.append(candidate)
+                    } else {
+                        sameHost.append(candidate)
+                    }
+                }
+                return (primary, distinctHost + sameHost)
+            }
+            if let url = URL(string: codec.baseUrl) {
+                return (url, [])
+            }
             return nil
         }
 
@@ -397,18 +520,12 @@ extension PlayerViewModel {
                 }
 
                 for codec in sortedCodecs {
-                    for urlInfo in codec.urlInfo ?? [] {
-                        let rawURL = urlInfo.host + codec.baseUrl + urlInfo.extra
-                        guard let url = URL(string: rawURL) else { continue }
+                    if let resolved = orderedEndpoints(for: codec) {
                         PlayerLog.log(
                             "[Player] live: \(stream.protocolName)/\(format.formatName)/" +
                                 "\(codec.codecName) qn=\(codec.currentQn ?? 0)"
                         )
-                        return url
-                    }
-                    if codec.urlInfo == nil || codec.urlInfo?.isEmpty == true,
-                       let url = URL(string: codec.baseUrl) {
-                        return url
+                        return resolved
                     }
                 }
             }
@@ -416,17 +533,12 @@ extension PlayerViewModel {
 
         if let stream = streams.first,
            let format = stream.format.first,
-           let codec = format.codec.first {
+           let codec = format.codec.first,
+           let resolved = orderedEndpoints(for: codec) {
             PlayerLog.log(
                 "[Player] live fallback: \(stream.protocolName)/\(format.formatName)/\(codec.codecName)"
             )
-            if let urlInfo = codec.urlInfo?.first,
-               let url = URL(string: urlInfo.host + codec.baseUrl + urlInfo.extra) {
-                return url
-            }
-            if let url = URL(string: codec.baseUrl) {
-                return url
-            }
+            return resolved
         }
 
         PlayerLog.log("[Player] live: no usable stream found")
@@ -434,8 +546,7 @@ extension PlayerViewModel {
     }
 
     func seedLivePortraitOrientation(from playInfo: LivePlayInfo?, sameContent: Bool) {
-        let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let hint = isPad ? false : playInfo?.isPortrait
+        let hint = DeviceCapability.usesCompactPortraitVideoFraming ? playInfo?.isPortrait : false
         if !sameContent {
             isPortraitContent = hint ?? false
         } else if let hint, !portraitPropagation.hasValidVideoGeometry {

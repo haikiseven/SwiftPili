@@ -1,4 +1,11 @@
+import CoreVideo
 import UIKit
+
+struct DisplayedFrameCaptureSource: @unchecked Sendable {
+    let pixelBuffer: CVPixelBuffer
+    let displayScale: CGFloat
+}
+
 enum PlayerStateEvent: Sendable {
     case readyToPlay
     case buffering
@@ -116,8 +123,12 @@ protocol PlayerBackend: AnyObject {
     var videoEnhancementTelemetry: VideoEnhancementTelemetry { get }
     var audioMaintenanceAdmission: (@MainActor () -> AudioMaintenancePermit?)? { get set }
     func revokeAudioMaintenancePermission()
+    var supportsSystemSubtitleGeneration: Bool { get }
+    func setSubtitlePCMTap(_ tap: AudioPCMSubtitleTap?)
+    func snapshotUpcomingAudioForHaptics(maxSeconds: TimeInterval) -> [AudioPCMSubtitleChunk]
 
     var playbackRate: Float { get set }
+    var effectivePlaybackRate: Float { get }
     var volume: Float { get set }
     var isMuted: Bool { get set }
 
@@ -126,6 +137,7 @@ protocol PlayerBackend: AnyObject {
     var renderViewController: UIViewController? { get }
 
     func currentDisplayedFrameForTransition() -> UIImage?
+    func currentDisplayedFrameCaptureSource() -> DisplayedFrameCaptureSource?
     func currentAmbientSampleImage(targetSize: CGSize) -> UIImage?
 
     func setScaleMode(_ mode: VideoScaleMode)
@@ -207,6 +219,9 @@ protocol PlayerBackend: AnyObject {
     // MARK: - Events
 
     var onStateChanged: (@MainActor @Sendable (PlayerStateEvent) -> Void)? { get set }
+    func setFirstVideoFrameHandler(
+        _ handler: (@MainActor @Sendable (_ generation: UInt64) -> Void)?
+    )
     func setRuntimeFaultHandler(
         _ handler: (@MainActor @Sendable (MediaRuntimeFault) -> Void)?
     )
@@ -215,6 +230,10 @@ protocol PlayerBackend: AnyObject {
 }
 
 extension PlayerBackend {
+    var effectivePlaybackRate: Float {
+        isPlaying ? playbackRate : 0
+    }
+
     var equalizerConfiguration: PlayerEqualizerConfiguration {
         get { .defaults }
         set { _ = newValue }
@@ -232,10 +251,17 @@ extension PlayerBackend {
         set { _ = newValue }
     }
     func revokeAudioMaintenancePermission() {}
+    var supportsSystemSubtitleGeneration: Bool { false }
+    func setSubtitlePCMTap(_: AudioPCMSubtitleTap?) {}
+    func snapshotUpcomingAudioForHaptics(maxSeconds: TimeInterval) -> [AudioPCMSubtitleChunk] {
+        _ = maxSeconds
+        return []
+    }
 
     var bufferDisplaySample: MediaBufferDisplaySample? { nil }
 
     func currentDisplayedFrameForTransition() -> UIImage? { nil }
+    func currentDisplayedFrameCaptureSource() -> DisplayedFrameCaptureSource? { nil }
     func currentAmbientSampleImage(targetSize: CGSize) -> UIImage? {
         _ = targetSize
         return nil
@@ -244,6 +270,10 @@ extension PlayerBackend {
     func setDemandPresentationCornerRadius(_ radius: CGFloat) {
         _ = radius
     }
+
+    func setFirstVideoFrameHandler(
+        _: (@MainActor @Sendable (UInt64) -> Void)?
+    ) {}
 
     func setRuntimeFaultHandler(
         _: (@MainActor @Sendable (MediaRuntimeFault) -> Void)?

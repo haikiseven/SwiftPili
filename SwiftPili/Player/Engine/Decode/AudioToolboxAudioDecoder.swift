@@ -4,7 +4,11 @@ import Foundation
 private let converterNoInputDataAvailable: OSStatus = 0x6E6F_6474
 
 actor AudioToolboxAudioDecoder: MediaAudioDecoding {
-    private var converter: AudioConverterRef?
+    private struct ConverterHandle: @unchecked Sendable {
+        let ref: AudioConverterRef
+    }
+
+    private var converter: ConverterHandle?
     private var retainedConverterInput: InputBox?
     private var opened = false
     private var inputSampleRate: Double = 44_100
@@ -21,16 +25,24 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
     )
     private(set) var framesProduced = 0
     private var pendingAccessUnits: [PendingAccessUnit] = []
+    private var decodeScratch: [Float] = []
     private var hasVerifiedNativePCMFormat = false
     private var hasVerifiedSRCLayout = false
     private var nativeAccessUnitBoundaryKnown = false
     private var noPCMReturns = 0
     private var lastDiagnostics = MediaAudioDecodeDiagnostics.unavailable
 
+    deinit {
+        if let converter {
+            _ = withExtendedLifetime(retainedConverterInput) {
+                AudioConverterDispose(converter.ref)
+            }
+        }
+    }
+
     private struct PendingAccessUnit {
         let pts: TimeInterval
         let timing: MediaAudioPacketTiming?
-        let displayCoverage: MediaDisplayLease?
     }
 
     private final class InputBox: @unchecked Sendable {
@@ -149,7 +161,13 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
                 )
             }
         }
-        self.converter = converterOut
+        self.converter = ConverterHandle(ref: converterOut)
+        var openSucceeded = false
+        defer {
+            if !openSucceeded {
+                closeNative()
+            }
+        }
         self.opened = true
         self.framesProduced = 0
         resetResampler()
@@ -199,9 +217,6 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
         self.nativeDecodedSampleRate = negotiatedOutputRate
         self.outChannels = negotiatedOutputChannels
         if abs(negotiatedInputRate - negotiatedOutputRate) > 0.5 {
-            AudioConverterDispose(converterOut)
-            self.converter = nil
-            self.opened = false
             throw MediaEngineError.notImplemented(
                 "\(label) converter negotiated \(Int(negotiatedInputRate))Hz in / " +
                 "\(Int(negotiatedOutputRate))Hz out; a rate conversion inside the " +
@@ -282,6 +297,7 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
         } else {
             aacFlags = "fpp=\(input.compressedFramesPerPacket) "
         }
+        openSucceeded = true
         PlayerLog.log(
             "[PathA] \(label) decoder open " + codecDetail +
             "decode=\(Int(negotiatedOutputRate))Hz pcm=\(Int(outSampleRate))Hz/" +
@@ -298,9 +314,7 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
         )
     }
 
-    func decode(
-        _ packet: MediaPacket, pendingDisplaySupport: AudioPendingDisplaySupport
-    ) async throws -> [MediaAudioFrame] {
+    func decode(_ packet: MediaPacket) async throws -> [MediaAudioFrame] {
         try Task.checkCancellation()
         guard opened, let converter else { throw MediaEngineError.stopped }
         guard packet.track == .audio, !packet.data.isEmpty else { return [] }
@@ -339,24 +353,25 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
             converterRatioCapacityFrames
         )
         let expectedNativeFrames = converterCapacityFrames
-        var pcm = [Float](
-            repeating: 0,
-            count: converterCapacityFrames * Int(outChannels)
-        )
+        let neededSamples = converterCapacityFrames * Int(outChannels)
+        if decodeScratch.count < neededSamples {
+            decodeScratch = [Float](repeating: 0, count: neededSamples)
+        }
         var packetSize = UInt32(converterCapacityFrames)
         let userData = Unmanaged.passUnretained(box).toOpaque()
         let convStatus: OSStatus = withExtendedLifetime((retainedConverterInput, box)) {
-            pcm.withUnsafeMutableBytes { raw in
+            decodeScratch.withUnsafeMutableBytes { raw in
+                let byteCount = neededSamples * MemoryLayout<Float>.size
                 var bufferList = AudioBufferList(
                     mNumberBuffers: 1,
                     mBuffers: AudioBuffer(
                         mNumberChannels: outChannels,
-                        mDataByteSize: UInt32(raw.count),
+                        mDataByteSize: UInt32(byteCount),
                         mData: raw.baseAddress
                     )
                 )
                 return AudioConverterFillComplexBuffer(
-                    converter,
+                    converter.ref,
                     callback,
                     userData,
                     &packetSize,
@@ -373,13 +388,10 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
             && (convStatus == noErr || (convStatus == converterNoInputDataAvailable && box.toldToWait))
         pendingAccessUnits.append(PendingAccessUnit(
             pts: packet.pts,
-            timing: packet.audioTiming,
-            displayCoverage: currentInputWasAccepted ? packet.displayCoverage : nil
+            timing: packet.audioTiming
         ))
         nativeAccessUnitBoundaryKnown = nativeAccessUnitBoundaryKnown && currentInputWasAccepted
             && (frames == 0 || frames == expectedConfigurationFrames)
-        let hasCompleteNativeAccessUnit = hasVerifiedNativePCMFormat && nativeAccessUnitBoundaryKnown
-            && frames == expectedConfigurationFrames && !pendingAccessUnits.isEmpty
         if convStatus != noErr, convStatus != converterNoInputDataAvailable, packetSize == 0 {
             recordDiagnostics(
                 status: .converterError,
@@ -417,21 +429,15 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
             return []
         }
         let emitted = pendingAccessUnits[0]
-        let outputPCM: [Float]
+        let passthroughRate = abs(nativeDecodedSampleRate - outSampleRate) <= 0.5
+        let resampledPCM: [Float]
         let outputFrames: Int
-        let verifiedTail: AudioDisplayDecodedTail?
-        if abs(nativeDecodedSampleRate - outSampleRate) <= 0.5 {
-            outputPCM = Array(pcm.prefix(frames * Int(outChannels)))
+        if passthroughRate {
+            resampledPCM = []
             outputFrames = frames
-            verifiedTail = hasCompleteNativeAccessUnit && nativeDecodedSampleRate == outSampleRate
-                ? emitted.displayCoverage?.interval.map { .native($0.upper) } : nil
         } else {
-            let verifiedInput = hasCompleteNativeAccessUnit && hasVerifiedSRCLayout
-                ? verifiedResamplerInput(emitted, frames: frames) : nil
-            let output = pcmResampler.process(pcm, frameCount: frames, verifiedSource: verifiedInput)
-            outputPCM = output.pcm
-            verifiedTail = output.verifiedSourceEnd.map { .resampled($0) }
-            outputFrames = outputPCM.count / Int(outChannels)
+            resampledPCM = pcmResampler.process(decodeScratch, frameCount: frames)
+            outputFrames = resampledPCM.count / Int(outChannels)
         }
         guard outputFrames > 0 else {
             if !pendingAccessUnits.isEmpty {
@@ -456,14 +462,6 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
             )
             return []
         }
-        let displayInterval = MediaDisplayInterval.pcm(
-            start: emitted.displayCoverage?.interval?.lower, frames: outputFrames, rate: outSampleRate
-        )
-        pendingDisplaySupport.install(
-            source: emitted.displayCoverage,
-            interval: displayInterval,
-            verifiedTail: verifiedTail
-        )
         if !pendingAccessUnits.isEmpty { pendingAccessUnits.removeFirst() }
         if framesProduced < 4 {
             PlayerLog.log(
@@ -479,23 +477,49 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
                     } ?? "")
             )
         }
-        let emittedPCM: [Float]
         let emittedChannels: Int
+        let pcmData: Data
         if duplicatesMonoToStereo {
-            var stereo = [Float]()
-            stereo.reserveCapacity(outputPCM.count * 2)
-            for sample in outputPCM {
-                stereo.append(sample)
-                stereo.append(sample)
-            }
-            emittedPCM = stereo
             emittedChannels = Int(Self.engineChannelCount)
+            let monoCount = passthroughRate ? frames : resampledPCM.count
+            let stereo = [Float](unsafeUninitializedCapacity: monoCount * 2) { dst, initializedCount in
+                guard let d = dst.baseAddress else {
+                    initializedCount = 0
+                    return
+                }
+                if passthroughRate {
+                    decodeScratch.withUnsafeBufferPointer { src in
+                        guard let s = src.baseAddress else { return }
+                        for i in 0..<monoCount {
+                            let sample = s[i]
+                            d[i * 2] = sample
+                            d[i * 2 + 1] = sample
+                        }
+                    }
+                } else {
+                    resampledPCM.withUnsafeBufferPointer { src in
+                        guard let s = src.baseAddress else { return }
+                        for i in 0..<monoCount {
+                            let sample = s[i]
+                            d[i * 2] = sample
+                            d[i * 2 + 1] = sample
+                        }
+                    }
+                }
+                initializedCount = monoCount * 2
+            }
+            pcmData = stereo.withUnsafeBufferPointer { Data(buffer: $0) }
         } else {
-            emittedPCM = outputPCM
             emittedChannels = Int(outChannels)
-        }
-        let pcmData = emittedPCM.withUnsafeBufferPointer {
-            Data(buffer: $0)
+            if passthroughRate {
+                let sampleCount = frames * Int(outChannels)
+                pcmData = decodeScratch.withUnsafeBufferPointer { buf in
+                    guard let base = buf.baseAddress else { return Data() }
+                    return Data(bytes: base, count: sampleCount * MemoryLayout<Float>.size)
+                }
+            } else {
+                pcmData = resampledPCM.withUnsafeBufferPointer { Data(buffer: $0) }
+            }
         }
         let duration = TimeInterval(outputFrames) / outSampleRate
         framesProduced += 1
@@ -531,7 +555,7 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
         guard !Task.isCancelled else { return }
         if let converter {
             let status = withExtendedLifetime(retainedConverterInput) {
-                AudioConverterReset(converter)
+                AudioConverterReset(converter.ref)
             }
             nativeAccessUnitBoundaryKnown = status == noErr
             if status == noErr {
@@ -560,7 +584,7 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
     private func closeNative() {
         if let converter {
             _ = withExtendedLifetime(retainedConverterInput) {
-                AudioConverterDispose(converter)
+                AudioConverterDispose(converter.ref)
             }
         }
         converter = nil
@@ -574,6 +598,7 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
         nativeAccessUnitBoundaryKnown = false
         input = nil
         pendingAccessUnits.removeAll()
+        decodeScratch.removeAll()
         noPCMReturns = 0
         lastDiagnostics = MediaAudioDecodeDiagnostics(
             status: .idle,
@@ -631,20 +656,6 @@ actor AudioToolboxAudioDecoder: MediaAudioDecoding {
             pendingAccessUnits: pendingAccessUnits.count,
             noPCMReturns: noPCMReturns
         )
-    }
-
-    private func verifiedResamplerInput(_ unit: PendingAccessUnit, frames: Int) -> MediaDisplayLease? {
-        guard let source = unit.displayCoverage, source.isCurrent,
-              let interval = source.interval, let timing = unit.timing,
-              timing.effectiveTimescale == Double(timing.trackTimescale) else { return nil }
-        let scale = Int64(timing.trackTimescale)
-        let declaredEnd = timing.ptsTicks.addingReportingOverflow(Int64(timing.durationTicks))
-        guard !declaredEnd.overflow,
-              MediaDisplayTime(timing.ptsTicks, scale: scale) == interval.lower,
-              MediaDisplayTime(declaredEnd.partialValue, scale: scale) == interval.upper,
-              interval.lower.adding(frames: frames, sampleRate: nativeDecodedSampleRate) == interval.upper
-        else { return nil }
-        return source
     }
 
     private func resetResampler() {

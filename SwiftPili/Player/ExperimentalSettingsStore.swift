@@ -30,6 +30,10 @@ final class ExperimentalSettingsStore {
         videoEnhancementDefaultFrameInterpolation = VideoEnhancementPreferences.defaultFrameInterpolationEnabled
         videoEnhancementDefaultRate = VideoEnhancementPreferences.interpolationRate
         videoEnhancementDefaultScale = VideoEnhancementPreferences.superResolutionScale
+        videoEnhancementDefaultTargetResolution = VideoEnhancementPreferences.superResolutionTargetResolution
+        videoEnhancementDefaultSharpness = VideoEnhancementPreferences.superResolutionSharpness
+        videoEnhancementMaxInputResolution = VideoEnhancementPreferences.maxInputResolution
+        videoEnhancementLimitToScreen = VideoEnhancementPreferences.limitToScreenResolution
         storageError = record.storageError
         publish(record.snapshot)
     }
@@ -63,10 +67,72 @@ final class ExperimentalSettingsStore {
 
     @discardableResult
     func setGranted(_ granted: Bool, for feature: ExperimentalFeature) -> Bool {
-        guard snapshot.masterEnabled else { return false }
+        if feature.isAlwaysAvailableGraduated {
+            return true
+        }
+        guard feature.isGraduated || snapshot.masterEnabled else { return false }
         var next = snapshot
         next.grants[feature] = granted
-        return commit(next)
+        let committed = commit(next)
+        if committed {
+            if feature == .ambient {
+                PlayerPlaybackPreferences.ambientModeEnabled = granted
+            } else if feature == .decoderPrewarm {
+                UserDefaults.standard.set(granted, forKey: ExperimentalSettingsPreferences.decoderPrewarmDefaultsKey)
+            }
+        }
+        return committed
+    }
+
+    var ambientModeEnabled: Bool { isAllowed(.ambient) }
+
+    @discardableResult
+    func setAmbientModeEnabled(_ enabled: Bool) -> Bool {
+        PlayerPlaybackPreferences.ambientModeEnabled = enabled
+        var next = snapshot
+        next.grants[.ambient] = enabled
+        if bootstrapped, storageError == nil {
+            return commit(next)
+        }
+        publish(next)
+        return true
+    }
+
+    var decoderPrewarmEnabled: Bool { isAllowed(.decoderPrewarm) }
+
+    @discardableResult
+    func setDecoderPrewarmEnabled(_ enabled: Bool) -> Bool {
+        UserDefaults.standard.set(enabled, forKey: ExperimentalSettingsPreferences.decoderPrewarmDefaultsKey)
+        var next = snapshot
+        next.grants[.decoderPrewarm] = enabled
+        if bootstrapped, storageError == nil {
+            return commit(next)
+        }
+        publish(next)
+        return true
+    }
+
+    var http2ProbeEnabled: Bool { isAllowed(.http2Probe) }
+
+    @discardableResult
+    func setHTTP2ProbeEnabled(_ enabled: Bool) -> Bool {
+        guard storageError == nil else { return false }
+        var next = snapshot
+        next.masterEnabled = enabled
+        next.grants[.http2Probe] = enabled
+        if bootstrapped {
+            return commit(next)
+        }
+        publish(next)
+        return true
+    }
+
+    @discardableResult
+    func setDebugLoggingEnabled(_ enabled: Bool) -> Bool {
+        guard isAllowed(.diagnostics) else { return false }
+        PlayerLog.setEnabled(enabled)
+        notifyObservers([.diagnostics])
+        return true
     }
 
     @discardableResult
@@ -86,6 +152,21 @@ final class ExperimentalSettingsStore {
 
     private(set) var videoEnhancementDefaultRate = VideoEnhancementPreferences.interpolationRate
     private(set) var videoEnhancementDefaultScale = VideoEnhancementPreferences.superResolutionScale
+    private(set) var videoEnhancementDefaultTargetResolution =
+        VideoEnhancementPreferences.superResolutionTargetResolution
+    private(set) var videoEnhancementDefaultSharpness = VideoEnhancementPreferences.superResolutionSharpness
+    private(set) var videoEnhancementMaxInputResolution = VideoEnhancementPreferences.maxInputResolution
+    private(set) var videoEnhancementLimitToScreen = VideoEnhancementPreferences.limitToScreenResolution
+
+    @discardableResult
+    func setVideoEnhancementLimitToScreen(_ value: Bool) -> Bool {
+        guard isAllowed(.videoEnhancement), storageError == nil else { return false }
+        guard videoEnhancementLimitToScreen != value else { return true }
+        VideoEnhancementPreferences.limitToScreenResolution = value
+        videoEnhancementLimitToScreen = value
+        notifyObservers([.videoEnhancement])
+        return true
+    }
 
     @discardableResult
     func setVideoEnhancementDefaultSRMode(_ mode: VideoSuperResolutionMode) -> Bool {
@@ -123,6 +204,36 @@ final class ExperimentalSettingsStore {
         guard videoEnhancementDefaultScale != scale else { return true }
         VideoEnhancementPreferences.superResolutionScale = scale
         videoEnhancementDefaultScale = scale
+        notifyObservers([.videoEnhancement])
+        return true
+    }
+
+    @discardableResult
+    func setVideoEnhancementDefaultTargetResolution(_ target: VideoSuperResolutionTargetResolution) -> Bool {
+        guard isAllowed(.videoEnhancement), storageError == nil else { return false }
+        guard videoEnhancementDefaultTargetResolution != target else { return true }
+        VideoEnhancementPreferences.superResolutionTargetResolution = target
+        videoEnhancementDefaultTargetResolution = target
+        notifyObservers([.videoEnhancement])
+        return true
+    }
+
+    @discardableResult
+    func setVideoEnhancementDefaultSharpness(_ sharpness: VideoSuperResolutionSharpness) -> Bool {
+        guard isAllowed(.videoEnhancement), storageError == nil else { return false }
+        guard videoEnhancementDefaultSharpness != sharpness else { return true }
+        VideoEnhancementPreferences.superResolutionSharpness = sharpness
+        videoEnhancementDefaultSharpness = sharpness
+        notifyObservers([.videoEnhancement])
+        return true
+    }
+
+    @discardableResult
+    func setVideoEnhancementMaxInputResolution(_ limit: VideoEnhancementMaxInputResolution) -> Bool {
+        guard isAllowed(.videoEnhancement), storageError == nil else { return false }
+        guard videoEnhancementMaxInputResolution != limit else { return true }
+        VideoEnhancementPreferences.maxInputResolution = limit
+        videoEnhancementMaxInputResolution = limit
         notifyObservers([.videoEnhancement])
         return true
     }
@@ -204,10 +315,18 @@ final class ExperimentalSettingsStore {
 
     private func publish(_ next: ExperimentalSettingsSnapshot) {
         let changed = Set(ExperimentalFeature.allCases.filter { snapshot.isAllowed($0) != next.isAllowed($0) })
-        for feature in changed {
-            access[feature]?.permit.revoke()
-            access[feature] = next.isAllowed(feature)
-                ? ExperimentalAccessReceipt(feature: feature, id: UUID(), permit: ExperimentalAccessPermit()) : nil
+        for feature in ExperimentalFeature.allCases {
+            if next.isAllowed(feature) {
+                if access[feature] == nil || changed.contains(feature) {
+                    access[feature]?.permit.revoke()
+                    access[feature] = ExperimentalAccessReceipt(
+                        feature: feature, id: UUID(), permit: ExperimentalAccessPermit()
+                    )
+                }
+            } else if access[feature] != nil {
+                access[feature]?.permit.revoke()
+                access[feature] = nil
+            }
         }
         if changed.contains(.commentTools) { retireAutoVerification() }
         let overridesChanged = snapshot.diagnosticOverrides != next.diagnosticOverrides

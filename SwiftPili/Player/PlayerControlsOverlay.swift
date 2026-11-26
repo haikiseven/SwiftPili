@@ -5,10 +5,12 @@ struct PlayerControlsScrim: View {
         LinearGradient(
             stops: [
                 .init(color: .black.opacity(0.46), location: 0),
-                .init(color: .black.opacity(0.12), location: 0.12),
-                .init(color: .clear, location: 0.28),
-                .init(color: .clear, location: 0.72),
-                .init(color: .black.opacity(0.4), location: 1),
+                .init(color: .black.opacity(0.12), location: 0.14),
+                .init(color: .clear, location: 0.30),
+                .init(color: .clear, location: 0.54),
+                .init(color: .black.opacity(0.18), location: 0.72),
+                .init(color: .black.opacity(0.38), location: 0.86),
+                .init(color: .black.opacity(0.56), location: 1),
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -21,6 +23,7 @@ struct PlayerControlsScrim: View {
 struct PlayerControlsOverlay: View {
     let player: PlayerViewModel
     let owner: String
+    let isCurrentOwner: Bool
     let screenLease: PlayerOwnerLease?
     let presentationReceipt: PlayerPresentationReceipt?
     let fullscreenHostIdentity: UUID?
@@ -31,7 +34,11 @@ struct PlayerControlsOverlay: View {
     let chromeInsets: PlayerChromeInsets
     let transportPlacement: PlayerTransportPlacement
     let suppressTransportRow: Bool
+    var containerHeight: CGFloat = 0
+    var suppressScrubPreview: Bool = false
+    var controlAnimation: Animation? = nil
     @Binding var danmakuPanelPresented: Bool
+    @Binding var subtitlePanelPresented: Bool
     @Binding var showSponsorBlock: Bool
 
     var body: some View {
@@ -45,17 +52,25 @@ struct PlayerControlsOverlay: View {
                     liveQualityControl: liveQualityControl,
                     pageNavigationActions: pageNavigationActions,
                     showsAnimeOptions: showsAnimeOptions,
-                    chromeInsets: chromeInsets, danmakuPanelPresented: $danmakuPanelPresented,
+                    chromeInsets: chromeInsets,
+                    danmakuPanelPresented: $danmakuPanelPresented,
+                    subtitlePanelPresented: $subtitlePanelPresented,
                     showSponsorBlock: $showSponsorBlock
                 )
                 Spacer()
                 if transportPlacement == .playerBottomEdge, !suppressTransportRow {
                     PlayerBottomControlBar(
-                        player: player, owner: owner, gestureDisplay: gestureDisplay, chromeInsets: chromeInsets
+                        player: player,
+                        owner: owner,
+                        isCurrentOwner: isCurrentOwner,
+                        gestureDisplay: gestureDisplay,
+                        chromeInsets: chromeInsets,
+                        containerHeight: containerHeight,
+                        suppressScrubPreview: suppressScrubPreview,
+                        controlAnimation: controlAnimation
                     )
                 }
             }
-            .padding(.top, player.isFullscreen ? 8 : 0)
             .padding(.bottom, player.isFullscreen ? 8 : 0)
         }
         .ignoresSafeArea(.keyboard, edges: .all)

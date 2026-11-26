@@ -3,6 +3,88 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
+/// Pure, simulator-testable source/destination pixel-format negotiation helpers for VideoToolbox
+/// frame interpolation (`VTLowLatencyFrameInterpolationConfiguration` and
+/// `VTFrameRateConversionConfiguration`).
+enum VTInterpolationFormatNegotiation {
+    struct FormatPair: Equatable, Sendable {
+        let source: OSType
+        let destination: OSType
+    }
+
+    static func canStage(inputFormat: OSType, targetFormat: OSType) -> Bool {
+        if inputFormat == targetFormat {
+            return MetalNV12PixelConverter.isBiPlanarYUV(inputFormat)
+                || inputFormat == kCVPixelFormatType_32BGRA
+        }
+        if MetalNV12PixelConverter.isNV12(inputFormat) {
+            return MetalNV12PixelConverter.isNV12(targetFormat)
+                || targetFormat == kCVPixelFormatType_32BGRA
+        }
+        if MetalNV12PixelConverter.is10BitBiPlanarYUV(inputFormat) {
+            return MetalNV12PixelConverter.isNV12(targetFormat)
+                || targetFormat == kCVPixelFormatType_32BGRA
+        }
+        return false
+    }
+
+    /// Returns prioritized `(source, destination)` format pairs compatible with `nativeSupported`,
+    /// `sourceAttributeFormats`, `destinationAttributeFormats`, and GPU staging from `inputFormat`.
+    /// Prefers zero-copy matching `inputFormat` first, and prefers symmetric `destination == source`.
+    static func candidateFormatPairs(
+        inputFormat: OSType,
+        nativeSupported: [OSType],
+        sourceAttributeFormats: [OSType],
+        destinationAttributeFormats: [OSType]
+    ) -> [FormatPair] {
+        let sourceCandidates = VTSRNegotiation.candidateFormats(
+            preferred: VTSRNegotiation.sourceFormatPriority(for: inputFormat),
+            nativeSupported: nativeSupported,
+            attributeFormats: sourceAttributeFormats
+        ).filter { candidate in
+            candidate == inputFormat || canStage(inputFormat: inputFormat, targetFormat: candidate)
+        }
+
+        var pairs: [FormatPair] = []
+        for sourceFormat in sourceCandidates {
+            let destPreferred = VTSRNegotiation.destinationFormatPriority(for: sourceFormat)
+            var destCandidates = VTSRNegotiation.candidateFormats(
+                preferred: destPreferred,
+                nativeSupported: nativeSupported,
+                attributeFormats: destinationAttributeFormats
+            )
+            if destCandidates.isEmpty, !destinationAttributeFormats.isEmpty {
+                destCandidates = VTSRNegotiation.candidateFormats(
+                    preferred: destPreferred,
+                    nativeSupported: [],
+                    attributeFormats: destinationAttributeFormats
+                )
+            }
+            for destFormat in destCandidates {
+                let pair = FormatPair(source: sourceFormat, destination: destFormat)
+                if !pairs.contains(pair) {
+                    pairs.append(pair)
+                }
+            }
+        }
+        return pairs
+    }
+
+    static func selectFormatPair(
+        inputFormat: OSType,
+        nativeSupported: [OSType],
+        sourceAttributeFormats: [OSType],
+        destinationAttributeFormats: [OSType]
+    ) -> FormatPair? {
+        candidateFormatPairs(
+            inputFormat: inputFormat,
+            nativeSupported: nativeSupported,
+            sourceAttributeFormats: sourceAttributeFormats,
+            destinationAttributeFormats: destinationAttributeFormats
+        ).first
+    }
+}
+
 enum VideoInterpolationBackendOutcome {
     case interpolated(frames: [MediaVideoFrame])
     case passthrough
@@ -28,6 +110,7 @@ final class VideoToolboxFrameInterpolationBackend {
     private var previousFrame: StoredFrame?
     private var hasSubmittedPair = false
     private var sessionStorage: AnyObject?
+    private let pixelConverter = MetalNV12PixelConverter()
     private var rejectedConfigurations: [RejectedConfiguration] = []
     private var loggedEvents: [DiagnosticKey] = []
     #endif
@@ -36,6 +119,7 @@ final class VideoToolboxFrameInterpolationBackend {
         #if !targetEnvironment(simulator)
         previousFrame = nil
         hasSubmittedPair = false
+        pixelConverter.flush()
         #endif
     }
 
@@ -43,6 +127,7 @@ final class VideoToolboxFrameInterpolationBackend {
         flush()
         #if !targetEnvironment(simulator)
         sessionStorage = nil
+        pixelConverter.tearDown()
         #endif
     }
 
@@ -81,33 +166,58 @@ private extension VideoToolboxFrameInterpolationBackend {
         plan: VideoFrameInterpolationPlan?,
         hasTimeRemaining: @Sendable () -> Bool
     ) async -> VideoInterpolationBackendOutcome {
-        guard hasTimeRemaining() else { return bypass("VT FI deadline") }
-        guard VideoFrameInterpolationTiming.sourceFPS(frame) != nil else {
+        let hasValidTiming = VideoFrameInterpolationTiming.sourceFPS(frame) != nil
+            || (frame.pts.isFinite && (plan?.sourceInterval ?? 0) > 0)
+        guard hasValidTiming else {
             return bypass("VT FI invalid source timing")
         }
         if let reason = VideoFramePairFormat.interpolationBypassReason(frame.pixelBuffer) {
             return bypass(reason)
         }
+        guard hasTimeRemaining() else {
+            // Preserve the current frame as reference so the very next pair interpolates immediately
+            // via `.random` mode instead of dropping two consecutive pairs.
+            previousFrame = StoredFrame(frame)
+            hasSubmittedPair = false
+            return .bypassed(reason: VTInterpolationFailure.deadline.reason)
+        }
         guard let plan, let previous = previousFrame,
               VideoFrameInterpolationTiming(
-                previousPTS: previous.pts, previousDuration: previous.duration, current: frame
+                previousPTS: previous.pts,
+                previousDuration: previous.duration,
+                current: frame,
+                expectedInterval: plan.sourceInterval
               ) != nil, VideoFramePairFormat.matches(previous.pixelBuffer, frame.pixelBuffer) else {
             flush()
             previousFrame = StoredFrame(frame)
             return .passthrough
         }
+        guard !plan.phases.isEmpty else {
+            previousFrame = StoredFrame(frame)
+            hasSubmittedPair = false
+            return .passthrough
+        }
 
         let raster = VTInterpolationRaster(frame.pixelBuffer)
-        let key = VTInterpolationSessionKey(raster: raster, phaseCount: plan.phases.count)
+        let key = VTInterpolationSessionKey(raster: raster, plan: plan)
         do {
             let session = try ensureSession(
-                key, input: frame.pixelBuffer, previousPTS: previous.pts, hasTimeRemaining: hasTimeRemaining
+                key,
+                input: frame.pixelBuffer,
+                initialPhaseCount: plan.phases.count,
+                previousPTS: previous.pts,
+                hasTimeRemaining: hasTimeRemaining
             )
             return try await synthesize(
                 previous: previous, current: frame, plan: plan, session: session, hasTimeRemaining: hasTimeRemaining
             )
         } catch let failure as VTInterpolationFailure {
             if let detail = failure.detail { logOnce(raster, event: failure.reason, detail) }
+            if failure.preservesReference {
+                previousFrame = StoredFrame(frame)
+                hasSubmittedPair = false
+                return .bypassed(reason: failure.reason)
+            }
             return bypass(failure.reason)
         } catch {
             let error = error as NSError
@@ -148,6 +258,7 @@ private extension VideoToolboxFrameInterpolationBackend {
     func ensureSession(
         _ key: VTInterpolationSessionKey,
         input: CVPixelBuffer,
+        initialPhaseCount: Int,
         previousPTS: TimeInterval,
         hasTimeRemaining: @Sendable () -> Bool
     ) throws -> VTInterpolationSession {
@@ -158,7 +269,7 @@ private extension VideoToolboxFrameInterpolationBackend {
         hasSubmittedPair = false
         let raster = key.raster
         var rejected: [String] = []
-        for kind in VTInterpolationKind.candidates(for: raster) {
+        for kind in VTInterpolationKind.candidates(for: key) {
             guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
             if let cached = rejectedConfigurations.first(where: { $0.key == key && $0.kind == kind }) {
                 rejected.append(cached.detail)
@@ -167,14 +278,19 @@ private extension VideoToolboxFrameInterpolationBackend {
             do {
                 let configuration = try kind.negotiate(key).get()
                 let session = try VTInterpolationSession(
-                    key: key, kind: kind, configuration: configuration, hasTimeRemaining: hasTimeRemaining
+                    key: key,
+                    kind: kind,
+                    configuration: configuration,
+                    initialPhaseCount: initialPhaseCount,
+                    hasTimeRemaining: hasTimeRemaining
                 )
                 sessionStorage = session
-                logOnce(raster, event: "\(kind.rawValue) negotiation phases=\(key.phaseCount)",
+                logOnce(raster, event: "\(kind.rawValue) negotiation mode=\(key.mode.diagnosticLabel)",
                         "\(configuration.detail) startup=0 " +
                     "sourcePadding=\(configuration.source.padding) " +
                     "destinationPadding=\(configuration.destination.padding) " +
-                    "inputPadding=\(VTInterpolationPadding(input)) \(rejected.joined(separator: " | "))")
+                    "inputPadding=\(VTInterpolationPadding(input)) " +
+                    "rejected=[\(rejected.joined(separator: " | "))]")
                 return session
             } catch let failure as VTInterpolationFailure {
                 guard failure.isIncompatible else { throw failure }
@@ -183,7 +299,11 @@ private extension VideoToolboxFrameInterpolationBackend {
                 rejected.append(detail)
             }
         }
-        logOnce(raster, event: "negotiation phases=\(key.phaseCount)", rejected.joined(separator: " | "))
+        logOnce(
+            raster,
+            event: "negotiation mode=\(key.mode.diagnosticLabel)",
+            "rejected=[\(rejected.joined(separator: " | "))]"
+        )
         throw VTInterpolationFailure.unsupported
     }
 
@@ -200,7 +320,6 @@ private extension VideoToolboxFrameInterpolationBackend {
         session: VTInterpolationSession,
         hasTimeRemaining: @Sendable () -> Bool
     ) async throws -> VideoInterpolationBackendOutcome {
-        guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
         let previousInput = previous.staged.flatMap(session.directInput) ?? session.directInput(previous.pixelBuffer)
         let currentInput = session.directInput(current.pixelBuffer)
         if previousInput == nil || currentInput == nil {
@@ -208,27 +327,35 @@ private extension VideoToolboxFrameInterpolationBackend {
                 previous: previous.pixelBuffer, current: current.pixelBuffer
             ))
         }
+        session.recordPhaseCount(plan.phases.count)
         let destinations = try plan.phases.map { _ in
-            guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
-            let output = try session.destination.allocate()
-            VideoFramePairFormat.copyInterpretation(from: current.pixelBuffer, to: output)
-            return output
+            try session.destination.allocate()
         }
-        guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
-        let prev = try previousInput ?? session.stage(previous.pixelBuffer)
-        guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
-        let next = try currentInput ?? session.stage(current.pixelBuffer)
+        let prev: CVPixelBuffer
+        if let previousInput {
+            prev = previousInput
+        } else {
+            prev = try await session.stage(previous.pixelBuffer, pixelConverter: pixelConverter)
+        }
+        let next: CVPixelBuffer
+        if let currentInput {
+            next = currentInput
+        } else {
+            next = try await session.stage(current.pixelBuffer, pixelConverter: pixelConverter)
+        }
         guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
         let request = VTInterpolationSession.Request(
             previous: (prev, previous.pts), current: (next, current.pts),
             plan: plan, destinations: destinations, sequential: hasSubmittedPair
         )
-        try await session.process(request, hasTimeRemaining: hasTimeRemaining)
-        guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
+        try await session.process(request)
+        // Never discard already-computed hardware output once `process` succeeds.
+        let outputColorSpace: ScaledVideoOutputMetadata.OutputColorSpace =
+            session.destination.requirements.raster.format == kCVPixelFormatType_32BGRA
+                ? .rgbConverted : .yuvSameAsSource
         for output in destinations {
-            VideoFramePairFormat.copyInterpretation(from: current.pixelBuffer, to: output)
+            ScaledVideoOutputMetadata.copy(from: current.pixelBuffer, to: output, colorSpace: outputColorSpace)
         }
-        guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
         previousFrame = StoredFrame(current, staged: currentInput == nil ? next : nil)
         hasSubmittedPair = true
         return .interpolated(frames: plan.makeFrames(buffers: destinations))
@@ -244,20 +371,67 @@ private extension VideoToolboxFrameInterpolationBackend {
     }
 }
 
+private enum VTInterpolationSessionMode: Equatable {
+    /// Exact uniform dyadic plans (`[0.5]` → level 1, `[0.25, 0.5, 0.75]` → level 2),
+    /// eligible for `VTLowLatencyFrameInterpolationConfiguration`.
+    case dyadic(lowLatencyLevel: Int)
+    /// Arbitrary phases in `(0, 1)` (non-dyadic integer multiples 3×/5× and CFR resampling),
+    /// routed exclusively to a single persistent `VTFrameRateConversionConfiguration` session
+    /// even when `plan.phases.count` varies across consecutive pairs.
+    case arbitraryPhases
+
+    var diagnosticLabel: String {
+        switch self {
+        case let .dyadic(level): "dyadic(\(level))"
+        case .arbitraryPhases: "arbitrary"
+        }
+    }
+}
+
 private struct VTInterpolationSessionKey: Equatable {
     let raster: VTInterpolationRaster
-    let phaseCount: Int
+    let mode: VTInterpolationSessionMode
 
-    var lowLatencyLevel: Int { phaseCount == 3 ? 2 : 1 }
+    init(raster: VTInterpolationRaster, plan: VideoFrameInterpolationPlan) {
+        self.raster = raster
+        if plan.allowsLowLatency, let level = Self.lowLatencyLevel(forPhaseCount: plan.phases.count) {
+            mode = .dyadic(lowLatencyLevel: level)
+        } else {
+            mode = .arbitraryPhases
+        }
+    }
+
+    /// `VTLowLatencyFrameInterpolationConfiguration` exposes `2^x - 1` dyadic points
+    /// (`1` → `[0.5]`, `2` → `[0.25, 0.5, 0.75]`). Plans with `allowsLowLatency == false`
+    /// (including single-phase CFR pairs like `[0.42]`) always return `nil` and use
+    /// `VTFrameRateConversionConfiguration`.
+    var lowLatencyLevel: Int? {
+        if case let .dyadic(level) = mode { return level }
+        return nil
+    }
+
+    var expectedLowLatencyPhaseCount: Int? {
+        switch lowLatencyLevel {
+        case 1: 1
+        case 2: 3
+        default: nil
+        }
+    }
+
+    private static func lowLatencyLevel(forPhaseCount count: Int) -> Int? {
+        switch count {
+        case 1: 1
+        case 3: 2
+        default: nil
+        }
+    }
 }
 
 private enum VTInterpolationKind: String {
     case lowLatency = "LLFI"
-    case frameRateConversion = "FRC"
 
-    static func candidates(for raster: VTInterpolationRaster) -> [Self] {
-        raster.format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            ? [.lowLatency, .frameRateConversion] : [.frameRateConversion]
+    static func candidates(for key: VTInterpolationSessionKey) -> [Self] {
+        key.lowLatencyLevel != nil ? [.lowLatency] : []
     }
 
     @available(iOS 26.0, *)
@@ -268,18 +442,10 @@ private enum VTInterpolationKind: String {
         switch self {
         case .lowLatency:
             guard VTLowLatencyFrameInterpolationConfiguration.isSupported else { return unavailable("device") }
+            guard let level = key.lowLatencyLevel else { return unavailable("phases") }
             guard let config = VTLowLatencyFrameInterpolationConfiguration(
-                frameWidth: raster.width, frameHeight: raster.height, numberOfInterpolatedFrames: key.lowLatencyLevel
+                frameWidth: raster.width, frameHeight: raster.height, numberOfInterpolatedFrames: level
             ) else { return unavailable("dimensions") }
-            return VTInterpolationSession.Configuration.resolve(
-                config, kind: self, formats: config.supportedPixelFormats, raster: raster
-            )
-        case .frameRateConversion:
-            guard VTFrameRateConversionConfiguration.isSupported else { return unavailable("device") }
-            guard let config = VTFrameRateConversionConfiguration(
-                frameWidth: raster.width, frameHeight: raster.height, usePrecomputedFlow: false,
-                qualityPrioritization: .normal, revision: VTFrameRateConversionConfiguration.defaultRevision
-            ) else { return unavailable("dimensions/revision") }
             return VTInterpolationSession.Configuration.resolve(
                 config, kind: self, formats: config.supportedPixelFormats, raster: raster
             )
@@ -308,27 +474,66 @@ private final class VTInterpolationSession {
         ) -> Result<Self, VTInterpolationFailure> {
             let source = native.sourcePixelBufferAttributes
             let destination = native.destinationPixelBufferAttributes
-            let input = VTInterpolationBufferRequirements.resolve(source, for: raster)
-            let output = VTInterpolationBufferRequirements.resolve(destination, for: raster)
-            let detail = "\(kind.rawValue) supported=\(formats.map(VTInterpolationRaster.fourCC)) " +
-                "sourceFormats=\(VTInterpolationBufferRequirements.formatsDescription(source)) " +
-                "destinationFormats=\(VTInterpolationBufferRequirements.formatsDescription(destination)) " +
-                "sourceResolve=\(input.status) destinationResolve=\(output.status)"
-            guard formats.contains(raster.format) else { return .failure(.incompatible(detail)) }
+            let sourceAttrFormats = VTSRNegotiation.attributeFormats(from: source)
+            let destAttrFormats = VTSRNegotiation.attributeFormats(from: destination)
+            let pairs = VTInterpolationFormatNegotiation.candidateFormatPairs(
+                inputFormat: raster.format,
+                nativeSupported: formats,
+                sourceAttributeFormats: sourceAttrFormats,
+                destinationAttributeFormats: destAttrFormats
+            )
             let configurationStatuses = [
                 kCVReturnSuccess, kCVReturnInvalidArgument, kCVReturnInvalidPixelFormat,
                 kCVReturnInvalidSize, kCVReturnInvalidPixelBufferAttributes
             ]
-            guard configurationStatuses.contains(input.status), configurationStatuses.contains(output.status) else {
+            var lastSourceStatus: CVReturn = kCVReturnInvalidPixelFormat
+            var lastDestStatus: CVReturn = kCVReturnInvalidPixelFormat
+            var sawNonConfigurationStatus = false
+            var attempted: [String] = []
+
+            for pair in pairs {
+                let sourceRaster = VTInterpolationRaster(width: raster.width, height: raster.height, format: pair.source)
+                let destRaster = VTInterpolationRaster(width: raster.width, height: raster.height, format: pair.destination)
+                let input = VTInterpolationBufferRequirements.resolve(source, for: sourceRaster)
+                let output = VTInterpolationBufferRequirements.resolve(destination, for: destRaster)
+                lastSourceStatus = input.status
+                lastDestStatus = output.status
+                if !configurationStatuses.contains(input.status) || !configurationStatuses.contains(output.status) {
+                    sawNonConfigurationStatus = true
+                }
+                if let sourceRequirement = input.requirements, let destinationRequirement = output.requirements {
+                    let detail = "\(kind.rawValue) supported=\(VTSRNegotiation.formatsDescription(formats)) " +
+                        "sourceFormats=\(VTSRNegotiation.formatsDescription(sourceAttrFormats)) " +
+                        "destinationFormats=\(VTSRNegotiation.formatsDescription(destAttrFormats)) " +
+                        "selectedSource=\(VTInterpolationRaster.fourCC(pair.source)) " +
+                        "selectedDest=\(VTInterpolationRaster.fourCC(pair.destination)) " +
+                        "sourceResolve=\(input.status) destinationResolve=\(output.status)"
+                    return .success(Self(
+                        native: native, source: sourceRequirement, destination: destinationRequirement, detail: detail
+                    ))
+                }
+                attempted.append(
+                    "\(VTInterpolationRaster.fourCC(pair.source))->\(VTInterpolationRaster.fourCC(pair.destination))" +
+                    "(src=\(input.status),dst=\(output.status))"
+                )
+            }
+
+            let detail = "\(kind.rawValue) supported=\(VTSRNegotiation.formatsDescription(formats)) " +
+                "sourceFormats=\(VTSRNegotiation.formatsDescription(sourceAttrFormats)) " +
+                "destinationFormats=\(VTSRNegotiation.formatsDescription(destAttrFormats)) " +
+                "selectedSource=none selectedDest=none " +
+                "sourceResolve=\(lastSourceStatus) destinationResolve=\(lastDestStatus) " +
+                "attempted=[\(attempted.joined(separator: ","))]"
+            if sawNonConfigurationStatus {
                 return .failure(VTInterpolationFailure(reason: "VT FI attribute resolution failed", detail: detail))
             }
-            guard let sourceRequirement = input.requirements, let destinationRequirement = output.requirements else {
-                return .failure(.incompatible(detail))
-            }
-            return .success(Self(
-                native: native, source: sourceRequirement, destination: destinationRequirement, detail: detail
-            ))
+            return .failure(.incompatible(detail))
         }
+    }
+
+    private final class PhaseCountBox {
+        var value: Int
+        init(_ value: Int) { self.value = value }
     }
 
     let key: VTInterpolationSessionKey
@@ -336,6 +541,7 @@ private final class VTInterpolationSession {
     let destination: VTInterpolationPool
     let kind: VTInterpolationKind
     private let processor: VTFrameProcessor
+    private let maxPhaseCount: PhaseCountBox
     private var stagingPool: VTInterpolationPool?
     private var lastLLFISourcePTS: TimeInterval?
 
@@ -343,12 +549,19 @@ private final class VTInterpolationSession {
         key: VTInterpolationSessionKey,
         kind: VTInterpolationKind,
         configuration: Configuration,
+        initialPhaseCount: Int,
         hasTimeRemaining: @Sendable () -> Bool
     ) throws {
         guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
+        let initialLimitPhaseCount = key.mode == .arbitraryPhases
+            ? max(2, initialPhaseCount)
+            : max(1, initialPhaseCount)
+        let maxPhaseCount = PhaseCountBox(initialLimitPhaseCount)
         let destination = try VTInterpolationPool(
             requirements: configuration.destination, role: "destination",
-            limit: VideoFrameInterpolationPlan.outputPoolLimit(phaseCount: key.phaseCount)
+            dynamicLimit: {
+                VideoFrameInterpolationPlan.outputPoolLimit(phaseCount: maxPhaseCount.value)
+            }
         )
         let processor = VTFrameProcessor()
         guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
@@ -367,36 +580,69 @@ private final class VTInterpolationSession {
         self.source = configuration.source
         self.destination = destination
         self.processor = processor
+        self.maxPhaseCount = maxPhaseCount
     }
 
     deinit {
         processor.endSession()
     }
 
+    func recordPhaseCount(_ count: Int) {
+        if count > maxPhaseCount.value {
+            maxPhaseCount.value = count
+        }
+    }
+
     func canReuse(_ key: VTInterpolationSessionKey, previousPTS: TimeInterval) -> Bool {
         self.key == key && (lastLLFISourcePTS.map { previousPTS >= $0 } ?? true)
     }
 
+    private var canStageInput: Bool {
+        VTInterpolationFormatNegotiation.canStage(
+            inputFormat: key.raster.format,
+            targetFormat: source.raster.format
+        )
+    }
+
     func layoutDetail(previous: CVPixelBuffer, current: CVPixelBuffer) -> String {
-        "\(kind.rawValue) sourcePadding=\(source.padding) destinationPadding=\(destination.requirements.padding) " +
+        "\(kind.rawValue) sourceRaster=\(source.raster.description) " +
+            "destRaster=\(destination.requirements.raster.description) " +
+            "sourcePadding=\(source.padding) destinationPadding=\(destination.requirements.padding) " +
             "previousPadding=\(VTInterpolationPadding(previous)) currentPadding=\(VTInterpolationPadding(current)) " +
             "previousIOSurface=\(CVPixelBufferGetIOSurface(previous) != nil) " +
             "currentIOSurface=\(CVPixelBufferGetIOSurface(current) != nil) " +
-            "stagingAllowed=\(kind == .lowLatency)"
+            "stagingAllowed=\(canStageInput)"
     }
 
     func directInput(_ input: CVPixelBuffer) -> CVPixelBuffer? {
         source.accepts(input) ? input : nil
     }
 
-    func stage(_ input: CVPixelBuffer) throws -> CVPixelBuffer {
-        guard kind == .lowLatency else {
+    func stage(_ input: CVPixelBuffer, pixelConverter: MetalNV12PixelConverter) async throws -> CVPixelBuffer {
+        let inputFormat = CVPixelBufferGetPixelFormatType(input)
+        let targetFormat = source.raster.format
+        guard VTInterpolationFormatNegotiation.canStage(inputFormat: inputFormat, targetFormat: targetFormat) else {
             throw VTInterpolationFailure(reason: "VT FI decoded buffers do not meet source requirements")
         }
-        let pool = try stagingPool ?? VTInterpolationPool(requirements: source, role: "source staging", limit: 2)
+        let pool = try stagingPool ?? VTInterpolationPool(
+            requirements: source, role: "source staging", limit: 6, metalCompatible: true
+        )
         stagingPool = pool
         let staged = try pool.allocate()
-        try VTNV12StagingCopy.copy(from: input, to: staged)
+        let sameNV12 = inputFormat == targetFormat && MetalNV12PixelConverter.isNV12(inputFormat)
+        if sameNV12 {
+            try await VTNV12StagingCopy.copyAsync(from: input, to: staged)
+            return staged
+        }
+        let converted = await pixelConverter.convert(from: input, to: staged)
+        guard converted else {
+            let srcCC = VTInterpolationRaster.fourCC(inputFormat)
+            let dstCC = VTInterpolationRaster.fourCC(targetFormat)
+            throw VTInterpolationFailure(reason: "VT FI GPU staging failed (\(srcCC)->\(dstCC))")
+        }
+        let stagedColorSpace: ScaledVideoOutputMetadata.OutputColorSpace =
+            targetFormat == kCVPixelFormatType_32BGRA ? .rgbConverted : .yuvSameAsSource
+        ScaledVideoOutputMetadata.copy(from: input, to: staged, colorSpace: stagedColorSpace)
         return staged
     }
 
@@ -408,11 +654,10 @@ private final class VTInterpolationSession {
         let sequential: Bool
     }
 
-    func process(_ request: Request, hasTimeRemaining: @Sendable () -> Bool) async throws {
+    func process(_ request: Request) async throws {
         guard let parameters = parameters(for: request) else {
             throw VTInterpolationFailure(reason: "VT FI params invalid")
         }
-        guard hasTimeRemaining() else { throw VTInterpolationFailure.deadline }
         if kind == .lowLatency { lastLLFISourcePTS = request.current.pts }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             processor.process(parameters: parameters) { _, error in
@@ -427,11 +672,16 @@ private final class VTInterpolationSession {
         let currTime = CMTime(seconds: request.current.pts, preferredTimescale: scale)
         let plan = request.plan
         guard prevTime.isNumeric, currTime.isNumeric,
-              plan.phases.count == key.phaseCount, plan.pts.count == key.phaseCount,
-              request.destinations.count == key.phaseCount,
+              !plan.phases.isEmpty,
+              plan.phases.count == plan.pts.count,
+              request.destinations.count == plan.phases.count,
               let prev = VTFrameProcessorFrame(buffer: request.previous.buffer, presentationTimeStamp: prevTime),
               let curr = VTFrameProcessorFrame(buffer: request.current.buffer, presentationTimeStamp: currTime) else {
             return nil
+        }
+        if kind == .lowLatency {
+            guard let expectedCount = key.expectedLowLatencyPhaseCount,
+                  plan.phases.count == expectedCount else { return nil }
         }
         var lastTime = prevTime
         var output: [VTFrameProcessorFrame] = []
@@ -446,11 +696,6 @@ private final class VTInterpolationSession {
         case .lowLatency:
             return VTLowLatencyFrameInterpolationParameters(
                 sourceFrame: curr, previousFrame: prev, interpolationPhase: plan.phases, destinationFrames: output
-            )
-        case .frameRateConversion:
-            return VTFrameRateConversionParameters(
-                sourceFrame: prev, nextFrame: curr, opticalFlow: nil, interpolationPhase: plan.phases,
-                submissionMode: request.sequential ? .sequential : .random, destinationFrames: output
             )
         }
     }
@@ -472,8 +717,9 @@ struct VTInterpolationFailure: Error {
     let reason: String
     var detail: String?
     var isIncompatible = false
+    var preservesReference = false
 
-    static let deadline = Self(reason: "VT FI deadline")
+    static let deadline = Self(reason: "VT FI deadline", preservesReference: true)
     static let unsupported = Self(reason: "VT FI native configuration unsupported")
 
     static func incompatible(_ detail: String) -> Self {

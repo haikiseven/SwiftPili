@@ -23,11 +23,13 @@ extension PlayerViewModel {
         guard danmakuCanDoVisibleWork else { return }
         let mediaTime = danmakuTransportTime
         let host = CACurrentMediaTime()
+        let effectiveRate = backend.effectivePlaybackRate
+        let transportPlaying = isPlaying && !isBuffering && !isSeekInFlight && effectiveRate > 0
         let next = DanmakuClockSync.transitionTiming(
             previous: danmakuTiming,
             mediaTime: mediaTime,
-            rate: Double(playbackRate),
-            isPlaying: isPlaying,
+            rate: Double(effectiveRate),
+            isPlaying: transportPlaying,
             hostTime: host
         )
         if next == danmakuTiming { return }
@@ -39,12 +41,17 @@ extension PlayerViewModel {
     func syncDanmakuTransportIfNeeded(_ mediaTime: TimeInterval) {
         let host = CACurrentMediaTime()
         if let applied = danmakuTiming {
-            if !isPlaying, applied.speed == 0 { return }
-            guard DanmakuClockSync.needsResync(
-                under: applied,
-                mediaTime: mediaTime,
-                atHostTime: host
-            ) else { return }
+            let effectiveRate = backend.effectivePlaybackRate
+            let expectedSpeed = (isPlaying && !isBuffering && !isSeekInFlight && effectiveRate > 0)
+                ? Double(effectiveRate)
+                : 0
+            if applied.speed == expectedSpeed {
+                guard DanmakuClockSync.needsResync(
+                    under: applied,
+                    mediaTime: mediaTime,
+                    atHostTime: host
+                ) else { return }
+            }
         }
         syncDanmakuTransport()
     }
@@ -152,8 +159,19 @@ extension PlayerViewModel {
         danmakuMemoryWarningObserver = DanmakuGateObserverToken(token: token)
     }
 
+    var hasRegisteredOfflineDanmaku: Bool {
+        guard mode == .offline,
+              let cid = currentCid,
+              offlineAsset?.cid == cid else { return false }
+        return DanmakuSegmentStore.offlineDirectory(forOID: cid) != nil
+    }
+
+    var supportsDanmakuControls: Bool {
+        mode.usesOnlineVODServices || hasRegisteredOfflineDanmaku
+    }
+
     func admitDanmakuSession(openingAt startAt: TimeInterval) {
-        guard mode == .vod, let cid = currentCid else { return }
+        guard (mode == .vod || hasRegisteredOfflineDanmaku), let cid = currentCid else { return }
         let identity = DanmakuSessionIdentity(oid: cid, owner: ownerKey)
         let admission = danmakuSessionLedger.admit(identity, at: Self.danmakuUptime())
         danmakuRetentionExpiry?.cancel()

@@ -43,17 +43,24 @@ extension PlayerViewModel {
         return min(Self.normalizedBufferedTime(value), duration)
     }
 
-    func seekStripBufferedEnd(at position: TimeInterval, isScrubbing: Bool) -> TimeInterval? {
-        guard let range = displayedBufferedRange else { return nil }
-        guard !isScrubbing || position >= range.start else { return nil }
-        return clampedSeekableDisplayTime(range.end)
+    var seekStripBufferedEnd: TimeInterval? {
+        guard canPublishBufferedDisplay else { return nil }
+        let published = displayedBufferedRange.map { clampedSeekableDisplayTime($0.end) }
+        guard !isSeekInFlight, pendingSeekTarget == nil else { return published }
+        let actualMediaPosition = max(
+            displayTime,
+            canSampleSeekStripClock && nativeSeekSettledPosition.isFinite ? nativeSeekSettledPosition : 0
+        )
+        let floor = clampedSeekableDisplayTime(actualMediaPosition)
+        guard let published else { return floor > 0 ? floor : nil }
+        return max(published, floor)
     }
 
     func displayedBufferAhead(gestureDisplay: PlayerGestureDisplay) -> TimeInterval? {
         guard mode.isSeekable, currentURL != nil, duration.isFinite, duration > 0 else { return nil }
         guard mode == .offline || backendKind != .vlc else { return nil }
         let position = seekStripDisplayPosition(gestureDisplay: gestureDisplay, samplingClock: false)
-        guard let end = seekStripBufferedEnd(at: position, isScrubbing: gestureDisplay.isSeeking) else { return nil }
+        guard let end = seekStripBufferedEnd else { return nil }
         return max(0, end - position)
     }
 
@@ -170,29 +177,31 @@ extension PlayerViewModel {
     // MARK: - Private
 
     static func normalizedBufferedTime(_ value: TimeInterval) -> TimeInterval {
-        value.isFinite ? max(0, value) : 0
+        PlaybackClockState.normalizedBufferedTime(value)
     }
 
     func resetBufferedTime(raw: TimeInterval, displayedEnd: TimeInterval?) {
-        withMutation(keyPath: \.bufferedTime) {
-            bufferedTimeStorage = raw
-            let range = displayedEnd.flatMap { end in
-                BufferedDisplayRange(start: mode == .offline ? 0 : end, end: end)
-            }
-            bufferedTimeProjection.reset(range: range)
-            bufferedDisplayDiagnostic = nil
-        }
+        clock.resetBufferedTime(raw: raw, displayedEnd: displayedEnd, isOffline: mode == .offline)
     }
 
-    func invalidateBufferedDisplayForSeek() {
+    func prepareBufferedDisplayForSeek(to target: TimeInterval) {
         guard mode == .vod else { return }
+        let anchor = Self.normalizedBufferedTime(target)
+        let nextRange: BufferedDisplayRange?
+        if let range = bufferedTimeProjection.publishedRange,
+           anchor >= range.start - 0.5,
+           anchor <= range.end {
+            nextRange = BufferedDisplayRange(start: min(anchor, range.end), end: range.end)
+        } else {
+            nextRange = BufferedDisplayRange(start: anchor, end: anchor)
+        }
         bufferedDisplayDiagnostic = nil
-        guard bufferedTimeProjection.publishedRange != nil else {
+        guard bufferedTimeProjection.publishedRange != nextRange else {
             bufferedTimeProjection.invalidateSampling()
             return
         }
-        withMutation(keyPath: \.bufferedTime) {
-            bufferedTimeProjection.reset()
+        clock.mutateBufferedTime {
+            bufferedTimeProjection.reset(range: nextRange)
         }
     }
 
@@ -203,24 +212,40 @@ extension PlayerViewModel {
         let becameZero = rawValue == 0 && bufferedTimeStorage != 0
         bufferedTimeStorage = rawValue
         guard canPublishBufferedDisplay else { return }
-        if mode == .vod, pendingSeekTarget != nil || isSeekInFlight {
-            invalidateBufferedDisplayForSeek()
-            return
-        }
         if mode == .offline {
             guard duration.isFinite, duration > 0, rawValue >= duration else { return }
         }
-        guard bufferedTimeProjection.admitSample(at: now, force: becameZero) else { return }
+        guard bufferedTimeProjection.canAdmitSample(at: now, force: becameZero) else { return }
         let sample = display()
+        let seekTarget = mode == .vod ? (pendingSeekTarget ?? backend.pendingSeekTarget) : nil
+        if let seekTarget, !Self.isSettledSeekBufferSample(sample, target: seekTarget) {
+            return
+        }
         let range = bufferDisplayRange(sample: sample, rawEndpoint: value)
+        bufferedTimeProjection.recordSample(at: now)
         bufferedDisplayDiagnostic = PlayerLog.isCapturing ? BufferedDisplayDiagnosticSample(
             backendIdentity: ObjectIdentifier(backend), runtimeGeneration: backend.runtimeGeneration,
             loadGeneration: loadGeneration, ownerLeaseGeneration: ownerLeaseGeneration,
             sampledAt: now, rawEndpoint: rawValue, display: sample
         ) : nil
-        withMutation(keyPath: \.bufferedTime) {
+        clock.mutateBufferedTime {
             bufferedTimeProjection.ingest(range: range)
         }
+    }
+
+    private static func isSettledSeekBufferSample(
+        _ sample: MediaBufferDisplaySample?,
+        target: TimeInterval
+    ) -> Bool {
+        guard let sample,
+              sample.position.isFinite,
+              abs(sample.position - target) <= 0.5,
+              let end = sample.bufferedThrough,
+              end.isFinite,
+              end >= target else {
+            return false
+        }
+        return true
     }
 
     private func bufferDisplayRange(
@@ -230,19 +255,44 @@ extension PlayerViewModel {
         if let sample, let end = sample.bufferedThrough {
             return BufferedDisplayRange(start: sample.position, end: end)
         }
-        return BufferedDisplayRange(start: backend.currentTime, end: rawEndpoint)
+        let start = min(Self.normalizedBufferedTime(backend.currentTime), rawEndpoint)
+        return BufferedDisplayRange(start: start, end: rawEndpoint)
     }
 
     func applyVideoGeometry(_ size: CGSize) {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            return
+        }
+        let decodedAspect = DetailPlayerGeometry.normalizedAspect(size.width / size.height)
+        if let decodedAspect {
+            if let current = videoAspectRatio {
+                if abs(current - decodedAspect) >= 0.005 {
+                    videoAspectRatio = decodedAspect
+                }
+            } else {
+                videoAspectRatio = decodedAspect
+            }
+        }
+        if mode == .offline, let aid = currentAid, let cid = currentCid {
+            let w = Int(size.width.rounded())
+            let h = Int(size.height.rounded())
+            if w > 0, h > 0 {
+                OfflineProgressStore.shared.recordDimensions(width: w, height: h, aid: aid, cid: cid)
+            }
+        }
         var state = portraitPropagation
         let changed = state.applyVideoGeometry(
             width: Double(size.width),
             height: Double(size.height),
-            isPad: UIDevice.current.userInterfaceIdiom == .pad
+            isPad: !DeviceCapability.usesCompactPortraitVideoFraming
         )
         portraitPropagation = state
-        if changed {
+        if changed || isPortraitContent != state.isPortrait {
+            let previousPortrait = isPortraitContent
             isPortraitContent = state.isPortrait
+            if isPortraitContent != previousPortrait {
+                syncFullscreenOrientationIfNeeded()
+            }
         }
     }
 }
@@ -276,7 +326,10 @@ struct PlayerPortraitPropagationState: Equatable, Sendable {
         } else if let apiHint, mode == .vod {
             nextPortrait = apiHint
         } else {
-            nextPortrait = height > width
+            nextPortrait = DetailPlayerGeometry.isPortraitAspect(
+                CGFloat(width / height),
+                fallback: height > width
+            )
         }
 
         guard nextPortrait != isPortrait else { return false }
@@ -317,16 +370,20 @@ struct BufferedTimeUIProjection: Equatable, Sendable {
         self.cadence = max(0, cadence)
     }
 
-    mutating func admitSample(at now: TimeInterval, force: Bool = false) -> Bool {
-        guard now.isFinite else {
-            invalidateSampling()
-            return false
-        }
+    func canAdmitSample(at now: TimeInterval, force: Bool = false) -> Bool {
+        guard now.isFinite else { return false }
         if !force, let lastSampleAt, now >= lastSampleAt, now - lastSampleAt < cadence {
             return false
         }
-        lastSampleAt = now
         return true
+    }
+
+    mutating func recordSample(at now: TimeInterval) {
+        if now.isFinite {
+            lastSampleAt = now
+        } else {
+            invalidateSampling()
+        }
     }
 
     mutating func invalidateSampling() {

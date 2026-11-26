@@ -39,6 +39,12 @@ extension PlayerViewModel {
         backend.setRuntimeFaultHandler { [weak self] fault in
             self?.handleDemandRuntimeFault(fault)
         }
+        backend.setFirstVideoFrameHandler { [weak self] generation in
+            guard let self, !self.invalidatedBackendResources,
+                  ObjectIdentifier(self.backend as AnyObject) == callbackBackendIdentity,
+                  generation == self.backend.runtimeGeneration else { return }
+            self.markFirstVideoFrameRendered()
+        }
         backend.onStateChanged = { [weak self] event in
             guard let self, !self.invalidatedBackendResources,
                   ObjectIdentifier(self.backend as AnyObject) == callbackBackendIdentity else { return }
@@ -78,6 +84,9 @@ extension PlayerViewModel {
                 PlayerLog.log("[Player] state → readyToPlay (t=\(String(format: "%.1f", self.mediaTime)))")
                 self.isBuffering = false
                 self.updateIsPlaying(transportRunning: true)
+                if self.mode == .live {
+                    self.armLiveStabilityResetIfNeeded()
+                }
 
                 if let track = self.backend.videoTracks().first {
                     let w = Int(track.naturalSize.width)
@@ -119,7 +128,10 @@ extension PlayerViewModel {
                                     self.markAmbientVideoLoaded()
                                     self.acknowledgeLifecycleReadiness(.transportReady)
                                     self.finishNonLifecycleRecoveryIfNeeded(outcome: .backendReady)
+                                    self.presentPendingHistoryResumeNoticeIfNeeded()
                                 case .failed:
+                                    self.pendingHistoryResumeNotice = nil
+                                    self.pendingPartLocationNotice = nil
                                     self.acknowledgeLifecycleReadiness(.terminalFailure)
                                     self.finishNonLifecycleRecoveryIfNeeded(outcome: .backendError)
                                 case .handedOff:
@@ -139,6 +151,7 @@ extension PlayerViewModel {
                     self.handleNativeAudioOutputChange()
                     self.acknowledgeLifecycleReadiness(.transportReady)
                     self.finishNonLifecycleRecoveryIfNeeded(outcome: .backendReady)
+                    self.presentPendingHistoryResumeNoticeIfNeeded()
                 } else {
                     self.refreshAmbientSelection()
                 }
@@ -150,8 +163,10 @@ extension PlayerViewModel {
                     self.beginBackgroundPlaybackRestoration(reason: "buffering")
                 }
                 self.budget.interruptStreamStability()
+                self.cancelLiveStabilityReset()
                 if !self.isBuffering { self.isBuffering = true }
                 self.updateIsPlaying(transportRunning: false)
+                self.syncDanmakuTransport()
 
             case .bufferFinished:
                 if self.streamRecoveryOwnsWork, self.streamRecovery?.requestID == nil { return }
@@ -164,10 +179,15 @@ extension PlayerViewModel {
                     self.backend.play()
                 }
                 self.updateIsPlaying(transportRunning: self.backend.isPlaying)
+                if self.mode == .live {
+                    self.armLiveStabilityResetIfNeeded()
+                }
                 self.resumeDeferredDemandVideoSuspensionIfNeeded()
                 self.handleNativeAudioOutputChange()
+                self.syncDanmakuTransport()
 
             case .paused:
+                self.cancelLiveStabilityReset()
                 self.updateIsPlaying(transportRunning: false)
                 self.publishBufferedTime(
                     self.backend.playableTime, display: { self.backend.bufferDisplaySample },
@@ -196,11 +216,11 @@ extension PlayerViewModel {
                     self.suspendStreamRecovery()
                     return
                 }
-                self.backgroundExecution.end(reason: "backend-error")
-                self.retireStreamRecovery(reason: "nontransient-backend")
-                if self.cdnFrameCover?.ownsLoad(self.backend) == true { self.clearFreezeFrame() }
                 if self.mediaResetRecovery.request?.opening == true,
                    self.mediaResetRecovery.request?.loadGeneration == self.loadGeneration {
+                    self.backgroundExecution.end(reason: "backend-error")
+                    self.retireStreamRecovery(reason: "nontransient-backend")
+                    if self.cdnFrameCover?.ownsLoad(self.backend) == true { self.clearFreezeFrame() }
                     self.mediaResetRecovery.settle(loadGeneration: self.loadGeneration, succeeded: false)
                     self.playbackIntent = .pausedByUser
                     self.audioSessionPolicy.requireUserPlay()
@@ -210,6 +230,9 @@ extension PlayerViewModel {
                     return
                 }
                 if error is CancellationError || (error as NSError).code == NSURLErrorCancelled {
+                    self.backgroundExecution.end(reason: "backend-error")
+                    self.retireStreamRecovery(reason: "nontransient-backend")
+                    if self.cdnFrameCover?.ownsLoad(self.backend) == true { self.clearFreezeFrame() }
                     if let cover = self.recoveryCover {
                         self.clearRecoveryCover(matching: cover.identity)
                     }
@@ -218,22 +241,34 @@ extension PlayerViewModel {
                     return
                 }
                 let hostIndependent = (error as? MediaEngineError)?.isHostIndependent ?? false
+                if let engineError = error as? MediaEngineError {
+                    switch engineError {
+                    case .decodeFailed, .notImplemented, .fMP4InputRejected, .demuxFailed, .renderFailed:
+                        if self.attemptDemandDecodeFallback(reason: engineError.localizedDescription) {
+                            return
+                        }
+                    case .transportFailed, .unsupportedLiveSource, .liveInputRejected, .stopped:
+                        break
+                    }
+                }
+                if self.mode == .live, !hostIndependent,
+                   self.attemptLiveErrorRecovery(error) {
+                    return
+                }
+                self.backgroundExecution.end(reason: "backend-error")
+                self.retireStreamRecovery(reason: "nontransient-backend")
+                if self.cdnFrameCover?.ownsLoad(self.backend) == true { self.clearFreezeFrame() }
                 guard self.mode.usesOnlineVODServices, !hostIndependent else {
-                    self.terminalOpenFailure = true
-                    PlayerLog.log(
-                        (hostIndependent
-                            ? "[Player] engine error is host-independent — no CDN switch"
-                            : self.mode == .offline
-                            ? "[Player] offline input error — local retry required"
-                            : "[Player] live input error — stream retry required")
-                            + " (\(error.localizedDescription))"
-                    )
-                    self.error = PlaybackFailureMessage.text(for: error)
-                    self.isBuffering = false
-                    self.updateIsPlaying(transportRunning: false)
-                    self.pushNowPlayingPlayback()
-                    self.acknowledgeLifecycleReadiness(.terminalFailure)
-                    self.finishNonLifecycleRecoveryIfNeeded(outcome: .backendError)
+                    let prefix = hostIndependent
+                        ? "[Player] engine error is host-independent — no CDN switch"
+                        : self.mode == .offline
+                        ? "[Player] offline input error — local retry required"
+                        : "[Player] live input error — stream retry required"
+                    self.settleTerminalFailure(TerminalFailurePayload(
+                        message: PlaybackFailureMessage.text(for: error),
+                        retireStreamRecoveryReason: nil,
+                        logMessage: "\(prefix) (\(error.localizedDescription))"
+                    ))
                     return
                 }
                 PlayerLog.log("[Player] input error (\(error.localizedDescription)) — trying another host")
@@ -243,8 +278,6 @@ extension PlayerViewModel {
 
         backend.onTickWithGeneration = { [weak self] currentTime, totalTime, generation, traceToken in
             guard let self else { return }
-            let tickSpan = UIHitchMonitor.beginSpan("tick.vm")
-            defer { UIHitchMonitor.endSpan(tickSpan) }
             guard ObjectIdentifier(self.backend) == callbackBackendIdentity,
                   generation == self.backend.runtimeGeneration else { return }
             if self.streamRecoveryOwnsWork, self.streamRecovery?.requestID == nil { return }
@@ -259,9 +292,7 @@ extension PlayerViewModel {
             }
             self.noteBackgroundPlaybackProgress(currentTime)
             let now = CACurrentMediaTime()
-            let liveSpan = UIHitchMonitor.beginSpan("tick.live")
             self.updateDemandVideoLivenessContext()
-            UIHitchMonitor.endSpan(liveSpan)
 
             let seeking = self.isSeekInFlight
             self.setMute(.seekTravel, seeking)
@@ -293,6 +324,9 @@ extension PlayerViewModel {
                     if !self.isPlaying {
                         self.updateIsPlaying(transportRunning: true)
                     }
+                    if self.mode == .live {
+                        self.armLiveStabilityResetIfNeeded()
+                    }
                 }
 
                 if seeking || self.playbackEnded {
@@ -307,11 +341,9 @@ extension PlayerViewModel {
                     ? (self.backendKind != .demandPaced && self.stats.fps >= 1)
                     : true
                 if self.freezeFrame != nil,
-                   (replacementFrameIsProven
-                    && self.pendingSeekTarget == nil
-                    && !self.isBuffering)
-                   || (!self.freezeFrameAwaitingFreshProof
-                       && now - self.freezeFrameSetAt > Self.freezeFrameSafetyTimeout) {
+                   replacementFrameIsProven,
+                   self.pendingSeekTarget == nil,
+                   !self.isBuffering {
                     self.clearFreezeFrame()
                 }
                 if self.pendingSeekTarget != nil, !seeking, !self.isBuffering {
@@ -321,26 +353,26 @@ extension PlayerViewModel {
                     self.ambientSelectionMediaTime = currentTime
                 }
                 self.refreshAmbientSelection()
-                let danmakuSpan = UIHitchMonitor.beginSpan("tick.dm")
                 self.noteDanmakuMediaTick(currentTime)
-                UIHitchMonitor.endSpan(danmakuSpan)
                 self.lastDisplayUpdate = now
             }
             self.sampleAmbientLiveFrameIfNeeded(at: now)
             self.lastOnPlayAt = now
-            let bufferSpan = UIHitchMonitor.beginSpan("tick.buf")
             self.publishBufferedTime(
                 self.backend.playableTime, display: { self.backend.bufferDisplaySample }, at: now
             )
-            UIHitchMonitor.endSpan(bufferSpan)
 
-            let skipSpan = UIHitchMonitor.beginSpan("tick.subs")
-            self.updateSubtitle(at: currentTime)
+            self.updateSubtitle(at: seeking ? (self.pendingSeekTarget ?? currentTime) : currentTime)
             self.autoSkipIfNeeded(at: currentTime)
             self.autoSkipSponsorIfNeeded(at: currentTime)
-            UIHitchMonitor.endSpan(skipSpan)
-            if now - (self.lastDropSample?.at ?? 0) >= 1.0 {
+            // Faster cadence while the stats overlay is visible; enhancement telemetry is a cheap
+            // window summary, so it refreshes at 4 Hz there.
+            if now - (self.lastDropSample?.at ?? 0) >= (self.showStats ? 0.5 : 1.0) {
+                self.lastEnhancementTelemetryRefresh = now
                 self.updateDynamicStats()
+            } else if self.showStats, now - self.lastEnhancementTelemetryRefresh >= 0.25 {
+                self.lastEnhancementTelemetryRefresh = now
+                self.refreshVideoEnhancementTelemetry()
             }
         }
 
@@ -348,6 +380,12 @@ extension PlayerViewModel {
             guard let self, !self.invalidatedBackendResources,
                   ObjectIdentifier(self.backend as AnyObject) == callbackBackendIdentity else { return }
             self.pendingBufferHealth = consumeTime
+            if !self.isPlaying, !self.terminalOpenFailure {
+                self.publishBufferedTime(
+                    self.backend.playableTime, display: { self.backend.bufferDisplaySample },
+                    at: CACurrentMediaTime()
+                )
+            }
         }
     }
 }

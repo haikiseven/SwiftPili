@@ -1,7 +1,53 @@
 import Foundation
 
+enum PlayerLoadingDisplayMode: String, CaseIterable, Identifiable, Sendable {
+    case centerOverlay = "center_overlay"
+    case seekBarCapsule = "seek_bar_capsule"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .centerOverlay: String(localized: "Center Spinner")
+        case .seekBarCapsule: String(localized: "Seek Bar Capsule")
+        }
+    }
+}
+
+enum PlayerSpeedCapsulePersistence: String, CaseIterable, Identifiable, Sendable {
+    case bufferingOrControlsOnly = "buffering_or_controls"
+    case onActiveTraffic = "on_active_traffic"
+    case alwaysPinned = "always_pinned"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .bufferingOrControlsOnly: String(localized: "Buffering or Controls Only")
+        case .onActiveTraffic: String(localized: "When Traffic Active")
+        case .alwaysPinned: String(localized: "Always Pinned")
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .bufferingOrControlsOnly: String(localized: "On Demand")
+        case .onActiveTraffic: String(localized: "Active Traffic")
+        case .alwaysPinned: String(localized: "Always Pinned")
+        }
+    }
+}
+
 enum PlayerPlaybackPreferences {
     static let ambientModeDefaultsKey = "player_ambient_mode_enabled"
+    static let inAppMiniPlayerDefaultsKey = "in_app_mini_player_enabled"
+    static let portraitVideoModeKey = "player_portrait_video_mode"
+    static let highEnergyBarEnabledKey = "player.highEnergyBarEnabled"
+    static let aiVideoSummaryEnabledKey = "player.aiVideoSummaryEnabled"
+    static let loadingDisplayModeKey = "player.loadingDisplayMode"
+    static let speedCapsulePersistenceKey = "player.speedCapsulePersistence"
+    static let interactionHapticsEnabledKey = "player.interactionHapticsEnabled"
+    static let dynamicVideoHapticsEnabledKey = "player.dynamicVideoHapticsEnabled"
     static let defaultWifiAudioQuality: AudioQualityTier = .hiRes
     static let defaultCellularAudioQuality: AudioQualityTier = .k192
 
@@ -77,6 +123,46 @@ enum PlayerPlaybackPreferences {
         set { UserDefaults.standard.set(newValue, forKey: "anime_skip_op_ed") }
     }
 
+    static var highEnergyBarEnabled: Bool {
+        get {
+            PlayerDefaultBool.resolve(
+                key: highEnergyBarEnabledKey,
+                defaultValue: true
+            )
+        }
+        set { UserDefaults.standard.set(newValue, forKey: highEnergyBarEnabledKey) }
+    }
+
+    static var aiVideoSummaryEnabled: Bool {
+        get {
+            PlayerDefaultBool.resolve(
+                key: aiVideoSummaryEnabledKey,
+                defaultValue: true
+            )
+        }
+        set { UserDefaults.standard.set(newValue, forKey: aiVideoSummaryEnabledKey) }
+    }
+
+    static var interactionHapticsEnabled: Bool {
+        get {
+            PlayerDefaultBool.resolve(
+                key: interactionHapticsEnabledKey,
+                defaultValue: true
+            )
+        }
+        set { UserDefaults.standard.set(newValue, forKey: interactionHapticsEnabledKey) }
+    }
+
+    static var dynamicVideoHapticsEnabled: Bool {
+        get {
+            PlayerDefaultBool.resolve(
+                key: dynamicVideoHapticsEnabledKey,
+                defaultValue: false
+            )
+        }
+        set { UserDefaults.standard.set(newValue, forKey: dynamicVideoHapticsEnabledKey) }
+    }
+
     static var backgroundAudioEnabled: Bool {
         get { UserDefaults.standard.object(forKey: "background_audio_enabled") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "background_audio_enabled") }
@@ -90,6 +176,77 @@ enum PlayerPlaybackPreferences {
     static var pictureInPictureEnabled: Bool {
         get { UserDefaults.standard.object(forKey: "picture_in_picture_enabled") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "picture_in_picture_enabled") }
+    }
+
+    static var inAppMiniPlayerEnabled: Bool {
+        get {
+            PlayerDefaultBool.resolve(
+                key: inAppMiniPlayerDefaultsKey,
+                defaultValue: true
+            )
+        }
+        set { UserDefaults.standard.set(newValue, forKey: inAppMiniPlayerDefaultsKey) }
+    }
+
+    static var portraitVideoMode: PortraitVideoPresentationMode {
+        get { portraitVideoMode(from: .standard) }
+        set { setPortraitVideoMode(newValue, in: .standard) }
+    }
+
+    static func portraitVideoMode(from defaults: UserDefaults) -> PortraitVideoPresentationMode {
+        guard let raw = defaults.string(forKey: portraitVideoModeKey),
+              let mode = PortraitVideoPresentationMode(rawValue: raw) else {
+            return .inlineExpandable
+        }
+        return mode
+    }
+
+    static func setPortraitVideoMode(
+        _ mode: PortraitVideoPresentationMode,
+        in defaults: UserDefaults
+    ) {
+        defaults.set(mode.rawValue, forKey: portraitVideoModeKey)
+    }
+
+    static var loadingDisplayMode: PlayerLoadingDisplayMode {
+        get { loadingDisplayMode(from: .standard) }
+        set { setLoadingDisplayMode(newValue, in: .standard) }
+    }
+
+    static func loadingDisplayMode(from defaults: UserDefaults = .standard) -> PlayerLoadingDisplayMode {
+        if let raw = defaults.string(forKey: loadingDisplayModeKey),
+           let mode = PlayerLoadingDisplayMode(rawValue: raw) {
+            return mode
+        }
+        return defaults.bool(forKey: "show_network_speed") ? .seekBarCapsule : .centerOverlay
+    }
+
+    static func setLoadingDisplayMode(
+        _ mode: PlayerLoadingDisplayMode,
+        in defaults: UserDefaults = .standard
+    ) {
+        defaults.set(mode.rawValue, forKey: loadingDisplayModeKey)
+        defaults.set(mode == .seekBarCapsule, forKey: "show_network_speed")
+    }
+
+    static var speedCapsulePersistence: PlayerSpeedCapsulePersistence {
+        get { speedCapsulePersistence(from: .standard) }
+        set { setSpeedCapsulePersistence(newValue, in: .standard) }
+    }
+
+    static func speedCapsulePersistence(from defaults: UserDefaults = .standard) -> PlayerSpeedCapsulePersistence {
+        guard let raw = defaults.string(forKey: speedCapsulePersistenceKey),
+              let parsed = PlayerSpeedCapsulePersistence(rawValue: raw) else {
+            return .bufferingOrControlsOnly
+        }
+        return parsed
+    }
+
+    static func setSpeedCapsulePersistence(
+        _ persistence: PlayerSpeedCapsulePersistence,
+        in defaults: UserDefaults = .standard
+    ) {
+        defaults.set(persistence.rawValue, forKey: speedCapsulePersistenceKey)
     }
 
     static var playbackContinuationConfiguration: PlaybackContinuationConfiguration {
@@ -152,13 +309,15 @@ enum PlayerPlaybackPreferences {
     }
 
     static func clearDebugOnlyPlaybackExperiments() {
-        #if !DEBUG
-        guard UserDefaults.standard.object(forKey: "pitch_corrected_rate") != nil else { return }
-        UserDefaults.standard.removeObject(forKey: "pitch_corrected_rate")
-        PlayerLog.log(
-            "[Player] legacy pitch_corrected_rate override cleared to product default"
-        )
-        #endif
+        let retiredKeys = [
+            "settime_seek_experiment",
+            "prefetch_filter_experiment",
+            "pitch_corrected_rate",
+            "patha_pitch_enabled_v2"
+        ]
+        for key in retiredKeys where UserDefaults.standard.object(forKey: key) != nil {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 }
 

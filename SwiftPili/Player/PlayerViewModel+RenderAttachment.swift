@@ -21,6 +21,9 @@ struct PlayerWindowGeometry: Equatable {
 
 struct PlayerInlineReturnTarget: Equatable {
     let frameInScreen: CGRect
+    let frameInWindow: CGRect
+    let windowSize: CGSize
+    let cornerRadius: CGFloat
     let window: PlayerWindowGeometry
     let receipt: PlayerPresentationReceipt
 }
@@ -33,6 +36,9 @@ extension PlayerViewModel {
     }
 
     func noteInlineVideoRect(from attachment: any PlayerRenderAttachment) {
+        if DeviceCapability.supportsOrientationLock, isFullscreenPresentationActive {
+            return
+        }
         guard !isFullscreen, renderAttachment === attachment,
               let lease = renderAttachmentSurfaceLease,
               lease == activeSurfaceLease, lease.role == .inline,
@@ -42,15 +48,65 @@ extension PlayerViewModel {
               isCurrentPresentation(presentation, receipt: receipt)
         else { return }
         guard let measured = attachment.frameInScreen,
-              let window = PlayerWindowGeometry(window: measured.window),
+              let windowGeometry = PlayerWindowGeometry(window: measured.window),
+              let attachmentView = attachment as? UIView,
               measured.rect.minX.isFinite, measured.rect.minY.isFinite,
               measured.rect.width.isFinite, measured.rect.height.isFinite,
               measured.rect.width > 1, measured.rect.height > 1 else {
             if inlineReturnTarget != nil { inlineReturnTarget = nil }
             return
         }
-        let target = PlayerInlineReturnTarget(frameInScreen: measured.rect, window: window, receipt: receipt)
+        let frameInWindow = attachmentView.convert(attachmentView.bounds, to: measured.window)
+        let cornerRadius = (attachment as? PlayerContainerView)?.currentPresentationCornerRadius ?? 0
+        let target = PlayerInlineReturnTarget(
+            frameInScreen: measured.rect,
+            frameInWindow: frameInWindow,
+            windowSize: measured.window.bounds.size,
+            cornerRadius: cornerRadius,
+            window: windowGeometry,
+            receipt: receipt
+        )
         if inlineReturnTarget != target { inlineReturnTarget = target }
+    }
+
+    func noteInlineSlotGeometry(from view: UIView, cornerRadius: CGFloat) {
+        if DeviceCapability.supportsOrientationLock, isFullscreenPresentationActive {
+            return
+        }
+        guard let window = view.window,
+              let windowGeometry = PlayerWindowGeometry(window: window),
+              let presentation = fullscreenPresentation,
+              let receipt = fullscreenPresentationReceipt,
+              isCurrentPresentation(presentation, receipt: receipt),
+              view.bounds.width > 1, view.bounds.height > 1 else { return }
+        let frameInScreen = view.convert(view.bounds, to: window.screen.coordinateSpace)
+        let frameInWindow = view.convert(view.bounds, to: window)
+        guard frameInScreen.minX.isFinite, frameInScreen.minY.isFinite,
+              frameInScreen.width > 1, frameInScreen.height > 1,
+              frameInWindow.minX.isFinite, frameInWindow.minY.isFinite,
+              frameInWindow.width > 1, frameInWindow.height > 1 else { return }
+        let target = PlayerInlineReturnTarget(
+            frameInScreen: frameInScreen,
+            frameInWindow: frameInWindow,
+            windowSize: window.bounds.size,
+            cornerRadius: max(0, cornerRadius),
+            window: windowGeometry,
+            receipt: receipt
+        )
+        if inlineReturnTarget != target { inlineReturnTarget = target }
+    }
+
+    var inlineStageSnapshot: PlayerFullscreenStageGeometry.InlineSnapshot? {
+        guard let target = inlineReturnTarget,
+              let receipt = fullscreenPresentationReceipt,
+              target.receipt == receipt else { return nil }
+        return PlayerFullscreenStageGeometry.InlineSnapshot(
+            frameInWindow: target.frameInWindow,
+            frameInScreen: target.frameInScreen,
+            windowSize: target.windowSize,
+            windowFrameInScreen: target.window.frameInScreen,
+            cornerRadius: target.cornerRadius
+        )
     }
 
     func refreshInlineVideoRect() {
@@ -68,7 +124,7 @@ extension PlayerViewModel {
               target.receipt == receipt,
               target.window.windowID == window.windowID,
               target.window.screenID == window.screenID else { return nil }
-        if UIDevice.current.userInterfaceIdiom == .pad, target.window != window { return nil }
+        if DeviceCapability.supportsPadDetailSplit, target.window != window { return nil }
         return target.frameInScreen
     }
 
@@ -121,7 +177,7 @@ extension PlayerViewModel {
             return false
         }
         if activeSurfaceLease == nil {
-            _ = claimSurfaceSlot(ownerLease: ownerLease, role: .inline)
+            return claimSurfaceSlot(ownerLease: ownerLease, role: role) != nil
         }
         return handoffSurfaceSlot(ownerLease: ownerLease, to: role) != nil
     }
@@ -142,6 +198,34 @@ extension PlayerViewModel {
             return nil
         }
         return lease
+    }
+
+    func upgradeOrInvalidateSurfaceSlot(
+        from outgoing: PlayerOwnerLease?,
+        to incoming: PlayerOwnerLease
+    ) {
+        guard let outgoing else {
+            invalidateSurfaceSlot(reason: "owner-lease-replacement")
+            return
+        }
+        let hasAttachment = renderAttachment != nil
+            && renderAttachmentSurfaceLease == activeSurfaceLease
+        if let upgraded = surfaceAuthority.rekeyOrInvalidate(
+            from: outgoing,
+            to: incoming,
+            hasAttachment: hasAttachment
+        ) {
+            activeSurfaceLease = upgraded
+            renderAttachmentSurfaceLease = upgraded
+            PlayerLog.log(
+                "[Surface] lease upgraded owner=\(incoming.owner) " +
+                "gen=\(outgoing.generation)→\(incoming.generation) " +
+                "role=\(upgraded.role.rawValue) token=\(upgraded.token)"
+            )
+        } else {
+            retireRenderAttachment(reason: "owner-lease-replacement")
+            activeSurfaceLease = nil
+        }
     }
 
     func invalidateSurfaceSlot(reason: String) {
@@ -205,38 +289,55 @@ extension PlayerViewModel {
         }
         renderAttachment = attachment
         renderAttachmentSurfaceLease = surfaceLease
+        var targetGeneration = playerGeneration
+        var generationReason: String?
         if usesDemandPresentationContinuity, !ownerKey.isEmpty {
             let decision = RenderDestinationDecision(phase: lifecycleRecovery.presentationPhase)
             switch decision.registration(currentRenderGeneration: playerGeneration) {
             case .adoptReservedFence:
-                advanceGeneration("adoptReservedFence")
+                targetGeneration &+= 1
+                generationReason = "adoptReservedFence"
             case .adoptTransactionDestination(let generation):
-                PlayerLog.log(
-                    "[Generation] \(playerGeneration)→\(generation) "
-                        + "why=adoptTransactionDestination"
-                )
-                playerGeneration = generation
+                targetGeneration = generation
+                if targetGeneration != playerGeneration {
+                    generationReason = "adoptTransactionDestination"
+                }
             case .newContainer:
-                advanceGeneration("newContainerRegistered")
+                targetGeneration &+= 1
+                generationReason = "newContainerRegistered"
             }
         }
-        attachment.attach(hostedVC: backend.renderViewController, generation: playerGeneration)
+        attachment.attach(hostedVC: backend.renderViewController, generation: targetGeneration)
         let snapshot = attachment.presentationSnapshot
         backend.noteDemandInlineAttachment(
-            renderGeneration: snapshot.renderGeneration ?? playerGeneration,
+            renderGeneration: snapshot.renderGeneration ?? targetGeneration,
             isVisible: snapshot.isVisible,
             boundsUsable: snapshot.boundsUsable
         )
-        if usesDemandPresentationContinuity {
-            let epoch = lifecycleRecovery.ensureDemandPresentationEpoch()
-            if let fence = makeDemandPresentationFence(epoch: epoch) {
-                let decision = RenderDestinationDecision(phase: lifecycleRecovery.presentationPhase)
-                if decision.shouldInstallInline(fence: fence) {
-                    beginDemandPresentationDebt(fence)
-                    dispatchDemandPresentation(.installInline(fence: fence))
+        if targetGeneration != playerGeneration || usesDemandPresentationContinuity {
+            Task { @MainActor [weak self, weak attachment] in
+                guard let self, let attachment,
+                      self.renderAttachment === attachment,
+                      self.renderAttachmentSurfaceLease == surfaceLease,
+                      self.isCurrentOwner(surfaceLease.ownerLease) else { return }
+                if targetGeneration != self.playerGeneration {
+                    if let generationReason {
+                        PlayerLog.log("[Generation] \(self.playerGeneration)→\(targetGeneration) why=\(generationReason)")
+                    }
+                    self.playerGeneration = targetGeneration
+                }
+                if self.usesDemandPresentationContinuity {
+                    let epoch = self.lifecycleRecovery.ensureDemandPresentationEpoch()
+                    if let fence = self.makeDemandPresentationFence(epoch: epoch) {
+                        let decision = RenderDestinationDecision(phase: self.lifecycleRecovery.presentationPhase)
+                        if decision.shouldInstallInline(fence: fence) {
+                            self.beginDemandPresentationDebt(fence)
+                            self.dispatchDemandPresentation(.installInline(fence: fence))
+                        }
+                    }
+                    self.renderAttachmentDidChange(attachment)
                 }
             }
-            renderAttachmentDidChange(attachment)
         }
         return true
     }
@@ -265,6 +366,19 @@ extension PlayerViewModel {
         }
     }
 
+    func hasUsableRenderAttachment(
+        forRole role: PlayerSurfaceRole,
+        ownerLease: PlayerOwnerLease
+    ) -> Bool {
+        guard let attachment = renderAttachment,
+              let lease = renderAttachmentSurfaceLease,
+              lease == activeSurfaceLease,
+              lease.ownerLease == ownerLease,
+              lease.role == role else { return false }
+        let snapshot = attachment.presentationSnapshot
+        return snapshot.isAttached && snapshot.isVisible && snapshot.boundsUsable
+    }
+
     func renderAttachmentDidChange(_ attachment: any PlayerRenderAttachment) {
         guard renderAttachment === attachment else { return }
         if let recoveryCover, let image = freezeFrame, ownsRecoveryCoverAuthority(recoveryCover) {
@@ -277,6 +391,7 @@ extension PlayerViewModel {
             isVisible: snapshot.isVisible,
             boundsUsable: snapshot.boundsUsable
         )
+        fullscreenPresentation?.surfaceAttachmentDidChange()
         guard usesDemandPresentationContinuity,
               snapshotGeneration == playerGeneration,
               let pendingFence = lifecycleRecovery.presentationPhase.fence,

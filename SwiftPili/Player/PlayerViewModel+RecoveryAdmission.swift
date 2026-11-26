@@ -39,20 +39,52 @@ extension PlayerViewModel {
         )
     }
 
-    private func surfaceDemandRuntimeFault(_ fault: MediaRuntimeFault) {
-        retireStreamRecovery(reason: "decoder-fault")
-        terminalOpenFailure = true
-        error = MediaRuntimeFaultPresentation.message(for: fault)
-        isBuffering = false
-        updateIsPlaying(transportRunning: false)
-        pushNowPlayingPlayback()
-        acknowledgeLifecycleReadiness(.terminalFailure)
-        finishNonLifecycleRecoveryIfNeeded(outcome: .backendError)
-        PlayerLog.log(
-            "[PathA] runtime fault rejected/terminal class=\(fault.classification.rawValue) " +
-                "stage=\(fault.stage.rawValue) recovery=\(fault.recoverability.rawValue) " +
-                fault.diagnostics.summary
+    private func preOpenManualRetryContext() -> DecoderRecoveryAdmission.Context? {
+        guard let ownerLease = currentOwnerLease,
+              let source = decoderRecoverySource() else { return nil }
+        return DecoderRecoveryAdmission.Context(
+            owner: ownerLease.owner,
+            ownerLeaseGeneration: ownerLease.generation,
+            backendGeneration: max(backend.runtimeGeneration, 1),
+            source: source
         )
+    }
+
+    private func clearSupersededRecoveryState(for priorToken: UInt64) {
+        if let pending = nonLifecycleRecoveryTicket, pending.token == priorToken {
+            nonLifecycleRecoveryTicket = nil
+            PlayerLog.log(
+                "[Recovery] boundary=1 ticket=\(pending.token) closed " +
+                    "outcome=\(DecoderRecoveryCompletion.backendError) " +
+                    "trigger=\(String(describing: pending.request.trigger)) \(budget.summary)"
+            )
+        }
+        if nonLifecycleRecoveryTask?.token == priorToken {
+            nonLifecycleRecoveryTask?.task.cancel()
+            nonLifecycleRecoveryTask = nil
+        }
+        if pendingLifecycleAdmission?.token == priorToken
+            || lifecycleReadinessFence?.admissionToken == priorToken {
+            if let epoch = pendingLifecycleAdmission?.epoch
+                ?? lifecycleReadinessFence?.lifecycleEpoch {
+                lifecycleRecovery.abandon(epoch: epoch)
+            }
+            invalidateLifecycleReadiness()
+        }
+        clearCoalescedWatchdogTracking(for: priorToken)
+    }
+
+    private func surfaceDemandRuntimeFault(_ fault: MediaRuntimeFault) {
+        if attemptDemandDecodeFallback(reason: fault.diagnostics.summary) {
+            return
+        }
+        settleTerminalFailure(TerminalFailurePayload(
+            message: MediaRuntimeFaultPresentation.message(for: fault),
+            retireStreamRecoveryReason: "decoder-fault",
+            logMessage: "[PathA] runtime fault rejected/terminal class=\(fault.classification.rawValue) "
+                + "stage=\(fault.stage.rawValue) recovery=\(fault.recoverability.rawValue) "
+                + fault.diagnostics.summary
+        ))
     }
 
     @discardableResult
@@ -61,11 +93,30 @@ extension PlayerViewModel {
         position: TimeInterval,
         fault: MediaRuntimeFault? = nil
     ) -> DecoderRecoveryAdmission.Decision {
-        guard let context = decoderRecoveryContext() else {
+        let resolvedContext = decoderRecoveryContext()
+            ?? (trigger == .manualRetry ? preOpenManualRetryContext() : nil)
+        guard let context = resolvedContext else {
             PlayerLog.log(
                 "[Recovery] \(String(describing: trigger)) rejected — no retained authority"
             )
             return .rejected(.noAuthority)
+        }
+        if trigger == .manualRetry {
+            let hadContext = decoderRecoveryAdmission.context != nil
+            let contextChanged = decoderRecoveryAdmission.context != context
+            if let priorToken = decoderRecoveryAdmission.prepareForManualRetry(
+                context: context,
+                now: CACurrentMediaTime()
+            ) {
+                clearSupersededRecoveryState(for: priorToken)
+            }
+            if contextChanged {
+                PlayerLog.log(
+                    "[Recovery] installing manual retry authority owner=\(context.owner) " +
+                        "backendGen=\(context.backendGeneration) " +
+                        "hadContext=\(hadContext ? 1 : 0)"
+                )
+            }
         }
         let request = DecoderRecoveryAdmission.Request(
             context: context,
@@ -79,6 +130,10 @@ extension PlayerViewModel {
             now: CACurrentMediaTime(),
             budget: &budget
         )
+        if let priorToken = ticketBeforeAdmit,
+           decoderRecoveryAdmission.inFlight?.token != priorToken {
+            clearSupersededRecoveryState(for: priorToken)
+        }
         PlayerLog.log(
             "[Recovery] boundary=1 \(String(describing: trigger)) → \(String(describing: decision)) " +
                 "at=\(String(format: "%.1f", position)) " +
@@ -88,16 +143,6 @@ extension PlayerViewModel {
         switch decision {
         case .admitted(let token), .coalesced(let token):
             rememberNonLifecycleRecoveryTicket(token: token, authority: context)
-        case .rejected(.nonRecoverableFault):
-            if let pending = nonLifecycleRecoveryTicket, pending.token == ticketBeforeAdmit {
-                nonLifecycleRecoveryTicket = nil
-                PlayerLog.log(
-                    "[Recovery] boundary=1 ticket=\(pending.token) closed " +
-                        "outcome=\(DecoderRecoveryCompletion.backendError) " +
-                        "trigger=\(String(describing: pending.request.trigger)) \(budget.summary)"
-                )
-            }
-            return decision
         case .rejected:
             return decision
         }
@@ -105,14 +150,28 @@ extension PlayerViewModel {
             return decision
         }
         clearCoalescedWatchdogTracking()
+        let isStreamTransport: Bool
+        if case .streamTransport = trigger {
+            isStreamTransport = true
+        } else {
+            isStreamTransport = false
+        }
+        if !isStreamTransport {
+            nonLifecycleRecoveryTask?.task.cancel()
+        }
         let operation = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.performAdmittedRecovery(token: token, request: request)
+            if self.nonLifecycleRecoveryTask?.token == token {
+                self.nonLifecycleRecoveryTask = nil
+            }
         }
         if case .streamTransport(let cycleID, let requestID) = trigger,
            streamRecovery?.id == cycleID, streamRecovery?.requestID == requestID {
             streamRecovery?.ticket = token
             streamRecovery?.operation = operation
+        } else {
+            nonLifecycleRecoveryTask = (token, operation)
         }
         return decision
     }
@@ -129,6 +188,13 @@ extension PlayerViewModel {
                 "[PathA] stale runtime fault ignored owner lease=" +
                     "\(fault.ownerLeaseGeneration) current=\(ownerLeaseGeneration)"
             )
+            return
+        }
+        if (fault.subsystem == .videoDecoder || fault.subsystem == .audioDecoder || fault.subsystem == .demux),
+           (fault.classification == .unsupportedFormat
+               || fault.classification == .badData
+               || fault.stage == .open),
+           attemptDemandDecodeFallback(reason: fault.diagnostics.summary) {
             return
         }
         if usesDemandPresentationContinuity,
@@ -164,8 +230,14 @@ extension PlayerViewModel {
                 lifecycleRecovery.invalidate()
             }
         case .coalesced:
-            surfaceDemandRuntimeFault(fault)
+            isBuffering = true
+            PlayerLog.log(
+                "[PathA] runtime fault coalesced into in-flight recovery " +
+                    "class=\(fault.classification.rawValue)"
+            )
         case .rejected(let rejection) where rejection.endsAutomaticRecovery:
+            surfaceDemandRuntimeFault(fault)
+        case .rejected(.backoff) where mode == .live:
             surfaceDemandRuntimeFault(fault)
         case .rejected(let rejection):
             PlayerLog.log(
@@ -188,12 +260,28 @@ extension PlayerViewModel {
         if let unavailability {
             PlayerLog.log("[Player] retry accepted — \(unavailability.rawValue) is transient")
         }
+        let failedHost = CDNHostPolicy.canonicalHost(currentURL?.host() ?? stats.videoHost)
+        if let failedHost {
+            SmartCDNSelector.shared.reportPlaybackIssue(
+                host: failedHost,
+                reason: "manual retry after failure"
+            )
+        }
+        cancelLiveRecoveryTasks(resetAttempts: true, clearBackups: true)
+        nonLifecycleRecoveryTask?.task.cancel()
+        nonLifecycleRecoveryTask = nil
+        lifecycleRecoveryTask?.cancel()
+        lifecycleRecoveryTask = nil
+        relinquishLifecycleAuthority(takenOverBy: "manual retry", reason: "user retry")
+        lifecycleRecovery.invalidate()
+        invalidateLifecycleReadiness()
         self.unavailability = nil
+        playbackTerminalState = .active
         terminalOpenFailure = false
         error = nil
         isBuffering = true
         resetRecoveryBudget()
-        cdnFallbackActive = false
+        cdnFallbackActive = !SmartCDNSelector.isEnabled && failedHost != nil
         switch admitRecovery(
             trigger: .manualRetry,
             position: clampedDecoderRecoveryPosition
@@ -202,10 +290,11 @@ extension PlayerViewModel {
             terminalOpenFailure = true
             playbackIntent = .playing
         case .coalesced:
-            break
+            playbackIntent = .playing
         case .rejected:
-            error = String(localized: "Playback failed. Tap Retry.")
-            isBuffering = false
+            settleTerminalFailure(TerminalFailurePayload(
+                message: String(localized: "Playback failed. Tap Retry.")
+            ))
         }
     }
 }

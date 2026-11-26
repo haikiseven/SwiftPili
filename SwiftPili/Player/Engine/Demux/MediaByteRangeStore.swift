@@ -127,12 +127,9 @@ actor MediaByteRangeStore {
         entry(for: key)?.coalescedRanges ?? []
     }
 
-    func prefix(
-        _ key: Key, offset: Int64, count: Int, displayOwner: MediaDisplayByteOwner? = nil
-    ) -> Data? {
+    func prefix(_ key: Key, offset: Int64, count: Int) -> Data? {
         guard count > 0, offset >= 0, let entry = entry(for: key),
               let data = entry.copyPrefix(offset: offset, count: count) else { return nil }
-        displayOwner?.hold(offset..<(offset + Int64(data.count)))
         entries[key.path]?.lastUse = tick()
         return data
     }
@@ -206,7 +203,7 @@ actor MediaByteRangeStore {
         reservationBytes: Int64? = nil,
         onCancel: @escaping @Sendable () -> Void = {}
     ) -> ClaimToken? {
-        guard !segmentRanges(for: key).contains(where: { $0.overlaps(range) }),
+        guard entry(for: key)?.overlaps(range) != true,
               let token = rangeClaims.claim(
                 key, range: range, reservationLimit: caps.totalBytes / 2,
                 reservationBytes: reservationBytes, onCancel: onCancel
@@ -303,6 +300,7 @@ actor MediaByteRangeStore {
 private extension MediaByteRangeStore {
     func evictToTotalCap(protecting protected: String?, heldCap: Int64? = nil) {
         let ceiling = heldCap ?? effectiveHeldCap
+        guard totalBytes > ceiling else { return }
         let activePaths = protectedActivePaths
         while totalBytes > ceiling {
             let victim = entries
