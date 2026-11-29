@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -23,6 +24,7 @@ struct VideoDetailLoadAdmission: Equatable, Sendable {
 final class VideoDetailViewModel {
     var videoInfo: VideoInfo?
     var relatedVideos: [VideoCard] = []
+    @ObservationIgnored private var rawRelatedVideos: [VideoCard] = []
     var tagPublication: TagPublication?
     var tags: [VideoTag] { tagPublication?.tags ?? [] }
     @ObservationIgnored var tagRequestSerial: UInt64 = 0
@@ -49,18 +51,85 @@ final class VideoDetailViewModel {
     var isFavorited = false
     var isInWatchLater = false
     var hasShared = false
+    var tripleComboCelebrationTick: Int = 0
     var isFollowingUp: Bool?
     var defaultFolderId: Int?
     var toast: ToastMessage?
     var currentCid: Int?
     var onlineCount: String?
+    var cachedPreviewComments: VideoDetailScreenDataSnapshot.PreviewComments?
+    @ObservationIgnored var prehydratedScreenSnapshot: VideoDetailScreenDataSnapshot?
+
+    init(
+        prehydratedSnapshot: VideoDetailScreenDataSnapshot? = nil,
+        initialAspectRatioHint: CGFloat? = nil
+    ) {
+        self.initialAspectRatioHint = initialAspectRatioHint
+        LocalContentFilterStore.shared.addObserver(self) { model in
+            model.applyRelatedVideoContentFilters()
+        }
+        if let snapshot = prehydratedSnapshot,
+           VideoDetailReactivationPolicy.retainsScreenData,
+           snapshot.accountSession == AuthManager.shared.sessionGeneration {
+            self.prehydratedScreenSnapshot = snapshot
+            self.videoInfo = snapshot.info
+            self.loadedID = snapshot.id
+            self.metadataAccountSession = snapshot.accountSession
+            let resolvedCid = snapshot.cid.flatMap { cid in
+                if let pages = snapshot.info.pages, !pages.isEmpty {
+                    return pages.contains(where: { $0.cid == cid }) ? cid : snapshot.info.cid
+                }
+                return cid == snapshot.info.cid ? cid : snapshot.info.cid
+            } ?? snapshot.info.cid
+            self.currentCid = resolvedCid
+            if snapshot.hasLoadedRelated {
+                self.setRawRelatedVideos(snapshot.related)
+            }
+            if let tags = snapshot.tags, tags.cid == resolvedCid {
+                let source = TagSource(aid: snapshot.info.aid, cid: resolvedCid, serial: tagRequestSerial)
+                self.tagPublication = TagPublication(source: source, tags: tags.values)
+            }
+            if let preview = snapshot.previewComments {
+                self.cachedPreviewComments = preview
+                self.commentTotal = preview.total
+                self.commentsClosed = preview.commentsClosed
+            } else {
+                self.commentTotal = snapshot.info.stat.reply
+            }
+            if let interaction = snapshot.interaction {
+                self.isFollowingUp = interaction.isFollowingUp
+                self.isLiked = interaction.isLiked
+                self.coinCount = interaction.coinCount
+                self.isFavorited = interaction.isFavorited
+                self.isInWatchLater = interaction.isInWatchLater
+                self.defaultFolderId = interaction.defaultFolderId
+                self.seededInteractionAid = snapshot.info.aid
+            }
+        }
+    }
+
+    struct ActiveScreenCacheContext: Equatable {
+        let id: VideoID
+        let aid: Int
+        let dataRequest: UInt64
+        let accountSession: UUID
+        let fetchedAt: ContinuousClock.Instant
+        var hasLoadedRelated: Bool
+    }
 
     private var loadedID: VideoID?
+
+    func matchesLoadedVideo(_ id: VideoID) -> Bool {
+        loadedID == id && videoInfo != nil
+    }
     @ObservationIgnored var startupTraceToken: StartupTrace.Token?
+    @ObservationIgnored var initialAspectRatioHint: CGFloat?
     private var loadAdmission = VideoDetailLoadAdmission()
     @ObservationIgnored private var loadAccountSession: UUID?
     @ObservationIgnored var metadataAccountSession: UUID?
     @ObservationIgnored var retainedScreenData: CompletedScreenDataReceipt?
+    @ObservationIgnored var activeScreenCacheContext: ActiveScreenCacheContext?
+    @ObservationIgnored var seededInteractionAid: Int?
     @ObservationIgnored var retainedPlaybackAdmission = VideoDetailLoadAdmission()
     @ObservationIgnored var retainedPlaybackRequest: RetainedPlaybackRequest?
     @ObservationIgnored var interactionStateReceipt: InteractionStateReceipt?
@@ -146,21 +215,234 @@ final class VideoDetailViewModel {
         }
     }
 
+    struct CrossPartResumePlan: Equatable, Sendable {
+        let targetPage: VideoInfo.VideoPage
+        let resumeAt: TimeInterval?
+        let resumedPartNumber: Int
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.targetPage.cid == rhs.targetPage.cid
+                && lhs.targetPage.page == rhs.targetPage.page
+                && lhs.targetPage.part == rhs.targetPage.part
+                && lhs.targetPage.duration == rhs.targetPage.duration
+                && lhs.resumeAt == rhs.resumeAt
+                && lhs.resumedPartNumber == rhs.resumedPartNumber
+        }
+    }
+
+    struct InteractiveHistoryResumePlan: Equatable, Sendable {
+        let targetCid: Int
+        let edgeId: Int
+        let title: String?
+        let resumeAt: TimeInterval?
+    }
+
+    static func resolveInteractiveHistoryResume(
+        info: VideoInfo,
+        initialCid: Int,
+        preferredCid: Int?,
+        hasPendingReturn: Bool,
+        resumePlaybackEnabled: Bool = PlayerPlaybackPreferences.resumePlayback,
+        resumeMetadata: ServerResumeMetadata
+    ) -> InteractiveHistoryResumePlan? {
+        guard resumePlaybackEnabled,
+              preferredCid == nil,
+              !hasPendingReturn,
+              let historyNode = resumeMetadata.interactiveHistoryNode,
+              historyNode.cid > 0,
+              historyNode.cid != initialCid else {
+            return nil
+        }
+        let isMatchingCid: Bool = if let lastPlayCid = resumeMetadata.lastPlayCid, lastPlayCid > 0 {
+            lastPlayCid == historyNode.cid
+        } else {
+            true
+        }
+        let resumeAt: TimeInterval? = if isMatchingCid {
+            switch ServerResumeLookup.classify(lastPlayTimeMs: resumeMetadata.lastPlayTimeMs, duration: 0) {
+            case .resume(let seconds):
+                seconds
+            case .noHistory, .watchedToEnd, .cancelled:
+                nil
+            }
+        } else {
+            nil
+        }
+        return InteractiveHistoryResumePlan(
+            targetCid: historyNode.cid,
+            edgeId: historyNode.edgeId,
+            title: historyNode.title,
+            resumeAt: resumeAt
+        )
+    }
+
+    static func resolveCrossPartResume(
+        info: VideoInfo,
+        initialCid: Int,
+        preferredCid: Int?,
+        hasPendingReturn: Bool,
+        lastPlayCid: Int?,
+        lastPlayTimeMs: Int?
+    ) -> CrossPartResumePlan? {
+        guard let pages = info.pages, pages.count > 1,
+              preferredCid == nil,
+              !hasPendingReturn,
+              let lastPlayCid, lastPlayCid > 0, lastPlayCid != initialCid,
+              let targetPage = pages.first(where: { $0.cid == lastPlayCid }) else {
+            return nil
+        }
+        let partLookup = ServerResumeLookup.classify(
+            lastPlayTimeMs: lastPlayTimeMs,
+            duration: TimeInterval(targetPage.duration)
+        )
+        if partLookup == .watchedToEnd, targetPage.cid == pages.last?.cid {
+            return nil
+        }
+        switch partLookup {
+        case .resume(let seconds):
+            return CrossPartResumePlan(
+                targetPage: targetPage,
+                resumeAt: seconds,
+                resumedPartNumber: targetPage.page
+            )
+        case .noHistory, .watchedToEnd, .cancelled:
+            return CrossPartResumePlan(
+                targetPage: targetPage,
+                resumeAt: nil,
+                resumedPartNumber: targetPage.page
+            )
+        }
+    }
+
+    static func resolvedInitialCid(
+        info: VideoInfo,
+        pendingReturn: PendingMiniPlayerReturnVOD?,
+        preferredCid: Int? = nil
+    ) -> Int {
+        if let pendingReturn,
+           pendingReturn.aid == info.aid,
+           pendingReturn.source == .ugc {
+            if let pages = info.pages, !pages.isEmpty {
+                return pages.contains(where: { $0.cid == pendingReturn.cid })
+                    ? pendingReturn.cid
+                    : info.cid
+            }
+            return pendingReturn.cid == info.cid ? pendingReturn.cid : info.cid
+        }
+        if let preferredCid, preferredCid > 0 {
+            if let pages = info.pages, !pages.isEmpty {
+                return pages.contains(where: { $0.cid == preferredCid })
+                    ? preferredCid
+                    : info.cid
+            }
+            return preferredCid == info.cid ? preferredCid : info.cid
+        }
+        return info.cid
+    }
+
     @discardableResult
     func load(
         id: VideoID,
+        preferredCid: Int? = nil,
         owner requestedOwner: String? = nil,
-        lease retainedLease: PlayerOwnerLease? = nil
+        lease retainedLease: PlayerOwnerLease? = nil,
+        initialAspectRatioHint: CGFloat? = nil
     ) async -> Bool {
+        if loadedID != id || initialAspectRatioHint != nil {
+            self.initialAspectRatioHint = initialAspectRatioHint
+        }
         let owner = requestedOwner ?? PlayerViewModel.vodOwner(id)
+        if let info = videoInfo,
+           loadedID == id,
+           metadataAccountSession == AuthManager.shared.sessionGeneration,
+           error == nil,
+           unavailability == nil {
+            let activeLease = retainedLease ?? playerLease
+            if let pendingReturn = PlayerViewModel.shared.pendingMiniPlayerReturnVOD(
+                forAid: info.aid,
+                ownerLease: activeLease
+            ) {
+                let targetCid = Self.resolvedInitialCid(info: info, pendingReturn: pendingReturn)
+                if targetCid != currentCid,
+                   PlayerViewModel.shared.consumeMiniPlayerReturnIfLiveVOD(
+                       aid: info.aid,
+                       cid: targetCid,
+                       bvid: info.bvid,
+                       source: .ugc,
+                       quality: nil,
+                       ownerLease: activeLease,
+                       startupTraceToken: nil,
+                       mediaResetID: nil,
+                       recoveryCoverIdentity: nil,
+                       cdnSwitchID: nil,
+                       streamRetryID: nil
+                   ) {
+                    currentCid = targetCid
+                    if let activeLease {
+                        adoptPlayerLease(activeLease)
+                    }
+                    retainedScreenData = retainedScreenData?.replacingPart(targetCid)
+                    let page = info.pages?.first(where: { $0.cid == targetCid })
+                    let artist: String = if let pages = info.pages, pages.count > 1,
+                                            let page, !page.part.isEmpty {
+                        "P\(page.page) \(page.part)"
+                    } else {
+                        info.owner.name
+                    }
+                    PlayerViewModel.shared.setNowPlaying(
+                        title: info.title,
+                        artist: artist,
+                        cover: info.pic
+                    )
+                    installNextPartHandler()
+                    Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: targetCid) }
+                    let tagReq = prepareTags(aid: info.aid, cid: targetCid, retainsDisplay: true) { [weak self] in
+                        self?.videoInfo?.aid == info.aid && self?.currentCid == targetCid
+                    }
+                    Task { [weak self] in
+                        guard let self else { return }
+                        await self.loadTags(tagReq)
+                        if tagReq.admits(), self.currentTagSource == tagReq.source {
+                            self.cacheIncrementalScreenData()
+                            self.cacheCompletedScreenData()
+                        }
+                    }
+                    cacheIncrementalScreenData()
+                    cacheCompletedScreenData()
+                    refreshOnlineCount()
+                    recoverCommentsAfterProvedLiveReactivation(id: id)
+                    PlayerLog.log(
+                        "[VideoDetailVM] adopted mini-player advanced part " +
+                        "aid=\(info.aid) cid=\(targetCid) owner=\(owner)"
+                    )
+                    return true
+                }
+            }
+        }
         let retainedData = retainedDataForActivation(id: id)
         let decision = VideoDetailReactivationPolicy.decision(
             alreadyLive: isLiveReactivation(id: id, owner: owner, retainedLease: retainedLease),
             dataRetained: retainedData != nil
         )
         if decision == .alreadyLive {
-            recoverCommentsAfterProvedLiveReactivation(id: id)
             let player = PlayerViewModel.shared
+            if let info = videoInfo, let cid = currentCid {
+                _ = player.consumeMiniPlayerReturnIfLiveVOD(
+                    aid: info.aid,
+                    cid: cid,
+                    bvid: info.bvid,
+                    source: .ugc,
+                    quality: nil,
+                    ownerLease: retainedLease ?? playerLease,
+                    startupTraceToken: nil,
+                    mediaResetID: nil,
+                    recoveryCoverIdentity: nil,
+                    cdnSwitchID: nil,
+                    streamRetryID: nil
+                )
+                installNextPartHandler()
+            }
+            recoverCommentsAfterProvedLiveReactivation(id: id)
             PlayerLog.log(
                 "[VideoDetailVM] re-activation is a no-op — already live " +
                 "aid=\(videoInfo?.aid ?? 0) cid=\(currentCid ?? 0) " +
@@ -172,12 +454,62 @@ final class VideoDetailViewModel {
             return await resumeRetainedPlayback(data: retainedData, owner: owner, lease: retainedLease)
         }
         let cachedData = initialScreenDataCandidate(for: id)
-        invalidateRetainedScreenData()
+        clearInMemoryRetainedScreenData()
         let request = loadAdmission.begin()
         let accountSession = AuthManager.shared.sessionGeneration
         loadAccountSession = accountSession
         interactionStateReceipt = nil
-        retireTags()
+        if cachedData == nil || self.videoInfo?.aid != cachedData?.info.aid {
+            onlineCount = nil
+        }
+        if let cachedData {
+            let sameAid = self.videoInfo?.aid == cachedData.info.aid
+            if !sameAid {
+                hasShared = false
+                favFolders = []
+            }
+            if let preview = cachedData.previewComments {
+                cachedPreviewComments = preview
+            } else if !sameAid {
+                cachedPreviewComments = nil
+            }
+            if let interaction = cachedData.interaction {
+                isFollowingUp = interaction.isFollowingUp
+                isLiked = interaction.isLiked
+                coinCount = interaction.coinCount
+                isFavorited = interaction.isFavorited
+                isInWatchLater = interaction.isInWatchLater
+                defaultFolderId = interaction.defaultFolderId
+                seededInteractionAid = cachedData.info.aid
+            } else if !sameAid {
+                isFollowingUp = nil
+                isLiked = false
+                coinCount = 0
+                isFavorited = false
+                isInWatchLater = false
+                defaultFolderId = nil
+                seededInteractionAid = nil
+            }
+            if !sameAid, cachedData.tags == nil {
+                retireTags()
+            }
+            if !sameAid, !cachedData.hasLoadedRelated {
+                setRawRelatedVideos([])
+            }
+        } else {
+            retireTags()
+            setRawRelatedVideos([])
+            cachedPreviewComments = nil
+            isFollowingUp = nil
+            isLiked = false
+            coinCount = 0
+            isFavorited = false
+            isInWatchLater = false
+            hasShared = false
+            favFolders = []
+            defaultFolderId = nil
+            seededInteractionAid = nil
+        }
         commentUpload.retire()
         commentRevocationWitness = nil
         retireCommentRequests()
@@ -214,7 +546,16 @@ final class VideoDetailViewModel {
                 StartupTrace.abort("stale-page-request", token: traceToken)
                 return false
             }
-            self.videoInfo = info
+            let previousAid = self.videoInfo?.aid
+            let previousCid = self.currentCid
+            if previousAid != info.aid {
+                self.onlineCount = nil
+                self.hasShared = false
+                self.favFolders = []
+            }
+            if self.videoInfo?.aid != info.aid || self.loadedID != id {
+                self.videoInfo = info
+            }
             metadataAccountSession = accountSession
             let fetchedAt = metadata.fetchedAt
             StartupTrace.mark(metadata.readyMark, token: traceToken)
@@ -223,23 +564,66 @@ final class VideoDetailViewModel {
             commentRevocationWitness = nil
             commentListReceipt = nil
             commentFeedback = CommentLoadFeedback()
-            self.currentCid = info.cid
+            let pendingReturn = PlayerViewModel.shared.pendingMiniPlayerReturnVOD(
+                forAid: info.aid,
+                ownerLease: lease
+            )
+            let initialCid = Self.resolvedInitialCid(
+                info: info,
+                pendingReturn: pendingReturn,
+                preferredCid: preferredCid ?? cachedData?.cid
+            )
+            let initialPage = info.pages?.first(where: { $0.cid == initialCid })
+            if previousAid == info.aid, previousCid != initialCid {
+                self.onlineCount = nil
+            }
+            self.currentCid = initialCid
             let initialPartBaseline = partAdmission.currentRequest
             comments = []
             commentPage = 1
             commentsHaveMore = true
-            commentsClosed = false
+            commentsClosed = cachedData?.previewComments?.commentsClosed ?? false
             commentsLoadedAid = nil
             PlayerViewModel.shared.setAmbientCoverURL(info.pic, ownerLease: lease)
 
-            Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: info.cid) }
-            let tagRequest = prepareTags(aid: info.aid, cid: info.cid) { [weak self] in
+            let cachedHasRelated = cachedData?.hasLoadedRelated == true && cachedData?.info.aid == info.aid
+            if cachedHasRelated, let cachedRelated = cachedData?.related {
+                setRawRelatedVideos(cachedRelated)
+            }
+            activeScreenCacheContext = ActiveScreenCacheContext(
+                id: id,
+                aid: info.aid,
+                dataRequest: request,
+                accountSession: accountSession,
+                fetchedAt: fetchedAt,
+                hasLoadedRelated: cachedHasRelated
+            )
+
+            Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: initialCid) }
+            let tagRequest = prepareTags(
+                aid: info.aid,
+                cid: initialCid,
+                retainsDisplay: cachedData != nil
+            ) { [weak self] in
                 guard let self else { return false }
                 return self.ownsCurrentLoad(request, lease: lease)
                     && self.partAdmission.admits(initialPartBaseline)
-                    && self.currentCid == info.cid
+                    && self.currentCid == initialCid
             }
             loadInitialTags(tagRequest, cached: cachedData)
+            cacheIncrementalScreenData(fallbackCached: cachedData)
+
+            if AuthManager.shared.isLoggedIn {
+                Task {
+                    await self.loadInteractionState(
+                        aid: info.aid,
+                        ownerMid: info.owner.mid,
+                        request: request,
+                        lease: lease,
+                        accountSession: accountSession
+                    )
+                }
+            }
 
             async let related = loadInitialRelatedVideos(
                 aid: info.aid, cached: cachedData, request: request, lease: lease
@@ -248,13 +632,40 @@ final class VideoDetailViewModel {
             async let firstComments: Void = loadInitialComments(
                 initialComments, request: request, lease: lease
             )
-            let partDuration = info.pages?.first(where: { $0.cid == info.cid })?.duration ?? info.duration
-            let resumeLookup = await PlayerViewModel.serverResumePoint(
+            let partDuration = initialPage?.duration ?? info.duration
+            let player = PlayerViewModel.shared
+            let isLiveMiniPlayerReturn = player.matchesLiveMiniPlayerReturnVOD(
                 aid: info.aid,
-                cid: info.cid,
-                duration: TimeInterval(partDuration),
+                cid: initialCid,
+                source: .ugc,
                 ownerLease: lease
             )
+            let isAlreadyPlayingTargetVOD = !isLiveMiniPlayerReturn
+                && player.isCurrentOwner(lease)
+                && player.mode == .vod
+                && player.currentAid == info.aid
+                && player.currentCid == initialCid
+                && player.currentSource == .ugc
+                && player.currentURL != nil
+                && !player.currentPlaybackTerminalState.isTerminal
+                && player.error == nil
+                && player.unavailability == nil
+                && !player.terminalOpenFailure
+            let resumeMetadata: ServerResumeMetadata
+            if isLiveMiniPlayerReturn || isAlreadyPlayingTargetVOD {
+                PlayerLog.log(
+                    "[VideoDetailVM] skipping serverResumePoint for live session " +
+                    "aid=\(info.aid) cid=\(initialCid)"
+                )
+                resumeMetadata = .noHistory
+            } else {
+                resumeMetadata = await PlayerViewModel.serverResumeMetadata(
+                    aid: info.aid,
+                    cid: initialCid,
+                    duration: TimeInterval(partDuration),
+                    ownerLease: lease
+                )
+            }
             guard ownsCurrentLoad(request, lease: lease) else {
                 StartupTrace.abort("stale-page-request", token: traceToken)
                 return false
@@ -262,71 +673,188 @@ final class VideoDetailViewModel {
             let initialPartStillSelected: () -> Bool = {
                 self.ownsCurrentLoad(request, lease: lease)
                     && self.partAdmission.admits(initialPartBaseline)
-                    && self.currentCid == info.cid
+                    && self.currentCid == initialCid
                     && self.partSwitchInFlight == nil
             }
+            var effectiveCid = initialCid
+            var effectivePage = initialPage
             if initialPartStillSelected() {
-                guard case .load(let resumeAt) = resumeLookup.loadDecision() else {
-                    StartupTrace.abort("resume-lookup-cancelled", token: traceToken)
+                if isAlreadyPlayingTargetVOD {
+                    let resolvedAspectRatioHint = initialPage?.dimension?.effectiveAspectRatio
+                        ?? info.dimension?.effectiveAspectRatio
+                        ?? self.initialAspectRatioHint
+                    player.applyAspectRatioHint(resolvedAspectRatioHint)
+                    StartupTrace.abort("already-playing-target-vod", token: traceToken)
                     PlayerLog.log(
-                        "[VideoDetailVM] load aborted — resume lookup cancelled aid=\(info.aid) cid=\(info.cid)"
+                        "[VideoDetailVM] adopted live playback without reload aid=\(info.aid) cid=\(initialCid)"
                     )
-                    return false
-                }
-                StartupTrace.mark("resume-point-ready", token: traceToken)
-                await PlayerViewModel.shared.loadVOD(
-                    aid: info.aid, cid: info.cid, bvid: info.bvid,
-                    resumeAt: resumeAt,
-                    portraitHint: info.dimension?.isPortrait,
-                    owner: lease.owner,
-                    ownerLease: lease,
-                    startupTraceToken: traceToken,
-                    requestAdmission: { [weak self] in
-                        guard let self else { return false }
-                        return self.ownsCurrentLoad(request, lease: lease)
-                            && self.partAdmission.admits(initialPartBaseline)
-                            && self.currentCid == info.cid
-                            && self.partSwitchInFlight == nil
+                } else {
+                    guard case .load(let rawResumeAt) = resumeMetadata.lookup.loadDecision() else {
+                        StartupTrace.abort("resume-lookup-cancelled", token: traceToken)
+                        PlayerLog.log(
+                            "[VideoDetailVM] load aborted — resume lookup cancelled aid=\(info.aid) cid=\(initialCid)"
+                        )
+                        return false
                     }
-                )
+                    let crossPart = Self.resolveCrossPartResume(
+                        info: info,
+                        initialCid: initialCid,
+                        preferredCid: preferredCid,
+                        hasPendingReturn: pendingReturn != nil,
+                        lastPlayCid: resumeMetadata.lastPlayCid,
+                        lastPlayTimeMs: resumeMetadata.lastPlayTimeMs
+                    )
+                    let interactiveHistory = crossPart == nil
+                        ? Self.resolveInteractiveHistoryResume(
+                            info: info,
+                            initialCid: initialCid,
+                            preferredCid: preferredCid,
+                            hasPendingReturn: pendingReturn != nil,
+                            resumeMetadata: resumeMetadata
+                        )
+                        : nil
+                    let effectiveResumeAt: TimeInterval?
+                    let resumedPartNumber: Int?
+                    if let crossPart {
+                        effectiveCid = crossPart.targetPage.cid
+                        effectivePage = crossPart.targetPage
+                        self.currentCid = effectiveCid
+                        self.onlineCount = nil
+                        PlayerViewModel.shared.clearPlayerInfoHandoff(matching: lease)
+                        let switchedCid = effectiveCid
+                        Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: switchedCid) }
+                        let crossPartTagRequest = prepareTags(aid: info.aid, cid: switchedCid) { [weak self] in
+                            guard let self else { return false }
+                            return self.ownsCurrentLoad(request, lease: lease)
+                                && self.partAdmission.admits(initialPartBaseline)
+                                && self.currentCid == switchedCid
+                        }
+                        loadInitialTags(crossPartTagRequest, cached: nil)
+                        cacheIncrementalScreenData()
+                        effectiveResumeAt = crossPart.resumeAt
+                        resumedPartNumber = crossPart.resumedPartNumber
+                        PlayerLog.log(
+                            "[VideoDetailVM] cross-part resume aid=\(info.aid) " +
+                            "cid=\(initialCid)→\(effectiveCid) (P\(crossPart.resumedPartNumber)) " +
+                            "resumeAt=\(crossPart.resumeAt.map { String(format: "%.0fs", $0) } ?? "0s")"
+                        )
+                    } else if let interactiveHistory {
+                        effectiveCid = interactiveHistory.targetCid
+                        effectivePage = info.pages?.first(where: { $0.cid == effectiveCid })
+                        self.currentCid = effectiveCid
+                        self.onlineCount = nil
+                        PlayerViewModel.shared.clearPlayerInfoHandoff(matching: lease)
+                        let switchedCid = effectiveCid
+                        Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: switchedCid) }
+                        let branchTagRequest = prepareTags(aid: info.aid, cid: switchedCid) { [weak self] in
+                            guard let self else { return false }
+                            return self.ownsCurrentLoad(request, lease: lease)
+                                && self.partAdmission.admits(initialPartBaseline)
+                                && self.currentCid == switchedCid
+                        }
+                        loadInitialTags(branchTagRequest, cached: nil)
+                        cacheIncrementalScreenData()
+                        effectiveResumeAt = interactiveHistory.resumeAt
+                        resumedPartNumber = nil
+                        if let graphVersion = resumeMetadata.interactiveGraphVersion, graphVersion > 0 {
+                            InteractiveVideoController.shared.bootstrap(
+                                aid: info.aid,
+                                bvid: info.bvid,
+                                cid: switchedCid,
+                                graphVersion: graphVersion,
+                                historyNode: PlayerV2Info.InteractionInfo.HistoryNode(
+                                    nodeId: interactiveHistory.edgeId > 0 ? interactiveHistory.edgeId : nil,
+                                    title: interactiveHistory.title,
+                                    cid: interactiveHistory.targetCid
+                                ),
+                                ownerLease: lease
+                            )
+                        }
+                        PlayerLog.log(
+                            "[Stein] resuming history node aid=\(info.aid) " +
+                            "edgeId=\(interactiveHistory.edgeId) cid=\(initialCid)→\(effectiveCid) " +
+                            "resumeAt=\(interactiveHistory.resumeAt.map { String(format: "%.0fs", $0) } ?? "0s")"
+                        )
+                    } else {
+                        if let lastPlayCid = resumeMetadata.lastPlayCid,
+                           lastPlayCid > 0,
+                           lastPlayCid != initialCid {
+                            effectiveResumeAt = nil
+                        } else {
+                            effectiveResumeAt = rawResumeAt
+                        }
+                        if let pages = info.pages, pages.count > 1,
+                           let page = initialPage,
+                           preferredCid != nil,
+                           page.page > 1,
+                           let effectiveResumeAt, effectiveResumeAt > 2 {
+                            resumedPartNumber = page.page
+                        } else {
+                            resumedPartNumber = nil
+                        }
+                    }
+                    let resolvedAspectRatioHint = effectivePage?.dimension?.effectiveAspectRatio
+                        ?? info.dimension?.effectiveAspectRatio
+                        ?? self.initialAspectRatioHint
+                    let targetCid = effectiveCid
+                    installInteractiveBranchHandler()
+                    StartupTrace.mark("resume-point-ready", token: traceToken)
+                    await PlayerViewModel.shared.loadVOD(
+                        aid: info.aid, cid: targetCid, bvid: info.bvid,
+                        resumeAt: effectiveResumeAt,
+                        resumedPartNumber: resumedPartNumber,
+                        portraitHint: effectivePage?.dimension?.isPortrait ?? info.dimension?.isPortrait,
+                        aspectRatioHint: resolvedAspectRatioHint,
+                        owner: lease.owner,
+                        ownerLease: lease,
+                        startupTraceToken: traceToken,
+                        requestAdmission: { [weak self] in
+                            guard let self else { return false }
+                            return self.ownsCurrentLoad(request, lease: lease)
+                                && self.partAdmission.admits(initialPartBaseline)
+                                && self.currentCid == targetCid
+                                && self.partSwitchInFlight == nil
+                        }
+                    )
+                }
             } else {
                 StartupTrace.abort("superseded-by-part-switch", token: traceToken)
                 let cidDesc = self.currentCid ?? -1
                 PlayerLog.log(
-                    "[VideoDetailVM] initial P1 skipped (superseded by part switch, cid=\(cidDesc))"
+                    "[VideoDetailVM] initial part cid=\(initialCid) skipped (superseded by part switch, cid=\(cidDesc))"
                 )
             }
 
             let relatedLoaded = await related
             await firstComments
             guard ownsCurrentLoad(request, lease: lease) else { return false }
-            if initialPartStillSelected() {
+            let settledEffectiveCid = effectiveCid
+            let effectivePartStillSelected = self.ownsCurrentLoad(request, lease: lease)
+                && self.partAdmission.admits(initialPartBaseline)
+                && self.currentCid == settledEffectiveCid
+                && self.partSwitchInFlight == nil
+            if effectivePartStillSelected {
+                let artist: String = if let pages = info.pages, pages.count > 1,
+                                        let page = effectivePage, !page.part.isEmpty {
+                    "P\(page.page) \(page.part)"
+                } else {
+                    info.owner.name
+                }
                 PlayerViewModel.shared.setNowPlaying(
                     title: info.title,
-                    artist: info.owner.name,
+                    artist: artist,
                     cover: info.pic
                 )
                 installNextPartHandler()
             }
-            let settledCid = currentCid ?? info.cid
+            let settledCid = currentCid ?? settledEffectiveCid
             retainCompletedScreenData(
                 .init(id: id, aid: info.aid, cid: settledCid, dataRequest: request,
                       accountSession: accountSession, fetchedAt: fetchedAt),
                 relatedLoaded: relatedLoaded, partSwitchPending: partSwitchInFlight != nil
             )
-            if initialPartStillSelected() {
+            if effectivePartStillSelected {
                 refreshOnlineCount(request: request, lease: lease)
-            }
-
-            if AuthManager.shared.isLoggedIn {
-                Task {
-                    await self.loadInteractionState(
-                        aid: info.aid,
-                        request: request,
-                        lease: lease,
-                        accountSession: accountSession
-                    )
-                }
             }
             return true
         } catch {
@@ -356,8 +884,33 @@ final class VideoDetailViewModel {
     ) async -> Bool {
         let videos = try? await initialRelatedVideos(aid: aid, cached: cached)
         guard !Task.isCancelled, ownsCurrentLoad(request, lease: lease) else { return false }
-        relatedVideos = videos ?? []
+        setRawRelatedVideos(videos ?? [])
+        if videos != nil {
+            if activeScreenCacheContext?.dataRequest == request {
+                activeScreenCacheContext?.hasLoadedRelated = true
+            }
+            cacheIncrementalScreenData()
+        }
         return videos != nil
+    }
+
+    func setRawRelatedVideos(_ videos: [VideoCard]) {
+        rawRelatedVideos = videos
+        applyRelatedVideoContentFilters()
+    }
+
+    func applyRelatedVideoContentFilters() {
+        guard !rawRelatedVideos.isEmpty || !relatedVideos.isEmpty else { return }
+        let store = LocalContentFilterStore.shared
+        relatedVideos = rawRelatedVideos.filter { video in
+            !store.shouldHideVideo(
+                aid: video.aid,
+                bvid: video.bvid,
+                mid: video.owner.mid,
+                title: video.title,
+                includeCloudBlocklist: true
+            )
+        }
     }
 
     private func loadInitialComments(
@@ -370,23 +923,149 @@ final class VideoDetailViewModel {
         let response = await fetchCommentResponse(initial)
         guard !Task.isCancelled, ownsCurrentLoad(request, lease: lease) else { return }
         succeeded = consumeCommentResponse(response, for: initial)
+        if succeeded || commentsClosed {
+            cachedPreviewComments = nil
+            cacheIncrementalScreenData()
+        }
     }
 
     // MARK: - Multi-P parts
 
     func installNextPartHandler() {
-        guard let pages = videoInfo?.pages, pages.count > 1,
-              let cid = currentCid,
-              let index = pages.firstIndex(where: { $0.cid == cid }),
-              index + 1 < pages.count
-        else {
-            PlayerViewModel.shared.onPlaybackEnded = nil
+        installInteractiveBranchHandler()
+        let player = PlayerViewModel.shared
+        guard let info = videoInfo, let cid = currentCid else {
+            player.onPreviousEpisode = nil
+            player.onNextEpisode = nil
+            player.onPlaybackEnded = nil
             return
         }
-        PlayerViewModel.shared.onPlaybackEnded = { [weak self] in
-            Task { @MainActor [weak self] in
-                await self?.playNextPart()
+
+        if let existing = player.playbackQueue,
+           let synced = reusableExistingQueue(existing, info: info, cid: cid) {
+            player.setPlaybackQueue(
+                synced,
+                liveNavigationHandler: makeLivePartNavigationHandler(aid: info.aid)
+            )
+            return
+        }
+
+        let routeVideoID = loadedID ?? (info.bvid.isEmpty ? .aid(info.aid) : .bvid(info.bvid))
+        if let season = info.ugcSeason,
+           let seasonQueue = PlaybackQueueContext.ugcSeason(
+               season, info: info, videoID: routeVideoID, currentCid: cid
+           ) {
+            player.setPlaybackQueue(
+                seasonQueue,
+                liveNavigationHandler: makeLivePartNavigationHandler(aid: info.aid)
+            )
+            return
+        }
+
+        guard let pages = info.pages, pages.count > 1,
+              pages.contains(where: { $0.cid == cid }) else {
+            player.setPlaybackQueue(nil)
+            return
+        }
+
+        let queue = PlaybackQueueContext.videoParts(
+            info: info, videoID: routeVideoID, currentCid: cid
+        )
+        player.setPlaybackQueue(
+            queue,
+            liveNavigationHandler: makeLivePartNavigationHandler(aid: info.aid)
+        )
+    }
+
+    func reusableExistingQueue(
+        _ existing: PlaybackQueueContext,
+        info: VideoInfo,
+        cid: Int
+    ) -> PlaybackQueueContext? {
+        switch existing.kind {
+        case .playlist:
+            guard existing.matchingItem(aid: info.aid, cid: cid, source: .ugc) != nil
+                || existing.items.contains(where: { $0.aid == info.aid && $0.source == .ugc }) else {
+                return nil
             }
+            let routeVideoID = loadedID ?? (info.bvid.isEmpty ? .aid(info.aid) : .bvid(info.bvid))
+            let expanded = existing.expandingMultiPartVideo(
+                info: info,
+                videoID: routeVideoID,
+                currentCid: cid
+            )
+            return expanded.selecting(aid: info.aid, cid: cid)
+        case .ugcSeason(let existingSeasonId):
+            guard let season = info.ugcSeason,
+                  existingSeasonId == season.id,
+                  existing.matchingItem(aid: info.aid, cid: cid, source: .ugc) != nil else {
+                return nil
+            }
+            let hasStaleExpandedOtherVideo = existing.items.contains {
+                $0.aid != info.aid && $0.isMultiPart
+            }
+            guard !hasStaleExpandedOtherVideo else {
+                return nil
+            }
+            let expectedParts = max(1, info.pages?.count ?? 1)
+            let matchingPartCount = existing.items.filter { $0.aid == info.aid }.count
+            let seasonEntriesForCurrentAid = season.allEpisodes
+                .filter { $0.aid == info.aid && $0.cid > 0 }
+                .count
+            guard matchingPartCount == max(expectedParts, seasonEntriesForCurrentAid) else {
+                return nil
+            }
+            return existing.selecting(aid: info.aid, cid: cid)
+        case .videoParts, .bangumiSeason, .offline:
+            return nil
+        }
+    }
+
+    func adoptExternalPartSwitch(cid: Int) {
+        guard let info = videoInfo, cid > 0, currentCid != cid else { return }
+        currentCid = cid
+        onlineCount = nil
+        installNextPartHandler()
+        Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: cid) }
+        let tagRequest = prepareTags(aid: info.aid, cid: cid, retainsDisplay: true) { [weak self] in
+            self?.videoInfo?.aid == info.aid && self?.currentCid == cid
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.loadTags(tagRequest)
+            if tagRequest.admits(), self.currentTagSource == tagRequest.source {
+                self.cacheIncrementalScreenData()
+                self.cacheCompletedScreenData()
+            }
+        }
+        retainCompletedPart(cid: cid)
+        cacheIncrementalScreenData()
+        cacheCompletedScreenData()
+        refreshOnlineCount()
+    }
+
+    private func makeLivePartNavigationHandler(aid: Int) -> (Int) -> Bool {
+        { [weak self] offset in
+            guard let self, self.videoInfo?.aid == aid else { return false }
+            if let queue = PlayerViewModel.shared.playbackQueue {
+                guard let nextItem = queue.item(atOffset: offset),
+                      nextItem.aid == aid,
+                      nextItem.cid != self.currentCid,
+                      let targetPage = self.videoInfo?.pages?.first(where: { $0.cid == nextItem.cid }) else {
+                    return false
+                }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.showToast(String(localized: "Playing P\(targetPage.page)…"), style: .progress)
+                    await self.switchPage(targetPage)
+                }
+                return true
+            }
+            guard self.canPlayAdjacentPart(offset: offset) else { return false }
+            Task { @MainActor [weak self] in
+                await self?.playAdjacentPart(offset: offset)
+            }
+            return true
         }
     }
 
@@ -400,14 +1079,22 @@ final class VideoDetailViewModel {
         let request = partSwitchRequest(loadRequest: loadAdmission.currentRequest)
         defer { settlePartSwitch(request) }
         currentCid = page.cid
+        onlineCount = nil
         Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: page.cid) }
         let tagRequest = prepareTags(aid: info.aid, cid: page.cid, retainsDisplay: true) { [weak self] in
             self?.ownsPartSwitch(request, lease: lease) == true
         }
-        Task { await self.loadTags(tagRequest) }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.loadTags(tagRequest)
+            if tagRequest.admits(), self.currentTagSource == tagRequest.source {
+                self.cacheIncrementalScreenData()
+                self.cacheCompletedScreenData()
+            }
+        }
         let owner = lease.owner
         PlayerViewModel.shared.claim(owner: owner)
-        let resumeLookup = await PlayerViewModel.serverResumePoint(
+        let resumeMetadata = await PlayerViewModel.serverResumeMetadata(
             aid: info.aid,
             cid: page.cid,
             duration: TimeInterval(page.duration),
@@ -417,15 +1104,25 @@ final class VideoDetailViewModel {
             PlayerLog.log("[VideoDetailVM] part switch to cid=\(page.cid) withdrawn before loadVOD")
             return
         }
-        guard case .load(let resumeAt) = resumeLookup.loadDecision() else {
+        guard case .load(let rawResumeAt) = resumeMetadata.lookup.loadDecision() else {
             PlayerLog.log("[VideoDetailVM] part switch aborted — resume lookup cancelled cid=\(page.cid)")
             return
+        }
+        let resumeAt: TimeInterval? = if let lastPlayCid = resumeMetadata.lastPlayCid,
+                                         lastPlayCid > 0,
+                                         lastPlayCid != page.cid {
+            nil
+        } else {
+            rawResumeAt
         }
         PlayerViewModel.shared.setAmbientCoverURL(info.pic, ownerLease: lease)
         await PlayerViewModel.shared.loadVOD(
             aid: info.aid, cid: page.cid, bvid: info.bvid,
             resumeAt: resumeAt,
             portraitHint: page.dimension?.isPortrait ?? info.dimension?.isPortrait,
+            aspectRatioHint: page.dimension?.effectiveAspectRatio
+                ?? info.dimension?.effectiveAspectRatio
+                ?? self.initialAspectRatioHint,
             owner: lease.owner,
             ownerLease: lease,
             startupTraceToken: nil,
@@ -443,6 +1140,91 @@ final class VideoDetailViewModel {
             cover: info.pic
         )
         retainCompletedPart(cid: page.cid)
+        cacheIncrementalScreenData()
+        cacheCompletedScreenData()
+    }
+
+    // MARK: - Interactive Video (Stein) Branching
+
+    func installInteractiveBranchHandler() {
+        guard let info = videoInfo, let lease = playerLease else { return }
+        InteractiveVideoController.shared.registerBranchSwitchHandler(
+            aid: info.aid,
+            ownerLease: lease
+        ) { [weak self] edgeId, cid in
+            guard let self else { return }
+            await self.switchInteractiveBranch(edgeId: edgeId, cid: cid)
+        }
+    }
+
+    func switchInteractiveBranch(edgeId: Int, cid: Int) async {
+        guard let lease = playerLease,
+              PlayerViewModel.shared.isCurrentOwner(lease),
+              let info = videoInfo,
+              loadedID != nil,
+              cid > 0 else { return }
+        let player = PlayerViewModel.shared
+        let previousBranchTransition = player.isInteractiveBranchTransitionInFlight
+        player.isInteractiveBranchTransitionInFlight = true
+        defer { player.isInteractiveBranchTransitionInFlight = previousBranchTransition }
+
+        if edgeId > 0, InteractiveVideoController.shared.currentEdge?.edgeId != edgeId {
+            InteractiveVideoController.shared.noteBranchPlaybackTarget(edgeId: edgeId, cid: cid)
+        }
+        retireRetainedPlayback(reason: "interactive-branch-switch")
+        let request = partSwitchRequest(loadRequest: loadAdmission.currentRequest)
+        defer { settlePartSwitch(request) }
+        currentCid = cid
+        onlineCount = nil
+        Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: cid) }
+        let tagRequest = prepareTags(aid: info.aid, cid: cid, retainsDisplay: true) { [weak self] in
+            self?.ownsPartSwitch(request, lease: lease) == true
+        }
+        Task { await self.loadTags(tagRequest) }
+        player.setAmbientCoverURL(info.pic, ownerLease: lease)
+
+        let edgeDimension = InteractiveVideoController.shared.currentEdge?.edges?.dimension
+        let resolvedPortraitHint = edgeDimension?.isPortrait ?? info.dimension?.isPortrait
+        let resolvedAspectRatioHint = edgeDimension?.effectiveAspectRatio
+            ?? info.dimension?.effectiveAspectRatio
+            ?? self.initialAspectRatioHint
+
+        PlayerLog.log("[Stein] switching branch aid=\(info.aid) edgeId=\(edgeId) cid=\(cid)")
+        await player.loadVOD(
+            aid: info.aid,
+            cid: cid,
+            bvid: info.bvid,
+            resumeAt: nil,
+            portraitHint: resolvedPortraitHint,
+            aspectRatioHint: resolvedAspectRatioHint,
+            owner: lease.owner,
+            ownerLease: lease,
+            startupTraceToken: nil,
+            requestAdmission: { [weak self] in
+                guard let self else { return false }
+                return self.ownsPartSwitch(request, lease: lease)
+            },
+            preserveInteractiveFreezeFrame: true
+        )
+        refreshOnlineCount()
+        guard ownsPartSwitch(request, lease: lease) else { return }
+        installInteractiveBranchHandler()
+        player.setNowPlaying(
+            title: info.title,
+            artist: info.owner.name,
+            cover: info.pic
+        )
+        if let activeMini = player.miniPlayer.activeSession, activeMini.ownerLease == lease {
+            player.miniPlayer.updateActiveSession(
+                matching: lease,
+                title: info.title,
+                coverURL: info.pic,
+                originRoute: activeMini.originRoute,
+                originScreenRoute: activeMini.originScreenRoute,
+                isPortrait: resolvedPortraitHint.map { DeviceCapability.usesCompactPortraitVideoFraming && $0 }
+                    ?? player.isPortraitContent
+            )
+        }
     }
 
     func releasePlayback() {
@@ -455,12 +1237,19 @@ final class VideoDetailViewModel {
            PlayerViewModel.shared.endOwnerPlayback(lease: lease) == .leaseRetained {
             return
         }
+        if let lease = playerLease {
+            InteractiveVideoController.shared.clearBranchSwitchHandler(matching: lease)
+        }
         retireRetainedPlayback(reason: "screen-disappear")
         playerLease = nil
         if let token = startupTraceToken {
             StartupTrace.abort("screen-disappear", token: token)
         }
         startupTraceToken = nil
+    }
+
+    func clearPlayerLeaseAfterLocalFilterExit() {
+        playerLease = nil
     }
 
     func revokeLoadForRouteDeparture() {
@@ -509,17 +1298,32 @@ final class VideoDetailViewModel {
             && ownsCurrentLoad(request.loadRequest, lease: lease)
     }
 
-    func playNextPart() async {
+    private func canPlayAdjacentPart(offset: Int) -> Bool {
         guard let pages = videoInfo?.pages, pages.count > 1,
               let cid = currentCid,
               let index = pages.firstIndex(where: { $0.cid == cid }),
-              index + 1 < pages.count
-        else { return }
-        showToast(String(localized: "Playing P\(pages[index + 1].page)…"), style: .progress)
-        await switchPage(pages[index + 1])
+              pages.indices.contains(index + offset) else {
+            return false
+        }
+        return true
     }
 
-    private func ownsCurrentLoad(_ request: UInt64, lease: PlayerOwnerLease) -> Bool {
+    func playAdjacentPart(offset: Int) async {
+        guard let pages = videoInfo?.pages, pages.count > 1,
+              let cid = currentCid,
+              let index = pages.firstIndex(where: { $0.cid == cid }),
+              pages.indices.contains(index + offset)
+        else { return }
+        let target = pages[index + offset]
+        showToast(String(localized: "Playing P\(target.page)…"), style: .progress)
+        await switchPage(target)
+    }
+
+    func playNextPart() async {
+        await playAdjacentPart(offset: 1)
+    }
+
+    func ownsCurrentLoad(_ request: UInt64, lease: PlayerOwnerLease) -> Bool {
         loadAdmission.admits(request) && PlayerViewModel.shared.isCurrentOwner(lease)
             && loadAccountSession == AuthManager.shared.sessionGeneration
     }
@@ -580,18 +1384,48 @@ final class VideoDetailViewModel {
         }
     }
 
+    private static func fetchOptionalRelation(mid: Int?) async -> RelationResult? {
+        guard let mid else { return nil }
+        return try? await UserAPI.getRelation(mid: mid)
+    }
+
     func loadInteractionState(
         aid: Int,
+        ownerMid: Int? = nil,
         request: UInt64? = nil,
         lease: PlayerOwnerLease? = nil,
         accountSession: UUID
     ) async {
         guard accountSession == AuthManager.shared.sessionGeneration else { return }
+        let resolvedOwnerMid = ownerMid ?? videoInfo?.owner.mid
+        let targetFollowMid: Int? = if let mid = resolvedOwnerMid,
+                                       String(mid) != AuthManager.shared.dedeUserID {
+            mid
+        } else {
+            nil
+        }
+
+        async let relation = Self.fetchOptionalRelation(mid: targetFollowMid)
         async let liked = try? VideoAPI.hasLiked(aid: aid)
         async let coined = try? VideoAPI.hasCoined(aid: aid)
         async let favoured = try? VideoAPI.hasFavoured(aid: aid)
         async let folder = try? VideoAPI.getDefaultFolder()
         async let watchLater = try? UserAPI.getWatchLater(ps: 100)
+
+        let relationValue = await relation
+        guard accountSession == AuthManager.shared.sessionGeneration, videoInfo?.aid == aid,
+              request.map({ loadAdmission.admits($0) }) ?? true,
+              lease.map(PlayerViewModel.shared.isCurrentOwner) ?? true
+        else { return }
+        if targetFollowMid != nil {
+            let nextFollowing = relationValue?.isFollowing
+            if isFollowingUp != nextFollowing {
+                isFollowingUp = nextFollowing
+            }
+            seededInteractionAid = aid
+            cacheIncrementalScreenData()
+            cacheCompletedScreenData()
+        }
 
         let likedValue = await liked ?? 0
         let coinValue = await coined ?? 0
@@ -603,25 +1437,19 @@ final class VideoDetailViewModel {
               lease.map(PlayerViewModel.shared.isCurrentOwner) ?? true
         else { return }
 
-        if let mid = videoInfo?.owner.mid,
-           String(mid) != AuthManager.shared.dedeUserID {
-            let relation = try? await UserAPI.getRelation(mid: mid)
-            guard accountSession == AuthManager.shared.sessionGeneration, videoInfo?.aid == aid,
-                  request.map({ loadAdmission.admits($0) }) ?? true,
-                  lease.map(PlayerViewModel.shared.isCurrentOwner) ?? true
-            else { return }
-            isFollowingUp = relation?.isFollowing
-        }
-
-        isLiked = likedValue == 1
-        coinCount = coinValue
-        isFavorited = favoriteValue
-        defaultFolderId = folderValue
-        isInWatchLater = watchLaterValue?.list?.contains { $0.aid == aid } ?? false
+        let nextLiked = likedValue == 1
+        let nextWatchLater = watchLaterValue?.list?.contains { $0.aid == aid } ?? false
+        if isLiked != nextLiked { isLiked = nextLiked }
+        if coinCount != coinValue { coinCount = coinValue }
+        if isFavorited != favoriteValue { isFavorited = favoriteValue }
+        if defaultFolderId != folderValue { defaultFolderId = folderValue }
+        if isInWatchLater != nextWatchLater { isInWatchLater = nextWatchLater }
         if let request {
             interactionStateReceipt = InteractionStateReceipt(
                 dataRequest: request, aid: aid, accountSession: accountSession
             )
+            cacheIncrementalScreenData()
+            cacheCompletedScreenData()
         }
     }
 
@@ -683,16 +1511,35 @@ final class VideoDetailViewModel {
         }
     }
 
+    static var lastLoadedFavAid: Int?
+    static var lastLoadedFavFolderMetadata: [Int: FavoriteFolderResult.FavoriteFolder] = [:]
+
     var favFolders: [FavFolderListResult.FavFolder] = []
+    var favFolderMetadataByID: [Int: FavoriteFolderResult.FavoriteFolder] = [:]
+
+    private static func fetchOptionalFavoriteFolders(
+        mid: Int?
+    ) async -> [FavoriteFolderResult.FavoriteFolder]? {
+        guard let mid, mid > 0 else { return nil }
+        return try? await UserAPI.getFavorites(mid: mid).list
+    }
 
     func loadFavFolders() async {
         guard let aid = videoInfo?.aid else { return }
+        Self.lastLoadedFavAid = aid
+        let mid = AuthManager.shared.dedeUserID.flatMap(Int.init)
+        async let metadataTask = Self.fetchOptionalFavoriteFolders(mid: mid)
         do {
             favFolders = try await VideoAPI.getFavFolders(aid: aid)
             PlayerLog.log("[VideoDetailVM] fav folders: \(favFolders.map { "\($0.id) \"\($0.title)\" fav=\($0.containsVideo)" })")
         } catch {
             favFolders = []
             PlayerLog.log("[VideoDetailVM] load fav folders failed: \(error)")
+        }
+        if let metaList = await metadataTask {
+            let mapped = Dictionary(uniqueKeysWithValues: metaList.map { ($0.id, $0) })
+            favFolderMetadataByID = mapped
+            Self.lastLoadedFavFolderMetadata = mapped
         }
     }
 

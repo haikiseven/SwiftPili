@@ -9,6 +9,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
     private let crownIcon = UIImageView(image: UIImage(systemName: "crown.fill"))
     private let eyebrowLabel = UILabel()
     private let titleLabel = UILabel()
+    private let editorialNoteLabel = UILabel()
     private let narrowMetaRow = UIStackView()
     private let metaLineView = UIKitMetaLineView()
     private let narrowDurationLabel = UILabel()
@@ -80,6 +81,11 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.lineBreakMode = .byTruncatingTail
 
+        editorialNoteLabel.numberOfLines = 2
+        editorialNoteLabel.lineBreakMode = .byTruncatingTail
+        editorialNoteLabel.adjustsFontForContentSizeCategory = true
+        editorialNoteLabel.isHidden = true
+
         narrowMetaRow.axis = .horizontal
         narrowMetaRow.alignment = .center
         narrowMetaRow.spacing = 8
@@ -93,6 +99,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
 
         textStack.addArrangedSubview(eyebrowRow)
         textStack.addArrangedSubview(titleLabel)
+        textStack.addArrangedSubview(editorialNoteLabel)
         textStack.addArrangedSubview(narrowMetaRow)
         textStack.addArrangedSubview(playCueView)
 
@@ -227,6 +234,19 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             titleLabel.textColor = .white
         }
 
+        let trimmedNote = item.editorialNote?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedNote, !trimmedNote.isEmpty {
+            editorialNoteLabel.isHidden = false
+            editorialNoteLabel.text = trimmedNote
+            editorialNoteLabel.font = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
+            editorialNoteLabel.textColor = isWide
+                ? .secondaryLabel
+                : UIColor.white.withAlphaComponent(0.90)
+        } else {
+            editorialNoteLabel.isHidden = true
+            editorialNoteLabel.text = nil
+        }
+
         let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
         let metaColor: UIColor = isWide ? .secondaryLabel : UIColor.white.withAlphaComponent(0.86)
         metaLineView.configure(
@@ -295,6 +315,9 @@ final class HomeHeroFeedCell: UICollectionViewCell {
     private func updateAccessibility(item: HomeFeedItemData, badgeText: String) {
         let prefix = item.rank.map { "TOP \($0)" } ?? badgeText
         var parts = [prefix, item.title]
+        if let note = item.editorialNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            parts.append(note)
+        }
         if !item.ownerName.isEmpty { parts.append(item.ownerName) }
         parts.append(FormatUtils.viewCount(item.viewCount))
         if item.duration > 0 { parts.append(FormatUtils.duration(item.duration)) }
@@ -316,6 +339,8 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         coverBox.resetCover()
         crownIcon.isHidden = true
         titleLabel.text = nil
+        editorialNoteLabel.text = nil
+        editorialNoteLabel.isHidden = true
         eyebrowLabel.text = nil
         narrowDurationLabel.text = nil
         accessibilityLabel = nil

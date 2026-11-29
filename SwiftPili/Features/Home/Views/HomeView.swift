@@ -34,9 +34,10 @@ struct HomeView: View {
     @State private var recentSections: [HomeSection] = [.recommend]
     @State private var viewModel = HomeViewModel()
     @Environment(AppCoordinator.self) private var coordinator
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private static let maxVisitedSections = 3
-    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var usesRegularChrome: Bool { horizontalSizeClass == .regular }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,9 +47,9 @@ struct HomeView: View {
         .appAmbientBrowseBackground()
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(isPad ? .visible : .hidden, for: .navigationBar)
+        .toolbar(usesRegularChrome ? .visible : .hidden, for: .navigationBar)
         .toolbar {
-            if isPad, AuthManager.shared.isLoggedIn {
+            if usesRegularChrome, AuthManager.shared.isLoggedIn {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         coordinator.navigate(to: .messages)
@@ -67,7 +68,7 @@ struct HomeView: View {
 
     @ViewBuilder
     private var homeHeaderBar: some View {
-        if isPad {
+        if usesRegularChrome {
             HomeSectionPillBar(
                 selection: selectedSection,
                 onSelect: selectSection
@@ -172,32 +173,20 @@ private struct HomeSectionTabContainer: View, Equatable {
         switch section {
         case .recommend:
             RecommendedListView(viewModel: viewModel, coordinator: coordinator, isSelected: isSelected)
-                .imageDiagnosticsScreen("Home.Recommended")
-                .imageDiagnosticsScrollTracking()
         case .popular:
             PopularListView(viewModel: viewModel, coordinator: coordinator, isSelected: isSelected)
-                .imageDiagnosticsScreen("Home.Popular")
-                .imageDiagnosticsScrollTracking()
         case .ranking:
             RankingListView(viewModel: viewModel, coordinator: coordinator, isSelected: isSelected)
-                .imageDiagnosticsScreen("Home.Ranking")
-                .imageDiagnosticsScrollTracking()
         case .anime:
             PGCListView(viewModel: viewModel, coordinator: coordinator, indexType: 1, isSelected: isSelected)
-                .imageDiagnosticsScreen("Home.Anime")
-                .imageDiagnosticsScrollTracking()
         case .movies:
             PGCListView(viewModel: viewModel, coordinator: coordinator, indexType: 2, isSelected: isSelected)
-                .imageDiagnosticsScreen("Home.Movies")
-                .imageDiagnosticsScrollTracking()
         }
     }
 }
 
 private struct HomeFeedRenderKey: Equatable {
-    let itemIDs: [Int]
-    let generationIDs: [UInt64]
-    let generationCounts: [Int]
+    let contentRevision: UInt64
     let placeholderCount: Int
     let isActive: Bool
     let isHomeTabSelected: Bool
@@ -226,34 +215,60 @@ enum HomeFeedPlaceholder {
 @MainActor
 private final class RecommendedTabCache {
     struct Snapshot {
-        let items: [RecommendResult.RecommendItem]
-        let generations: [RecommendationFeed.Generation]
-        let itemIDs: [Int]
-        let generationIDs: [UInt64]
-        let generationCounts: [Int]
+        let sections: [HomeFeedSectionData]
+        let hasContent: Bool
+        let revision: UInt64
         let feedback: HomeFeedFeedback
     }
 
+    private var hasSynced = false
     var snapshot = Snapshot(
-        items: [], generations: [], itemIDs: [], generationIDs: [],
-        generationCounts: [], feedback: HomeFeedFeedback()
+        sections: [], hasContent: false, revision: 0, feedback: HomeFeedFeedback()
     )
 
     func sync(from viewModel: HomeViewModel) -> Snapshot {
-        let items = viewModel.recommendedItems
-        let generations = viewModel.recommendationFeed.generations
+        let feed = viewModel.recommendationFeed
         let feedback = viewModel.feedback(for: .recommended)
-        let genIDs = generations.map(\.id)
-        let genCounts = generations.map(\.items.count)
-        let itemsUnchanged = items.count == snapshot.items.count
-            && genIDs == snapshot.generationIDs
-            && genCounts == snapshot.generationCounts
-            && items.first?.id == snapshot.items.first?.id
-            && items.last?.id == snapshot.items.last?.id
-        let itemIDs = itemsUnchanged ? snapshot.itemIDs : items.map(\.id)
+        let rev = viewModel.recommendedRevision
+        if hasSynced, rev == snapshot.revision {
+            snapshot = Snapshot(
+                sections: snapshot.sections,
+                hasContent: snapshot.hasContent,
+                revision: rev,
+                feedback: feedback
+            )
+            return snapshot
+        }
+        hasSynced = true
+        let sections: [HomeFeedSectionData] = feed.generations.compactMap { gen in
+            guard !gen.items.isEmpty else { return nil }
+            let mapped = gen.items.map { item in
+                HomeFeedItemData(
+                    id: HomeFeedItemIdentifier(item.id),
+                    title: item.title,
+                    sources: VideoCoverSources(widescreen: item.pic, fourByThree: item.mobileCoverURL),
+                    duration: item.duration ?? 0,
+                    ownerName: item.owner?.name ?? "",
+                    viewCount: item.stat?.view ?? 0,
+                    routeTarget: .make(
+                        bvid: item.bvid,
+                        aid: nil,
+                        title: item.title,
+                        coverURL: item.pic,
+                        mobileCoverURL: item.mobileCoverURL,
+                        ownerName: item.owner?.name ?? "",
+                        durationSeconds: item.duration ?? 0,
+                        aspectRatioHint: item.aspectRatioHint
+                    )
+                )
+            }
+            return HomeFeedSectionData(id: gen.id, items: mapped)
+        }
         snapshot = Snapshot(
-            items: items, generations: generations, itemIDs: itemIDs,
-            generationIDs: genIDs, generationCounts: genCounts, feedback: feedback
+            sections: sections,
+            hasContent: !feed.items.isEmpty,
+            revision: rev,
+            feedback: feedback
         )
         return snapshot
     }
@@ -269,14 +284,12 @@ private struct RecommendedListView: View {
 
     var body: some View {
         let snap = isSelected ? cache.sync(from: viewModel) : cache.snapshot
-        let hasContent = !snap.items.isEmpty
+        let hasContent = snap.hasContent
         let title = String(localized: "Recommend")
         let placeholderCount = snap.feedback.showsPlaceholder(hasContent: hasContent)
             ? HomeFeedPlaceholder.count : 0
         let renderKey = HomeFeedRenderKey(
-            itemIDs: snap.itemIDs,
-            generationIDs: snap.generationIDs,
-            generationCounts: snap.generationCounts,
+            contentRevision: snap.revision,
             placeholderCount: placeholderCount,
             isActive: isSelected,
             isHomeTabSelected: coordinator.selectedTab == .home,
@@ -288,19 +301,14 @@ private struct RecommendedListView: View {
         HomeFeedSurfaceContainer(
             feedback: snap.feedback,
             hasContent: hasContent,
+            isSelected: isSelected,
             title: title,
             onRetry: { failure in Task { await viewModel.retry(failure) } },
             content: {
                 EquatableHomeFeedHost(key: renderKey) {
                     HomeFeedCollectionView(
-                        items: snap.items,
-                        sections: snap.generations,
-                        title: \.title,
-                        sources: { VideoCoverSources(widescreen: $0.pic, fourByThree: $0.mobileCoverURL) },
-                        duration: { $0.duration ?? 0 },
-                        ownerName: { $0.owner?.name ?? "" },
-                        viewCount: { $0.stat?.view ?? 0 },
-                        routeTarget: Self.routeTarget,
+                        preconvertedSections: snap.sections,
+                        contentRevision: snap.revision,
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
@@ -324,44 +332,260 @@ private struct RecommendedListView: View {
         )
         .task {
             FeedPerformanceSignposts.screenAdmission(.home)
-            if viewModel.recommendedItems.isEmpty {
-                await viewModel.loadRecommended()
-            }
+            await viewModel.loadInitialRecommendedIfNeeded()
         }
-    }
-
-    private static func routeTarget(_ item: RecommendResult.RecommendItem) -> VideoRouteTarget? {
-        .make(
-            bvid: item.bvid,
-            aid: nil,
-            title: item.title,
-            coverURL: item.pic,
-            mobileCoverURL: item.mobileCoverURL,
-            ownerName: item.owner?.name ?? "",
-            durationSeconds: item.duration ?? 0
-        )
     }
 }
 
 @MainActor
 private final class PopularTabCache {
     struct Snapshot {
-        let items: [VideoCard]
-        let itemIDs: [Int]
+        let sections: [HomeFeedSectionData]
+        let hasContent: Bool
+        let revision: UInt64
         let feedback: HomeFeedFeedback
     }
 
-    var snapshot = Snapshot(items: [], itemIDs: [], feedback: HomeFeedFeedback())
+    private var hasSynced = false
+    var snapshot = Snapshot(sections: [], hasContent: false, revision: 0, feedback: HomeFeedFeedback())
 
     func sync(from viewModel: HomeViewModel) -> Snapshot {
         let items = viewModel.popularItems
         let feedback = viewModel.feedback(for: .popular)
-        let unchanged = items.count == snapshot.items.count
-            && items.first?.id == snapshot.items.first?.id
-            && items.last?.id == snapshot.items.last?.id
-        let itemIDs = unchanged ? snapshot.itemIDs : items.map(\.id)
-        snapshot = Snapshot(items: items, itemIDs: itemIDs, feedback: feedback)
+        let rev = viewModel.popularRevision
+        if hasSynced, rev == snapshot.revision {
+            snapshot = Snapshot(
+                sections: snapshot.sections,
+                hasContent: snapshot.hasContent,
+                revision: rev,
+                feedback: feedback
+            )
+            return snapshot
+        }
+        hasSynced = true
+        let sections: [HomeFeedSectionData]
+        if items.isEmpty {
+            sections = []
+        } else {
+            let mapped = items.map { item in
+                HomeFeedItemData(
+                    id: HomeFeedItemIdentifier(item.id),
+                    title: item.title,
+                    sources: VideoCoverSources(widescreen: item.pic, fourByThree: item.mobileCoverURL),
+                    duration: item.duration,
+                    ownerName: item.owner.name,
+                    viewCount: item.stat.view,
+                    routeTarget: .make(
+                        bvid: item.bvid,
+                        aid: nil,
+                        title: item.title,
+                        coverURL: item.pic,
+                        mobileCoverURL: item.mobileCoverURL,
+                        ownerName: item.owner.name,
+                        durationSeconds: item.duration,
+                        isPortraitHint: item.dimension?.isPortrait,
+                        aspectRatioHint: item.dimension?.effectiveAspectRatio
+                    )
+                )
+            }
+            sections = [HomeFeedSectionData(id: 0, items: mapped)]
+        }
+        snapshot = Snapshot(sections: sections, hasContent: !items.isEmpty, revision: rev, feedback: feedback)
         return snapshot
+    }
+}
+
+private enum PopularSubTab: String, CaseIterable, Identifiable {
+    case all
+    case weekly
+    case classics
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: String(localized: "All Popular")
+        case .weekly: String(localized: "Weekly Must-Watch")
+        case .classics: String(localized: "Must-Watch Classics")
+        }
+    }
+}
+
+private enum AnimeSubTab: String, CaseIterable, Identifiable {
+    case catalog
+    case schedule
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .catalog: String(localized: "Catalog")
+        case .schedule: String(localized: "Broadcast Schedule")
+        }
+    }
+}
+
+private struct HomeSubTabPillBar<Tab: Hashable & Identifiable>: View {
+    let tabs: [Tab]
+    let selection: Tab
+    let title: (Tab) -> String
+    let onSelect: (Tab) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: AppSpacing.s) {
+                ForEach(tabs) { tab in
+                    pillButton(tab)
+                }
+            }
+            .padding(.horizontal, AppSpacing.m)
+            .padding(.vertical, 6)
+        }
+    }
+
+    private func pillButton(_ tab: Tab) -> some View {
+        let active = tab == selection
+        let tint = AccentStore.shared.semanticAccent
+        return Button {
+            onSelect(tab)
+        } label: {
+            Text(title(tab))
+                .font(.subheadline.weight(active ? .semibold : .medium))
+                .foregroundStyle(active ? Color.white : Color.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    active ? AccentStore.shared.badgeFill : AppFill.inset,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        AppStroke.chipBorder(isSelected: active, tint: tint, colorScheme: colorScheme),
+                        lineWidth: AppStroke.hairlineWidth
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+@MainActor
+private final class CuratedTabCache {
+    struct Snapshot {
+        let sections: [HomeFeedSectionData]
+        let hasContent: Bool
+        let revision: UInt64
+        let feedback: HomeFeedFeedback
+    }
+
+    private var hasSynced = false
+    var snapshot = Snapshot(sections: [], hasContent: false, revision: 0, feedback: HomeFeedFeedback())
+
+    func sync(
+        items: [CuratedVideoItem],
+        revision: UInt64,
+        feedback: HomeFeedFeedback
+    ) -> Snapshot {
+        if hasSynced, revision == snapshot.revision {
+            snapshot = Snapshot(
+                sections: snapshot.sections,
+                hasContent: snapshot.hasContent,
+                revision: revision,
+                feedback: feedback
+            )
+            return snapshot
+        }
+        hasSynced = true
+        let sections: [HomeFeedSectionData]
+        if items.isEmpty {
+            sections = []
+        } else {
+            let mapped = items.map { item in
+                HomeFeedItemData(
+                    id: HomeFeedItemIdentifier(item.id),
+                    title: item.title,
+                    sources: VideoCoverSources(widescreen: item.pic, fourByThree: item.mobileCoverURL),
+                    duration: item.duration,
+                    ownerName: item.owner.name,
+                    viewCount: item.stat.view,
+                    routeTarget: .make(
+                        bvid: item.bvid,
+                        aid: item.aid,
+                        title: item.title,
+                        coverURL: item.pic,
+                        mobileCoverURL: item.mobileCoverURL,
+                        ownerName: item.owner.name,
+                        durationSeconds: item.duration,
+                        isPortraitHint: item.dimension?.isPortrait,
+                        aspectRatioHint: item.dimension?.effectiveAspectRatio
+                    ),
+                    ownerMid: item.owner.mid,
+                    ownerFace: item.owner.face,
+                    editorialNote: item.rcmdReason,
+                    achievementBadge: item.achievement
+                )
+            }
+            sections = [HomeFeedSectionData(id: 0, items: mapped)]
+        }
+        snapshot = Snapshot(sections: sections, hasContent: !items.isEmpty, revision: revision, feedback: feedback)
+        return snapshot
+    }
+}
+
+private struct CuratedPlayAllButton: View {
+    let accessibilityIdentifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            buttonLabel
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+
+    private var buttonLabel: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "play.fill")
+                .font(.caption2.weight(.semibold))
+            Text("Play All")
+                .font(.caption.weight(.semibold))
+        }
+        .foregroundStyle(Color.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(AccentStore.shared.badgeFill, in: Capsule())
+    }
+}
+
+private func makeCuratedPlaylistEntries(from items: [CuratedVideoItem]) -> [PlaylistQueueEntry] {
+    items.compactMap { item in
+        guard let target = VideoRouteTarget.make(
+            bvid: item.bvid,
+            aid: item.aid,
+            title: item.title,
+            coverURL: item.pic,
+            mobileCoverURL: item.mobileCoverURL,
+            ownerName: item.owner.name,
+            durationSeconds: item.duration,
+            isPortraitHint: item.dimension?.isPortrait,
+            aspectRatioHint: item.dimension?.effectiveAspectRatio
+        ) else { return nil }
+        return PlaylistQueueEntry(
+            aid: item.aid,
+            bvid: item.bvid,
+            cid: nil,
+            title: item.title,
+            artist: item.owner.name,
+            coverURL: item.pic.isEmpty ? nil : item.pic,
+            duration: item.duration > 0 ? TimeInterval(item.duration) : nil,
+            isPortraitHint: item.dimension?.isPortrait,
+            routeTarget: target,
+            aspectRatioHint: item.dimension?.effectiveAspectRatio
+        )
     }
 }
 
@@ -370,42 +594,94 @@ private struct PopularListView: View {
     let coordinator: AppCoordinator
     let isSelected: Bool
 
+    @State private var selectedSubTab: PopularSubTab = .all
+    @State private var visitedSubTabs: [PopularSubTab] = [.all]
     @State private var cache = PopularTabCache()
     @AppStorage(HomeLayoutMode.storageKey) private var layoutRaw = HomeLayoutMode.grid.rawValue
 
     var body: some View {
-        let snap = isSelected ? cache.sync(from: viewModel) : cache.snapshot
-        let hasContent = !snap.items.isEmpty
+        VStack(spacing: 0) {
+            HomeSubTabPillBar(
+                tabs: Array(PopularSubTab.allCases),
+                selection: selectedSubTab,
+                title: \.title,
+                onSelect: selectSubTab
+            )
+            subTabContent
+        }
+    }
+
+    private func selectSubTab(_ newTab: PopularSubTab) {
+        if !visitedSubTabs.contains(newTab) {
+            visitedSubTabs.append(newTab)
+        }
+        selectedSubTab = newTab
+    }
+
+    private var subTabContent: some View {
+        ZStack {
+            ForEach(PopularSubTab.allCases) { tab in
+                if visitedSubTabs.contains(tab) {
+                    let isTabVisible = selectedSubTab == tab
+                    popularSubTabView(tab, isTabSelected: isSelected && isTabVisible)
+                        .opacity(isTabVisible ? 1 : 0)
+                        .allowsHitTesting(isTabVisible)
+                        .accessibilityHidden(!isTabVisible)
+                        .zIndex(isTabVisible ? 1 : 0)
+                }
+            }
+        }
+        .transaction { $0.animation = nil }
+    }
+
+    @ViewBuilder
+    private func popularSubTabView(_ tab: PopularSubTab, isTabSelected: Bool) -> some View {
+        switch tab {
+        case .all:
+            allPopularFeed
+        case .weekly:
+            WeeklySeriesListView(
+                viewModel: viewModel,
+                coordinator: coordinator,
+                isSelected: isTabSelected
+            )
+        case .classics:
+            MustWatchClassicsListView(
+                viewModel: viewModel,
+                coordinator: coordinator,
+                isSelected: isTabSelected
+            )
+        }
+    }
+
+    private var allPopularFeed: some View {
+        let isTabSelected = isSelected && selectedSubTab == .all
+        let snap = isTabSelected ? cache.sync(from: viewModel) : cache.snapshot
+        let hasContent = snap.hasContent
         let title = String(localized: "Popular")
         let placeholderCount = snap.feedback.showsPlaceholder(hasContent: hasContent)
             ? HomeFeedPlaceholder.count : 0
         let renderKey = HomeFeedRenderKey(
-            itemIDs: snap.itemIDs,
-            generationIDs: [],
-            generationCounts: [],
+            contentRevision: snap.revision,
             placeholderCount: placeholderCount,
-            isActive: isSelected,
+            isActive: isTabSelected,
             isHomeTabSelected: coordinator.selectedTab == .home,
             scrollToTopTick: coordinator.scrollToTopTick,
             layoutRaw: layoutRaw,
             coverPresentation: CoverPresentationStore.shared.presentation
         )
 
-        HomeFeedSurfaceContainer(
+        return HomeFeedSurfaceContainer(
             feedback: snap.feedback,
             hasContent: hasContent,
+            isSelected: isTabSelected,
             title: title,
             onRetry: { failure in Task { await viewModel.retry(failure) } },
             content: {
                 EquatableHomeFeedHost(key: renderKey) {
                     HomeFeedCollectionView(
-                        items: snap.items,
-                        title: \.title,
-                        sources: { VideoCoverSources(widescreen: $0.pic, fourByThree: $0.mobileCoverURL) },
-                        duration: \.duration,
-                        ownerName: { $0.owner.name },
-                        viewCount: { $0.stat.view },
-                        routeTarget: Self.routeTarget,
+                        preconvertedSections: snap.sections,
+                        contentRevision: snap.revision,
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
@@ -414,7 +690,6 @@ private struct PopularListView: View {
                         scrollToTopTick: renderKey.scrollToTopTick,
                         onRefresh: {
                             await viewModel.refreshPopular()
-                            return false
                         },
                         onLastAppear: {
                             Task { await viewModel.loadPopular() }
@@ -433,16 +708,313 @@ private struct PopularListView: View {
             }
         }
     }
+}
 
-    private static func routeTarget(_ item: VideoCard) -> VideoRouteTarget? {
-        .make(
-            bvid: item.bvid,
-            aid: nil,
-            title: item.title,
-            coverURL: item.pic,
-            mobileCoverURL: item.mobileCoverURL,
-            ownerName: item.owner.name,
-            durationSeconds: item.duration
+private struct WeeklySeriesListView: View {
+    let viewModel: HomeViewModel
+    let coordinator: AppCoordinator
+    let isSelected: Bool
+
+    @State private var cache = CuratedTabCache()
+    @AppStorage(HomeLayoutMode.storageKey) private var layoutRaw = HomeLayoutMode.grid.rawValue
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var selectedIssue: PopularSeriesIssue? {
+        if let number = viewModel.selectedWeeklyIssueNumber {
+            return viewModel.weeklyIssues.first(where: { $0.number == number })
+        }
+        return viewModel.weeklyIssues.first
+    }
+
+    private var issueTitleText: String {
+        if let issue = selectedIssue {
+            return issue.formattedDisplayTitle
+        }
+        if let number = viewModel.weeklyConfig?.number {
+            return PopularSeriesIssue.localizedIssueNumber(number)
+        }
+        return String(localized: "Weekly Must-Watch")
+    }
+
+    private var calloutText: String? {
+        let subject = viewModel.weeklyConfig?.subject?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? selectedIssue?.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reminder = viewModel.weeklyReminder?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [subject, reminder].compactMap { value -> String? in
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !viewModel.weeklyIssues.isEmpty || calloutText != nil || !viewModel.weeklyItems.isEmpty {
+                weeklyHeaderBar
+            }
+            weeklyFeedBody
+        }
+        .task {
+            if viewModel.weeklyItems.isEmpty && !viewModel.feedback(for: .weeklySeries).hasSucceeded {
+                await viewModel.loadWeeklySeries()
+            }
+        }
+    }
+
+    private var weeklyHeaderBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: AppSpacing.s) {
+                if !viewModel.weeklyIssues.isEmpty || viewModel.weeklyConfig?.number != nil {
+                    issuePickerMenu
+                }
+                Spacer(minLength: 0)
+                if !viewModel.weeklyItems.isEmpty {
+                    CuratedPlayAllButton(accessibilityIdentifier: "weeklySeries.playAll") {
+                        playAllWeekly()
+                    }
+                }
+            }
+            if let callout = calloutText {
+                Text(callout)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, AppSpacing.m)
+        .padding(.vertical, AppSpacing.s)
+        .background(AppFill.card)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    private func playAllWeekly() {
+        let entries = makeCuratedPlaylistEntries(from: viewModel.weeklyItems)
+        guard !entries.isEmpty else { return }
+        _ = PlaylistQueueLauncher.shared.launch(
+            playlistName: issueTitleText,
+            entries: entries,
+            coordinator: coordinator
+        )
+    }
+
+    private var issuePickerMenu: some View {
+        Menu {
+            ForEach(viewModel.weeklyIssues) { issue in
+                Button {
+                    Task { await viewModel.selectWeeklyIssue(number: issue.number) }
+                } label: {
+                    issueMenuItemLabel(issue)
+                }
+            }
+        } label: {
+            issuePickerLabel
+        }
+    }
+
+    private func issueMenuItemLabel(_ issue: PopularSeriesIssue) -> some View {
+        let base = issue.formattedDisplayTitle
+        let subject = issue.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = subject.isEmpty ? base : "\(base) • \(subject)"
+        return Group {
+            if issue.number == viewModel.selectedWeeklyIssueNumber {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+
+    private var issuePickerLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "flame.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AccentStore.shared.semanticAccent)
+            Text(issueTitleText)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(AppFill.inset, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
+        )
+    }
+
+    private var weeklyFeedBody: some View {
+        let snap = isSelected
+            ? cache.sync(
+                items: viewModel.weeklyItems,
+                revision: viewModel.weeklyRevision,
+                feedback: viewModel.feedback(for: .weeklySeries)
+            )
+            : cache.snapshot
+        let title = String(localized: "Weekly Must-Watch")
+        let placeholderCount = snap.feedback.showsPlaceholder(hasContent: snap.hasContent) ? 7 : 0
+        let renderKey = HomeFeedRenderKey(
+            contentRevision: snap.revision,
+            placeholderCount: placeholderCount,
+            isActive: isSelected,
+            isHomeTabSelected: coordinator.selectedTab == .home,
+            scrollToTopTick: coordinator.scrollToTopTick,
+            layoutRaw: layoutRaw,
+            coverPresentation: CoverPresentationStore.shared.presentation
+        )
+
+        return HomeFeedSurfaceContainer(
+            feedback: snap.feedback,
+            hasContent: snap.hasContent,
+            isSelected: isSelected,
+            title: title,
+            onRetry: { failure in Task { await viewModel.retry(failure) } },
+            content: {
+                EquatableHomeFeedHost(key: renderKey) {
+                    HomeFeedCollectionView(
+                        preconvertedSections: snap.sections,
+                        contentRevision: snap.revision,
+                        placeholderCount: placeholderCount,
+                        placeholderLabel: String(format: String(localized: "Loading %@"), title),
+                        heroBadge: title,
+                        isActive: renderKey.isActive,
+                        isHomeTabSelected: renderKey.isHomeTabSelected,
+                        scrollToTopTick: renderKey.scrollToTopTick,
+                        onRefresh: {
+                            await viewModel.loadWeeklySeries(
+                                number: nil,
+                                forceRefresh: true
+                            )
+                        },
+                        onLastAppear: {},
+                        onSelectVideo: { target in
+                            coordinator.navigateToVideo(target)
+                        }
+                    )
+                }
+            }
+        )
+    }
+}
+
+private struct MustWatchClassicsListView: View {
+    let viewModel: HomeViewModel
+    let coordinator: AppCoordinator
+    let isSelected: Bool
+
+    @State private var cache = CuratedTabCache()
+    @AppStorage(HomeLayoutMode.storageKey) private var layoutRaw = HomeLayoutMode.grid.rawValue
+
+    private var cleanedExplain: String? {
+        guard let explain = viewModel.classicsExplain?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !explain.isEmpty else {
+            return nil
+        }
+        return explain
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if cleanedExplain != nil || !viewModel.classicsItems.isEmpty {
+                classicsCalloutHeader
+            }
+            classicsFeedBody
+        }
+        .task {
+            if viewModel.classicsItems.isEmpty && !viewModel.feedback(for: .mustWatchClassics).hasSucceeded {
+                await viewModel.loadMustWatchClassics()
+            }
+        }
+    }
+
+    private var classicsCalloutHeader: some View {
+        HStack(alignment: .center, spacing: AppSpacing.s) {
+            Image(systemName: "trophy.fill")
+                .font(.subheadline)
+                .foregroundStyle(AccentStore.shared.semanticAccent)
+            Text(cleanedExplain ?? String(localized: "Must-Watch Classics"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if !viewModel.classicsItems.isEmpty {
+                CuratedPlayAllButton(accessibilityIdentifier: "mustWatchClassics.playAll") {
+                    playAllClassics()
+                }
+            }
+        }
+        .padding(.horizontal, AppSpacing.m)
+        .padding(.vertical, AppSpacing.s)
+        .background(AppFill.card)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    private func playAllClassics() {
+        let entries = makeCuratedPlaylistEntries(from: viewModel.classicsItems)
+        guard !entries.isEmpty else { return }
+        let rawTitle = viewModel.classicsTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let playlistName = (rawTitle?.isEmpty == false) ? rawTitle! : String(localized: "Must-Watch Classics")
+        _ = PlaylistQueueLauncher.shared.launch(
+            playlistName: playlistName,
+            entries: entries,
+            coordinator: coordinator
+        )
+    }
+
+    private var classicsFeedBody: some View {
+        let snap = isSelected
+            ? cache.sync(
+                items: viewModel.classicsItems,
+                revision: viewModel.classicsRevision,
+                feedback: viewModel.feedback(for: .mustWatchClassics)
+            )
+            : cache.snapshot
+        let title = String(localized: "Must-Watch Classics")
+        let placeholderCount = snap.feedback.showsPlaceholder(hasContent: snap.hasContent) ? 7 : 0
+        let renderKey = HomeFeedRenderKey(
+            contentRevision: snap.revision,
+            placeholderCount: placeholderCount,
+            isActive: isSelected,
+            isHomeTabSelected: coordinator.selectedTab == .home,
+            scrollToTopTick: coordinator.scrollToTopTick,
+            layoutRaw: layoutRaw,
+            coverPresentation: CoverPresentationStore.shared.presentation
+        )
+
+        return HomeFeedSurfaceContainer(
+            feedback: snap.feedback,
+            hasContent: snap.hasContent,
+            isSelected: isSelected,
+            title: title,
+            onRetry: { failure in Task { await viewModel.retry(failure) } },
+            content: {
+                EquatableHomeFeedHost(key: renderKey) {
+                    HomeFeedCollectionView(
+                        preconvertedSections: snap.sections,
+                        contentRevision: snap.revision,
+                        placeholderCount: placeholderCount,
+                        placeholderLabel: String(format: String(localized: "Loading %@"), title),
+                        heroBadge: title,
+                        isActive: renderKey.isActive,
+                        isHomeTabSelected: renderKey.isHomeTabSelected,
+                        scrollToTopTick: renderKey.scrollToTopTick,
+                        onRefresh: {
+                            await viewModel.loadMustWatchClassics(forceRefresh: true)
+                        },
+                        onLastAppear: {},
+                        onSelectVideo: { target in
+                            coordinator.navigateToVideo(target)
+                        }
+                    )
+                }
+            }
         )
     }
 }
@@ -450,70 +1022,124 @@ private struct PopularListView: View {
 private struct HomeFeedSurfaceContainer<Content: View>: View {
     let feedback: HomeFeedFeedback
     let hasContent: Bool
+    let isSelected: Bool
     let title: String
+    var secondaryFailure: (title: String, failure: HomeFeedFailure)? = nil
     let onRetry: (HomeFeedFailure) -> Void
     @ViewBuilder var content: () -> Content
 
+    @State private var dismissedReceipts: Set<UUID> = []
+
     var body: some View {
         let showsEmptyFeedback = !hasContent && (feedback.failure != nil || feedback.hasSucceeded)
-        VStack(spacing: 0) {
-            if hasContent, feedback.failure != nil {
+        let activeAlertFailure: (title: String, failure: HomeFeedFailure)? = {
+            guard isSelected, !showsEmptyFeedback else { return nil }
+            if hasContent, let failure = feedback.failure, !dismissedReceipts.contains(failure.receipt) {
+                return (title, failure)
+            }
+            if let secondary = secondaryFailure, !dismissedReceipts.contains(secondary.failure.receipt) {
+                return secondary
+            }
+            return nil
+        }()
+
+        ZStack {
+            content()
+                .opacity(showsEmptyFeedback ? 0 : 1)
+                .allowsHitTesting(!showsEmptyFeedback)
+                .accessibilityHidden(showsEmptyFeedback)
+            if showsEmptyFeedback {
                 HomeFeedFeedbackView(
                     feedback: feedback,
-                    hasContent: true,
+                    hasContent: false,
                     title: title,
                     emptyTitle: String(localized: "No Videos"),
                     showsLoadingIndicator: false,
                     retry: onRetry
                 )
-            }
-            ZStack {
-                content()
-                    .opacity(showsEmptyFeedback ? 0 : 1)
-                    .allowsHitTesting(!showsEmptyFeedback)
-                    .accessibilityHidden(showsEmptyFeedback)
-                if showsEmptyFeedback {
-                    HomeFeedFeedbackView(
-                        feedback: feedback,
-                        hasContent: false,
-                        title: title,
-                        emptyTitle: String(localized: "No Videos"),
-                        showsLoadingIndicator: false,
-                        retry: onRetry
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .alert(
+            "Load Failed",
+            isPresented: Binding(
+                get: { activeAlertFailure != nil },
+                set: { isPresented in
+                    if !isPresented, let alert = activeAlertFailure {
+                        dismissedReceipts.insert(alert.failure.receipt)
+                    }
+                }
+            ),
+            presenting: activeAlertFailure
+        ) { alert in
+            Button("Retry") {
+                dismissedReceipts.insert(alert.failure.receipt)
+                onRetry(alert.failure)
+            }
+            Button("Dismiss", role: .cancel) {
+                dismissedReceipts.insert(alert.failure.receipt)
+            }
+        } message: { alert in
+            Text(verbatim: "\(alert.title)\n\(alert.failure.message)")
+        }
     }
-}
-
-private struct RankedFeedItem: Identifiable {
-    let rank: Int
-    let item: RankingResult.RankItem
-    var id: Int { item.id }
 }
 
 @MainActor
 private final class RankingTabCache {
     struct Snapshot {
-        let rankedItems: [RankedFeedItem]
-        let itemIDs: [Int]
+        let sections: [HomeFeedSectionData]
+        let hasContent: Bool
+        let revision: UInt64
         let feedback: HomeFeedFeedback
     }
 
-    var snapshot = Snapshot(rankedItems: [], itemIDs: [], feedback: HomeFeedFeedback())
+    private var hasSynced = false
+    var snapshot = Snapshot(sections: [], hasContent: false, revision: 0, feedback: HomeFeedFeedback())
 
     func sync(from viewModel: HomeViewModel) -> Snapshot {
         let rawItems = viewModel.rankingItems
         let feedback = viewModel.feedback(for: .ranking)
-        let newIDs = rawItems.map(\.id)
-        if newIDs == snapshot.itemIDs {
-            snapshot = Snapshot(rankedItems: snapshot.rankedItems, itemIDs: snapshot.itemIDs, feedback: feedback)
-        } else {
-            let mapped = rawItems.enumerated().map { RankedFeedItem(rank: $0.offset + 1, item: $0.element) }
-            snapshot = Snapshot(rankedItems: mapped, itemIDs: newIDs, feedback: feedback)
+        let rev = viewModel.rankingRevision
+        if hasSynced, rev == snapshot.revision {
+            snapshot = Snapshot(
+                sections: snapshot.sections,
+                hasContent: snapshot.hasContent,
+                revision: rev,
+                feedback: feedback
+            )
+            return snapshot
         }
+        hasSynced = true
+        let sections: [HomeFeedSectionData]
+        if rawItems.isEmpty {
+            sections = []
+        } else {
+            let mapped = rawItems.enumerated().map { offset, item in
+                HomeFeedItemData(
+                    id: HomeFeedItemIdentifier(item.id),
+                    title: item.title,
+                    sources: VideoCoverSources(widescreen: item.pic, fourByThree: item.mobileCoverURL),
+                    duration: item.duration ?? 0,
+                    ownerName: item.owner?.name ?? "",
+                    viewCount: item.stat?.view ?? 0,
+                    rank: offset + 1,
+                    routeTarget: .make(
+                        bvid: item.bvid,
+                        aid: item.aid,
+                        title: item.title,
+                        coverURL: item.pic,
+                        mobileCoverURL: item.mobileCoverURL,
+                        ownerName: item.owner?.name ?? "",
+                        durationSeconds: item.duration ?? 0,
+                        isPortraitHint: item.dimension?.isPortrait,
+                        aspectRatioHint: item.dimension?.effectiveAspectRatio
+                    )
+                )
+            }
+            sections = [HomeFeedSectionData(id: 0, items: mapped)]
+        }
+        snapshot = Snapshot(sections: sections, hasContent: !rawItems.isEmpty, revision: rev, feedback: feedback)
         return snapshot
     }
 }
@@ -527,13 +1153,11 @@ private struct RankingListView: View {
 
     var body: some View {
         let snap = isSelected ? cache.sync(from: viewModel) : cache.snapshot
-        let hasContent = !snap.rankedItems.isEmpty
+        let hasContent = snap.hasContent
         let title = String(localized: "Ranking")
         let placeholderCount = snap.feedback.showsPlaceholder(hasContent: hasContent) ? 7 : 0
         let renderKey = HomeFeedRenderKey(
-            itemIDs: snap.itemIDs,
-            generationIDs: [],
-            generationCounts: [],
+            contentRevision: snap.revision,
             placeholderCount: placeholderCount,
             isActive: isSelected,
             isHomeTabSelected: coordinator.selectedTab == .home,
@@ -545,21 +1169,14 @@ private struct RankingListView: View {
         HomeFeedSurfaceContainer(
             feedback: snap.feedback,
             hasContent: hasContent,
+            isSelected: isSelected,
             title: title,
             onRetry: { failure in Task { await viewModel.retry(failure) } },
             content: {
                 EquatableHomeFeedHost(key: renderKey) {
                     HomeFeedCollectionView(
-                        items: snap.rankedItems,
-                        title: \.item.title,
-                        sources: {
-                            VideoCoverSources(widescreen: $0.item.pic, fourByThree: $0.item.mobileCoverURL)
-                        },
-                        duration: { $0.item.duration ?? 0 },
-                        ownerName: { $0.item.owner?.name ?? "" },
-                        viewCount: { $0.item.stat?.view ?? 0 },
-                        rank: \.rank,
-                        routeTarget: { Self.routeTarget($0.item) },
+                        preconvertedSections: snap.sections,
+                        contentRevision: snap.revision,
                         fixedLayoutMode: .list,
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
@@ -569,7 +1186,6 @@ private struct RankingListView: View {
                         scrollToTopTick: renderKey.scrollToTopTick,
                         onRefresh: {
                             await viewModel.loadRanking()
-                            return false
                         },
                         onLastAppear: {},
                         onSelectVideo: { target in
@@ -586,23 +1202,11 @@ private struct RankingListView: View {
             }
         }
     }
-
-    private static func routeTarget(_ item: RankingResult.RankItem) -> VideoRouteTarget? {
-        .make(
-            bvid: item.bvid,
-            aid: item.aid,
-            title: item.title,
-            coverURL: item.pic,
-            mobileCoverURL: item.mobileCoverURL,
-            ownerName: item.owner?.name ?? "",
-            durationSeconds: item.duration ?? 0
-        )
-    }
 }
 
 private struct PGCFeedRenderKey: Equatable {
-    let followedItems: [PGCFollowedPosterData]
-    let itemIDs: [Int]
+    let followedRevision: UInt64
+    let itemsRevision: UInt64
     let placeholderCount: Int
     let isActive: Bool
     let isHomeTabSelected: Bool
@@ -626,17 +1230,20 @@ private struct EquatablePGCFeedHost<Content: View>: View, Equatable {
 private final class PGCTabCache {
     struct Snapshot {
         let followedItems: [PGCFollowedPosterData]
+        let followedRevision: UInt64
         let items: [PGCPosterItemData]
-        let itemIDs: [Int]
+        let itemsRevision: UInt64
         let followedFeedback: HomeFeedFeedback
         let pgcFeedback: HomeFeedFeedback
         let canLoadFollowed: Bool
     }
 
+    private var hasSynced = false
     var snapshot = Snapshot(
         followedItems: [],
+        followedRevision: 0,
         items: [],
-        itemIDs: [],
+        itemsRevision: 0,
         followedFeedback: HomeFeedFeedback(),
         pgcFeedback: HomeFeedFeedback(),
         canLoadFollowed: false
@@ -644,22 +1251,28 @@ private final class PGCTabCache {
 
     func sync(
         rawFollowed: [BangumiFollowResult.FollowedBangumi],
+        followedRevision: UInt64,
         rawItems: [PGCIndexResult.PGCItem],
+        itemsRevision: UInt64,
         followedFeedback: HomeFeedFeedback,
         pgcFeedback: HomeFeedFeedback,
         canLoadFollowed: Bool
     ) -> Snapshot {
-        let mappedFollowed = rawFollowed.map {
-            PGCFollowedPosterData(
-                id: $0.seasonId,
-                title: $0.title ?? "",
-                cover: $0.cover ?? "",
-                meta: $0.progressText ?? $0.newEpShow ?? " "
-            )
+        let mappedFollowed: [PGCFollowedPosterData]
+        if hasSynced, followedRevision == snapshot.followedRevision {
+            mappedFollowed = snapshot.followedItems
+        } else {
+            mappedFollowed = rawFollowed.map {
+                PGCFollowedPosterData(
+                    id: $0.seasonId,
+                    title: $0.title ?? "",
+                    cover: $0.cover ?? "",
+                    meta: $0.progressText ?? $0.newEpShow ?? " "
+                )
+            }
         }
-        let newIDs = rawItems.map(\.id)
         let mappedItems: [PGCPosterItemData]
-        if newIDs == snapshot.itemIDs {
+        if hasSynced, itemsRevision == snapshot.itemsRevision {
             mappedItems = snapshot.items
         } else {
             mappedItems = rawItems.map {
@@ -672,10 +1285,12 @@ private final class PGCTabCache {
                 )
             }
         }
+        hasSynced = true
         snapshot = Snapshot(
             followedItems: mappedFollowed,
+            followedRevision: followedRevision,
             items: mappedItems,
-            itemIDs: newIDs,
+            itemsRevision: itemsRevision,
             followedFeedback: followedFeedback,
             pgcFeedback: pgcFeedback,
             canLoadFollowed: canLoadFollowed
@@ -691,6 +1306,10 @@ private struct PGCListView: View {
     let isSelected: Bool
 
     @State private var cache = PGCTabCache()
+    @State private var animeSubTab: AnimeSubTab = .catalog
+    @State private var visitedAnimeSubTabs: [AnimeSubTab] = [.catalog]
+
+    private var showsScheduleSubBar: Bool { indexType == 1 }
 
     private var items: [PGCIndexResult.PGCItem] {
         indexType == 1 ? viewModel.animeItems : viewModel.movieItems
@@ -700,79 +1319,34 @@ private struct PGCListView: View {
         indexType == 1 ? viewModel.followedAnime : viewModel.followedShows
     }
 
+    private var itemsRevision: UInt64 {
+        indexType == 1 ? viewModel.animeRevision : viewModel.movieRevision
+    }
+
+    private var followedRevision: UInt64 {
+        indexType == 1 ? viewModel.followedAnimeRevision : viewModel.followedShowsRevision
+    }
+
     private var canLoadFollowed: Bool {
-        _ = AccountManager.shared.activeMid
         guard let midString = AuthManager.shared.dedeUserID else { return false }
         return Int(midString) != nil
     }
 
     var body: some View {
-        let followedTitle = indexType == 1 ? String(localized: "My Anime") : String(localized: "My Shows")
-        let pgcTitle = indexType == 1 ? String(localized: "Anime") : String(localized: "Movies")
-        let snap = isSelected
-            ? cache.sync(
-                rawFollowed: followed,
-                rawItems: items,
-                followedFeedback: viewModel.feedback(for: .followed(indexType)),
-                pgcFeedback: viewModel.feedback(for: .pgc(indexType)),
-                canLoadFollowed: canLoadFollowed
-            )
-            : cache.snapshot
-        let hasItems = !snap.items.isEmpty
-        let placeholderCount = snap.pgcFeedback.showsPlaceholder(hasContent: hasItems) ? 6 : 0
-        let renderKey = PGCFeedRenderKey(
-            followedItems: snap.followedItems,
-            itemIDs: snap.itemIDs,
-            placeholderCount: placeholderCount,
-            isActive: isSelected,
-            isHomeTabSelected: coordinator.selectedTab == .home,
-            scrollToTopTick: coordinator.scrollToTopTick
-        )
-
         VStack(spacing: 0) {
-            if snap.canLoadFollowed, snap.followedFeedback.failure != nil {
-                HomeFeedFeedbackView(
-                    feedback: snap.followedFeedback,
-                    hasContent: !snap.followedItems.isEmpty,
-                    title: followedTitle,
-                    emptyTitle: nil,
-                    showsLoadingIndicator: false,
-                    retry: { failure in Task { await viewModel.retry(failure) } }
+            if showsScheduleSubBar {
+                HomeSubTabPillBar(
+                    tabs: Array(AnimeSubTab.allCases),
+                    selection: animeSubTab,
+                    title: \.title,
+                    onSelect: selectAnimeSubTab
                 )
             }
-
-            HomeFeedSurfaceContainer(
-                feedback: snap.pgcFeedback,
-                hasContent: hasItems,
-                title: pgcTitle,
-                onRetry: { failure in Task { await viewModel.retry(failure) } },
-                content: {
-                    EquatablePGCFeedHost(key: renderKey) {
-                        PGCFeedCollectionView(
-                            followedTitle: followedTitle,
-                            followedItems: snap.followedItems,
-                            items: snap.items,
-                            placeholderCount: placeholderCount,
-                            placeholderLabel: String(format: String(localized: "Loading %@"), pgcTitle),
-                            isActive: renderKey.isActive,
-                            isHomeTabSelected: renderKey.isHomeTabSelected,
-                            scrollToTopTick: renderKey.scrollToTopTick,
-                            onRefresh: {
-                                async let rail: Void = viewModel.loadFollowedBangumi(indexType: indexType)
-                                await viewModel.refreshPGC(indexType: indexType)
-                                await rail
-                                return false
-                            },
-                            onLastAppear: {
-                                Task { await viewModel.loadPGC(indexType: indexType) }
-                            },
-                            onSelectBangumi: { seasonID in
-                                coordinator.navigate(to: .bangumiDetail(seasonID, zoom: .none))
-                            }
-                        )
-                    }
-                }
-            )
+            if showsScheduleSubBar {
+                animeSubTabContent
+            } else {
+                pgcCatalogFeed
+            }
         }
         .task {
             FeedPerformanceSignposts.screenAdmission(.home)
@@ -783,6 +1357,105 @@ private struct PGCListView: View {
                 await viewModel.loadPGC(indexType: indexType)
             }
         }
+    }
+
+    private func selectAnimeSubTab(_ newTab: AnimeSubTab) {
+        if !visitedAnimeSubTabs.contains(newTab) {
+            visitedAnimeSubTabs.append(newTab)
+        }
+        animeSubTab = newTab
+    }
+
+    private var animeSubTabContent: some View {
+        ZStack {
+            if visitedAnimeSubTabs.contains(.catalog) {
+                let isVisible = animeSubTab == .catalog
+                pgcCatalogFeed
+                    .opacity(isVisible ? 1 : 0)
+                    .allowsHitTesting(isVisible)
+                    .accessibilityHidden(!isVisible)
+                    .zIndex(isVisible ? 1 : 0)
+            }
+            if visitedAnimeSubTabs.contains(.schedule) {
+                let isVisible = animeSubTab == .schedule
+                BangumiScheduleView(
+                    viewModel: viewModel,
+                    coordinator: coordinator,
+                    isSelected: isSelected && isVisible
+                )
+                .opacity(isVisible ? 1 : 0)
+                .allowsHitTesting(isVisible)
+                .accessibilityHidden(!isVisible)
+                .zIndex(isVisible ? 1 : 0)
+            }
+        }
+        .transaction { $0.animation = nil }
+    }
+
+    private var pgcCatalogFeed: some View {
+        let followedTitle = indexType == 1 ? String(localized: "My Anime") : String(localized: "My Shows")
+        let pgcTitle = indexType == 1 ? String(localized: "Anime") : String(localized: "Movies")
+        let catalogActive = isSelected && (!showsScheduleSubBar || animeSubTab == .catalog)
+        let snap = catalogActive
+            ? cache.sync(
+                rawFollowed: followed,
+                followedRevision: followedRevision,
+                rawItems: items,
+                itemsRevision: itemsRevision,
+                followedFeedback: viewModel.feedback(for: .followed(indexType)),
+                pgcFeedback: viewModel.feedback(for: .pgc(indexType)),
+                canLoadFollowed: canLoadFollowed
+            )
+            : cache.snapshot
+        let hasItems = !snap.items.isEmpty
+        let placeholderCount = snap.pgcFeedback.showsPlaceholder(hasContent: hasItems) ? 6 : 0
+        let renderKey = PGCFeedRenderKey(
+            followedRevision: snap.followedRevision,
+            itemsRevision: snap.itemsRevision,
+            placeholderCount: placeholderCount,
+            isActive: catalogActive,
+            isHomeTabSelected: coordinator.selectedTab == .home,
+            scrollToTopTick: coordinator.scrollToTopTick
+        )
+
+        return HomeFeedSurfaceContainer(
+            feedback: snap.pgcFeedback,
+            hasContent: hasItems,
+            isSelected: catalogActive,
+            title: pgcTitle,
+            secondaryFailure: snap.canLoadFollowed
+                ? snap.followedFeedback.failure.map { (title: followedTitle, failure: $0) }
+                : nil,
+            onRetry: { failure in Task { await viewModel.retry(failure) } },
+            content: {
+                EquatablePGCFeedHost(key: renderKey) {
+                    PGCFeedCollectionView(
+                        followedTitle: followedTitle,
+                        followedItems: snap.followedItems,
+                        followedRevision: snap.followedRevision,
+                        items: snap.items,
+                        itemsRevision: snap.itemsRevision,
+                        placeholderCount: placeholderCount,
+                        placeholderLabel: String(format: String(localized: "Loading %@"), pgcTitle),
+                        isActive: renderKey.isActive,
+                        isHomeTabSelected: renderKey.isHomeTabSelected,
+                        scrollToTopTick: renderKey.scrollToTopTick,
+                        onRefresh: {
+                            async let rail: Void = viewModel.loadFollowedBangumi(indexType: indexType)
+                            await viewModel.refreshPGC(indexType: indexType)
+                            await rail
+                            return true
+                        },
+                        onLastAppear: {
+                            Task { await viewModel.loadPGC(indexType: indexType) }
+                        },
+                        onSelectBangumi: { seasonID in
+                            coordinator.navigate(to: .bangumiDetail(seasonID, zoom: .none))
+                        }
+                    )
+                }
+            }
+        )
     }
 }
 
@@ -796,28 +1469,13 @@ private struct HomeFeedFeedbackView: View {
 
     var body: some View {
         if let failure = feedback.failure {
-            if hasContent || emptyTitle == nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(title, systemImage: "wifi.exclamationmark")
-                        .font(.headline)
-                    Text("Load Failed")
-                        .font(.subheadline)
-                    Text(failure.message)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    retryButton(failure)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-            } else {
-                ContentUnavailableView {
-                    Label("Load Failed", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(title)
-                    Text(failure.message)
-                } actions: {
-                    retryButton(failure)
-                }
+            ContentUnavailableView {
+                Label("Load Failed", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(title)
+                Text(failure.message)
+            } actions: {
+                retryButton(failure)
             }
         } else if !hasContent, feedback.isLoading, showsLoadingIndicator {
             VStack(spacing: 8) {
@@ -840,7 +1498,7 @@ private struct HomeFeedFeedbackView: View {
 
     private func retryButton(_ failure: HomeFeedFailure) -> some View {
         Button("Retry") { retry(failure) }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent)
             .accessibilityLabel(Text(verbatim: "\(String(localized: "Retry")): \(title)"))
     }
 }

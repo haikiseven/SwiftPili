@@ -43,9 +43,14 @@ extension HomeFeedCollectionViewController {
         let heroReg = UICollectionView.CellRegistration<HomeHeroFeedCell, HomeFeedItemData>(
             handler: { [weak self] cell, _, item in
                 guard let self else { return }
+                let resolvedBadge: String = if let badge = item.achievementBadge, !badge.isEmpty {
+                    badge
+                } else {
+                    heroBadge
+                }
                 cell.configure(
                     item: item,
-                    badgeText: heroBadge,
+                    badgeText: resolvedBadge,
                     isWide: heroUsesWideRow,
                     containerWidth: currentContentWidth,
                     coverPresentation: coverPresentation
@@ -61,6 +66,8 @@ extension HomeFeedCollectionViewController {
                     duration: item.duration,
                     ownerName: item.ownerName,
                     viewCount: item.viewCount,
+                    achievementBadge: item.achievementBadge,
+                    editorialNote: item.editorialNote,
                     columnWidth: activeColumnWidth,
                     coverPresentation: coverPresentation
                 ))
@@ -75,7 +82,10 @@ extension HomeFeedCollectionViewController {
                     sources: item.sources,
                     duration: item.duration,
                     subtitle: .metaLine(ownerName: item.ownerName, viewCount: item.viewCount),
+                    footer: item.editorialNote.map { .text($0) } ?? .none,
                     rank: item.rank,
+                    statusBadge: item.achievementBadge,
+                    statusBadgeStyle: item.achievementBadge != nil ? .accent : .neutral,
                     columnWidth: activeColumnWidth,
                     coverPresentation: coverPresentation
                 ))
@@ -185,7 +195,7 @@ extension HomeFeedCollectionViewController {
     func makeHomeLayout() -> UICollectionViewCompositionalLayout {
         UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
             guard let self else { return nil }
-            let sections = dataSource?.snapshot().sectionIdentifiers ?? []
+            let sections = currentSections
             guard sectionIndex < sections.count else { return nil }
             let sectionKey = sections[sectionIndex]
             let isLast = sectionIndex == sections.count - 1
@@ -248,8 +258,16 @@ extension HomeFeedCollectionViewController {
             spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
         )
         let isRegular = traitCollection.horizontalSizeClass == .regular
+        let hasGridEditorialNotes = layoutMode == .grid
+            && balancedSections.contains { section in
+                section.items.contains { item in
+                    guard let note = item.editorialNote else { return false }
+                    return !note.isEmpty
+                }
+            }
+        let gridTextHeight: CGFloat = hasGridEditorialNotes ? 102 : 68
         let estimatedHeight: CGFloat = if layoutMode == .grid {
-            coverPresentation.height(forWidth: max(1, colWidth)) + 68
+            coverPresentation.height(forWidth: max(1, colWidth)) + gridTextHeight
         } else {
             coverPresentation.height(
                 forWidth: RowCardMetrics.coverWidth(columnWidth: colWidth, isRegularWidth: isRegular)
@@ -339,6 +357,7 @@ extension HomeFeedCollectionViewController {
                 }
             }
             lastReconfiguredWidth = currentContentWidth
+            currentSections = snapshot.sectionIdentifiers
             dataSource.apply(snapshot, animatingDifferences: false)
             return
         }
@@ -364,6 +383,7 @@ extension HomeFeedCollectionViewController {
 
         reconfigureItems(reconfigureItemIDs, in: &snapshot)
         lastReconfiguredWidth = currentContentWidth
+        currentSections = snapshot.sectionIdentifiers
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 

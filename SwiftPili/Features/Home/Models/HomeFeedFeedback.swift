@@ -3,6 +3,8 @@ import Foundation
 enum HomeFeedKey: Hashable, Sendable {
     case recommended
     case popular
+    case weeklySeries
+    case mustWatchClassics
     case ranking
     case pgc(Int)
     case followed(Int)

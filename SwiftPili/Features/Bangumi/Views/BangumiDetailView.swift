@@ -1,34 +1,43 @@
 import SwiftUI
 
+private struct BangumiActivationTaskID: Hashable {
+    let isActive: Bool
+    let seasonId: Int
+}
+
+private struct BangumiErrorAlert {
+    let title: LocalizedStringKey
+    let message: String
+}
+
 struct BangumiDetailView: View {
     @AppMotion private var motion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let seasonId: Int
+    @State private var activeSeasonId: Int
     @State private var routePosition: PlayerRoutePosition?
 
     init(seasonId: Int, routePosition: PlayerRoutePosition? = nil) {
-        let initialBounds = AppWindowMetrics.current?.bounds ?? UIScreen.main.bounds
         self.seasonId = seasonId
+        _activeSeasonId = State(initialValue: seasonId)
         _routePosition = State(initialValue: routePosition)
-        _containerWidth = State(initialValue: initialBounds.width)
-        _containerSize = State(initialValue: initialBounds.size)
     }
     @State private var viewModel = BangumiViewModel()
-    @State private var routeActivation = RouteActivationState()
     @State private var isDescExpanded = false
     @State private var showThread: CommentThreadTarget?
     @State private var commentPresentation = CommentZoomPresentation()
     @State private var replyPresentation = CommentZoomPresentation()
-    @State private var stage = DetailStageState()
-    @State private var heroBarHeight: CGFloat = 0
+    @State private var containerMetrics = PlayerDetailContainerMetrics()
+    @State private var stageController = DetailStageController()
+
     @State private var previewImages: ImagePreviewItem?
-    @State private var containerWidth: CGFloat
-    @State private var containerSize: CGSize
-    @State private var isKeyboardDocked = false
+    @State private var errorAlert: BangumiErrorAlert?
     @State private var wideComposerExpanded = false
     @State private var compactComposerPresentation = CommentComposerPresentation()
     @State private var commentFocus = CommentComposerFocus()
     @State private var commentLinkLifetime = ContentLinkLifetime()
+    @State private var batchDownloadPresentation: BatchDownloadPresentation?
+    @State private var downloadRequestSerial: UInt64 = 0
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
@@ -36,195 +45,310 @@ struct BangumiDetailView: View {
     @State private var presentationScreenID = UUID()
     private var player: PlayerViewModel { PlayerViewModel.shared }
     private var presentationContext: PlayerScreenPresentationContext? {
-        guard isRouteActivated, let aid = viewModel.currentEpisodeAid,
-              let episode = viewModel.season?.episodes?.first(where: { $0.id == viewModel.selectedEpisodeId }),
-              let cid = episode.cid else { return nil }
+        guard isActiveBangumiRoute else { return nil }
+        let source: PlayerPresentationSource? = if let aid = viewModel.currentEpisodeAid,
+            let episode = viewModel.selectedEpisode,
+            let cid = episode.cid {
+            .vod(aid: aid, cid: cid, source: .pgc(epId: episode.id))
+        } else {
+            nil
+        }
         return player.presentationContext(
             screenID: presentationScreenID, lease: viewModel.playerLease,
             route: .bangumi(seasonId), position: routePosition,
-            source: .vod(aid: aid, cid: cid, source: .pgc(epId: episode.id))
+            source: source
         )
     }
+    private var containerWidth: CGFloat { containerMetrics.containerWidth }
     private var isWideLayout: Bool {
-        DetailSplitPolicy.usesSplit(
-            isPad: UIDevice.current.userInterfaceIdiom == .pad,
-            containerSize: containerSize
-        )
+        containerMetrics.isWideLayout(isRegularWidth: sizeClass == .regular)
     }
+    private var stagePresentation: DetailStagePresentation { stageController.presentation }
     private var stageGeometry: DetailStageLayout.Geometry {
-        DetailStageLayout.geometry(
-            for: stage.presentation,
-            containerSize: CGSize(width: pageWidth, height: containerSize.height),
-            heroReserve: heroBarHeight > 0 ? heroBarHeight + DetailStageLayout.heroContentGap : 0
+        stageController.geometry(
+            containerWidth: pageWidth,
+            containerHeight: containerMetrics.restingHeight
         )
     }
     private var wideVideoSize: CGSize { stageGeometry.playerSize }
-    private var showsWideChrome: Bool { isWideLayout && !player.isFullscreen }
-    private var showsHeroBar: Bool { isWideLayout && stage.presentation == .hero }
+    private var showsWideChrome: Bool { isWideLayout }
+    private var showsHeroBar: Bool { stageController.showsHeroBar(isWideLayout: isWideLayout) }
+    private var hostOwnsInlineSurface: Bool {
+        PlayerDetailSurfacePolicy.hostOwnsInlineSurface(player: player, lease: viewModel.playerLease)
+    }
 
-    private var pgcOwner: String { PlayerViewModel.pgcOwner(seasonId) }
+    private var pgcOwner: String { PlayerViewModel.pgcOwner(activeSeasonId) }
 
     private var isActiveBangumiRoute: Bool {
         coordinator.isActivePlayerRoute(.bangumi(seasonId), position: routePosition)
     }
 
-    private var isRouteActivated: Bool {
-        routeActivation.admits(routeIsActive: isActiveBangumiRoute)
-    }
-
     private var hasInlineExitChrome: Bool {
-        guard isRouteActivated, viewModel.error == nil,
-              player.error == nil, player.unavailability == nil,
-              let lease = viewModel.playerLease else { return false }
-        return player.isCurrentOwner(lease) && player.mode == .vod
-            && player.surfaceLease(matching: lease, role: .inline) != nil
+        guard isActiveBangumiRoute, viewModel.error == nil else { return false }
+        return PlayerDetailSurfacePolicy.hasUsableInlineExitChrome(
+            player: player,
+            lease: viewModel.playerLease,
+            expectedMode: .vod
+        )
     }
 
     private var placeholderCoverURL: String? {
-        let episode = viewModel.season?.episodes?.first { $0.id == viewModel.selectedEpisodeId }
+        let episode = viewModel.selectedEpisode
         let url = episode?.cover ?? viewModel.season?.cover
         return url?.isEmpty == false ? url : nil
     }
 
     private var playerShapeIsCurrent: Bool {
         guard let aid = viewModel.currentEpisodeAid,
-              let episode = viewModel.season?.episodes?.first(where: { $0.id == viewModel.selectedEpisodeId }),
+              let episode = viewModel.selectedEpisode,
               let cid = episode.cid else { return false }
         return player.isCurrentPresentationSource(
             lease: viewModel.playerLease, source: .vod(aid: aid, cid: cid, source: .pgc(epId: episode.id))
         )
     }
 
+    private var effectiveInlineAspectRatio: CGFloat? {
+        playerShapeIsCurrent ? DetailPlayerGeometry.normalizedAspect(player.videoAspectRatio) : nil
+    }
+
+    private var effectiveInlineAspectRatioKey: Int? {
+        effectiveInlineAspectRatio.map { Int(($0 * 100).rounded()) }
+    }
+
+    private var inlineAspectAnimation: Animation? {
+        guard DetailDepartureHeightFreezePolicy.allowsInlineHeightAnimation(
+            isActiveRoute: isActiveBangumiRoute,
+            isWideLayout: isWideLayout,
+            isFullscreenPresentationActive: player.isFullscreenPresentationActive,
+            isFullscreen: player.isFullscreen
+        ) else { return nil }
+        return motion.animation(normal: .snappy(duration: 0.22))
+    }
+
     private var playerVideoHeight: CGFloat {
         if isWideLayout { return wideVideoSize.height }
-        let fallbackBounds = AppWindowMetrics.current?.bounds ?? UIScreen.main.bounds
+        let fallbackBounds = WindowMetricsFallback.currentBounds
         let base = containerWidth > 0
             ? containerWidth
             : min(fallbackBounds.width, fallbackBounds.height)
         let shapeIsCurrent = playerShapeIsCurrent
-        return DetailPlayerGeometry.videoHeight(
+        let isPortraitFallback = DeviceCapability.usesCompactPortraitVideoFraming
+            && shapeIsCurrent && player.isPortraitContent
+        if shapeIsCurrent && player.inlineCondensed {
+            return DetailPlayerGeometry.dynamicInlineVideoHeight(
+                containerWidth: base,
+                primaryColumnWidth: nil,
+                containerHeight: containerMetrics.restingHeight,
+                topSafeArea: AppWindowMetrics.safeAreaInsets.top,
+                videoAspectRatio: effectiveInlineAspectRatio,
+                isPortraitFallback: isPortraitFallback,
+                isManuallyCondensed: true,
+                isManualLockActive: true
+            )
+        }
+        return DetailPlayerGeometry.expandedVideoHeight(
             containerWidth: base,
             primaryColumnWidth: nil,
-            isPortraitContent: UIDevice.current.userInterfaceIdiom != .pad
-                && shapeIsCurrent && player.isPortraitContent,
-            isCondensed: shapeIsCurrent && player.inlineCondensed
+            containerHeight: containerMetrics.restingHeight,
+            topSafeArea: AppWindowMetrics.safeAreaInsets.top,
+            videoAspectRatio: effectiveInlineAspectRatio,
+            isPortraitFallback: isPortraitFallback
         )
     }
 
     private var playerAreaHeight: CGFloat {
         DetailPlayerGeometry.pinnedHeaderHeight(
-            videoHeight: playerVideoHeight, isFullscreen: player.isFullscreen
+            videoHeight: playerVideoHeight, isFullscreen: false
         )
     }
 
     private func activateIfNeeded() async {
-        guard isRouteActivated else { return }
-        if routeActivation.defersActivation {
-            player.endForeignOwnerForRouteActivation(incomingOwner: pgcOwner)
+        guard isActiveBangumiRoute else { return }
+        player.endForeignOwnerForRouteActivation(incomingOwner: pgcOwner)
+        await viewModel.load(seasonId: activeSeasonId)
+    }
+
+    private func switchToSeason(_ targetSeasonId: Int) {
+        guard targetSeasonId != activeSeasonId else { return }
+        downloadRequestSerial &+= 1
+        batchDownloadPresentation = nil
+        isDescExpanded = false
+        commentFocus.dismiss()
+        wideComposerExpanded = false
+        compactComposerPresentation.isExpanded = false
+        if commentPresentation.isPresented {
+            commentPresentation.isPresented = false
         }
-        await viewModel.load(seasonId: seasonId)
+        if showThread != nil || replyPresentation.isPresented {
+            commentPresentation.cancelPendingAction()
+            replyPresentation.cancelPendingAction()
+            commentLinkLifetime.invalidate()
+            replyPresentation.isPresented = false
+            showThread = nil
+            replyPresentation.anchors.sourceProvider = nil
+        }
+        activeSeasonId = targetSeasonId
+    }
+
+    private var playableDownloadItems: [BatchDownloadEpisodeItem] {
+        viewModel.season.map(BatchDownloadSelectionState.items(from:)) ?? []
     }
 
     private var playerPageNavigation: PlayerPageNavigationActions {
         PlayerPageNavigationActions(
             onBack: { coordinator.goBack() },
             onHome: { coordinator.goHome() },
-            onDownload: nil,
+            onDownload: playableDownloadItems.isEmpty ? nil : { offerBatchDownload() },
             onReport: nil,
             pageOwnsInlineNavigation: true
         )
     }
 
+    private func offerBatchDownload() {
+        guard let season = viewModel.season else { return }
+        let items = BatchDownloadSelectionState.items(from: season)
+        guard !items.isEmpty else { return }
+        let probeItem = items.first(where: { $0.epId == viewModel.selectedEpisodeId }) ?? items[0]
+        let isImmediate = DownloadManager.shared.hasImmediateQualityList(
+            aid: probeItem.aid, cid: probeItem.cid
+        )
+        if !isImmediate {
+            viewModel.showToast(String(localized: "Preparing…"), style: .progress)
+        }
+        downloadRequestSerial &+= 1
+        let serial = downloadRequestSerial
+        let seasonTitle = (season.title?.isEmpty == false ? season.title : nil)
+            ?? String(localized: "Anime")
+        Task {
+            do {
+                let qualities = try await DownloadManager.shared.availableQualities(
+                    aid: probeItem.aid,
+                    cid: probeItem.cid,
+                    epId: probeItem.epId
+                )
+                guard !Task.isCancelled,
+                      downloadRequestSerial == serial,
+                      isActiveBangumiRoute,
+                      viewModel.season?.seasonId == season.seasonId else { return }
+                batchDownloadPresentation = BatchDownloadPresentation(
+                    title: seasonTitle,
+                    items: items,
+                    qualities: qualities,
+                    initialSelectedID: probeItem.id
+                )
+            } catch {
+                guard !Task.isCancelled, downloadRequestSerial == serial else { return }
+                viewModel.showToast(error.localizedDescription, style: .error)
+            }
+        }
+    }
+
     private var pageWidth: CGFloat {
-        containerWidth > 0 ? containerWidth : (AppWindowMetrics.current?.bounds.width ?? UIScreen.main.bounds.width)
+        containerMetrics.pageWidth
     }
     private var safeAreaBottom: CGFloat {
         AppWindowMetrics.safeAreaInsets.bottom
     }
 
     private var isInlineCommentInputEligible: Bool {
-        !player.isFullscreen
-            && AuthManager.shared.isLoggedIn && !viewModel.commentsClosed
+        AuthManager.shared.isLoggedIn && !viewModel.commentsClosed
     }
 
     private var showsCommentInput: Bool {
         showThread == nil && isInlineCommentInputEligible
-            && (isWideLayout ? stage.presentation == .stage : commentPresentation.isPresented)
+            && (isWideLayout ? stagePresentation == .stage : commentPresentation.isPresented)
     }
 
     var body: some View {
+        let inlineCornerRadius = showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
         ZStack(alignment: .bottom) {
-            containerGeometryProbes
+            PlayerDetailGeometryProbes(
+                isWideLayout: isWideLayout,
+                restingHeight: containerMetrics.restingHeight,
+                isFullscreenPresentationActive: player.isFullscreenPresentationActive,
+                isActiveRoute: isActiveBangumiRoute,
+                onSizeChange: { size in
+                    containerMetrics.update(size: size, isRegularWidth: sizeClass == .regular)
+                },
+                onKeyboardDockedChange: { docked in
+                    containerMetrics.updateKeyboardDocked(docked)
+                }
+            )
 
             ZStack(alignment: .topLeading) {
-                if !player.isFullscreen {
-                    Group {
-                        if isWideLayout {
-                            wideStage
-                        } else {
-                            compactDetailsPage
-                        }
-                    }
-                    .animation(nil, value: player.isFullscreen)
+                if isWideLayout {
+                    wideStage
+                } else {
+                    compactDetailsPage
+                        .zIndex(0)
+
+                    compactCommentsOverlay
+                        .zIndex(1)
                 }
 
                 VStack(spacing: 0) {
-                    if !player.isFullscreen, isRouteActivated {
-                        PlayerView(
-                            owner: pgcOwner,
-                            surfaceRole: .inline,
-                            pageNavigationActions: playerPageNavigation,
-                            showsAnimeOptions: true,
-                            inlineViewportSize: CGSize(
-                                width: isWideLayout ? wideVideoSize.width : containerWidth,
-                                height: playerVideoHeight
-                            ),
-                            inlineCornerRadius: showsWideChrome ? DetailStageLayout.playerCornerRadius : 0,
-                            screenLease: viewModel.playerLease
-                        )
-                    } else if !player.isFullscreen {
+                    if isActiveBangumiRoute {
+                        if hostOwnsInlineSurface {
+                            RoundedRectangle(cornerRadius: inlineCornerRadius, style: .continuous)
+                                .fill(Color.black)
+                                .frame(
+                                    width: isWideLayout ? wideVideoSize.width : nil,
+                                    height: playerVideoHeight
+                                )
+                                .frame(maxWidth: isWideLayout ? nil : .infinity)
+                        } else {
+                            PlayerView(
+                                owner: pgcOwner,
+                                surfaceRole: .inline,
+                                pageNavigationActions: playerPageNavigation,
+                                showsAnimeOptions: true,
+                                inlineViewportSize: CGSize(
+                                    width: isWideLayout ? wideVideoSize.width : containerWidth,
+                                    height: playerVideoHeight
+                                ),
+                                inlineCornerRadius: inlineCornerRadius,
+                                screenLease: viewModel.playerLease,
+                                placeholderCoverURL: placeholderCoverURL,
+                                showsLoadingIndicator: viewModel.error == nil
+                            )
+                        }
+                    } else {
                         RouteActivationPlaceholderView(
                             still: player.outgoingRouteStill(for: pgcOwner),
                             coverURL: placeholderCoverURL,
                             height: playerVideoHeight,
-                            cornerRadius: showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
+                            cornerRadius: inlineCornerRadius
                         )
                     }
                 }
+                .background {
+                    PlayerInlineSlotProbe(cornerRadius: inlineCornerRadius)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 .frame(width: showsWideChrome ? wideVideoSize.width : nil)
                 .overlay(alignment: .topLeading) {
-                    if !player.isFullscreen, isActiveBangumiRoute {
-                        let showsNavigation = !hasInlineExitChrome || player.showControls
-                        ZStack(alignment: .topLeading) {
-                            if showsNavigation && (!isRouteActivated || !player.showControls) {
-                                PlayerControlsScrim()
-                                    .frame(height: playerVideoHeight)
-                                    .clipShape(
-                                        RoundedRectangle(
-                                            cornerRadius: showsWideChrome ? DetailStageLayout.playerCornerRadius : 0,
-                                            style: .continuous
-                                        )
-                                    )
-                            }
-                            PlayerPageNavigationButtons(actions: playerPageNavigation)
-                                .padding(.horizontal, PlayerPageNavigationButtons.inlineHorizontalPadding)
-                                .padding(.top, PlayerPageNavigationButtons.topPadding)
-                                .opacity(showsNavigation ? 1 : 0)
-                                .allowsHitTesting(showsNavigation)
-                                .accessibilityHidden(!showsNavigation)
-                        }
-                    }
+                    PlayerDetailInlineNavigationOverlay(
+                        player: player,
+                        isActiveRoute: isActiveBangumiRoute,
+                        hasInlineExitChrome: { hasInlineExitChrome },
+                        scrimHeight: playerVideoHeight,
+                        cornerRadius: inlineCornerRadius,
+                        actions: playerPageNavigation
+                    )
                 }
                 .detailStagePlayerPlacement(
-                    isActive: showsWideChrome, geometry: stageGeometry, presentation: stage.presentation
+                    isActive: showsWideChrome, geometry: stageGeometry, presentation: stagePresentation
                 )
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, DetailPlayerGeometry.headerBottomInset(isFullscreen: player.isFullscreen))
+                .padding(.bottom, DetailPlayerGeometry.headerBottomInset(isFullscreen: false))
+                .zIndex(2)
             }
+            .animation(inlineAspectAnimation, value: effectiveInlineAspectRatioKey)
             .ignoresSafeArea(.keyboard, edges: .bottom)
 
             Group {
-                if !player.isFullscreen, viewModel.showContinueBanner,
+                if viewModel.showContinueBanner,
                    let ep = viewModel.resumeEpisode {
                     continueBanner(ep)
                 }
@@ -236,19 +360,13 @@ struct BangumiDetailView: View {
             .frame(maxWidth: .infinity, alignment: showsWideChrome ? .leading : .center)
             .ignoresSafeArea(.keyboard, edges: .bottom)
 
-            if !player.isFullscreen, !isWideLayout {
-                compactCommentsOverlay
-            }
-
-            if showsWideChrome, wideComposerExpanded, stage.presentation == .stage, showThread == nil {
+            if showsWideChrome, wideComposerExpanded, stagePresentation == .stage, showThread == nil {
                 Color.clear
                     .contentShape(Rectangle())
                     .ignoresSafeArea()
                     .onTapGesture {
                         commentFocus.dismiss()
-                        withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
-                            wideComposerExpanded = false
-                        }
+                        wideComposerExpanded = false
                     }
             }
 
@@ -256,78 +374,125 @@ struct BangumiDetailView: View {
                 wideStagePanel
             }
 
+            let visibleToast = viewModel.toast.flatMap { $0.style == .error ? nil : $0 }
             Group {
-                if let toast = viewModel.toast {
+                if let toast = visibleToast {
                     ToastView(message: toast)
                 }
             }
-            .animation(motion.feedbackAnimation(normal: .spring(duration: 0.3)), value: viewModel.toast)
+            .animation(motion.feedbackAnimation(normal: .spring(duration: 0.3)), value: visibleToast)
         }
-        .guardIPadTopSafeArea(when: !player.isFullscreen)
-        .background {
-            if player.isFullscreen {
-                Color.black.ignoresSafeArea()
-            } else {
-                CinematicBackdrop(
-                    coverURL: placeholderCoverURL,
-                    player: player,
-                    ownerLease: viewModel.playerLease,
-                    isRouteActive: isRouteActivated && isActiveBangumiRoute
-                )
-            }
+        .playerDetailChrome(
+            isFullscreenPresentationActive: player.isFullscreenPresentationActive,
+            isStatusBarHidden: player.isFullscreen,
+            guardsIPadTopSafeArea: true,
+            preventsContentDismissal: isActiveBangumiRoute,
+            presentationContext: presentationContext,
+            coordinator: coordinator
+        ) {
+            CinematicBackdrop(
+                coverURL: placeholderCoverURL,
+                player: player,
+                ownerLease: viewModel.playerLease,
+                isRouteActive: isActiveBangumiRoute,
+                inlinePlayerHeight: playerVideoHeight
+            )
         }
-        .animation(nil, value: player.isFullscreen)
-        .appSurface(.cinematic)
-        .navigationBarTitleDisplayMode(.inline)
-        .statusBarHidden(player.isFullscreen)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar(.hidden, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .keepsInteractivePopGesture()
-        .preventsVideoDetailContentDismissal(isActive: isActiveBangumiRoute)
-        .routeAppearanceProbe { event in
-            _ = routeActivation.handle(event, owner: pgcOwner)
-        }
-        .onChange(of: isActiveBangumiRoute, initial: true) { _, active in
-            let outcome = routeActivation.handle(.routeActivity(active), owner: pgcOwner)
-            if outcome == .deactivated, routeActivation.defersActivation {
+        .modifier(bangumiRouteLifecycleModifier)
+        .modifier(bangumiPlayerSyncModifier)
+        .modifier(bangumiFeedbackAndSheetsModifier)
+    }
+
+    private var bangumiRouteLifecycleModifier: some ViewModifier {
+        BangumiRouteLifecycleModifier(
+            isActive: isActiveBangumiRoute,
+            activationID: BangumiActivationTaskID(
+                isActive: isActiveBangumiRoute,
+                seasonId: activeSeasonId
+            ),
+            onDepart: {
+                if activeSeasonId != seasonId {
+                    viewModel.syncMiniPlayerSessionIfActive(lease: viewModel.playerLease)
+                }
+                downloadRequestSerial &+= 1
                 viewModel.revokeLoadForRouteDeparture()
                 player.pauseForRouteDeparture(lease: viewModel.playerLease)
+            },
+            onActivate: { await activateIfNeeded() },
+            onDisappearAction: {
+                downloadRequestSerial &+= 1
+                batchDownloadPresentation = nil
+                guard scenePhase == .active else {
+                    PlayerLog.log("[BangumiDetail] playback release deferred scenePhase=\(scenePhase)")
+                    return
+                }
+                if activeSeasonId != seasonId {
+                    viewModel.syncMiniPlayerSessionIfActive(lease: viewModel.playerLease)
+                }
+                viewModel.releasePlayback()
             }
-        }
-        .background(alignment: .topLeading) {
-            if let presentationContext {
-                PlayerFullscreenHost(context: presentationContext, navigation: coordinator)
+        )
+    }
+
+    private var bangumiPlayerSyncModifier: some ViewModifier {
+        BangumiPlayerSyncModifier(
+            currentCid: player.currentCid,
+            isFullscreen: player.isFullscreen,
+            danmakuSendFailure: player.fullscreenVODDanmakuSendFailure,
+            commentSourceRevision: viewModel.commentSourceRevision,
+            onPlayerEpisodeChange: {
+                guard isActiveBangumiRoute else { return }
+                viewModel.syncWithActivePlayerIfNeeded()
+            },
+            onExitFullscreen: {
+                guard isActiveBangumiRoute else { return }
+                viewModel.syncWithActivePlayerIfNeeded()
+            },
+            onDanmakuFailure: {
+                guard !player.isFullscreen,
+                      let message = player.takeFullscreenDanmakuFailure(ownerLease: viewModel.playerLease)
+                else { return }
+                viewModel.showToast(message, style: .error)
+            },
+            onCommentSourceChanged: {
+                commentFocus.dismiss()
+                wideComposerExpanded = false
+                compactComposerPresentation.isExpanded = false
+                if showThread != nil || replyPresentation.isPresented {
+                    commentPresentation.cancelPendingAction()
+                    replyPresentation.cancelPendingAction()
+                    commentLinkLifetime.invalidate()
+                    replyPresentation.isPresented = false
+                    showThread = nil
+                    replyPresentation.anchors.sourceProvider = nil
+                }
             }
-        }
-        .task(id: isRouteActivated) { await activateIfNeeded() }
-        .onDisappear {
-            guard scenePhase == .active else {
-                PlayerLog.log("[BangumiDetail] playback release deferred scenePhase=\(scenePhase)")
-                return
+        )
+    }
+
+    private var bangumiFeedbackAndSheetsModifier: some ViewModifier {
+        BangumiFeedbackAndSheetsModifier(
+            toast: viewModel.toast,
+            error: viewModel.error,
+            hasSeasonEpisodes: !(viewModel.season?.allEpisodes.isEmpty ?? true),
+            errorAlert: $errorAlert,
+            previewImages: $previewImages,
+            batchDownloadPresentation: $batchDownloadPresentation,
+            onConsumeErrorToast: { message in
+                errorAlert = BangumiErrorAlert(title: "Operation Failed", message: message)
+                viewModel.toast = nil
+            },
+            onConsumeEpisodeError: { message in
+                errorAlert = BangumiErrorAlert(title: "Unavailable", message: message)
+                viewModel.error = nil
+            },
+            onBatchDownloadAdded: { count in
+                viewModel.showToast(
+                    String(format: String(localized: "Added %lld downloads"), count),
+                    style: .progress
+                )
             }
-            viewModel.releasePlayback()
-        }
-        .onChange(of: player.fullscreenVODDanmakuSendFailure) { _, _ in
-            guard !player.isFullscreen,
-                  let message = player.takeFullscreenDanmakuFailure(ownerLease: viewModel.playerLease)
-            else { return }
-            viewModel.showToast(message, style: .error)
-        }
-        .onChange(of: viewModel.commentSourceRevision) { _, _ in
-            commentFocus.dismiss()
-            wideComposerExpanded = false
-            compactComposerPresentation.isExpanded = false
-            if showThread != nil || replyPresentation.isPresented {
-                commentPresentation.cancelPendingAction()
-                replyPresentation.cancelPendingAction()
-                commentLinkLifetime.invalidate()
-                replyPresentation.isPresented = false
-                showThread = nil
-                replyPresentation.anchors.sourceProvider = nil
-            }
-        }
-        .imagePreview(item: $previewImages)
+        )
     }
 
     private func continueBanner(_ episode: PGCSeasonInfo.Episode) -> some View {
@@ -376,12 +541,18 @@ struct BangumiDetailView: View {
     @ViewBuilder
     private var seasonLoadFeedback: some View {
         if let error = viewModel.error, !viewModel.isLoading {
-            ContentUnavailableView(
-                "Couldn't Load",
-                systemImage: "exclamationmark.triangle",
-                description: Text(error)
-            )
-            .padding(.top, 40)
+            ContentUnavailableView {
+                Label("Couldn't Load", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(error)
+            } actions: {
+                Button("Retry") {
+                    Task { await viewModel.load(seasonId: activeSeasonId) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.biliAccent)
+            }
+            .padding(.top, 24)
         } else {
             ProgressView()
                 .padding(.top, 60)
@@ -393,42 +564,9 @@ struct BangumiDetailView: View {
     private static var stageTextInset: CGFloat { 4 }
     private static var contentBottomPadding: CGFloat { 24 }
 
-    @ViewBuilder
-    private var containerGeometryProbes: some View {
-        Color.clear
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                updateContainerGeometry(size)
-            }
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-
-        if isWideLayout {
-            let restingHeight = containerSize.height
-            Color.clear
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .onGeometryChange(for: Bool.self) { proxy in
-                    let safeHeight = proxy.size.height
-                    guard restingHeight.isFinite, restingHeight > 0,
-                          safeHeight.isFinite, safeHeight > 0 else { return false }
-                    return (restingHeight - safeHeight) > 40
-                } action: { docked in
-                    if isKeyboardDocked != docked { isKeyboardDocked = docked }
-                }
-        }
-    }
-
-    private func updateContainerGeometry(_ size: CGSize) {
-        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
-        if containerWidth != size.width { containerWidth = size.width }
-        if containerSize != size { containerSize = size }
-        if !isWideLayout, isKeyboardDocked { isKeyboardDocked = false }
-    }
-
     private var wideStage: some View {
         let geometry = stageGeometry
-        let presentation = stage.presentation
+        let presentation = stagePresentation
         let isStage = presentation == .stage
         let topInset = DetailStageLayout.contentTopInset(
             playerHeight: geometry.playerSize.height, presentation: presentation
@@ -437,7 +575,7 @@ struct BangumiDetailView: View {
             topInset: topInset,
             fadeGap: DetailStageLayout.contentGap(for: presentation),
             bottomSpacer: safeAreaBottom + Self.contentBottomPadding
-                + (isStage ? 0 : containerSize.height * 0.35),
+                + (isStage ? 0 : containerMetrics.restingHeight * 0.35),
             onOffset: handleStageScroll
         ) {
             bangumiColumn(
@@ -454,13 +592,13 @@ struct BangumiDetailView: View {
     private var wideStagePanel: some View {
         CinematicStagePanel(
             geometry: stageGeometry,
-            isStage: stage.presentation == .stage,
-            isKeyboardDocked: isKeyboardDocked
+            isStage: stagePresentation == .stage,
+            isKeyboardDocked: containerMetrics.isKeyboardDocked
         ) {
             ObservedModel(viewModel) { _ in
                 commentReplyRegion {
                     commentList(isWide: true)
-                        .transaction(value: stage.presentation) { $0.animation = nil }
+                        .transaction(value: stagePresentation) { $0.animation = nil }
                         .allowsHitTesting(showThread == nil)
                         .accessibilityHidden(showThread != nil)
                         .overlay(alignment: .bottom) {
@@ -490,7 +628,7 @@ struct BangumiDetailView: View {
     private var compactCommentsOverlay: some View {
         CommentZoomContainer(
             presentation: commentPresentation,
-            destination: commentsSurface,
+            destination: { commentsSurface },
             onPresentationChanged: { isPresented in
                 if !isPresented {
                     commentFocus.dismiss()
@@ -500,7 +638,7 @@ struct BangumiDetailView: View {
             allowsInteractiveDismissal: showThread == nil,
             onDismissed: resetCommentThreadAfterModalDismissal
         )
-        .padding(.top, playerAreaHeight)
+        .padding(.top, playerVideoHeight)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .clipped()
         .ignoresSafeArea(.container, edges: .bottom)
@@ -513,7 +651,6 @@ struct BangumiDetailView: View {
                 ZStack(alignment: .top) {
                     VStack(spacing: 0) {
                         commentSurfaceHeader(isOverlay: true)
-                            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24))
                         commentList(isWide: false)
                             .ignoresSafeArea(.container, edges: .bottom)
                     }
@@ -524,9 +661,7 @@ struct BangumiDetailView: View {
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 commentFocus.dismiss()
-                                withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
-                                    compactComposerPresentation.isExpanded = false
-                                }
+                                compactComposerPresentation.isExpanded = false
                             }
                     }
                 }
@@ -542,7 +677,6 @@ struct BangumiDetailView: View {
         }
         .background {
             CommentZoomContentSurface()
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24))
                 .ignoresSafeArea(.container, edges: .bottom)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
         }
@@ -560,7 +694,7 @@ struct BangumiDetailView: View {
                 Capsule()
                     .fill(.secondary.opacity(0.6))
                     .frame(width: 36, height: 5)
-                    .padding(.top, 8)
+                    .padding(.top, 11)
                     .padding(.bottom, 4)
                     .accessibilityHidden(true)
             }
@@ -635,7 +769,9 @@ struct BangumiDetailView: View {
             focus: commentFocus,
             onCancelReply: {
                 guard composerIsCurrent(context) else { return }
-                setCommentReplyTarget(nil, context: context)
+                withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
+                    setCommentReplyTarget(nil, context: context)
+                }
                 commentFocus.dismiss()
             },
             onSend: { sendComment(context: context) },
@@ -648,16 +784,16 @@ struct BangumiDetailView: View {
     // MARK: - Stage and comment presentation
 
     private func setStagePresentation(_ next: DetailStagePresentation) {
-        guard isWideLayout, stage.presentation != next else { return }
-        withAnimation(motion.animation(normal: .spring(duration: 0.45, bounce: 0.12))) {
-            _ = stage.set(next)
-        }
+        stageController.transition(to: next, isWideLayout: isWideLayout, motion: motion)
     }
 
     private func handleStageScroll(_ offset: CGFloat) {
-        guard showsWideChrome, let next = stage.target(forScrollOffset: offset) else { return }
-        PlayerLog.log("[BangumiStage] \(stage.presentation) → \(next) offset=\(Int(offset))")
-        setStagePresentation(next)
+        stageController.handleScroll(
+            offset: offset,
+            isWideLayout: showsWideChrome,
+            motion: motion,
+            logTag: "BangumiStage"
+        )
     }
 
     private func openComments() {
@@ -747,6 +883,7 @@ struct BangumiDetailView: View {
     @ViewBuilder
     private func bangumiColumn(horizontalInset inset: CGFloat, isCompact: Bool) -> some View {
         if let season = viewModel.season {
+            let extraSections = BangumiViewModel.extraSections(from: season)
             VStack(alignment: .leading, spacing: 18) {
                 if showsHeroBar {
                     heroBar(season, horizontalInset: inset)
@@ -755,15 +892,25 @@ struct BangumiDetailView: View {
                         .padding(.horizontal, inset)
                 }
 
-                if let error = viewModel.error {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, inset)
+                if let seasons = season.seasons, seasons.count > 1 {
+                    seasonSwitcherBar(seasons, horizontalInset: inset)
                 }
 
                 if let episodes = season.episodes, !episodes.isEmpty {
                     episodePanel(episodes, horizontalInset: inset)
+                }
+
+                ForEach(extraSections) { section in
+                    extraSectionPanel(section, horizontalInset: inset)
+                }
+
+                if season.allEpisodes.isEmpty, let error = viewModel.error {
+                    ContentUnavailableView(
+                        "Unavailable",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(error)
+                    )
+                    .padding(.horizontal, inset)
                 }
 
                 if let evaluate = season.evaluate, !evaluate.isEmpty {
@@ -799,14 +946,61 @@ struct BangumiDetailView: View {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } leading: {
-            seasonProgressLine(season)
+            VStack(alignment: .leading, spacing: 3) {
+                if let episodeTitle = viewModel.currentEpisodeTitle {
+                    currentEpisodeLine(episodeTitle)
+                }
+                seasonProgressLine(season)
+            }
         } trailing: {
-            heroCommentsCapsule
+            HStack(spacing: 8) {
+                shareActionButton
+                heroCommentsCapsule
+            }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            if height.isFinite, height > 0, abs(height - heroBarHeight) >= 1 { heroBarHeight = height }
+            stageController.updateHeroBarHeight(height)
         }
         .padding(.horizontal, horizontalInset)
+    }
+
+    private var currentShareURL: URL? {
+        viewModel.shareURL
+            ?? BangumiViewModel.shareURL(
+                seasonId: activeSeasonId,
+                selectedEpisodeId: viewModel.selectedEpisodeId
+            )
+    }
+
+    @ViewBuilder
+    private var shareActionButton: some View {
+        if let shareURL = currentShareURL {
+            ShareLink(item: shareURL) {
+                DetailActionButtonLabel(compact: true, compactIconOnly: true) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline.weight(.medium))
+                } caption: {
+                    EmptyView()
+                }
+            }
+            .buttonStyle(.appControl)
+            .accessibilityIdentifier("bangumi.share")
+            .accessibilityLabel(Text("Share"))
+        }
+    }
+
+    private func currentEpisodeLine(_ title: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "play.fill")
+                .font(.caption2)
+                .foregroundStyle(.biliAccent)
+                .accessibilityHidden(true)
+            Text(title)
+                .appFont(.controlLabel)
+                .fontWeight(.medium)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
     }
 
     private func seasonProgressLine(_ season: PGCSeasonInfo) -> some View {
@@ -1096,11 +1290,11 @@ struct BangumiDetailView: View {
         composer.acceptedClear = nil
         let target = composer.replyTarget
         let pictures = composer.pictures
-        let requestedSeasonId = seasonId
+        let requestedSeasonId = activeSeasonId
         let episodeId = model.selectedEpisodeId
         let revision = model.commentSourceRevision
         let sourceIsCurrent = {
-            viewModel === model && seasonId == requestedSeasonId && model.selectedEpisodeId == episodeId
+            viewModel === model && activeSeasonId == requestedSeasonId && model.selectedEpisodeId == episodeId
                 && model.currentEpisodeAid == aid && model.commentSourceRevision == revision
                 && model.composerContext == context
         }
@@ -1131,10 +1325,18 @@ struct BangumiDetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous))
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(season.title ?? "")
-                    .appFont(.editorialTitle)
-                    .fontWeight(.bold)
-                    .lineLimit(2)
+                HStack(alignment: .top, spacing: 8) {
+                    Text(season.title ?? "")
+                        .appFont(.editorialTitle)
+                        .fontWeight(.bold)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    shareActionButton
+                }
+
+                if let episodeTitle = viewModel.currentEpisodeTitle {
+                    currentEpisodeLine(episodeTitle)
+                }
 
                 if let score = season.rating?.score {
                     HStack(spacing: 4) {
@@ -1180,26 +1382,146 @@ struct BangumiDetailView: View {
 
                 Spacer(minLength: 0)
             }
-            .frame(height: 140)
+            .frame(minHeight: 140, alignment: .top)
         }
     }
 
-    // MARK: - Episodes
+    // MARK: - Seasons Switcher
+
+    private func seasonSwitcherBar(
+        _ seasons: [PGCSeasonInfo.SeasonBrief],
+        horizontalInset: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DetailSectionHeader("Seasons", count: seasons.count)
+                .padding(.horizontal, horizontalInset)
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(seasons) { brief in
+                            seasonPill(brief)
+                                .id(brief.seasonId)
+                        }
+                    }
+                    .padding(.horizontal, horizontalInset)
+                }
+                .onAppear {
+                    if seasons.contains(where: { $0.seasonId == activeSeasonId }) {
+                        proxy.scrollTo(activeSeasonId, anchor: .center)
+                    }
+                }
+                .onChange(of: activeSeasonId) { _, targetSeasonId in
+                    guard seasons.contains(where: { $0.seasonId == targetSeasonId }) else { return }
+                    withAnimation(motion.animation(normal: .snappy(duration: 0.24))) {
+                        proxy.scrollTo(targetSeasonId, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+
+    private func seasonPill(_ brief: PGCSeasonInfo.SeasonBrief) -> some View {
+        let isSelected = brief.seasonId == activeSeasonId
+        let trimmed = brief.seasonTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label = trimmed.isEmpty
+            ? String(format: String(localized: "Season %lld"), brief.seasonId)
+            : trimmed
+        return Button {
+            switchToSeason(brief.seasonId)
+        } label: {
+            Text(label)
+                .appFont(.controlLabel)
+                .fontWeight(isSelected ? .semibold : .medium)
+                .lineLimit(1)
+                .padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
+                .background(
+                    isSelected
+                        ? AnyShapeStyle(Color.biliAccent.opacity(0.16))
+                        : AnyShapeStyle(AppFill.inset),
+                    in: Capsule()
+                )
+                .foregroundStyle(isSelected ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.primary))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.appControl)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    // MARK: - Episodes & Extra Sections
 
     private func episodePanel(
         _ episodes: [PGCSeasonInfo.Episode], horizontalInset: CGFloat
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DetailSectionHeader("Episodes", count: episodes.count)
-                .padding(.horizontal, horizontalInset)
+        let canDownload = !playableDownloadItems.isEmpty
+        return VStack(alignment: .leading, spacing: 8) {
+            DetailSectionHeader(title: "Episodes", count: episodes.count) {
+                if canDownload {
+                    Button {
+                        offerBatchDownload()
+                    } label: {
+                        Label("Download", systemImage: "arrow.down.circle")
+                            .appFont(.controlLabel)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.biliAccent)
+                    }
+                    .buttonStyle(.appControl)
+                    .accessibilityIdentifier("bangumi.batchDownload")
+                }
+            }
+            .padding(.horizontal, horizontalInset)
 
+            episodeScrollStrip(episodes, horizontalInset: horizontalInset)
+        }
+    }
+
+    private func extraSectionPanel(
+        _ section: BangumiViewModel.ExtraSection,
+        horizontalInset: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(section.title)
+                    .appFont(.sectionTitle)
+                    .fontWeight(.semibold)
+                Text("\(section.episodes.count)")
+                    .appFont(.messageMeta)
+                    .fontWeight(.medium)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, horizontalInset)
+
+            episodeScrollStrip(section.episodes, horizontalInset: horizontalInset)
+        }
+    }
+
+    private func episodeScrollStrip(
+        _ episodes: [PGCSeasonInfo.Episode],
+        horizontalInset: CGFloat
+    ) -> some View {
+        ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(episodes) { episode in
                         episodeChip(episode)
+                            .id(episode.id)
                     }
                 }
                 .padding(.horizontal, horizontalInset)
+            }
+            .onAppear {
+                if let selectedId = viewModel.selectedEpisodeId,
+                   episodes.contains(where: { $0.id == selectedId }) {
+                    proxy.scrollTo(selectedId, anchor: .center)
+                }
+            }
+            .onChange(of: viewModel.selectedEpisodeId) { _, targetId in
+                guard let targetId,
+                      episodes.contains(where: { $0.id == targetId }) else { return }
+                withAnimation(motion.animation(normal: .snappy(duration: 0.24))) {
+                    proxy.scrollTo(targetId, anchor: .center)
+                }
             }
         }
     }
@@ -1210,7 +1532,7 @@ struct BangumiDetailView: View {
             label: episode.indexLabel,
             title: episode.longTitle ?? "",
             isSelected: selected,
-            action: { Task { await viewModel.play(episode: episode) } },
+            action: { Task { await viewModel.selectEpisode(episode) } },
             badge: {
                 if let badge = episode.badge, !badge.isEmpty {
                     Text(badge)
@@ -1292,6 +1614,105 @@ private enum BangumiCommentFooterFingerprint: Hashable, Sendable {
         case .refresh: 1
         case .pagination: 2
         }
+    }
+}
+
+private struct BangumiRouteLifecycleModifier: ViewModifier {
+    let isActive: Bool
+    let activationID: BangumiActivationTaskID
+    let onDepart: () -> Void
+    let onActivate: @MainActor () async -> Void
+    let onDisappearAction: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isActive, initial: true) { oldActive, active in
+                if !active, oldActive {
+                    onDepart()
+                }
+            }
+            .task(id: activationID) {
+                await onActivate()
+            }
+            .onDisappear {
+                onDisappearAction()
+            }
+    }
+}
+
+private struct BangumiPlayerSyncModifier: ViewModifier {
+    let currentCid: Int?
+    let isFullscreen: Bool
+    let danmakuSendFailure: PlayerViewModel.FullscreenDanmakuFailure?
+    let commentSourceRevision: UInt64
+    let onPlayerEpisodeChange: () -> Void
+    let onExitFullscreen: () -> Void
+    let onDanmakuFailure: () -> Void
+    let onCommentSourceChanged: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: currentCid) { _, _ in
+                onPlayerEpisodeChange()
+            }
+            .onChange(of: isFullscreen) { wasFullscreen, nowFullscreen in
+                if wasFullscreen, !nowFullscreen {
+                    onExitFullscreen()
+                }
+            }
+            .onChange(of: danmakuSendFailure) { _, _ in
+                onDanmakuFailure()
+            }
+            .onChange(of: commentSourceRevision) { _, _ in
+                onCommentSourceChanged()
+            }
+    }
+}
+
+private struct BangumiFeedbackAndSheetsModifier: ViewModifier {
+    let toast: ToastMessage?
+    let error: String?
+    let hasSeasonEpisodes: Bool
+    @Binding var errorAlert: BangumiErrorAlert?
+    @Binding var previewImages: ImagePreviewItem?
+    @Binding var batchDownloadPresentation: BatchDownloadPresentation?
+    let onConsumeErrorToast: (String) -> Void
+    let onConsumeEpisodeError: (String) -> Void
+    let onBatchDownloadAdded: (Int) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: toast) { _, toast in
+                guard let toast, toast.style == .error else { return }
+                onConsumeErrorToast(toast.text)
+            }
+            .onChange(of: error) { _, error in
+                guard let error, hasSeasonEpisodes else { return }
+                onConsumeEpisodeError(error)
+            }
+            .alert(
+                errorAlert?.title ?? "Operation Failed",
+                isPresented: Binding(
+                    get: { errorAlert != nil },
+                    set: { if !$0 { errorAlert = nil } }
+                ),
+                presenting: errorAlert
+            ) { _ in
+                Button("OK", role: .cancel) { errorAlert = nil }
+            } message: { alert in
+                Text(alert.message)
+            }
+            .imagePreview(item: $previewImages)
+            .sheet(item: $batchDownloadPresentation) { presentation in
+                BatchEpisodeDownloadSheet(
+                    title: presentation.title,
+                    items: presentation.items,
+                    qualities: presentation.qualities,
+                    initialSelectedID: presentation.initialSelectedID
+                ) { count in
+                    onBatchDownloadAdded(count)
+                }
+            }
     }
 }
 

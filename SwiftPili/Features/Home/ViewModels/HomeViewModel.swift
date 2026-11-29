@@ -4,8 +4,11 @@ import Observation
 @MainActor
 @Observable
 final class HomeViewModel {
-    private(set) var recommendationFeed = RecommendationFeed()
+    private(set) var recommendationFeed = RecommendationFeed() {
+        didSet { recommendedRevision &+= 1 }
+    }
     var recommendedItems: [RecommendResult.RecommendItem] { recommendationFeed.items }
+    @ObservationIgnored private(set) var recommendedRevision: UInt64 = 0
 
     enum RecommendationRefreshResult: Equatable {
         case published(UInt64)
@@ -15,25 +18,154 @@ final class HomeViewModel {
     @ObservationIgnored
     private let fetchRecommendations: @MainActor (Int, Int) async throws -> RecommendResult
     @ObservationIgnored
+    private let fetchWeeklySeriesList: @MainActor () async throws -> PopularSeriesListResult
+    @ObservationIgnored
+    private let fetchWeeklySeriesDetail: @MainActor (Int) async throws -> PopularSeriesDetailResult
+    @ObservationIgnored
+    private let fetchMustWatchClassics: @MainActor () async throws -> MustWatchClassicsResult
+    @ObservationIgnored
+    private let fetchFollowedBangumi: @MainActor (Int, Int, Int, Int) async throws -> BangumiFollowResult
+    @ObservationIgnored
+    private let followedUserMID: @MainActor () -> Int?
+    @ObservationIgnored
+    private let contentFilterStore: LocalContentFilterStore
+    @ObservationIgnored
+    private let snapshotStore: HomeFeedSnapshotStore
+    @ObservationIgnored
+    private let snapshotAccountScope: () -> String
+    @ObservationIgnored
+    private(set) var isShowingCachedSnapshot = false
+    @ObservationIgnored
     private var recommendationRefresh: FeedLoadToken?
     @ObservationIgnored
     private var pendingRecommendationLoad = false
+    @ObservationIgnored
+    private var rawRecommendationFeed = RecommendationFeed()
+    @ObservationIgnored
+    private var rawPopularItems: [VideoCard] = []
+    @ObservationIgnored
+    private var rawWeeklyItems: [CuratedVideoItem] = []
+    @ObservationIgnored
+    private var rawClassicsItems: [CuratedVideoItem] = []
+    @ObservationIgnored
+    private var rawRankingItems: [RankingResult.RankItem] = []
     private static let refreshCardLimit = 13
     private static let refreshRequestLimit = 3
+
+    var needsInitialRecommendedLoad: Bool {
+        recommendedItems.isEmpty || isShowingCachedSnapshot
+    }
 
     init(
         fetchRecommendations: @escaping @MainActor (Int, Int) async throws -> RecommendResult = {
             try await HomeAPI.getRecommended(freshIdx: $0, ps: $1)
-        }
+        },
+        fetchWeeklySeriesList: @escaping @MainActor () async throws -> PopularSeriesListResult = {
+            try await HomeAPI.getWeeklySeriesList()
+        },
+        fetchWeeklySeriesDetail: @escaping @MainActor (Int) async throws -> PopularSeriesDetailResult = {
+            try await HomeAPI.getWeeklySeriesDetail(number: $0)
+        },
+        fetchMustWatchClassics: @escaping @MainActor () async throws -> MustWatchClassicsResult = {
+            try await HomeAPI.getMustWatchClassics()
+        },
+        fetchFollowedBangumi: @escaping @MainActor (Int, Int, Int, Int) async throws -> BangumiFollowResult = { mid, type, pn, ps in
+            try await PGCAPI.getFollowedBangumi(mid: mid, type: type, pn: pn, ps: ps)
+        },
+        followedUserMID: @escaping @MainActor () -> Int? = {
+            AuthManager.shared.dedeUserID.flatMap(Int.init)
+        },
+        contentFilterStore: LocalContentFilterStore = .shared,
+        snapshotStore: HomeFeedSnapshotStore = .shared,
+        snapshotAccountScope: @escaping () -> String = { HomeFeedSnapshotStore.currentAccountScope }
     ) {
         self.fetchRecommendations = fetchRecommendations
+        self.fetchWeeklySeriesList = fetchWeeklySeriesList
+        self.fetchWeeklySeriesDetail = fetchWeeklySeriesDetail
+        self.fetchMustWatchClassics = fetchMustWatchClassics
+        self.fetchFollowedBangumi = fetchFollowedBangumi
+        self.followedUserMID = followedUserMID
+        self.contentFilterStore = contentFilterStore
+        self.snapshotStore = snapshotStore
+        self.snapshotAccountScope = snapshotAccountScope
+        let cached = snapshotStore.load(forAccountScope: snapshotAccountScope())
+        if !cached.isEmpty {
+            let hydrated = RecommendationFeed.hydrated(from: cached)
+            if !hydrated.items.isEmpty {
+                Self.recordRecommendMetadata(hydrated.items)
+                self.rawRecommendationFeed = hydrated
+                let visible = hydrated.items.filter { !contentFilterStore.shouldHideVideo(
+                    aid: $0.id, bvid: $0.bvid, mid: $0.owner?.mid, title: $0.title
+                ) }
+                self.recommendationFeed = RecommendationFeed.hydrated(from: visible)
+                self.isShowingCachedSnapshot = !visible.isEmpty
+            }
+        }
+        contentFilterStore.addObserver(self) { viewModel in
+            viewModel.reapplyContentFilters()
+        }
     }
-    var popularItems: [VideoCard] = []
-    var rankingItems: [RankingResult.RankItem] = []
-    var animeItems: [PGCIndexResult.PGCItem] = []
-    var movieItems: [PGCIndexResult.PGCItem] = []
-    var followedAnime: [BangumiFollowResult.FollowedBangumi] = []
-    var followedShows: [BangumiFollowResult.FollowedBangumi] = []
+    var popularItems: [VideoCard] = [] {
+        didSet { popularRevision &+= 1 }
+    }
+    var weeklyIssues: [PopularSeriesIssue] = []
+    var selectedWeeklyIssueNumber: Int?
+    var weeklyConfig: PopularSeriesConfig?
+    var weeklyReminder: String?
+    var weeklyItems: [CuratedVideoItem] = [] {
+        didSet { weeklyRevision &+= 1 }
+    }
+    var classicsTitle: String?
+    var classicsExplain: String?
+    var classicsItems: [CuratedVideoItem] = [] {
+        didSet { classicsRevision &+= 1 }
+    }
+    var rankingItems: [RankingResult.RankItem] = [] {
+        didSet { rankingRevision &+= 1 }
+    }
+    var animeItems: [PGCIndexResult.PGCItem] = [] {
+        didSet { animeRevision &+= 1 }
+    }
+    var movieItems: [PGCIndexResult.PGCItem] = [] {
+        didSet { movieRevision &+= 1 }
+    }
+    var followedAnime: [BangumiFollowResult.FollowedBangumi] = [] {
+        didSet { followedAnimeRevision &+= 1 }
+    }
+    var followedShows: [BangumiFollowResult.FollowedBangumi] = [] {
+        didSet { followedShowsRevision &+= 1 }
+    }
+    private var paginatedFollowedSeasonIDsByType: [Int: Set<Int>] = [:]
+
+    var followedSeasonIDs: Set<Int> {
+        Self.mergeFollowedSeasonIDs(
+            followedAnime: followedAnime,
+            followedShows: followedShows,
+            paginatedIDsByType: paginatedFollowedSeasonIDsByType
+        )
+    }
+
+    static func mergeFollowedSeasonIDs(
+        followedAnime: [BangumiFollowResult.FollowedBangumi],
+        followedShows: [BangumiFollowResult.FollowedBangumi],
+        paginatedIDsByType: [Int: Set<Int>]
+    ) -> Set<Int> {
+        var ids = Set<Int>()
+        ids.reserveCapacity(followedAnime.count + followedShows.count)
+        for item in followedAnime { ids.insert(item.seasonId) }
+        for item in followedShows { ids.insert(item.seasonId) }
+        for set in paginatedIDsByType.values { ids.formUnion(set) }
+        return ids
+    }
+
+    @ObservationIgnored private(set) var popularRevision: UInt64 = 0
+    @ObservationIgnored private(set) var weeklyRevision: UInt64 = 0
+    @ObservationIgnored private(set) var classicsRevision: UInt64 = 0
+    @ObservationIgnored private(set) var rankingRevision: UInt64 = 0
+    @ObservationIgnored private(set) var animeRevision: UInt64 = 0
+    @ObservationIgnored private(set) var movieRevision: UInt64 = 0
+    @ObservationIgnored private(set) var followedAnimeRevision: UInt64 = 0
+    @ObservationIgnored private(set) var followedShowsRevision: UInt64 = 0
 
     @ObservationIgnored private var freshIdx = 1
     @ObservationIgnored private var popularPage = 1
@@ -46,12 +178,34 @@ final class HomeViewModel {
     @ObservationIgnored private var pendingPopularLoad = false
     @ObservationIgnored private var pgcRefreshes: [Int: FeedLoadToken] = [:]
     @ObservationIgnored private var pendingPGCLoads: Set<Int> = []
+    @ObservationIgnored private var pendingWeeklyIssueRetryNumber: Int?
+    @ObservationIgnored private var loadedFollowedIDTypes: Set<Int> = []
+    @ObservationIgnored private var inFlightFollowedIDTypes: Set<Int> = []
+    @ObservationIgnored private var followedIDsGeneration: [Int: UInt64] = [:]
 
     @ObservationIgnored private var admissions: [HomeFeedKey: FeedLoadAdmission] = [:]
-    private var feedbackStates: [HomeFeedKey: HomeFeedFeedback] = [:]
+    private var recommendedFeedback = HomeFeedFeedback()
+    private var popularFeedback = HomeFeedFeedback()
+    private var weeklySeriesFeedback = HomeFeedFeedback()
+    private var classicsFeedback = HomeFeedFeedback()
+    private var rankingFeedback = HomeFeedFeedback()
+    private var animeFeedback = HomeFeedFeedback()
+    private var movieFeedback = HomeFeedFeedback()
+    private var followedAnimeFeedback = HomeFeedFeedback()
+    private var followedShowsFeedback = HomeFeedFeedback()
 
     func feedback(for key: HomeFeedKey) -> HomeFeedFeedback {
-        feedbackStates[key, default: HomeFeedFeedback()]
+        switch key {
+        case .recommended: recommendedFeedback
+        case .popular: popularFeedback
+        case .weeklySeries: weeklySeriesFeedback
+        case .mustWatchClassics: classicsFeedback
+        case .ranking: rankingFeedback
+        case .pgc(1): animeFeedback
+        case .pgc: movieFeedback
+        case .followed(1): followedAnimeFeedback
+        case .followed: followedShowsFeedback
+        }
     }
 
     func retry(_ failure: HomeFeedFailure) async {
@@ -64,6 +218,22 @@ final class HomeViewModel {
             await refreshPopular(retrying: failure)
         case (.popular, _):
             await loadPopular(retrying: failure)
+        case (.weeklySeries, .refresh):
+            await loadWeeklySeries(
+                number: pendingWeeklyIssueRetryNumber ?? selectedWeeklyIssueNumber,
+                forceRefresh: true,
+                retrying: failure
+            )
+        case (.weeklySeries, _):
+            await loadWeeklySeries(
+                number: pendingWeeklyIssueRetryNumber ?? selectedWeeklyIssueNumber,
+                forceRefresh: false,
+                retrying: failure
+            )
+        case (.mustWatchClassics, .refresh):
+            await loadMustWatchClassics(forceRefresh: true, retrying: failure)
+        case (.mustWatchClassics, _):
+            await loadMustWatchClassics(forceRefresh: false, retrying: failure)
         case (.ranking, _):
             await loadRanking(retrying: failure)
         case let (.pgc(indexType), .refresh):
@@ -73,6 +243,11 @@ final class HomeViewModel {
         case let (.followed(indexType), _):
             await loadFollowedBangumi(indexType: indexType, retrying: failure)
         }
+    }
+
+    func loadInitialRecommendedIfNeeded() async {
+        guard needsInitialRecommendedLoad else { return }
+        await loadRecommended()
     }
 
     func loadRecommended(retrying failure: HomeFeedFailure? = nil) async {
@@ -114,6 +289,7 @@ final class HomeViewModel {
             )
         }
 
+        let replacingSnapshot = isShowingCachedSnapshot && requestedFreshIdx == 1
         do {
             try Task.checkCancellation()
             let result = try await fetchRecommendations(requestedFreshIdx, 30)
@@ -122,14 +298,36 @@ final class HomeViewModel {
                 outcome = .superseded
                 return
             }
-            let prepared = try await recommendationFeed.appendingPage(result.item ?? [])
+            let rawIncoming = result.item ?? []
+            Self.recordRecommendMetadata(rawIncoming)
+            let filteredIncoming = rawIncoming.filter { !shouldHideRecommendItem($0) }
+            let baseRaw = replacingSnapshot ? RecommendationFeed() : rawRecommendationFeed
+            let baseFeed = replacingSnapshot ? RecommendationFeed() : recommendationFeed
+            let preparedRaw = try await baseRaw.appendingPage(rawIncoming)
+            let prepared = try await baseFeed.appendingPage(filteredIncoming)
             try Task.checkCancellation()
             guard isCurrent(key, token: token) else {
                 outcome = .superseded
                 return
             }
-            recommendationFeed = prepared
-            freshIdx = max(freshIdx, requestedFreshIdx + 1)
+            if replacingSnapshot {
+                isShowingCachedSnapshot = false
+                if !preparedRaw.items.isEmpty {
+                    rawRecommendationFeed = preparedRaw
+                }
+                if !prepared.items.isEmpty {
+                    recommendationFeed = prepared
+                    freshIdx = max(freshIdx, requestedFreshIdx + 1)
+                    persistRecommendationSnapshot()
+                }
+            } else {
+                rawRecommendationFeed = preparedRaw
+                recommendationFeed = prepared
+                freshIdx = max(freshIdx, requestedFreshIdx + 1)
+                if requestedFreshIdx == 1 {
+                    persistRecommendationSnapshot()
+                }
+            }
             if wasEmpty, !recommendedItems.isEmpty {
                 FeedPerformanceSignposts.firstContent(.home, generation: token.generation, count: recommendedItems.count)
             }
@@ -187,9 +385,12 @@ final class HomeViewModel {
                 outcome = .superseded
                 return
             }
+            let incomingPopular = result.list ?? []
+            Self.recordPopularMetadata(incomingPopular)
             FeedCollectionPolicy.appendDeduplicated(
-                to: &popularItems, incoming: result.list ?? [], id: \.id
+                to: &rawPopularItems, incoming: incomingPopular, id: \.id
             )
+            popularItems = rawPopularItems.filter { !shouldHidePopularItem($0) }
             noMorePopular = result.noMore ?? false
             popularPage = max(popularPage, requestedPage + 1)
             if wasEmpty, !popularItems.isEmpty {
@@ -208,9 +409,12 @@ final class HomeViewModel {
         }
     }
 
-    func refreshPopular(retrying failure: HomeFeedFailure? = nil) async {
+    @discardableResult
+    func refreshPopular(retrying failure: HomeFeedFailure? = nil) async -> Bool {
         let key: HomeFeedKey = .popular
-        guard let token = supersedeAndAdmit(key, kind: .refresh, cursor: "page:1", retrying: failure) else { return }
+        guard let token = supersedeAndAdmit(key, kind: .refresh, cursor: "page:1", retrying: failure) else {
+            return false
+        }
         popularRefresh = token
         let signpostID = FeedPerformanceSignposts.begin(
             screen: .home,
@@ -239,15 +443,19 @@ final class HomeViewModel {
             let result = try await fetch.value
             guard isCurrent(key, token: token) else {
                 outcome = .superseded
-                return
+                return false
             }
-            popularItems = FeedCollectionPolicy.replaceDeduplicated(result.list ?? [], id: \.id)
+            let incomingPopular = result.list ?? []
+            Self.recordPopularMetadata(incomingPopular)
+            rawPopularItems = FeedCollectionPolicy.replaceDeduplicated(incomingPopular, id: \.id)
+            popularItems = rawPopularItems.filter { !shouldHidePopularItem($0) }
             noMorePopular = result.noMore ?? false
             popularPage = 2
             if wasEmpty, !popularItems.isEmpty {
                 FeedPerformanceSignposts.firstContent(.home, generation: token.generation, count: popularItems.count)
             }
             outcome = .success
+            return true
         } catch {
             if !isCurrent(key, token: token) {
                 outcome = .superseded
@@ -257,14 +465,159 @@ final class HomeViewModel {
                 publishFailure(key, token: token, error: error)
                 PlayerLog.log("[HomeVM] refreshPopular failed (keeping current items): \(error)")
             }
+            return false
         }
     }
 
-    func loadRanking(retrying failure: HomeFeedFailure? = nil) async {
+    @discardableResult
+    func loadWeeklySeries(
+        number: Int? = nil,
+        forceRefresh: Bool = false,
+        refreshIssues: Bool = true,
+        retrying failure: HomeFeedFailure? = nil
+    ) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let key: HomeFeedKey = .weeklySeries
+        let cursor = "weekly"
+        let kind: FeedLoadKind = forceRefresh ? .refresh : .initial
+        let token: FeedLoadToken? = if forceRefresh || (number != nil && number != selectedWeeklyIssueNumber) {
+            supersedeAndAdmit(key, kind: kind, cursor: cursor, retrying: failure)
+        } else {
+            admit(key, kind: kind, cursor: cursor, retrying: failure)
+        }
+        guard let token else {
+            recordDuplicate(for: key, kind: kind)
+            return false
+        }
+        var outcome: FeedLoadOutcome = .failed
+        defer { finish(key, token: token, succeeded: outcome == .success) }
+
+        var requestedTargetNumber = number
+        do {
+            try Task.checkCancellation()
+            let previousLatestIssueNumber = weeklyIssues.first?.number
+            let shouldRefreshIssueList = weeklyIssues.isEmpty || (forceRefresh && refreshIssues)
+            if shouldRefreshIssueList {
+                let listResult = try await fetchWeeklySeriesList()
+                try Task.checkCancellation()
+                guard isCurrent(key, token: token) else {
+                    outcome = .superseded
+                    return false
+                }
+                weeklyIssues = listResult.list
+            }
+
+            let resolvedTargetNumber: Int? = if let number {
+                number
+            } else if forceRefresh && refreshIssues
+                        && (selectedWeeklyIssueNumber == nil
+                            || selectedWeeklyIssueNumber == previousLatestIssueNumber) {
+                weeklyIssues.first?.number ?? selectedWeeklyIssueNumber
+            } else {
+                selectedWeeklyIssueNumber ?? weeklyIssues.first?.number
+            }
+
+            guard let targetNumber = resolvedTargetNumber else {
+                selectedWeeklyIssueNumber = nil
+                pendingWeeklyIssueRetryNumber = nil
+                rawWeeklyItems = []
+                weeklyItems = []
+                weeklyConfig = nil
+                weeklyReminder = nil
+                outcome = .success
+                return true
+            }
+
+            requestedTargetNumber = targetNumber
+            let detail = try await fetchWeeklySeriesDetail(targetNumber)
+            try Task.checkCancellation()
+            guard isCurrent(key, token: token) else {
+                outcome = .superseded
+                return false
+            }
+            selectedWeeklyIssueNumber = targetNumber
+            pendingWeeklyIssueRetryNumber = nil
+            Self.recordCuratedMetadata(detail.list)
+            rawWeeklyItems = FeedCollectionPolicy.replaceDeduplicated(detail.list, id: \.id)
+            weeklyConfig = detail.config
+            weeklyReminder = detail.reminder
+            weeklyItems = rawWeeklyItems.filter { !shouldHideCuratedItem($0) }
+            outcome = .success
+            return true
+        } catch {
+            if !isCurrent(key, token: token) {
+                outcome = .superseded
+            } else if Task.isCancelled || error is CancellationError || (error as? BiliError)?.isCancellation == true {
+                outcome = .cancelled
+            } else {
+                pendingWeeklyIssueRetryNumber = requestedTargetNumber
+                publishFailure(key, token: token, error: error)
+                PlayerLog.log("[HomeVM] loadWeeklySeries failed: \(error)")
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func selectWeeklyIssue(number: Int) async -> Bool {
+        guard selectedWeeklyIssueNumber != number || weeklyItems.isEmpty else { return true }
+        return await loadWeeklySeries(number: number, forceRefresh: true, refreshIssues: false)
+    }
+
+    @discardableResult
+    func loadMustWatchClassics(
+        forceRefresh: Bool = false,
+        retrying failure: HomeFeedFailure? = nil
+    ) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let key: HomeFeedKey = .mustWatchClassics
+        let kind: FeedLoadKind = forceRefresh ? .refresh : .initial
+        let token: FeedLoadToken? = if forceRefresh {
+            supersedeAndAdmit(key, kind: kind, cursor: "classics", retrying: failure)
+        } else {
+            admit(key, kind: kind, cursor: "classics", retrying: failure)
+        }
+        guard let token else {
+            recordDuplicate(for: key, kind: kind)
+            return false
+        }
+        var outcome: FeedLoadOutcome = .failed
+        defer { finish(key, token: token, succeeded: outcome == .success) }
+
+        do {
+            try Task.checkCancellation()
+            let result = try await fetchMustWatchClassics()
+            try Task.checkCancellation()
+            guard isCurrent(key, token: token) else {
+                outcome = .superseded
+                return false
+            }
+            Self.recordCuratedMetadata(result.list)
+            rawClassicsItems = FeedCollectionPolicy.replaceDeduplicated(result.list, id: \.id)
+            classicsTitle = result.title
+            classicsExplain = result.explain
+            classicsItems = rawClassicsItems.filter { !shouldHideCuratedItem($0) }
+            outcome = .success
+            return true
+        } catch {
+            if !isCurrent(key, token: token) {
+                outcome = .superseded
+            } else if Task.isCancelled || error is CancellationError || (error as? BiliError)?.isCancellation == true {
+                outcome = .cancelled
+            } else {
+                publishFailure(key, token: token, error: error)
+                PlayerLog.log("[HomeVM] loadMustWatchClassics failed: \(error)")
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func loadRanking(retrying failure: HomeFeedFailure? = nil) async -> Bool {
         let key: HomeFeedKey = .ranking
         guard let token = admit(key, kind: .initial, cursor: "ranking", retrying: failure) else {
             recordDuplicate(for: key, kind: .initial)
-            return
+            return false
         }
         let signpostID = FeedPerformanceSignposts.begin(
             screen: .home,
@@ -291,13 +644,17 @@ final class HomeViewModel {
             let result = try await HomeAPI.getRanking()
             guard isCurrent(key, token: token) else {
                 outcome = .superseded
-                return
+                return false
             }
-            rankingItems = FeedCollectionPolicy.replaceDeduplicated(result.list ?? [], id: \.id)
+            let incomingRanking = result.list ?? []
+            Self.recordRankingMetadata(incomingRanking)
+            rawRankingItems = FeedCollectionPolicy.replaceDeduplicated(incomingRanking, id: \.id)
+            rankingItems = rawRankingItems.filter { !shouldHideRankingItem($0) }
             if wasEmpty, !rankingItems.isEmpty {
                 FeedPerformanceSignposts.firstContent(.home, generation: token.generation, count: rankingItems.count)
             }
             outcome = .success
+            return true
         } catch {
             if !isCurrent(key, token: token) {
                 outcome = .superseded
@@ -307,6 +664,7 @@ final class HomeViewModel {
                 publishFailure(key, token: token, error: error)
                 PlayerLog.log("[HomeVM] loadRanking failed: \(error)")
             }
+            return false
         }
     }
 
@@ -393,7 +751,7 @@ final class HomeViewModel {
     }
 
     func loadFollowedBangumi(indexType: Int, retrying failure: HomeFeedFailure? = nil) async {
-        guard let midString = AuthManager.shared.dedeUserID, let mid = Int(midString) else { return }
+        guard let mid = followedUserMID() else { return }
         let key: HomeFeedKey = .followed(indexType)
         guard let token = admit(key, kind: .initial, cursor: "followed:\(indexType)", retrying: failure) else {
             recordDuplicate(for: key, kind: .initial)
@@ -421,31 +779,114 @@ final class HomeViewModel {
         }
 
         do {
-            let result = try await PGCAPI.getFollowedBangumi(mid: mid, type: indexType)
+            let result = try await fetchFollowedBangumi(mid, indexType, 1, 30)
             guard isCurrent(key, token: token) else {
                 outcome = .superseded
                 return
             }
+            let items = FeedCollectionPolicy.replaceDeduplicated(result.list ?? [], id: \.seasonId)
             if indexType == 1 {
-                followedAnime = FeedCollectionPolicy.replaceDeduplicated(result.list ?? [], id: \.seasonId)
+                followedAnime = items
                 if wasEmpty, !followedAnime.isEmpty {
                     FeedPerformanceSignposts.firstContent(.home, generation: token.generation, count: followedAnime.count)
                 }
             } else {
-                followedShows = FeedCollectionPolicy.replaceDeduplicated(result.list ?? [], id: \.seasonId)
+                followedShows = items
                 if wasEmpty, !followedShows.isEmpty {
                     FeedPerformanceSignposts.firstContent(.home, generation: token.generation, count: followedShows.count)
                 }
+            }
+            let firstPageIDs = Set(items.map(\.seasonId))
+            if items.count < 30 || (result.total.map { $0 <= items.count } ?? false) {
+                paginatedFollowedSeasonIDsByType[indexType] = firstPageIDs
+                loadedFollowedIDTypes.insert(indexType)
+            } else {
+                var merged = paginatedFollowedSeasonIDsByType[indexType] ?? []
+                merged.formUnion(firstPageIDs)
+                paginatedFollowedSeasonIDsByType[indexType] = merged
             }
             outcome = .success
         } catch {
             if !isCurrent(key, token: token) {
                 outcome = .superseded
-            } else if Task.isCancelled || error.isCancellation {
+            } else if Task.isCancelled || error is CancellationError || (error as? BiliError)?.isCancellation == true {
                 outcome = .cancelled
             } else {
                 publishFailure(key, token: token, error: error)
                 PlayerLog.log("[HomeVM] loadFollowedBangumi(\(indexType)) failed: \(error)")
+            }
+        }
+    }
+
+    func loadAllFollowedSeasonIDs(indexType: Int = 1, forceRefresh: Bool = false) async {
+        guard !Task.isCancelled, let mid = followedUserMID() else { return }
+        if !forceRefresh {
+            guard !loadedFollowedIDTypes.contains(indexType),
+                  !inFlightFollowedIDTypes.contains(indexType) else {
+                return
+            }
+        }
+
+        let nextGeneration = (followedIDsGeneration[indexType] ?? 0) &+ 1
+        followedIDsGeneration[indexType] = nextGeneration
+        inFlightFollowedIDTypes.insert(indexType)
+        defer {
+            if followedIDsGeneration[indexType] == nextGeneration {
+                inFlightFollowedIDTypes.remove(indexType)
+            }
+        }
+
+        let pageSize = 30
+        let maxPages = 20
+        var collectedIDs = Set<Int>()
+        var firstPageItems: [BangumiFollowResult.FollowedBangumi]?
+
+        do {
+            for page in 1...maxPages {
+                try Task.checkCancellation()
+                let result = try await fetchFollowedBangumi(mid, indexType, page, pageSize)
+                try Task.checkCancellation()
+                guard followedIDsGeneration[indexType] == nextGeneration else { return }
+
+                let items = result.list ?? []
+                if page == 1 {
+                    firstPageItems = items
+                }
+                let previousCount = collectedIDs.count
+                for item in items {
+                    collectedIDs.insert(item.seasonId)
+                }
+                if !forceRefresh {
+                    var merged = paginatedFollowedSeasonIDsByType[indexType] ?? []
+                    merged.formUnion(collectedIDs)
+                    paginatedFollowedSeasonIDsByType[indexType] = merged
+                }
+
+                if items.isEmpty || items.count < pageSize {
+                    break
+                }
+                if let total = result.total, total > 0, page * pageSize >= total {
+                    break
+                }
+                if collectedIDs.count == previousCount {
+                    break
+                }
+            }
+            guard followedIDsGeneration[indexType] == nextGeneration else { return }
+            if let firstPageItems {
+                let deduplicated = FeedCollectionPolicy.replaceDeduplicated(firstPageItems, id: \.seasonId)
+                if indexType == 1 {
+                    followedAnime = deduplicated
+                } else {
+                    followedShows = deduplicated
+                }
+            }
+            paginatedFollowedSeasonIDsByType[indexType] = collectedIDs
+            loadedFollowedIDTypes.insert(indexType)
+        } catch {
+            guard followedIDsGeneration[indexType] == nextGeneration else { return }
+            if !(Task.isCancelled || error is CancellationError || (error as? BiliError)?.isCancellation == true) {
+                PlayerLog.log("[HomeVM] loadAllFollowedSeasonIDs(\(indexType)) failed: \(error)")
             }
         }
     }
@@ -547,14 +988,18 @@ final class HomeViewModel {
                 outcome = .success
                 return .unchanged
             }
+            let preparedRaw = try await rawRecommendationFeed.prepending(batch.items)
             let prepared = try await recommendationFeed.prepending(batch.items)
             try Task.checkCancellation()
             guard isCurrent(key, token: token) else {
                 outcome = .superseded
                 return .unchanged
             }
+            rawRecommendationFeed = preparedRaw.feed
             recommendationFeed = prepared.feed
+            isShowingCachedSnapshot = false
             freshIdx = max(freshIdx, batch.lastRequestIndex + 1)
+            persistRecommendationSnapshot()
             outcome = .success
             if wasEmpty {
                 FeedPerformanceSignposts.firstContent(
@@ -588,8 +1033,10 @@ final class HomeViewModel {
             guard isCurrent(.recommended, token: token) else { return nil }
             lastRequestIndex = index
             let rawItems = result.item ?? []
+            Self.recordRecommendMetadata(rawItems)
+            let visibleRawItems = rawItems.filter { !shouldHideRecommendItem($0) }
             let accepted = try await recommendationFeed.newItems(
-                from: rawItems, excluding: candidates, limit: Self.refreshCardLimit - candidates.count
+                from: visibleRawItems, excluding: candidates, limit: Self.refreshCardLimit - candidates.count
             )
             try Task.checkCancellation()
             guard isCurrent(.recommended, token: token) else { return nil }
@@ -640,6 +1087,8 @@ final class HomeViewModel {
         switch key {
         case .recommended: !recommendedItems.isEmpty
         case .popular: !popularItems.isEmpty
+        case .weeklySeries: !weeklyItems.isEmpty
+        case .mustWatchClassics: !classicsItems.isEmpty
         case .ranking: !rankingItems.isEmpty
         case .pgc(1): !animeItems.isEmpty
         case .pgc: !movieItems.isEmpty
@@ -652,11 +1101,32 @@ final class HomeViewModel {
         for key: HomeFeedKey,
         mutate: (inout HomeFeedFeedback) -> Void
     ) {
-        var next = feedbackStates[key, default: HomeFeedFeedback()]
+        var next = feedback(for: key)
         mutate(&next)
         next.isLoading = !hasContent(for: key) && (admissions[key]?.hasInFlight ?? false)
-        if feedbackStates[key] != next {
-            feedbackStates[key] = next
+        setFeedback(next, for: key)
+    }
+
+    private func setFeedback(_ next: HomeFeedFeedback, for key: HomeFeedKey) {
+        switch key {
+        case .recommended:
+            if recommendedFeedback != next { recommendedFeedback = next }
+        case .popular:
+            if popularFeedback != next { popularFeedback = next }
+        case .weeklySeries:
+            if weeklySeriesFeedback != next { weeklySeriesFeedback = next }
+        case .mustWatchClassics:
+            if classicsFeedback != next { classicsFeedback = next }
+        case .ranking:
+            if rankingFeedback != next { rankingFeedback = next }
+        case .pgc(1):
+            if animeFeedback != next { animeFeedback = next }
+        case .pgc:
+            if movieFeedback != next { movieFeedback = next }
+        case .followed(1):
+            if followedAnimeFeedback != next { followedAnimeFeedback = next }
+        case .followed:
+            if followedShowsFeedback != next { followedShowsFeedback = next }
         }
     }
 
@@ -698,7 +1168,7 @@ final class HomeViewModel {
     ) -> Bool {
         guard let failure else { return true }
         return failure.key == key && failure.token.kind == kind && failure.token.cursor == cursor
-            && feedbackStates[key]?.failure == failure && isCurrent(key, token: failure.token)
+            && feedback(for: key).failure == failure && isCurrent(key, token: failure.token)
     }
 
     private func publishFailure(_ key: HomeFeedKey, token: FeedLoadToken, error: any Error) {
@@ -727,6 +1197,11 @@ final class HomeViewModel {
         }
     }
 
+    private func persistRecommendationSnapshot() {
+        guard !recommendedItems.isEmpty else { return }
+        snapshotStore.save(recommendedItems, forAccountScope: snapshotAccountScope())
+    }
+
     private func recordDuplicate(for key: HomeFeedKey, kind: FeedLoadKind) {
         let policy = admissions[key, default: FeedLoadAdmission()]
         FeedPerformanceSignposts.duplicateSuppressed(
@@ -735,5 +1210,130 @@ final class HomeViewModel {
             generation: policy.generation,
             count: policy.duplicateSuppressionCount
         )
+    }
+
+    func reapplyContentFilters() {
+        if !rawRecommendationFeed.items.isEmpty {
+            let visibleRecommended = rawRecommendationFeed.items.filter { !shouldHideRecommendItem($0) }
+            if visibleRecommended.map(\.id) != recommendationFeed.items.map(\.id) {
+                recommendationFeed = RecommendationFeed.hydrated(from: visibleRecommended)
+            }
+        }
+        if !rawPopularItems.isEmpty {
+            let visiblePopular = rawPopularItems.filter { !shouldHidePopularItem($0) }
+            if visiblePopular.map(\.id) != popularItems.map(\.id) {
+                popularItems = visiblePopular
+            }
+        }
+        if !rawWeeklyItems.isEmpty {
+            let visibleWeekly = rawWeeklyItems.filter { !shouldHideCuratedItem($0) }
+            if visibleWeekly.map(\.id) != weeklyItems.map(\.id) {
+                weeklyItems = visibleWeekly
+            }
+        }
+        if !rawClassicsItems.isEmpty {
+            let visibleClassics = rawClassicsItems.filter { !shouldHideCuratedItem($0) }
+            if visibleClassics.map(\.id) != classicsItems.map(\.id) {
+                classicsItems = visibleClassics
+            }
+        }
+        if !rawRankingItems.isEmpty {
+            let visibleRanking = rawRankingItems.filter { !shouldHideRankingItem($0) }
+            if visibleRanking.map(\.id) != rankingItems.map(\.id) {
+                rankingItems = visibleRanking
+            }
+        }
+    }
+
+    private func shouldHideRecommendItem(_ item: RecommendResult.RecommendItem) -> Bool {
+        contentFilterStore.shouldHideVideo(
+            aid: item.id,
+            bvid: item.bvid,
+            mid: item.owner?.mid,
+            title: item.title
+        )
+    }
+
+    private func shouldHidePopularItem(_ item: VideoCard) -> Bool {
+        contentFilterStore.shouldHideVideo(
+            aid: item.aid,
+            bvid: item.bvid,
+            mid: item.owner.mid,
+            title: item.title
+        )
+    }
+
+    private func shouldHideCuratedItem(_ item: CuratedVideoItem) -> Bool {
+        contentFilterStore.shouldHideVideo(
+            aid: item.aid,
+            bvid: item.bvid,
+            mid: item.owner.mid,
+            title: item.title
+        )
+    }
+
+    private func shouldHideRankingItem(_ item: RankingResult.RankItem) -> Bool {
+        contentFilterStore.shouldHideVideo(
+            aid: item.aid,
+            bvid: item.bvid,
+            mid: item.owner?.mid,
+            title: item.title
+        )
+    }
+
+    private static func recordRecommendMetadata(_ items: [RecommendResult.RecommendItem]) {
+        let registry = VideoCardFilterMetadataStore.shared
+        for item in items {
+            registry.record(VideoCardFilterMetadata(
+                aid: item.id,
+                bvid: item.bvid,
+                title: item.title,
+                ownerMid: item.owner?.mid,
+                ownerName: item.owner?.name ?? "",
+                ownerFace: item.owner?.face
+            ))
+        }
+    }
+
+    private static func recordPopularMetadata(_ items: [VideoCard]) {
+        let registry = VideoCardFilterMetadataStore.shared
+        for item in items {
+            registry.record(VideoCardFilterMetadata(
+                aid: item.aid,
+                bvid: item.bvid,
+                title: item.title,
+                ownerMid: item.owner.mid,
+                ownerName: item.owner.name,
+                ownerFace: item.owner.face
+            ))
+        }
+    }
+
+    private static func recordCuratedMetadata(_ items: [CuratedVideoItem]) {
+        let registry = VideoCardFilterMetadataStore.shared
+        for item in items {
+            registry.record(VideoCardFilterMetadata(
+                aid: item.aid,
+                bvid: item.bvid,
+                title: item.title,
+                ownerMid: item.owner.mid,
+                ownerName: item.owner.name,
+                ownerFace: item.owner.face
+            ))
+        }
+    }
+
+    private static func recordRankingMetadata(_ items: [RankingResult.RankItem]) {
+        let registry = VideoCardFilterMetadataStore.shared
+        for item in items {
+            registry.record(VideoCardFilterMetadata(
+                aid: item.aid,
+                bvid: item.bvid,
+                title: item.title,
+                ownerMid: item.owner?.mid,
+                ownerName: item.owner?.name ?? "",
+                ownerFace: item.owner?.face
+            ))
+        }
     }
 }

@@ -357,12 +357,17 @@ final class LiveRoomViewModel {
     var chatMessages: [ChatMessage] = []
     var availableQualities: [LiveQuality] = []
     var popularity: Int = 0
+    private(set) var broadcaster: UserInfo?
+    private(set) var anchor: LiveAnchorInfo?
+    private(set) var isFollowingBroadcaster: Bool?
+    private(set) var followRequestInFlight = false
 
     private var danmakuClient: LiveDanmakuClient?
     private var danmakuConnectionGeneration: UInt64 = 0
     private(set) var playerOwnerLease: PlayerOwnerLease?
     private var committedRoomID: Int?
     @ObservationIgnored private var loadRequestSerial: UInt64 = 0
+    @ObservationIgnored private var broadcasterLoadGeneration: UInt64 = 0
 
     private static let fallbackQualities: [LiveQuality] = [
         LiveQuality(qn: 10000, label: String(localized: "Original")),
@@ -405,7 +410,7 @@ final class LiveRoomViewModel {
             let playInfo = try await LiveAPI.getPlayInfo(roomID: roomID, quality: currentQuality)
             try requireCurrentLoad(requestSerial, requestAdmission: requestAdmission)
             if let isPortrait = playInfo.isPortrait { isPortraitHint = isPortrait }
-            updateQualities(from: playInfo)
+            let preloadedCurrentQn = updateQualities(from: playInfo)
             let decision = LiveRoomStatusPolicy.decide(
                 liveStatus: playInfo.liveStatus,
                 hasStream: playInfo.hasPlayableStream
@@ -422,16 +427,21 @@ final class LiveRoomViewModel {
                 return
             }
             streamUnavailable = nil
+            error = nil
             PlayerLog.log("[LiveRoomVM] qualities: \(availableQualities.map { "\($0.qn):\($0.label)" }) current=\(currentQuality)")
             let lease = PlayerViewModel.shared.claimOwnerLease(
                 owner: PlayerViewModel.liveOwner(roomID)
             )
             playerOwnerLease = lease
             committedRoomID = roomID
+            let preloadedPlayInfo: LivePlayInfo? =
+                (preloadedCurrentQn == nil || preloadedCurrentQn == currentQuality)
+                ? playInfo
+                : nil
             let selectedQuality = await PlayerViewModel.shared.loadLive(
                 roomID: roomID,
                 quality: currentQuality,
-                playInfo: playInfo,
+                playInfo: preloadedPlayInfo,
                 owner: lease.owner,
                 ownerLease: lease
             )
@@ -449,8 +459,9 @@ final class LiveRoomViewModel {
                 )
             }
         } catch {
-            guard admitsLoad(requestSerial, requestAdmission: requestAdmission) else { return }
-            self.error = "\(error)"
+            guard admitsLoad(requestSerial, requestAdmission: requestAdmission),
+                  !BiliAPIRetryPolicy.isCancellation(error) else { return }
+            self.error = error.localizedDescription
             PlayerLog.log("[LiveRoomVM] play info failed: \(error)")
         }
 
@@ -650,25 +661,73 @@ final class LiveRoomViewModel {
 private extension LiveRoomViewModel {
     // MARK: - Quality
 
-    func updateQualities(from playInfo: LivePlayInfo) {
-        var acceptQn: [Int] = []
-        var apiCurrentQn: Int?
+    @discardableResult
+    func updateQualities(from playInfo: LivePlayInfo) -> Int? {
+        let protocolOrder = ["http_hls", "http_stream"]
+        let formatOrder = ["fmp4", "ts", "flv"]
+        let codecOrder = ["avc", "hevc", "av1"]
+
+        func normalizedCodecName(_ raw: String) -> String {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if value.hasPrefix("avc") || value.hasPrefix("h264") { return "avc" }
+            if value.hasPrefix("hev") || value.hasPrefix("hvc") || value.hasPrefix("dvh") { return "hevc" }
+            if value.hasPrefix("av01") || value.hasPrefix("av1") { return "av1" }
+            return value
+        }
+
+        var orderedCodecs: [LivePlayInfo.PlayurlInfo.Playurl.StreamInfo.FormatInfo.CodecInfo] = []
         if let streams = playInfo.playurlInfo?.playurl?.stream {
-            for stream in streams {
-                for format in stream.format {
-                    for codec in format.codec {
-                        if let aq = codec.acceptQn, !aq.isEmpty {
-                            acceptQn = aq
-                        }
-                        if let qn = codec.currentQn {
-                            apiCurrentQn = qn
-                        }
+            let sortedStreams = streams.enumerated().sorted { lhs, rhs in
+                let left = protocolOrder.firstIndex(of: lhs.element.protocolName.lowercased()) ?? protocolOrder.count
+                let right = protocolOrder.firstIndex(of: rhs.element.protocolName.lowercased()) ?? protocolOrder.count
+                return left == right ? lhs.offset < rhs.offset : left < right
+            }
+            for (_, stream) in sortedStreams {
+                let sortedFormats = stream.format.enumerated().sorted { lhs, rhs in
+                    let left = formatOrder.firstIndex(of: lhs.element.formatName.lowercased()) ?? formatOrder.count
+                    let right = formatOrder.firstIndex(of: rhs.element.formatName.lowercased()) ?? formatOrder.count
+                    return left == right ? lhs.offset < rhs.offset : left < right
+                }
+                for (_, format) in sortedFormats {
+                    let sortedCodecs = format.codec.enumerated().sorted { lhs, rhs in
+                        let left = codecOrder.firstIndex(of: normalizedCodecName(lhs.element.codecName)) ?? codecOrder.count
+                        let right = codecOrder.firstIndex(of: normalizedCodecName(rhs.element.codecName)) ?? codecOrder.count
+                        return left == right ? lhs.offset < rhs.offset : left < right
                     }
+                    orderedCodecs.append(contentsOf: sortedCodecs.map(\.element))
                 }
             }
         }
 
-        if let apiCurrentQn, !acceptQn.contains(currentQuality) {
+        let primaryCodec = orderedCodecs.first { codec in
+            !(codec.urlInfo ?? []).isEmpty || !codec.baseUrl.isEmpty
+        } ?? orderedCodecs.first
+
+        let acceptQn: [Int] = {
+            if let primaryAccept = primaryCodec?.acceptQn?.filter({ $0 > 0 }), !primaryAccept.isEmpty {
+                return primaryAccept
+            }
+            for codec in orderedCodecs {
+                if let values = codec.acceptQn?.filter({ $0 > 0 }), !values.isEmpty {
+                    return values
+                }
+            }
+            return []
+        }()
+
+        let apiCurrentQn: Int? = {
+            if let qn = primaryCodec?.currentQn, qn > 0 {
+                return qn
+            }
+            for codec in orderedCodecs {
+                if let qn = codec.currentQn, qn > 0 {
+                    return qn
+                }
+            }
+            return nil
+        }()
+
+        if let apiCurrentQn {
             currentQuality = apiCurrentQn
         }
 
@@ -682,6 +741,7 @@ private extension LiveRoomViewModel {
         } else {
             availableQualities = Self.fallbackQualities
         }
+        return apiCurrentQn
     }
 }
 
@@ -693,17 +753,67 @@ private extension LiveQuality {
 }
 
 extension LiveRoomViewModel {
-    func prefetchMetadata(roomID: Int, requestAdmission: (@MainActor () -> Bool)? = nil) async {
-        guard !Task.isCancelled, requestAdmission?() ?? true else { return }
-        if roomInfo?.roomId == roomID { return }
-        do {
-            let room = try await LiveAPI.getRoomInfo(roomID: roomID)
-            guard !Task.isCancelled, requestAdmission?() ?? true else { return }
-            if roomInfo == nil || roomInfo?.roomId == roomID {
-                isPortraitHint = room.isPortrait
-                roomInfo = room
+    var broadcasterName: String {
+        if let name = broadcaster?.name, !name.isEmpty {
+            return name
+        }
+        if let name = anchor?.uname, !name.isEmpty {
+            return name
+        }
+        return String(localized: "Streamer")
+    }
+
+    var broadcasterFace: String? {
+        if let face = broadcaster?.face, !face.isEmpty { return face }
+        if let face = anchor?.face, !face.isEmpty { return face }
+        return nil
+    }
+
+    func loadBroadcaster(uid: Int?, authManager: AuthManager = .shared) async {
+        broadcasterLoadGeneration &+= 1
+        let generation = broadcasterLoadGeneration
+        broadcaster = nil
+        anchor = nil
+        isFollowingBroadcaster = nil
+        followRequestInFlight = false
+        guard let uid, uid > 0 else { return }
+        let canQueryRelation = authManager.isLoggedIn && String(uid) != authManager.dedeUserID
+        async let userInfo = try? UserAPI.getUserInfo(mid: uid)
+        async let anchorInfo = try? LiveAPI.getAnchorInfo(uid: uid)
+        async let relation: RelationResult? = canQueryRelation
+            ? (try? await UserAPI.getRelation(mid: uid))
+            : nil
+        let resolvedUser = await userInfo
+        let resolvedAnchor = await anchorInfo
+        let resolvedRelation = await relation
+        guard !Task.isCancelled, broadcasterLoadGeneration == generation else { return }
+        broadcaster = resolvedUser
+        anchor = resolvedAnchor
+        isFollowingBroadcaster = resolvedRelation?.isFollowing
+    }
+
+    func toggleFollowBroadcaster(mid: Int) async {
+        guard mid > 0, !followRequestInFlight, let following = isFollowingBroadcaster else { return }
+        let generation = broadcasterLoadGeneration
+        followRequestInFlight = true
+        defer {
+            if broadcasterLoadGeneration == generation {
+                followRequestInFlight = false
             }
+        }
+        do {
+            if following {
+                try await UserAPI.unfollow(mid: mid)
+            } else {
+                try await UserAPI.follow(mid: mid)
+            }
+            guard !Task.isCancelled, broadcasterLoadGeneration == generation else { return }
+            isFollowingBroadcaster = !following
         } catch {
+            PlayerLog.log("[LiveRoom] follow toggle failed: \(error)")
+            guard !Task.isCancelled, broadcasterLoadGeneration == generation,
+                  !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation else { return }
+            AppNoticeCenter.shared.showError(String(localized: "Follow failed"))
         }
     }
 }
@@ -730,8 +840,11 @@ private extension LiveRoomViewModel {
             publication.roomInfo = room
             publishRoomInfo(room, publicationLease: publication.lease)
         } catch {
-            guard admitsLoad(requestSerial, requestAdmission: requestAdmission) else { return }
-            if roomInfo == nil, streamUnavailable == nil { self.error = "\(error)" }
+            guard admitsLoad(requestSerial, requestAdmission: requestAdmission),
+                  !BiliAPIRetryPolicy.isCancellation(error) else { return }
+            if roomInfo == nil, streamUnavailable == nil, publication.lease == nil, playerOwnerLease == nil {
+                self.error = error.localizedDescription
+            }
             PlayerLog.log("[LiveRoomVM] room info failed: \(error)")
         }
     }
