@@ -10,251 +10,348 @@ func favoriteRouteTarget(
         title: item.title,
         coverURL: item.cover ?? "",
         ownerName: item.upper?.name ?? "",
-        durationSeconds: item.duration ?? 0
+        durationSeconds: item.duration ?? 0,
+        isPortraitHint: item.dimension?.isPortrait,
+        aspectRatioHint: item.dimension?.effectiveAspectRatio
     )
 }
 
 struct FavoritesView: View {
-    @State private var folders: [FavoriteFolderResult.FavoriteFolder] = []
-    @State private var previewsByFolderID: [Int: [FavoriteContentResult.FavoriteMedia]] = [:]
-    @State private var loadedFolderIDs: Set<Int> = []
-    @State private var failedPreviewIDs: Set<Int> = []
-    @State private var loadingPreviewIDs: Set<Int> = []
-    @State private var previewGeneration: UInt64 = 0
-    @State private var previewTasks: [Int: Task<Void, Never>] = [:]
-    @State private var isLoading = true
+    @State private var viewModel = FavoritesViewModel()
+    @State private var searchText = ""
     @State private var showManage = false
-    @State private var showCreate = false
-    @State private var newFolderName = ""
+    @State private var editorMode: FavoriteFolderEditorSheet.Mode?
     @State private var pendingDelete: FavoriteFolderResult.FavoriteFolder?
-    @State private var errorText: String?
-    @State private var isMutating = false
-    @State private var accountRevision = AccountManager.shared.identityRevision
+    @State private var pendingUnsubscribe: FavoriteFolderResult.FavoriteFolder?
     @Environment(AppCoordinator.self) private var coordinator
+    @Environment(\.authManager) private var authManager
+    @Environment(\.accountManager) private var accountManager
 
-    private var showsInitialPlaceholder: Bool {
-        folders.isEmpty && isLoading
+    var body: some View {
+        searchableStage
+            .sheet(
+                isPresented: $showManage,
+                onDismiss: {
+                    Task {
+                        viewModel.bind(authManager: authManager, accountManager: accountManager)
+                        await viewModel.reload()
+                    }
+                },
+                content: { ManageFavoriteFoldersView(folders: viewModel.folders) }
+            )
+            .sheet(item: $editorMode) { mode in
+                FavoriteFolderEditorSheet(mode: mode) { title, intro, isPrivate in
+                    viewModel.bind(authManager: authManager, accountManager: accountManager)
+                    switch mode {
+                    case .create:
+                        try await viewModel.performCreateFolder(title: title, intro: intro, isPrivate: isPrivate)
+                    case .edit(let folder):
+                        try await viewModel.performEditFolder(folder, title: title, intro: intro, isPrivate: isPrivate)
+                    }
+                }
+            }
+            .confirmationDialog(
+                String(format: String(localized: "Delete “%@”?"), pendingDelete?.title ?? ""),
+                isPresented: deleteDialogPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Delete Folder", role: .destructive) {
+                    if let folder = pendingDelete {
+                        viewModel.bind(authManager: authManager, accountManager: accountManager)
+                        viewModel.deleteFolder(folder)
+                    }
+                }
+            } message: {
+                Text("The folder and its saved list are removed from your account.")
+            }
+            .confirmationDialog(
+                String(format: String(localized: "Unsubscribe from “%@”?"), pendingUnsubscribe?.title ?? ""),
+                isPresented: unsubscribeDialogPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Unsubscribe", role: .destructive) {
+                    if let folder = pendingUnsubscribe {
+                        viewModel.bind(authManager: authManager, accountManager: accountManager)
+                        viewModel.unsubscribe(folder)
+                    }
+                }
+            }
+            .alert("Operation Failed", isPresented: errorAlertPresented) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(viewModel.errorText ?? "")
+            }
     }
 
-    private var folderRows: [FavoriteFolderRowData] {
-        folders.map { folder in
-            let cached = previewsByFolderID[folder.id]
-            let isFresh = loadedFolderIDs.contains(folder.id)
-            let hasFailed = failedPreviewIDs.contains(folder.id)
-            let displayLoaded = isFresh || cached != nil || hasFailed
-            return FavoriteFolderRowData(
-                folder: folder,
-                previews: cached ?? [],
-                isPreviewLoaded: displayLoaded,
-                needsPreview: !isFresh && !hasFailed
-            )
+    private var searchableStage: some View {
+        primaryStage
+            .searchable(text: $searchText, prompt: Text("Search all favorites"))
+            .onSubmit(of: .search) {
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                viewModel.submitSearch(searchText)
+            }
+            .onChange(of: searchText) {
+                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   viewModel.isSearchMode {
+                    viewModel.clearSearch()
+                }
+            }
+            .task {
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                await viewModel.loadInitial()
+            }
+            .task(id: viewModel.selectedTab) {
+                guard viewModel.selectedTab == .collected else { return }
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                await viewModel.loadCollectedIfNeeded()
+            }
+            .task(id: viewModel.notice?.id) {
+                let noticeID = viewModel.notice?.id
+                guard noticeID != nil else { return }
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled, viewModel.notice?.id == noticeID {
+                    viewModel.notice = nil
+                }
+            }
+    }
+
+    private var primaryStage: some View {
+        Group {
+            if viewModel.isSearchMode {
+                searchResultsContent
+            } else {
+                folderListContent
+            }
+        }
+        .appAmbientBrowseBackground()
+        .navigationTitle("Favorites")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { topToolbar }
+        .overlay(alignment: .bottom) {
+            if let notice = viewModel.notice {
+                ToastView(message: notice).padding()
+            }
         }
     }
 
-    var body: some View {
+    @ToolbarContentBuilder
+    private var topToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button {
+                editorMode = .create
+            } label: {
+                Image(systemName: "plus")
+            }
+            .disabled(viewModel.isMutating)
+            Button {
+                showManage = true
+            } label: {
+                Image(systemName: "folder.badge.gearshape")
+            }
+            .disabled(viewModel.isMutating)
+        }
+    }
+
+    private var folderListContent: some View {
         let placeholderLabel = String(
             format: String(localized: "Loading %@"),
             String(localized: "Favorites")
         )
-        FavoritesCollectionView(
-            rows: folderRows,
-            placeholderCount: showsInitialPlaceholder ? 6 : 0,
+        return FavoritesCollectionView(
+            rows: viewModel.folderRows,
+            placeholderCount: viewModel.showsInitialPlaceholder ? 4 : 0,
             placeholderLabel: placeholderLabel,
-            isMutating: isMutating,
-            previewGeneration: previewGeneration,
+            isMutating: viewModel.isMutating,
+            previewGeneration: viewModel.previewGeneration,
             onRefresh: {
-                await refreshAll()
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                await viewModel.refreshActiveTab()
                 return false
             },
             onNeedPreview: { folderID in
-                loadPreviewIfNeeded(for: folderID)
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                viewModel.loadPreviewIfNeeded(for: folderID)
             },
-            onOpenFolder: { folderID, title in
-                coordinator.navigate(to: .favoriteDetail(folderID, title))
+            onRetryPreview: { folderID in
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                viewModel.retryPreview(for: folderID)
+            },
+            onNearEnd: {
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                Task { await viewModel.loadMoreCollectedIfNeeded() }
+            },
+            onOpenFolder: { folder in
+                coordinator.navigate(
+                    to: .favoriteDetail(folder.id, folder.title, isSeason: folder.isCollectedSeason)
+                )
             },
             onSelectVideo: { target in
                 coordinator.navigateToVideo(target)
             },
+            onRequestEdit: { folder in
+                guard !folder.isDefault else { return }
+                editorMode = .edit(folder)
+            },
+            onRequestUnsubscribe: { folder in
+                pendingUnsubscribe = folder
+            },
             onRequestDelete: { folder in
+                guard !folder.isDefault else { return }
                 pendingDelete = folder
             }
         )
-        .appAmbientBrowseBackground()
-        .navigationTitle("Favorites")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    newFolderName = ""
-                    showCreate = true
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .disabled(isMutating)
-                Button {
-                    showManage = true
-                } label: {
-                    Image(systemName: "folder.badge.gearshape")
-                }
-                .disabled(isMutating)
+        .safeAreaInset(edge: .top, spacing: 0) { folderTabBar }
+        .overlay { folderEmptyOverlay }
+    }
+
+    private var folderTabBar: some View {
+        Picker("", selection: $viewModel.selectedTab) {
+            ForEach(FavoritesViewModel.FolderTab.allCases) { tab in
+                Text(tab.title).tag(tab)
             }
         }
-        .sheet(
-            isPresented: $showManage,
-            onDismiss: { Task { await reload() } },
-            content: { ManageFavoriteFoldersView(folders: folders) }
-        )
-        .alert("New Folder", isPresented: $showCreate) {
-            TextField("Folder name", text: $newFolderName)
-            Button("Create") { createFolder(isPrivate: false) }
-            Button("Create Private") { createFolder(isPrivate: true) }
-            Button("Cancel", role: .cancel) {}
-        }
-        .confirmationDialog(
-            String(format: String(localized: "Delete “%@”?"), pendingDelete?.title ?? ""),
-            isPresented: Binding(
-                get: { pendingDelete != nil },
-                set: { if !$0 { pendingDelete = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("Delete Folder", role: .destructive) {
-                if let folder = pendingDelete { deleteFolder(folder) }
-            }
-        } message: {
-            Text("The folder and its saved list are removed from your account.")
-        }
-        .alert(
-            "Operation Failed",
-            isPresented: Binding(
-                get: { errorText != nil },
-                set: { if !$0 { errorText = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(errorText ?? "")
-        }
-        .overlay {
-            if !showsInitialPlaceholder, folders.isEmpty {
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(maxWidth: 480)
+        .padding(.horizontal, AppSpacing.l)
+        .padding(.vertical, AppSpacing.s)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    @ViewBuilder
+    private var folderEmptyOverlay: some View {
+        if !viewModel.showsInitialPlaceholder, viewModel.activeFolders.isEmpty {
+            if let error = viewModel.activeLoadError {
+                ContentUnavailableView {
+                    Label("Load Failed", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Retry") {
+                        Task {
+                            viewModel.bind(authManager: authManager, accountManager: accountManager)
+                            await viewModel.retryActiveTab()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else if viewModel.selectedTab == .collected {
+                ContentUnavailableView(
+                    "No Subscribed Folders",
+                    systemImage: "folder.badge.plus",
+                    description: Text("Favorite folders you subscribe to will appear here.")
+                )
+            } else {
                 ContentUnavailableView("No Favorites", systemImage: "star.slash")
             }
         }
-        .task(id: AccountManager.shared.identityRevision) {
-            if accountRevision != AccountManager.shared.identityRevision {
-                accountRevision = AccountManager.shared.identityRevision
-                folders = []
-                resetPreviewState(clearCache: true)
-                pendingDelete = nil
-                errorText = nil
-                isLoading = true
+    }
+
+    private var searchSections: [MineLibraryRowSection] {
+        guard !viewModel.searchResults.isEmpty else { return [] }
+        let cardItems = viewModel.searchResults.map { item in
+            MineLibraryCardItem(
+                id: .string(item.resourceKey),
+                title: item.title,
+                sources: VideoCoverSources(widescreen: item.cover ?? ""),
+                duration: item.duration ?? 0,
+                subtitle: item.upper?.name,
+                footer: .stats(play: item.cntInfo?.play, danmaku: item.cntInfo?.danmaku),
+                isSelectable: item.isPlayableVideo,
+                isUnavailable: !item.isPlayableVideo,
+                statusBadge: item.isPlayableVideo ? nil : String(localized: "Unavailable"),
+                statusBadgeStyle: .warning
+            )
+        }
+        return [MineLibraryRowSection(id: "favorites-search", title: nil, items: cardItems)]
+    }
+
+    private var searchFooterState: MineFeedFooterState {
+        guard !viewModel.searchResults.isEmpty else { return .none }
+        if viewModel.isLoadingMoreSearch {
+            return .loading
+        }
+        if let error = viewModel.searchError {
+            return .error(message: error, retryTitle: String(localized: "Retry"))
+        }
+        return .none
+    }
+
+    private var searchResultsContent: some View {
+        let keyword = viewModel.activeSearchKeyword ?? ""
+        let placeholderLabel = String(format: String(localized: "Loading %@"), keyword)
+        return MineLibrarySectionedFeedView(
+            sections: searchSections,
+            placeholderCount: viewModel.showsSearchInitialPlaceholder ? 6 : 0,
+            placeholderLabel: placeholderLabel,
+            footerState: searchFooterState,
+            onRefresh: {
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                await viewModel.refreshSearch()
+                return false
+            },
+            onNearEndAppear: {
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                Task { await viewModel.loadMoreSearchIfNeeded() }
+            },
+            onFooterAction: {
+                viewModel.bind(authManager: authManager, accountManager: accountManager)
+                Task { await viewModel.retrySearch() }
+            },
+            onSelectItem: { id in
+                guard case .string(let key) = id,
+                      let item = viewModel.searchResults.first(where: { $0.resourceKey == key }),
+                      let target = favoriteRouteTarget(item) else { return }
+                coordinator.navigateToVideo(target)
             }
-            await reload()
-            isLoading = false
-        }
+        )
+        .overlay { searchEmptyOverlay }
     }
 
-    private func refreshAll() async {
-        let revision = AccountManager.shared.identityRevision
-        await reload()
-        guard !Task.isCancelled, AccountManager.shared.identityRevision == revision else { return }
-        resetPreviewState(clearCache: false)
-    }
-
-    private func resetPreviewState(clearCache: Bool) {
-        previewGeneration &+= 1
-        previewTasks.values.forEach { $0.cancel() }
-        previewTasks = [:]
-        loadedFolderIDs = []
-        failedPreviewIDs = []
-        loadingPreviewIDs = []
-        if clearCache {
-            previewsByFolderID = [:]
-        }
-    }
-
-    private func reload() async {
-        let revision = AccountManager.shared.identityRevision
-        let mid = Int(AuthManager.shared.dedeUserID ?? "0") ?? 0
-        do {
-            let result = try await UserAPI.getFavorites(mid: mid)
-            guard AccountManager.shared.identityRevision == revision else { return }
-            folders = result.list ?? []
-            let validIDs = Set(folders.map(\.id))
-            previewsByFolderID = previewsByFolderID.filter { validIDs.contains($0.key) }
-            loadedFolderIDs = loadedFolderIDs.intersection(validIDs)
-            failedPreviewIDs = failedPreviewIDs.intersection(validIDs)
-        } catch {
-            PlayerLog.log("[FavoritesView] failed: \(error)")
-        }
-    }
-
-    private func loadPreviewIfNeeded(for folderID: Int) {
-        guard !loadedFolderIDs.contains(folderID),
-              !failedPreviewIDs.contains(folderID),
-              !loadingPreviewIDs.contains(folderID) else { return }
-        let revision = AccountManager.shared.identityRevision
-        let generation = previewGeneration
-        loadingPreviewIDs.insert(folderID)
-        previewTasks[folderID] = Task {
-            defer {
-                if previewGeneration == generation, AccountManager.shared.identityRevision == revision {
-                    loadingPreviewIDs.remove(folderID)
-                    previewTasks.removeValue(forKey: folderID)
+    @ViewBuilder
+    private var searchEmptyOverlay: some View {
+        if !viewModel.showsSearchInitialPlaceholder, viewModel.searchResults.isEmpty {
+            if let error = viewModel.searchError {
+                ContentUnavailableView {
+                    Label("Load Failed", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Retry") {
+                        Task {
+                            viewModel.bind(authManager: authManager, accountManager: accountManager)
+                            await viewModel.retrySearch()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-            }
-            do {
-                let result = try await UserAPI.getFavoriteContent(mediaId: folderID, ps: 10)
-                guard !Task.isCancelled,
-                      AccountManager.shared.identityRevision == revision,
-                      previewGeneration == generation else { return }
-                previewsByFolderID[folderID] = result.medias ?? []
-                failedPreviewIDs.remove(folderID)
-                loadedFolderIDs.insert(folderID)
-            } catch {
-                guard !Task.isCancelled,
-                      AccountManager.shared.identityRevision == revision,
-                      previewGeneration == generation,
-                      !(error is CancellationError),
-                      (error as? BiliError)?.isCancellation != true else { return }
-                failedPreviewIDs.insert(folderID)
-                PlayerLog.log("[FavPreview] folder \(folderID) preview failed: \(error)")
+            } else if let keyword = viewModel.activeSearchKeyword {
+                ContentUnavailableView.search(text: keyword)
             }
         }
     }
 
-    private func createFolder(isPrivate: Bool) {
-        let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !isMutating else { return }
-        isMutating = true
-        Task {
-            defer { isMutating = false }
-            do {
-                try await UserAPI.createFavoriteFolder(title: name, isPrivate: isPrivate)
-            } catch {
-                errorText = "\(error)"
-            }
-            await reload()
-        }
+    private var deleteDialogPresented: Binding<Bool> {
+        Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        )
     }
 
-    private func deleteFolder(_ folder: FavoriteFolderResult.FavoriteFolder) {
-        guard !isMutating else { return }
-        isMutating = true
-        Task {
-            defer { isMutating = false }
-            do {
-                try await UserAPI.deleteFavoriteFolder(mediaId: folder.id)
-                previewTasks.removeValue(forKey: folder.id)?.cancel()
-                previewsByFolderID.removeValue(forKey: folder.id)
-                loadedFolderIDs.remove(folder.id)
-                failedPreviewIDs.remove(folder.id)
-                loadingPreviewIDs.remove(folder.id)
-            } catch {
-                errorText = "\(error)"
-            }
-            await reload()
-        }
+    private var unsubscribeDialogPresented: Binding<Bool> {
+        Binding(
+            get: { pendingUnsubscribe != nil },
+            set: { if !$0 { pendingUnsubscribe = nil } }
+        )
+    }
+
+    private var errorAlertPresented: Binding<Bool> {
+        Binding(
+            get: { viewModel.errorText != nil },
+            set: { if !$0 { viewModel.errorText = nil } }
+        )
     }
 }
 
@@ -262,13 +359,15 @@ struct FavoriteFolderPreviewRow: View {
     let folder: FavoriteFolderResult.FavoriteFolder
     let seedWidth: CGFloat
 
-    private static let horizontalInset: CGFloat = 16
     private let onPreviewsLoaded: (([FavoriteContentResult.FavoriteMedia]) -> Void)?
-    @State private var previews: [FavoriteContentResult.FavoriteMedia]
-    @State private var loaded: Bool
+    @State private var viewModel: FavoriteFolderPreviewViewModel
     @Environment(AppCoordinator.self) private var coordinator
 
     @State private var shelfWidth: CGFloat
+    private var horizontalInset: CGFloat {
+        FeedColumnPolicy.horizontalMargin(for: seedWidth)
+    }
+
     private var cardWidth: CGFloat {
         FeedColumnPolicy.shelfCardWidth(availableWidth: shelfWidth)
     }
@@ -290,150 +389,208 @@ struct FavoriteFolderPreviewRow: View {
         self.folder = folder
         self.seedWidth = seedWidth
         self.onPreviewsLoaded = onPreviewsLoaded
-        _previews = State(initialValue: cachedPreviews ?? [])
-        _loaded = State(initialValue: cachedPreviews != nil)
-        _shelfWidth = State(initialValue: max(0, seedWidth - Self.horizontalInset * 2))
+        _viewModel = State(initialValue: FavoriteFolderPreviewViewModel(cachedPreviews: cachedPreviews))
+        let inset = FeedColumnPolicy.horizontalMargin(for: seedWidth)
+        _shelfWidth = State(initialValue: max(0, seedWidth - inset * 2))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button {
-                coordinator.navigate(to: .favoriteDetail(folder.id, folder.title))
-            } label: {
-                HStack(spacing: 8) {
-                    FolderIconView(size: 28)
-                    Text(folder.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let count = folder.mediaCount {
-                        Text(verbatim: "\(count)")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(AppFill.inset, in: Capsule())
-                    }
-                    Spacer()
-                    HStack(spacing: 3) {
-                        Text("See More")
-                            .font(.caption.weight(.medium))
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if previews.isEmpty, !loaded {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 10) {
-                        ForEach(0 ..< 3, id: \.self) { _ in
-                            VStack(alignment: .leading, spacing: 5) {
-                                RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous)
-                                    .fill(Color.imagePlaceholder)
-                                    .frame(width: cardWidth, height: cardHeight)
-                                RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
-                                    .fill(Color.imagePlaceholder)
-                                    .frame(width: cardWidth * 0.88, height: 11)
-                                RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
-                                    .fill(Color.imagePlaceholder)
-                                    .frame(width: cardWidth * 0.56, height: 11)
-                                RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
-                                    .fill(Color.imagePlaceholder.opacity(0.65))
-                                    .frame(width: cardWidth * 0.42, height: 10)
-                            }
-                        }
-                    }
-                }
-                .disabled(true)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            } else if previews.isEmpty {
-                Text("Empty Folder")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .frame(height: cardHeight)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 10) {
-                        ForEach(previews, id: \.resourceKey) { item in
-                            VideoNavigationButton(target: favoriteRouteTarget(item)) {
-                                previewCard(item)
-                                    .contentShape(Rectangle())
-                            }
-                            .disabled(!item.isPlayableVideo)
-                        }
-                        if let count = folder.mediaCount, count > previews.count {
-                            Button {
-                                coordinator.navigate(to: .favoriteDetail(folder.id, folder.title))
-                            } label: {
-                                VStack(spacing: 4) {
-                                    Image(systemName: "arrow.right.circle.fill")
-                                        .font(.title3)
-                                    Text("See More")
-                                        .font(.caption2)
-                                }
-                                .foregroundStyle(.secondary)
-                                .frame(width: seeMoreTileWidth, height: cardHeight)
-                                .background(
-                                    AppFill.inset,
-                                    in: RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .scrollClipDisabled()
-            }
+            folderHeaderButton
+            shelfContent
         }
         .measuringContentWidth(into: $shelfWidth)
-        .padding(.horizontal, Self.horizontalInset)
+        .padding(.horizontal, horizontalInset)
         .padding(.vertical, 12)
         .task {
-            guard !loaded else { return }
-            do {
-                let result = try await UserAPI.getFavoriteContent(mediaId: folder.id, ps: 10)
-                let fetched = result.medias ?? []
-                previews = fetched
-                onPreviewsLoaded?(fetched)
-            } catch {
-                PlayerLog.log("[FavPreview] folder \(folder.id) preview failed: \(error)")
-            }
-            loaded = true
+            await viewModel.loadIfNeeded(
+                folderID: folder.id,
+                isSeason: folder.isCollectedSeason,
+                onPreviewsLoaded: onPreviewsLoaded
+            )
         }
     }
 
-    private func previewCard(_ item: FavoriteContentResult.FavoriteMedia) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            VideoCoverImage(
-                sources: VideoCoverSources(widescreen: item.cover ?? ""),
-                width: cardWidth
+    private var folderHeaderButton: some View {
+        Button {
+            coordinator.navigate(
+                to: .favoriteDetail(folder.id, folder.title, isSeason: folder.isCollectedSeason)
             )
-            .videoCoverFrame(cornerRadius: AppRadius.thumbnail)
-            .overlay(alignment: .bottomTrailing) {
-                if let duration = item.duration, duration > 0 {
-                    Text(FormatUtils.duration(duration))
-                        .appFont(.overlayBadge, monospacedDigit: true)
-                        .fontWeight(.medium)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
+        } label: {
+            HStack(spacing: 8) {
+                FolderIconView(size: 28)
+                Text(folder.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if folder.isCollectedSeason {
+                    collectionTag
+                }
+                if folder.isPrivate {
+                    Image(systemName: "lock.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                if let count = folder.mediaCount {
+                    Text(verbatim: "\(count)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(
-                            .black.opacity(0.72),
-                            in: RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
-                        )
-                        .padding(4)
+                        .background(AppFill.inset, in: Capsule())
+                }
+                Spacer()
+                HStack(spacing: 3) {
+                    Text("See More")
+                        .font(.caption.weight(.medium))
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var collectionTag: some View {
+        Text("Collection")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Color.biliAccent)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.biliAccent.opacity(0.14), in: Capsule())
+    }
+
+    @ViewBuilder
+    private var shelfContent: some View {
+        if viewModel.previews.isEmpty, !viewModel.loaded {
+            loadingPlaceholderRow
+        } else if viewModel.previews.isEmpty, viewModel.loadFailed {
+            failedPreviewBanner
+        } else if viewModel.previews.isEmpty {
+            emptyFolderBanner
+        } else {
+            previewShelfScroll
+        }
+    }
+
+    private var loadingPlaceholderRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(0 ..< 3, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 5) {
+                        RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous)
+                            .fill(Color.imagePlaceholder)
+                            .frame(width: cardWidth, height: cardHeight)
+                        RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
+                            .fill(Color.imagePlaceholder)
+                            .frame(width: cardWidth * 0.88, height: 11)
+                        RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
+                            .fill(Color.imagePlaceholder)
+                            .frame(width: cardWidth * 0.56, height: 11)
+                        RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
+                            .fill(Color.imagePlaceholder.opacity(0.65))
+                            .frame(width: cardWidth * 0.42, height: 10)
+                    }
                 }
             }
+        }
+        .disabled(true)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var failedPreviewBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("Failed to load preview")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Button("Retry") {
+                Task {
+                    await viewModel.retry(
+                        folderID: folder.id,
+                        isSeason: folder.isCollectedSeason,
+                        onPreviewsLoaded: onPreviewsLoaded
+                    )
+                }
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Color.biliAccent)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(AppFill.inset, in: RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous))
+    }
+
+    private var emptyFolderBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "folder")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+            Text("Empty Folder")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(AppFill.inset, in: RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous))
+    }
+
+    private var previewShelfScroll: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(viewModel.previews, id: \.resourceKey) { item in
+                    VideoNavigationButton(target: favoriteRouteTarget(item)) {
+                        previewCard(item)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!item.isPlayableVideo)
+                }
+                if let count = folder.mediaCount, count > viewModel.previews.count {
+                    seeMoreTile
+                }
+            }
+        }
+        .scrollClipDisabled()
+    }
+
+    private var seeMoreTile: some View {
+        Button {
+            coordinator.navigate(
+                to: .favoriteDetail(folder.id, folder.title, isSeason: folder.isCollectedSeason)
+            )
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: "arrow.right.circle.fill")
+                    .font(.title3)
+                Text("See More")
+                    .font(.caption2)
+            }
+            .foregroundStyle(.secondary)
+            .frame(width: seeMoreTileWidth, height: cardHeight)
+            .background(
+                AppFill.inset,
+                in: RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func previewCard(_ item: FavoriteContentResult.FavoriteMedia) -> some View {
+        let isPlayable = item.isPlayableVideo
+        return VStack(alignment: .leading, spacing: 5) {
+            previewCover(item, isPlayable: isPlayable)
             Text(item.title)
                 .appFont(.shelfCardTitle)
                 .fontWeight(.medium)
                 .foregroundStyle(.primary)
+                .opacity(isPlayable ? 1.0 : 0.58)
                 .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
                 .frame(width: cardWidth, alignment: .leading)
@@ -443,8 +600,57 @@ struct FavoriteFolderPreviewRow: View {
                     .lineLimit(1)
                     .appFont(.cardMeta)
                     .foregroundStyle(.secondary)
+                    .opacity(isPlayable ? 1.0 : 0.58)
                     .frame(width: cardWidth, alignment: .leading)
             }
         }
+    }
+
+    private func previewCover(
+        _ item: FavoriteContentResult.FavoriteMedia,
+        isPlayable: Bool
+    ) -> some View {
+        VideoCoverImage(
+            sources: VideoCoverSources(widescreen: item.cover ?? ""),
+            width: cardWidth
+        )
+        .opacity(isPlayable ? 1.0 : 0.58)
+        .videoCoverFrame(cornerRadius: AppRadius.thumbnail)
+        .overlay(alignment: .topLeading) {
+            if !isPlayable { unavailableBadge }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let duration = item.duration, duration > 0 {
+                durationBadge(duration)
+            }
+        }
+    }
+
+    private var unavailableBadge: some View {
+        Text("Unavailable")
+            .appFont(.overlayBadge)
+            .fontWeight(.medium)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(
+                Color.red.opacity(0.84),
+                in: RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
+            )
+            .padding(4)
+    }
+
+    private func durationBadge(_ duration: Int) -> some View {
+        Text(FormatUtils.duration(duration))
+            .appFont(.overlayBadge, monospacedDigit: true)
+            .fontWeight(.medium)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(
+                .black.opacity(0.72),
+                in: RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
+            )
+            .padding(4)
     }
 }

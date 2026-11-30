@@ -41,7 +41,7 @@ struct UserSpaceFeedActions {
     let onCommentDynamic: (DynamicFeedResult.DynamicItem) -> Void
     let onRepostDynamic: (DynamicFeedResult.DynamicItem) -> Void
     let interactionStore: MomentInteractionStore
-    let makeProfileHeader: () -> AnyView
+    let makeProfileHeader: (CGFloat) -> AnyView
     let makeSubmissionFilter: () -> AnyView
     let makeShelfHeader: (UserSpaceShelfKind) -> AnyView
     let makeFavoriteRow: (FavoriteFolderResult.FavoriteFolder, CGFloat, Bool) -> AnyView
@@ -52,7 +52,9 @@ struct UserSpaceFeedTrigger: Equatable {
     let headerIdentityKey: String
     let selectedTab: UserSpaceTab
     let showsArticles: Bool
-    let videoHash, articleHash, coinHash, likeHash, bangumiHash, favoriteHash, dynamicHash, loadingMask: Int
+    let videoRevision, articleRevision, coinRevision, likeRevision: UInt64
+    let bangumiRevision, favoriteRevision, dynamicRevision: UInt64
+    let loadingMask: Int
     let coverPresentation: CoverPresentation
 
     @MainActor
@@ -60,13 +62,13 @@ struct UserSpaceFeedTrigger: Equatable {
         self.headerIdentityKey = headerIdentityKey
         selectedTab = viewModel.selectedTab
         showsArticles = viewModel.showsArticles
-        videoHash = Self.hashIDs(viewModel.userVideos.map(\.aid))
-        articleHash = Self.hashIDs(viewModel.userArticles.map(\.id))
-        coinHash = Self.hashIDs(viewModel.userCoins.map(\.aid))
-        likeHash = Self.hashIDs(viewModel.userLikes.map(\.aid))
-        bangumiHash = Self.hashIDs(viewModel.userBangumi.map(\.seasonId))
-        favoriteHash = Self.hashIDs(viewModel.userFavorites.map(\.id))
-        dynamicHash = Self.hashIDs(viewModel.userDynamics.map { DynamicsViewModel.stableItemID($0) })
+        videoRevision = viewModel.videoRevision
+        articleRevision = viewModel.articleRevision
+        coinRevision = viewModel.coinRevision
+        likeRevision = viewModel.likeRevision
+        bangumiRevision = viewModel.bangumiRevision
+        favoriteRevision = viewModel.favoriteRevision
+        dynamicRevision = viewModel.dynamicRevision
         let flags = [
             viewModel.isLoadingVideos, viewModel.attemptedVideos, viewModel.videosLoadFailed, viewModel.videosHaveMore,
             viewModel.isLoadingArticles, viewModel.attemptedArticles, viewModel.articlesLoadFailed,
@@ -81,10 +83,13 @@ struct UserSpaceFeedTrigger: Equatable {
         self.coverPresentation = coverPresentation
     }
 
-    private static func hashIDs<S: Sequence>(_ ids: S) -> Int where S.Element: Hashable {
-        var hasher = Hasher()
-        for id in ids { hasher.combine(id) }
-        return hasher.finalize()
+    func hasVideoEntriesDifference(from previous: Self?) -> Bool {
+        guard let previous else { return true }
+        return videoRevision != previous.videoRevision
+            || articleRevision != previous.articleRevision
+            || coinRevision != previous.coinRevision
+            || likeRevision != previous.likeRevision
+            || coverPresentation != previous.coverPresentation
     }
 
     @MainActor
@@ -234,7 +239,14 @@ struct UserSpaceFeedTrigger: Equatable {
                 let pic = item.pic ?? "", owner = item.owner?.name ?? ""
                 let title = item.title ?? "", secs = item.duration ?? 0
                 let target = VideoRouteTarget.make(
-                    bvid: item.bvid, aid: item.aid, title: title, coverURL: pic, ownerName: owner, durationSeconds: secs
+                    bvid: item.bvid,
+                    aid: item.aid,
+                    title: title,
+                    coverURL: pic,
+                    ownerName: owner,
+                    durationSeconds: secs,
+                    isPortraitHint: item.dimension?.isPortrait,
+                    aspectRatioHint: item.dimension?.effectiveAspectRatio
                 )
                 add("\(prefix):\(item.aid)", title: title, sources: VideoCoverSources(widescreen: pic),
                     duration: secs, owner: owner, views: item.stat?.view ?? 0, action: .video(target))
@@ -267,6 +279,7 @@ struct UserSpaceView: View {
 
     private var isOwnProfile: Bool { AuthManager.shared.dedeUserID.flatMap(Int.init) == mid }
     private var showsRelationControls: Bool { AuthManager.shared.isLoggedIn && !relation.isLoading && !isOwnProfile }
+    private var isLocallyBlocked: Bool { LocalContentFilterStore.shared.isUPBlockedLocally(mid) }
 
     var body: some View {
         Group {
@@ -285,11 +298,11 @@ struct UserSpaceView: View {
         .navigationTitle(showsInlineTitle ? (viewModel.userInfo?.name ?? "") : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if !viewModel.headerLoadFailed { ToolbarItem(placement: .topBarTrailing) { moreMenu } } }
-        .confirmationDialog("Block this user?", isPresented: $showBlockConfirm, titleVisibility: .visible) {
-            Button("Block User", role: .destructive) { relation.setBlocked(true, mid: mid) }
+        .confirmationDialog("Add this user to your Bilibili blacklist?", isPresented: $showBlockConfirm, titleVisibility: .visible) {
+            Button("Add to Bilibili Blacklist", role: .destructive) { relation.setBlocked(true, mid: mid) }
                 .disabled(BlocklistManager.shared.isMutating(mid: mid))
         } message: {
-            Text("Blocking unfollows them and collapses their comments across the app.")
+            Text("Adding to your Bilibili account blacklist unfollows them on Bilibili and filters their content across the app.")
         }
         .task(id: UserSpaceViewModel.LoadIdentity.capture(mid: mid)) {
             await viewModel.loadIfNeeded(identity: .capture(mid: mid))
@@ -309,7 +322,7 @@ struct UserSpaceView: View {
         }
     }
     private var headerIdentityKey: String {
-        "\(mid):\(viewModel.userInfo != nil):\(showsRelationControls):\(relation.isBlocked):\(relation.isFollowing)"
+        "\(mid):\(viewModel.userInfo != nil):\(showsRelationControls):\(relation.isBlocked):\(relation.isFollowing):\(isLocallyBlocked)"
     }
     private var moreMenu: some View {
         Menu {
@@ -321,15 +334,32 @@ struct UserSpaceView: View {
                     Label("Copy UID", systemImage: "doc.on.doc")
                 }
             }
+            if !isOwnProfile {
+                Section("Local Filter") {
+                    if isLocallyBlocked {
+                        Button {
+                            toggleLocalBlock(blocked: false)
+                        } label: {
+                            Label("Unblock Locally", systemImage: "person.crop.circle.badge.checkmark")
+                        }
+                    } else {
+                        Button(role: .destructive) {
+                            toggleLocalBlock(blocked: true)
+                        } label: {
+                            Label("Locally Block This UP", systemImage: "person.slash")
+                        }
+                    }
+                }
+            }
             if AuthManager.shared.isLoggedIn, !isOwnProfile {
-                Section {
+                Section("Bilibili Account") {
                     if relation.isBlocked {
                         Button { relation.setBlocked(false, mid: mid) } label: {
-                            Label("Unblock User", systemImage: "hand.raised.slash")
+                            Label("Remove from Bilibili Blacklist", systemImage: "hand.raised.slash")
                         }.disabled(BlocklistManager.shared.isMutating(mid: mid))
                     } else {
                         Button(role: .destructive) { showBlockConfirm = true } label: {
-                            Label("Block User", systemImage: "hand.raised")
+                            Label("Add to Bilibili Blacklist", systemImage: "hand.raised")
                         }.disabled(BlocklistManager.shared.isMutating(mid: mid))
                     }
                 }
@@ -337,6 +367,32 @@ struct UserSpaceView: View {
         } label: { Image(systemName: "ellipsis") }
             .tint(Color.primary)
             .accessibilityLabel(Text("More"))
+    }
+
+    private func toggleLocalBlock(blocked: Bool) {
+        let store = LocalContentFilterStore.shared
+        let rawName = viewModel.userInfo?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let displayName = rawName.isEmpty ? "UID \(mid)" : rawName
+        let face = viewModel.userInfo?.face
+        let targetMid = mid
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if blocked {
+            store.blockUP(mid: targetMid, name: displayName, face: face)
+            ContentFilterUndoToastCenter.shared.show(
+                message: String(format: String(localized: "Locally blocked UP \"%@\""), displayName),
+                systemImage: "person.slash"
+            ) {
+                store.unblockUP(mid: targetMid)
+            }
+        } else {
+            store.unblockUP(mid: targetMid)
+            ContentFilterUndoToastCenter.shared.show(
+                message: String(format: String(localized: "Unblocked UP \"%@\" locally"), displayName),
+                systemImage: "person.crop.circle.badge.checkmark"
+            ) {
+                store.blockUP(mid: targetMid, name: displayName, face: face)
+            }
+        }
     }
 }
 
@@ -362,7 +418,7 @@ private extension UserSpaceView {
             onCommentDynamic: { openComment(for: $0) },
             onRepostDynamic: { repostTarget = $0 },
             interactionStore: interactions,
-            makeProfileHeader: { hostedSwiftUI { profileHeaderView } },
+            makeProfileHeader: { inset in hostedSwiftUI { profileHeaderView(horizontalInset: inset) } },
             makeSubmissionFilter: {
                 hostedSwiftUI { UserSpaceSubmissionFilter(showsArticles: Bindable(viewModel).showsArticles) }
             },
@@ -376,10 +432,13 @@ private extension UserSpaceView {
         )
     }
 
-    var profileHeaderView: some View {
+    func profileHeaderView(horizontalInset: CGFloat) -> some View {
         UserSpaceHostedHeaderView(
             mid: mid, viewModel: viewModel, relation: relation,
             showsRelationControls: showsRelationControls,
+            isLocallyBlocked: !isOwnProfile && isLocallyBlocked,
+            horizontalInset: horizontalInset,
+            onUnblockLocally: { toggleLocalBlock(blocked: false) },
             openFollowing: { coordinator.navigate(to: .following(mid: mid)) },
             openFollowers: { coordinator.navigate(to: .followers(mid: mid)) }
         )
@@ -388,13 +447,14 @@ private extension UserSpaceView {
     func favoriteRowView(
         _ folder: FavoriteFolderResult.FavoriteFolder, seedWidth: CGFloat, showsDivider: Bool
     ) -> some View {
-        VStack(spacing: 0) {
+        let inset = FeedColumnPolicy.horizontalMargin(for: seedWidth)
+        return VStack(spacing: 0) {
             FavoriteFolderPreviewRow(
                 folder: folder, seedWidth: seedWidth,
                 cachedPreviews: viewModel.favoriteFolderPreviews[folder.id],
                 onPreviewsLoaded: { viewModel.cacheFavoritePreviews($0, for: folder.id) }
             )
-            if showsDivider { Divider().padding(.leading, AppSpacing.l) }
+            if showsDivider { Divider().padding(.leading, inset) }
         }
     }
 
@@ -444,23 +504,33 @@ private struct UserSpaceHostedHeaderView: View {
     @Bindable var viewModel: UserSpaceViewModel
     let relation: UserSpaceRelationModel
     let showsRelationControls: Bool
+    let isLocallyBlocked: Bool
+    let horizontalInset: CGFloat
+    let onUnblockLocally: () -> Void
     let openFollowing, openFollowers: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.m) {
             UserSpaceProfileHeader(
                 mid: mid, userInfo: viewModel.userInfo, showsRelationControls: showsRelationControls,
-                isBlockedUser: relation.isBlocked, isFollowing: relation.isFollowing,
+                isBlockedUser: relation.isBlocked, isLocallyBlocked: isLocallyBlocked,
+                isFollowing: relation.isFollowing,
                 followInFlight: relation.isFollowingInFlight || BlocklistManager.shared.isMutating(mid: mid),
                 blockInFlight: BlocklistManager.shared.isMutating(mid: mid), accentColor: .biliAccent,
                 following: viewModel.relationStat?.following ?? viewModel.userInfo?.cardFollowing,
                 followers: viewModel.relationStat?.follower ?? viewModel.userInfo?.cardFollowers,
                 likes: viewModel.upStat?.likes ?? viewModel.userInfo?.cardLikes,
                 views: viewModel.upStat?.archive?.view, isLoadingStats: viewModel.isLoadingStats,
+                horizontalPadding: horizontalInset,
                 onToggleFollow: { relation.toggleFollow(mid: mid) },
                 onUnblock: { relation.setBlocked(false, mid: mid) },
+                onUnblockLocally: onUnblockLocally,
                 openFollowing: openFollowing, openFollowers: openFollowers
             )
-            UserSpaceTabSelector(tabs: viewModel.visibleTabs, selection: $viewModel.selectedTab)
+            UserSpaceTabSelector(
+                tabs: viewModel.visibleTabs,
+                selection: $viewModel.selectedTab,
+                horizontalPadding: horizontalInset
+            )
         }
     }
 }

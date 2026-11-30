@@ -2,93 +2,120 @@ import SwiftUI
 
 struct VideoEnhancementSettingsView: View {
     private let experiments = ExperimentalSettingsStore.shared
-    let access: ExperimentalAccessReceipt
+    private let interpolationBackendStore = InterpolationBackendPreferencesStore.shared
+    var access: ExperimentalAccessReceipt?
 
     private var canMutate: Bool {
-        experiments.storageError == nil && experiments.isCurrentAccess(access)
+        experiments.storageError == nil
+            && (access.map { experiments.isCurrentAccess($0) } ?? experiments.isAllowed(.videoEnhancement))
     }
 
     var body: some View {
         let capabilities = VideoEnhancementCapabilities.current
 
         List {
-            superResolutionDefaults
-            interpolationDefaults
-
-            Section {
-                capabilityRow("VideoToolbox ML", status: capabilities.videoToolboxML)
-                capabilityRow("MetalFX Spatial", status: capabilities.metalFXSpatial)
-                capabilityRow("Frame Interpolation", status: capabilities.frameInterpolation)
-            } header: {
-                Text("Device Support")
-            }
-
-            if let storageError = experiments.storageError {
-                Section {
-                    Text(verbatim: storageError)
-                        .foregroundStyle(.red)
+            Group {
+                if let storageError = experiments.storageError {
+                    Section {
+                        Text(verbatim: storageError)
+                            .foregroundStyle(.red)
+                    }
                 }
-            } else if !experiments.isCurrentAccess(access) {
-                Section {
-                    Text("Video enhancement is disabled in Experimental Features.")
-                        .foregroundStyle(.secondary)
+
+                superResolutionSection
+                interpolationSection
+
+                Section("Device Support") {
+                    capabilityRow("MetalFX Spatial", status: capabilities.metalFXSpatial)
+                    capabilityRow("Frame Interpolation", status: capabilities.frameInterpolation)
                 }
             }
+            .listRowBackground(AppFill.card)
         }
-        .listRowBackground(AppFill.card)
         .readableFormWidth()
         .accentContentBoundary()
-        .navigationTitle("Video Enhancement Settings")
+        .navigationTitle("Video Enhancement")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var superResolutionDefaults: some View {
-        Section {
-            Picker(selection: Binding(
-                get: { experiments.videoEnhancementDefaultSRMode },
-                set: { mode in
-                    guard canMutate else { return }
-                    experiments.setVideoEnhancementDefaultSRMode(mode)
-                }
-            )) {
-                ForEach(VideoSuperResolutionMode.allCases) { mode in
-                    Text(mode.settingsLabel).tag(mode)
-                }
-            } label: {
-                Text("Default Super Resolution")
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
+    // MARK: Super resolution
 
-            Picker("Maximum Scale", selection: Binding(
-                get: { experiments.videoEnhancementDefaultScale },
-                set: { scale in
+    private var superResolutionSection: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { experiments.videoEnhancementDefaultSRMode == .metalFXSpatial },
+                set: { enabled in
                     guard canMutate else { return }
-                    experiments.setVideoEnhancementDefaultScale(scale)
+                    _ = experiments.setVideoEnhancementDefaultSRMode(enabled ? .metalFXSpatial : .off)
                 }
             )) {
-                ForEach(VideoSuperResolutionScale.allCases) { scale in
-                    Text(scale.label).tag(scale)
+                Label {
+                    Text("Default Super Resolution")
+                } icon: {
+                    SettingsIcon(symbol: "sparkles.tv")
+                }
+            }
+
+            if experiments.videoEnhancementDefaultSRMode == .metalFXSpatial {
+                VideoEnhancementTargetResolutionControls(
+                    targetResolution: experiments.videoEnhancementDefaultTargetResolution,
+                    isDisabled: false
+                ) { target in
+                    guard canMutate else { return }
+                    _ = experiments.setVideoEnhancementDefaultTargetResolution(target)
+                }
+
+                Picker(
+                    "Sharpness",
+                    selection: binding(
+                        \.videoEnhancementDefaultSharpness, experiments.setVideoEnhancementDefaultSharpness
+                    )
+                ) {
+                    ForEach(VideoSuperResolutionSharpness.allCases) { sharpness in
+                        Text(sharpness.label).tag(sharpness)
+                    }
+                }
+                .pickerStyle(.menu)
+                .menuOrder(.fixed)
+            }
+
+            Picker(
+                "Max Input Resolution",
+                selection: binding(
+                    \.videoEnhancementMaxInputResolution, experiments.setVideoEnhancementMaxInputResolution
+                )
+            ) {
+                ForEach(VideoEnhancementMaxInputResolution.allCases) { limit in
+                    Text(limit.label).tag(limit)
                 }
             }
             .pickerStyle(.menu)
             .menuOrder(.fixed)
+
+            if experiments.videoEnhancementDefaultSRMode != .metalFXSpatial
+                || !experiments.videoEnhancementDefaultTargetResolution.isManual {
+                Toggle(isOn: binding(\.videoEnhancementLimitToScreen, experiments.setVideoEnhancementLimitToScreen)) {
+                    Label {
+                        Text("Limit to Screen Resolution")
+                    } icon: {
+                        SettingsIcon(symbol: "display")
+                    }
+                }
+            }
         } header: {
-            Text("Default Super Resolution")
-        } footer: {
-            Text("Applies to SDR Demand VOD streams up to 1080p. High temperatures pause enhancement.")
+            Text("Super Resolution")
         }
         .disabled(!canMutate)
     }
 
-    private var interpolationDefaults: some View {
-        Section {
-            Toggle(isOn: Binding(
-                get: { experiments.videoEnhancementDefaultFrameInterpolation },
-                set: { enabled in
-                    guard canMutate else { return }
-                    experiments.setVideoEnhancementDefaultFrameInterpolation(enabled)
-                }
+    // MARK: Frame interpolation
+
+    private var interpolationSection: some View {
+        let vtSupported = VideoEnhancementCapabilities.current.supportsVideoToolboxFrameInterpolation
+
+        return Section {
+            Toggle(isOn: binding(
+                \.videoEnhancementDefaultFrameInterpolation, experiments.setVideoEnhancementDefaultFrameInterpolation
             )) {
                 Label {
                     Text("Default Frame Interpolation")
@@ -97,25 +124,78 @@ struct VideoEnhancementSettingsView: View {
                 }
             }
 
-            Picker("Interpolation Rate", selection: Binding(
-                get: { experiments.videoEnhancementDefaultRate },
-                set: { rate in
-                    guard canMutate else { return }
-                    experiments.setVideoEnhancementDefaultRate(rate)
-                }
-            )) {
+            Picker(
+                "Target Frame Rate",
+                selection: binding(\.videoEnhancementDefaultRate, experiments.setVideoEnhancementDefaultRate)
+            ) {
                 ForEach(VideoInterpolationRate.allCases) { rate in
                     Text(rate.label).tag(rate)
                 }
             }
             .pickerStyle(.menu)
             .menuOrder(.fixed)
+
+            Picker(
+                "Interpolation Engine",
+                selection: Binding(
+                    get: {
+                        let stored = interpolationBackendStore.defaultBackend
+                        return stored.isSelectable(vtSupported: vtSupported)
+                            ? stored
+                            : stored.resolved(vtSupported: vtSupported)
+                    },
+                    set: { backend in
+                        guard canMutate, backend.isSelectable(vtSupported: vtSupported) else { return }
+                        _ = interpolationBackendStore.setDefaultBackend(backend)
+                    }
+                )
+            ) {
+                ForEach(VideoFrameInterpolationBackend.allCases) { backend in
+                    let selectable = backend.isSelectable(vtSupported: vtSupported)
+                    Text(backend.label)
+                        .selectionDisabled(!selectable)
+                        .disabled(!selectable)
+                        .tag(backend)
+                }
+            }
+            .pickerStyle(.menu)
+            .menuOrder(.fixed)
+
+            Toggle(isOn: Binding(
+                get: { interpolationBackendStore.defaultForceFrameInterpolation },
+                set: { enabled in
+                    guard canMutate else { return }
+                    _ = interpolationBackendStore.setDefaultForceFrameInterpolation(enabled)
+                }
+            )) {
+                Label {
+                    Text("Force Frame Interpolation")
+                } icon: {
+                    SettingsIcon(symbol: "bolt.fill")
+                }
+            }
         } header: {
             Text("Frame Interpolation")
         } footer: {
-            Text("Applies to supported progressive SDR Demand VOD streams. High temperatures pause enhancement.")
+            Text("VideoEnhancementForceFIFooter")
         }
         .disabled(!canMutate)
+    }
+
+    // MARK: Helpers
+
+    /// Binding that reads from the store and writes through its setter only while access is current.
+    private func binding<Value>(
+        _ keyPath: KeyPath<ExperimentalSettingsStore, Value>,
+        _ setter: @escaping @MainActor (Value) -> Bool
+    ) -> Binding<Value> {
+        Binding(
+            get: { experiments[keyPath: keyPath] },
+            set: { value in
+                guard canMutate else { return }
+                _ = setter(value)
+            }
+        )
     }
 
     private func capabilityRow(

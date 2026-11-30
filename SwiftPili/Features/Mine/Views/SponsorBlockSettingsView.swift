@@ -31,6 +31,7 @@ struct SponsorBlockSettingsView: View {
         Section {
             Toggle(isOn: $manager.isEnabled) {
                 Label {
+                    // Disambiguates master toggle from "SponsorBlock" title/menu labels in zh-Hans.
                     Text("Enable SponsorBlock")
                 } icon: {
                     SettingsIcon(symbol: "shield.lefthalf.filled")
@@ -53,8 +54,12 @@ struct SponsorBlockSettingsView: View {
                     }
                 } label: {
                     HStack(spacing: 10) {
-                        RoundedRectangle(cornerRadius: AppRadius.badge)
+                        RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
                             .fill(category.color)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: AppRadius.badge, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: AppStroke.hairlineWidth)
+                            )
                             .frame(width: 14, height: 14)
                         Text(category.displayName)
                     }
@@ -91,14 +96,14 @@ struct SponsorBlockSettingsView: View {
         Section {
             Toggle(isOn: $manager.showOnProgressBar) {
                 Label {
-                    Text("Show Segments on Progress Bar")
+                    Text("Show on Progress Bar")
                 } icon: {
                     SettingsIcon(symbol: "chart.bar")
                 }
             }
             Toggle(isOn: $manager.showSkipNotice) {
                 Label {
-                    Text("Show Skip Notifications")
+                    Text("Skip Notice")
                 } icon: {
                     SettingsIcon(symbol: "bell.badge")
                 }
