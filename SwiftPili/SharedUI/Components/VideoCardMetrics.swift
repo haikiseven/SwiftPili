@@ -159,9 +159,10 @@ struct HomeHeroVideoCard: View {
                     .lineLimit(1)
             }
             HStack(spacing: 3) {
-                Image(systemName: "play.rectangle")
-                    .imageScale(.small)
+                Image(systemName: "play.fill")
+                    .font(.caption2)
                 Text(FormatUtils.viewCount(viewCount))
+                    .monospacedDigit()
                     .lineLimit(1)
             }
             .layoutPriority(1)

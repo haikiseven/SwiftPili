@@ -463,7 +463,7 @@ extension UIKitRowVideoCell {
 private final class UIKitRowFooterStatsView: UIView {
     private let stack = UIStackView()
     private let playGroup = UIStackView()
-    private let playIcon = UIImageView(image: UIImage(systemName: "play.rectangle"))
+    private let playIcon = UIImageView(image: UIImage(systemName: "play.fill"))
     private let playLabel = UILabel()
     private let danmakuGroup = UIStackView()
     private let danmakuIcon = UIImageView(image: UIImage(systemName: "text.bubble"))

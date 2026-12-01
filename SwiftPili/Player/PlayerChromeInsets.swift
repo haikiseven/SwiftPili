@@ -69,6 +69,21 @@ enum PlayerTransportPlacement: Equatable, Sendable {
     }
 }
 
+private struct PlayerChromePlatter<S: InsettableShape>: View {
+    let shape: S
+
+    var body: some View {
+        ZStack {
+            shape.fill(.ultraThinMaterial)
+            shape.fill(Color.black.opacity(0.22))
+        }
+        .overlay {
+            shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+}
+
 extension View {
     @ViewBuilder
     func playerChromeCapsule(
@@ -76,13 +91,12 @@ extension View {
         vertical: CGFloat = 6,
         minHeight: CGFloat? = nil
     ) -> some View {
-        let base = font(.subheadline)
-            .fontWeight(.semibold)
+        let base = font(.subheadline.weight(.semibold))
             .foregroundStyle(.white)
             .padding(.horizontal, horizontal)
             .padding(.vertical, vertical)
-            .background(.ultraThinMaterial, in: Capsule())
-            .environment(\.colorScheme, .dark)
+            .frame(minHeight: 34)
+            .background { PlayerChromePlatter(shape: Capsule()) }
         if let minHeight {
             base
                 .frame(minHeight: minHeight)
@@ -90,5 +104,16 @@ extension View {
         } else {
             base
         }
+    }
+
+    func playerChromeCircle(
+        diameter: CGFloat = 34,
+        hitSize: CGFloat = 44
+    ) -> some View {
+        font(.system(size: 15, weight: .semibold))
+            .frame(width: diameter, height: diameter)
+            .background { PlayerChromePlatter(shape: Circle()) }
+            .frame(width: hitSize, height: hitSize)
+            .contentShape(Rectangle())
     }
 }

@@ -369,7 +369,7 @@ struct PlayerPlaylistDrawerSheet: View {
                     .fill(AppFill.inset)
                     .frame(width: 88, height: 50)
                     .overlay {
-                        Image(systemName: "play.rectangle")
+                        Image(systemName: "play.fill")
                             .font(.subheadline)
                             .foregroundStyle(.tertiary)
                     }

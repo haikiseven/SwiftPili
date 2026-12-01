@@ -16,6 +16,15 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
         }
     }
 
+    var iconTint: Color {
+        switch self {
+        case .favorites: .orange
+        case .history: .blue
+        case .watchLater: .indigo
+        case .downloads: .teal
+        }
+    }
+
     var label: LocalizedStringKey {
         switch self {
         case .favorites: "Favorites"
@@ -47,6 +56,7 @@ enum MineQuickAccessPolicy {
 struct MineView: View {
     @State private var viewModel: MineViewModel
     @State private var showEditProfile = false
+    @State private var showLogoutConfirm = false
     private let loggedInOverride: Bool?
     private var isLoggedIn: Bool { loggedInOverride ?? authManager.isLoggedIn }
     @Environment(\.authManager) private var authManager
@@ -89,10 +99,21 @@ struct MineView: View {
         .navigationTitle("Mine")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if isLoggedIn, viewModel.userInfo != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Edit") { showEditProfile = true }.accessibilityLabel(Text("Edit Profile"))
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if isLoggedIn, viewModel.userInfo != nil {
+                    Button {
+                        showEditProfile = true
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                    }
+                    .accessibilityLabel(Text("Edit Profile"))
                 }
+                NavigationLink {
+                    SettingsView()
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel(Text("Settings"))
             }
         }
         .task {
@@ -103,6 +124,17 @@ struct MineView: View {
         }
         .sheet(isPresented: $showEditProfile) {
             MineEditProfileContent(viewModel: viewModel)
+        }
+        .confirmationDialog(
+            "Sign out of current account?",
+            isPresented: $showLogoutConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Logout", role: .destructive) {
+                authManager.logout()
+                viewModel.userInfo = nil
+                viewModel.history = []
+            }
         }
         .alert(
             "Session expired",
@@ -131,8 +163,7 @@ struct MineView: View {
                     Label {
                         Text("Accounts")
                     } icon: {
-                        Image(systemName: "person.2.fill")
-                            .foregroundStyle(.secondary)
+                        SettingsIcon(symbol: "person.2.fill", tint: .blue)
                     }
                 }
             }
@@ -142,8 +173,7 @@ struct MineView: View {
                 Label {
                     Text("Settings")
                 } icon: {
-                    Image(systemName: "gearshape.fill")
-                        .foregroundStyle(.secondary)
+                    SettingsIcon(symbol: "gearshape.fill", tint: .gray)
                 }
             }
         }
@@ -155,10 +185,9 @@ struct MineView: View {
     private var logoutSection: some View {
         Section {
             Button("Logout", role: .destructive) {
-                authManager.logout()
-                viewModel.userInfo = nil
-                viewModel.history = []
+                showLogoutConfirm = true
             }
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .listRowBackground(AppFill.card)
     }

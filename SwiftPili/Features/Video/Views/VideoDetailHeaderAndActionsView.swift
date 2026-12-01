@@ -839,6 +839,8 @@ struct VideoDetailActionBarView: View {
                 onPresentFavorite()
             }
 
+            shareMenu
+
             DetailActionButton(
                 icon: model.isInWatchLater ? "clock.fill" : "clock",
                 label: String(localized: "Watch"),
@@ -849,7 +851,6 @@ struct VideoDetailActionBarView: View {
             ) {
                 await model.toggleWatchLater()
             }
-            shareMenu
         }
     }
 

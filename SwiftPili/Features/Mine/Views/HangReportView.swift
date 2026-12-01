@@ -6,31 +6,33 @@ struct HangReportView: View {
     @State private var copied = false
 
     var body: some View {
-        ScrollView {
+        Group {
             if entries.isEmpty {
-                Text("No hang, crash, or exit reports recorded.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 40)
+                ContentUnavailableView(
+                    "No App Reports",
+                    systemImage: "checkmark.shield",
+                    description: Text("No hang, crash, or exit reports recorded.")
+                )
             } else {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(entries) { entry in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(entry.capturedAt.formatted(date: .abbreviated, time: .standard))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Text(entry.text)
-                                .font(.system(size: 10, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if entry.id != entries.last?.id {
-                            Divider()
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(entries) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(entry.capturedAt.formatted(date: .abbreviated, time: .standard))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text(entry.text)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            if entry.id != entries.last?.id {
+                                Divider()
+                            }
                         }
                     }
+                    .padding(12)
                 }
-                .padding(12)
             }
         }
         .navigationTitle(Text("App Reports"))

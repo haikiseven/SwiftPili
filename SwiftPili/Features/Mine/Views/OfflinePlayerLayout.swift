@@ -466,7 +466,7 @@ struct OfflinePlaylistWorkbenchView: View {
                     .fill(AppFill.inset)
                     .frame(width: 80, height: 46)
                     .overlay {
-                        Image(systemName: "play.rectangle")
+                        Image(systemName: "play.fill")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     }

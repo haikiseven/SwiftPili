@@ -289,7 +289,7 @@ private struct FavoriteDetailContent: View {
         if play != nil || danmaku != nil {
             HStack(spacing: 10) {
                 if let play {
-                    Label(FormatUtils.viewCount(play), systemImage: "play.rectangle")
+                    Label(FormatUtils.viewCount(play), systemImage: "play.fill")
                 }
                 if let danmaku {
                     Label(FormatUtils.viewCount(danmaku), systemImage: "text.bubble")

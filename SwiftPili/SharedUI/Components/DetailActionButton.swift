@@ -6,27 +6,31 @@ struct DetailActionButtonLabel<Icon: View, Caption: View>: View {
     var isActive = false
     @ViewBuilder let icon: Icon
     @ViewBuilder let caption: Caption
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
             if compact && compactIconOnly {
                 icon
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: 38, minHeight: 34)
+                    .frame(width: 36, height: 34)
                     .fixedSize(horizontal: true, vertical: false)
             } else if compact {
                 HStack(spacing: 4) {
                     icon
                     caption
+                        .monospacedDigit()
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.82)
                 }
                 .padding(.horizontal, 8)
                 .frame(minWidth: 44, maxWidth: .infinity, minHeight: 34)
             } else {
-                HStack(spacing: 6) { icon; caption }
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 34)
+                HStack(spacing: 6) {
+                    icon
+                    caption.monospacedDigit()
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 34)
             }
         }
         .background(
@@ -35,6 +39,12 @@ struct DetailActionButtonLabel<Icon: View, Caption: View>: View {
                 : AnyShapeStyle(AppFill.inset),
             in: Capsule()
         )
+        .overlay {
+            Capsule().strokeBorder(
+                AppStroke.chipBorder(isSelected: isActive, tint: .biliAccent, colorScheme: colorScheme),
+                lineWidth: AppStroke.hairlineWidth
+            )
+        }
         .contentShape(Capsule())
     }
 }

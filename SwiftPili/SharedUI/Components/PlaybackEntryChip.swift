@@ -7,38 +7,48 @@ struct PlaybackEntryChip<Badge: View>: View {
     let label: String
     var detail: String?
     let title: String
+    var reservesSubtitleLine = true
     let isSelected: Bool
     var indicator: Namespace.ID?
     let action: () -> Void
     @ViewBuilder var badge: () -> Badge
     @AppMotion private var motion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var trimmedTitle: String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var showsSubtitleRow: Bool {
+        !trimmedTitle.isEmpty || reservesSubtitleLine
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                    if isSelected {
-                        Image(systemName: "play.fill")
-                            .font(.caption2)
-                            .accessibilityHidden(true)
-                    }
-                    Text(label)
-                        .appFont(.controlLabel)
-                        .fontWeight(.semibold)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let detail {
-                        Text(detail)
-                            .appFont(.messageMeta)
-                            .monospacedDigit()
-                            .foregroundStyle(Color.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    badge()
+            chipContent
+                .background { fill(shape) }
+                .overlay {
+                    shape.strokeBorder(
+                        AppStroke.chipBorder(isSelected: isSelected, tint: .biliAccent, colorScheme: colorScheme),
+                        lineWidth: AppStroke.hairlineWidth
+                    )
                 }
-                Text(title.isEmpty ? " " : title)
+                .foregroundStyle(isSelected ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.primary))
+                .contentShape(.interaction, shape)
+                .contentShape(.hoverEffect, shape)
+                .hoverEffect(.highlight)
+        }
+        .buttonStyle(.appControl)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private var chipContent: some View {
+        if showsSubtitleRow {
+            VStack(alignment: .leading, spacing: 3) {
+                headerLine
+                Text(trimmedTitle.isEmpty ? " " : trimmedTitle)
                     .appFont(.messageMeta)
                     .foregroundStyle(isSelected ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
@@ -48,14 +58,36 @@ struct PlaybackEntryChip<Badge: View>: View {
             .padding(.vertical, 8)
             .frame(width: Self.width, alignment: .leading)
             .frame(minHeight: 44)
-            .background { fill(shape) }
-            .foregroundStyle(isSelected ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.primary))
-            .contentShape(.interaction, shape)
-            .contentShape(.hoverEffect, shape)
-            .hoverEffect(.highlight)
+        } else {
+            headerLine
+                .padding(.horizontal, 14)
+                .frame(minWidth: 72, minHeight: 38)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.appControl)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var headerLine: some View {
+        HStack(spacing: 4) {
+            if isSelected {
+                Image(systemName: "play.fill")
+                    .font(.caption2)
+                    .accessibilityHidden(true)
+            }
+            Text(label)
+                .appFont(.controlLabel)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let detail {
+                Text(detail)
+                    .appFont(.messageMeta)
+                    .monospacedDigit()
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            badge()
+        }
     }
 
     private func fill(_ shape: RoundedRectangle) -> some View {
@@ -77,11 +109,13 @@ struct PlaybackEntryChip<Badge: View>: View {
 
 extension PlaybackEntryChip where Badge == EmptyView {
     init(
-        label: String, detail: String? = nil, title: String, isSelected: Bool,
+        label: String, detail: String? = nil, title: String,
+        reservesSubtitleLine: Bool = true, isSelected: Bool,
         indicator: Namespace.ID? = nil, action: @escaping () -> Void
     ) {
         self.init(
-            label: label, detail: detail, title: title, isSelected: isSelected,
+            label: label, detail: detail, title: title,
+            reservesSubtitleLine: reservesSubtitleLine, isSelected: isSelected,
             indicator: indicator, action: action, badge: { EmptyView() }
         )
     }

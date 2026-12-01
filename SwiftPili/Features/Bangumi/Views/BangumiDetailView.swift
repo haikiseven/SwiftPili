@@ -1371,7 +1371,7 @@ struct BangumiDetailView: View {
 
                 if let views = season.stat?.views {
                     HStack(spacing: 10) {
-                        Label(FormatUtils.viewCount(views), systemImage: "play.rectangle")
+                        Label(FormatUtils.viewCount(views), systemImage: "play.fill")
                         if let favorites = season.stat?.favorites {
                             Label(FormatUtils.viewCount(favorites), systemImage: "heart")
                         }
@@ -1500,11 +1500,14 @@ struct BangumiDetailView: View {
         _ episodes: [PGCSeasonInfo.Episode],
         horizontalInset: CGFloat
     ) -> some View {
-        ScrollViewReader { proxy in
+        let hasAnySubtitle = episodes.contains { episode in
+            !(episode.longTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(episodes) { episode in
-                        episodeChip(episode)
+                        episodeChip(episode, reservesSubtitleLine: hasAnySubtitle)
                             .id(episode.id)
                     }
                 }
@@ -1526,11 +1529,12 @@ struct BangumiDetailView: View {
         }
     }
 
-    private func episodeChip(_ episode: PGCSeasonInfo.Episode) -> some View {
+    private func episodeChip(_ episode: PGCSeasonInfo.Episode, reservesSubtitleLine: Bool) -> some View {
         let selected = viewModel.selectedEpisodeId == episode.id
         return PlaybackEntryChip(
             label: episode.indexLabel,
             title: episode.longTitle ?? "",
+            reservesSubtitleLine: reservesSubtitleLine,
             isSelected: selected,
             action: { Task { await viewModel.selectEpisode(episode) } },
             badge: {

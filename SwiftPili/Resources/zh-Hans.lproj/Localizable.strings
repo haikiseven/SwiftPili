@@ -2118,3 +2118,7 @@
 "High-efficiency AV1 software decoder" = "高性能 AV1 软件解码器";
 "GPU-accelerated video rendering library" = "GPU 加速视频着色与渲染库";
 "Vulkan portability layer on Metal" = "基于 Metal 的 Vulkan 图形兼容层";
+
+// MARK: - Mine & Empty States HIG Polish
+"Sign out of current account?" = "确定要退出当前账号吗？";
+"No App Reports" = "暂无异常报告";

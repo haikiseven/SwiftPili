@@ -695,11 +695,8 @@ private extension MomentDetailView {
             )
             .padding(.vertical, 20)
         } else if viewModel.forwards.isEmpty, viewModel.forwardsLoaded {
-            Text("No reposts yet")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 20)
+            ContentUnavailableView("No reposts yet", systemImage: "arrowshape.turn.up.right")
+                .padding(.vertical, 12)
         }
     }
 
@@ -777,11 +774,8 @@ private extension MomentDetailView {
             .padding(.vertical, 20)
         } else if viewModel.reactions.isEmpty, viewModel.reactionsLoaded,
                   !viewModel.reactionsHaveMore {
-            Text("No likes yet")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 20)
+            ContentUnavailableView("No likes yet", systemImage: "hand.thumbsup")
+                .padding(.vertical, 12)
         }
     }
 

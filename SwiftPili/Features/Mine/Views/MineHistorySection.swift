@@ -7,9 +7,15 @@ struct MineHistorySection: View {
     var body: some View {
         Section {
             if viewModel.history.isEmpty {
-                Text("No Watch History")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.subheadline)
+                        .foregroundStyle(.tertiary)
+                    Text("No Watch History")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 6)
             } else {
                 ForEach(viewModel.history.prefix(3)) { item in
                     VideoNavigationButton(target: VideoRouteTarget.make(

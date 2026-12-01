@@ -347,15 +347,12 @@ struct PlayerMoreControl: View {
     private var triggerLabel: some View {
         switch triggerStyle {
         case .playerChrome:
-            Image(systemName: "ellipsis.circle")
-                .font(.title3)
-                .fontWeight(.semibold)
+            Image(systemName: "ellipsis")
                 .foregroundStyle(.white)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+                .playerChromeCircle()
         case .portraitFeather:
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 17, weight: .semibold))
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 36, height: 36)
                 .background { portraitFeatherSurface }

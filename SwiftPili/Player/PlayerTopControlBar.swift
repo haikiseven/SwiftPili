@@ -2,9 +2,9 @@ import SwiftUI
 
 struct PlayerPageNavigationButtons: View {
     static let buttonSize: CGFloat = 44
-    static let spacing: CGFloat = 6
+    static let spacing: CGFloat = 2
     static let slotWidth = 2 * buttonSize + spacing
-    static let inlineHorizontalPadding: CGFloat = 12
+    static let inlineHorizontalPadding: CGFloat = 10
     static let topPadding: CGFloat = 8
 
     let actions: PlayerPageNavigationActions
@@ -13,23 +13,19 @@ struct PlayerPageNavigationButtons: View {
         HStack(spacing: Self.spacing) {
             Button(action: actions.onBack) {
                 Image(systemName: "chevron.backward")
-                    .font(.title3)
-                    .fontWeight(.semibold)
                     .foregroundStyle(.white)
-                    .frame(width: Self.buttonSize, height: Self.buttonSize)
-                    .contentShape(Rectangle())
+                    .playerChromeCircle()
             }
+            .buttonStyle(.appControl)
             .accessibilityIdentifier("player.pageBack")
             .accessibilityLabel(Text("Back"))
 
             Button(action: actions.onHome) {
                 Image(systemName: "house")
-                    .font(.title3)
-                    .fontWeight(.semibold)
                     .foregroundStyle(.white)
-                    .frame(width: Self.buttonSize, height: Self.buttonSize)
-                    .contentShape(Rectangle())
+                    .playerChromeCircle()
             }
+            .buttonStyle(.appControl)
             .accessibilityIdentifier("player.pageHome")
             .accessibilityLabel(Text("Home"))
         }
@@ -54,6 +50,10 @@ struct PlayerTopControlBar: View {
 
     private var isNarrowFullscreenBar: Bool {
         player.isFullscreen && barWidth > 0 && barWidth < 540
+    }
+
+    private var isCompactInlineBar: Bool {
+        !player.isFullscreen && (barWidth == 0 || barWidth < 540)
     }
 
     private var activeFullscreenDrawerQueue: PlaybackQueueContext? {
@@ -88,13 +88,11 @@ struct PlayerTopControlBar: View {
                     player.requestFullscreenTransition(target: false, source: .button)
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.title3)
-                        .fontWeight(.semibold)
                         .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                        .playerChromeCircle()
                         .accessibilityHidden(true)
                 }
+                .buttonStyle(.appControl)
                 .accessibilityLabel(Text("Exit fullscreen"))
 
                 if barWidth == 0 || barWidth >= 400 {
@@ -149,19 +147,24 @@ struct PlayerTopControlBar: View {
                 } label: {
                     DanmakuSymbolIcon(
                         isOn: danmakuEnabled,
-                        fontSize: 13.0,
+                        fontSize: 13.5,
                         matchesSubheadlineCapsuleMetrics: true,
                         activeColor: Color.biliAccent,
                         inactiveColor: .white.opacity(0.92)
                     )
-                    .playerChromeCapsule(horizontal: 10, minHeight: 44)
+                    .playerChromeCircle()
                     .accessibilityHidden(true)
                 }
+                .buttonStyle(.appControl)
                 .danmakuToggleAccessibility(isOn: danmakuEnabled)
             }
 
             if isNarrowFullscreenBar {
                 narrowFullscreenToolsMenu
+            } else if isCompactInlineBar {
+                if supportsCasting, PlayerCastingController.shared.isActiveCasting {
+                    castToolbarButton
+                }
             } else {
                 if supportsCasting {
                     castToolbarButton
@@ -497,7 +500,7 @@ struct PlayerTopControlBar: View {
         } label: {
             Image(systemName: isActive ? "tv.fill" : "airplayvideo")
                 .foregroundStyle(isActive ? Color.biliAccent : .white)
-                .playerChromeCapsule(horizontal: 10, minHeight: 44)
+                .playerChromeCircle()
                 .accessibilityHidden(true)
         }
         .accessibilityIdentifier("player.cast")

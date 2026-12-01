@@ -44,53 +44,67 @@ struct MineProfileSection: View {
 
             if isLoggedIn {
                 MineStatsRow(viewModel: viewModel)
+                    .overlay(alignment: .top) {
+                        Divider().opacity(0.6)
+                    }
                     .listRowBackground(AppFill.card)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(
-                        top: AppSpacing.xs, leading: AppSpacing.m, bottom: AppSpacing.m, trailing: AppSpacing.m
+                        top: AppSpacing.xs, leading: AppSpacing.m, bottom: AppSpacing.s, trailing: AppSpacing.m
                     ))
             }
         }
         .listRowBackground(AppFill.card)
     }
 
+    @ViewBuilder
     private func signedInHeader(for user: UserInfo) -> some View {
-        VStack(alignment: .center, spacing: AppSpacing.m) {
-            AvatarImage(urlString: user.face, size: 72)
-                .overlay {
-                    Circle()
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                }
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: AppSpacing.m) {
+                AvatarImage(urlString: user.face, size: 64)
+                signedInTextSummary(for: user)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, AppSpacing.xs)
+        } else {
+            HStack(alignment: .center, spacing: 14) {
+                AvatarImage(urlString: user.face, size: 60)
+                    .overlay {
+                        Circle()
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    }
 
-            VStack(alignment: .center, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(user.name)
-                        .appFont(.profileTitle)
-                        .fontWeight(.bold)
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                }
-                .multilineTextAlignment(.center)
+                signedInTextSummary(for: user)
 
-                accountBadgesRow(for: user)
-                    .padding(.top, 2)
+                Spacer(minLength: 4)
 
-                if let sign = user.sign?.trimmingCharacters(in: .whitespacesAndNewlines), !sign.isEmpty {
-                    Text(sign)
-                        .appFont(.messageMeta)
-                        .foregroundStyle(.tertiary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .padding(.top, 2)
-                }
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .padding(.vertical, AppSpacing.xs)
+        }
+    }
+
+    private func signedInTextSummary(for user: UserInfo) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(user.name)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+
+            accountBadgesRow(for: user)
+
+            if let sign = user.sign?.trimmingCharacters(in: .whitespacesAndNewlines), !sign.isEmpty {
+                Text(sign)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
-        .padding(.vertical, AppSpacing.xs)
     }
 
     @ViewBuilder
@@ -100,11 +114,11 @@ struct MineProfileSection: View {
         let hasVip = vipLabel.map { !$0.isEmpty } ?? false
         if user.level != nil || hasVip || user.coins != nil {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .center, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     badgeItems(level: user.level, vipLabel: vipLabel, coins: user.coins)
                 }
             } else {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     badgeItems(level: user.level, vipLabel: vipLabel, coins: user.coins)
                 }
             }
@@ -263,12 +277,11 @@ struct MineQuickAccessSection: View {
                 Label {
                     Text(item.label)
                 } icon: {
-                    Image(systemName: item.icon)
-                        .foregroundStyle(.secondary)
+                    SettingsIcon(symbol: item.icon, tint: item.iconTint)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.caption)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
             .contentShape(Rectangle())
@@ -283,20 +296,22 @@ struct MineQuickAccessSection: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: 7) {
                 Image(systemName: icon)
-                    .font(.title3)
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.biliAccent)
+                    .frame(width: 38, height: 38)
+                    .background(Color.biliAccent.opacity(0.11), in: Circle())
                 Text(label)
-                    .font(.caption2)
+                    .font(.footnote.weight(.medium))
                     .foregroundStyle(Color.primary)
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 58)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.appControl)
         .tint(Color.primary)
         .accessibilityLabel(label)
     }

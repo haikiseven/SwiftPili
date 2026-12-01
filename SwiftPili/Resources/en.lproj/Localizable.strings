@@ -2118,3 +2118,7 @@
 "High-efficiency AV1 software decoder" = "High-efficiency AV1 software decoder";
 "GPU-accelerated video rendering library" = "GPU-accelerated video rendering library";
 "Vulkan portability layer on Metal" = "Vulkan portability layer on Metal";
+
+// MARK: - Mine & Empty States HIG Polish
+"Sign out of current account?" = "Sign out of current account?";
+"No App Reports" = "No App Reports";
