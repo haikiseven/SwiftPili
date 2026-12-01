@@ -1,7 +1,8 @@
 // Shared automatic signing defaults for SwiftPili.
 // Create a gitignored LocalSigning.xcconfig at the repository root to set
 // your personal Apple Development Team or bundle identifier without dirtying git.
-PRODUCT_BUNDLE_IDENTIFIER = com.swiftpili.app
+APP_BUNDLE_IDENTIFIER = com.swiftpili.app
+PRODUCT_BUNDLE_IDENTIFIER = $(APP_BUNDLE_IDENTIFIER)
 CODE_SIGN_STYLE = Automatic
 DEVELOPMENT_TEAM =
 

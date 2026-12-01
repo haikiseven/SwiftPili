@@ -11,6 +11,8 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
 
 packages:
   Kingfisher:
@@ -28,7 +30,21 @@ targets:
     type: application
     platform: iOS
     sources:
-      - SwiftPili
+      - path: SwiftPili
+        excludes:
+          - Resources/AppIcons
+      - path: SwiftPili/Resources/AppIcons/AppIcon.icon
+        buildPhase: resources
+      - path: SwiftPili/Resources/AppIcons/AppIconBlue.icon
+        buildPhase: resources
+      - path: SwiftPili/Resources/AppIcons/AppIconPink.icon
+        buildPhase: resources
+      - path: SwiftPili/Resources/AppIcons/AppIconGreen.icon
+        buildPhase: resources
+      - path: SwiftPili/Resources/AppIcons/AppIconOrange.icon
+        buildPhase: resources
+      - path: SwiftPili/Resources/AppIcons/AppIconRed.icon
+        buildPhase: resources
     configFiles:
       Debug: Configuration/Signing.xcconfig
       Release: Configuration/Signing.xcconfig
@@ -36,6 +52,7 @@ targets:
       base:
         INFOPLIST_FILE: SwiftPili/Resources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"
         VALIDATE_PRODUCT: "NO"
     dependencies:
       - package: Kingfisher
@@ -46,6 +63,8 @@ targets:
         product: MediaExportNative
       - package: MediaExportNative
         product: LiveMediaDemux
+      - target: SwiftPiliWidgets
+        embed: true
     entitlements:
       path: SwiftPili/Resources/SwiftPili.entitlements
     postBuildScripts:
@@ -55,8 +74,41 @@ targets:
           - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
         basedOnDependencyAnalysis: false
 
+  SwiftPiliWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: SwiftPiliWidgets
+      - path: SwiftPili/Core/Download/DownloadActivityAttributes.swift
+    configFiles:
+      Debug: Configuration/Signing.xcconfig
+      Release: Configuration/Signing.xcconfig
+    settings:
+      base:
+        INFOPLIST_FILE: SwiftPiliWidgets/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_IDENTIFIER).widgets
+        SKIP_INSTALL: "YES"
+        VALIDATE_PRODUCT: "NO"
+
+  SwiftPiliTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - SwiftPiliTests
+    dependencies:
+      - target: SwiftPili
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+
 schemes:
   SwiftPili:
     build:
       targets:
         SwiftPili: all
+        SwiftPiliWidgets: all
+        SwiftPiliTests: [test]
+    test:
+      targets:
+        - SwiftPiliTests

@@ -16,9 +16,9 @@
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleExecutable</key>
@@ -46,6 +46,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>bilibili</string>
+				<string>swiftpili</string>
 			</array>
 			<key>CFBundleURLName</key>
 			<string>com.swiftpili.app</string>
@@ -57,8 +58,19 @@
 		<true/>
 	</dict>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Save images from posts and comments to your photo library.</string>
+	<string>Save images and exported videos to your photo library.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Recognize spoken dialogue on-device to generate live subtitles during video and live playback.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Discover and cast videos to DLNA TVs, projectors, and AirPlay devices on your local Wi-Fi network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_airplay._tcp</string>
+		<string>_raop._tcp</string>
+	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
