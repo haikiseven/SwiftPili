@@ -6,11 +6,12 @@ import Observation
 final class MusicDetailViewModel {
     let reference: MusicReference
     private(set) var detail: MusicDetail?
+    private(set) var recommendedVideos: [MusicRecommendVideo] = []
     private(set) var isLoading = false
     private(set) var hasAttemptedLoad = false
     private(set) var failure: String?
     @ObservationIgnored private var requestID: UUID?
-    @ObservationIgnored private var requestTask: Task<MusicDetail, any Error>?
+    @ObservationIgnored private var requestTask: Task<(MusicDetail, [MusicRecommendVideo]), any Error>?
 
     init(reference: MusicReference) {
         self.reference = reference
@@ -24,7 +25,15 @@ final class MusicDetailViewModel {
         isLoading = true
         failure = nil
         let musicID = reference.musicID
-        let task = Task { try await MusicAPI.detail(musicID: musicID) }
+        let task = Task { () throws -> (MusicDetail, [MusicRecommendVideo]) in
+            async let detailFetch = MusicAPI.detail(musicID: musicID)
+            async let videosFetch: [MusicRecommendVideo] = {
+                (try? await MusicAPI.recommendVideos(musicID: musicID, pageSize: 20)) ?? []
+            }()
+            let resolvedDetail = try await detailFetch
+            let resolvedVideos = await videosFetch
+            return (resolvedDetail, resolvedVideos)
+        }
         requestTask = task
         defer {
             if requestID == identifier {
@@ -34,13 +43,14 @@ final class MusicDetailViewModel {
             }
         }
         do {
-            let result = try await withTaskCancellationHandler {
+            let (resolvedDetail, resolvedVideos) = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
                 task.cancel()
             }
             guard !Task.isCancelled, requestID == identifier else { return }
-            detail = result
+            detail = resolvedDetail
+            recommendedVideos = resolvedVideos
         } catch {
             guard !Task.isCancelled, requestID == identifier,
                   !(error is CancellationError), (error as? BiliError)?.isCancellation != true else { return }

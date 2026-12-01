@@ -283,4 +283,61 @@ struct BiliLinkParsingTests {
         let suggestion = ClipboardLinkDetector.suggestion(for: shareText)
         #expect(suggestion?.action == .shortLink(URL(string: "https://b23.tv/AbCdEfG")!))
     }
+
+    @Test("MusicCoverAspectPolicy, MusicDestination, MusicDetail, and MusicRecommendVideo support square covers, copy helpers, and in-app routes")
+    func musicDetailCoverCopyAndNavigationHelpers() throws {
+        #expect(!MusicCoverAspectPolicy.isWidescreen(size: CGSize(width: 500, height: 500)))
+        #expect(!MusicCoverAspectPolicy.isWidescreen(size: CGSize(width: 400, height: 600)))
+        #expect(MusicCoverAspectPolicy.isWidescreen(size: CGSize(width: 1280, height: 720)))
+
+        let ref = try #require(MusicReference(musicID: "MA406539453952182640", originAid: 12345, originCid: 67890))
+        let dest = MusicDestination(reference: ref, titleSeed: "发现《安和桥》")
+        #expect(dest.cleanedTitleSeed == "安和桥")
+        #expect(dest.originVideoID == .aid(12345))
+
+        let detailJSON = """
+        {
+          "music_title": "安和桥",
+          "origin_artist_list": "宋冬野",
+          "mv_aid": 0,
+          "mv_bvid": "",
+          "mv_cover": "http://i0.hdslb.com/bfs/station_src/music_metadata/cover.jpg",
+          "album": "安和桥北",
+          "listen_pv": 3034546224,
+          "music_rank": "热歌榜NO.14",
+          "artists_list": [{"mid": 0, "name": "宋冬野", "face": "", "identity": "演唱者"}]
+        }
+        """.data(using: .utf8)!
+        let detail = try JSONDecoder().decode(MusicDetail.self, from: detailJSON)
+        #expect(detail.cleanTitle == "安和桥")
+        #expect(detail.artistText == "宋冬野")
+        #expect(detail.formattedArtistAndTitle == "宋冬野 - 安和桥")
+        #expect(detail.inAppSearchKeyword == "安和桥 宋冬野")
+        #expect(detail.cleanRank == "热歌榜NO.14")
+        #expect(detail.listenPv == 3034546224)
+        #expect(detail.mvVideoID == nil)
+        #expect(detail.displayArtists.first?.cleanIdentity == "演唱者")
+
+        let videoJSON = """
+        {
+          "aid": 114770116156321,
+          "bvid": "BV1CcgrzFEMQ",
+          "cid": 30769217843,
+          "cover": "http://i2.hdslb.com/bfs/archive/sample.jpg",
+          "title": " 《安和桥》现场版 ",
+          "mid": 9666167,
+          "up_nick_name": "VV音乐局",
+          "play": 1062598,
+          "danmu": 1388,
+          "duration": 251,
+          "label": "人气飙升"
+        }
+        """.data(using: .utf8)!
+        let video = try JSONDecoder().decode(MusicRecommendVideo.self, from: videoJSON)
+        #expect(video.videoID == .bvid("BV1CcgrzFEMQ"))
+        #expect(video.cleanTitle == "《安和桥》现场版")
+        #expect(video.cleanOwnerName == "VV音乐局")
+        #expect(video.coverURL == "https://i2.hdslb.com/bfs/archive/sample.jpg")
+        #expect(video.cleanBadgeLabel == "人气飙升")
+    }
 }

@@ -76,9 +76,14 @@ struct PortraitFullscreenDetailsSheet: View {
         .accentContentBoundary()
         .appAdaptiveSheet(compactDetents: [.medium, .large], padSizing: .form)
         .sheet(item: $selectedMusic) { destination in
-            MusicDetailSheet(destination: destination) {
-                selectedMusic = nil
-            }
+            MusicDetailSheet(
+                destination: destination,
+                dismiss: { selectedMusic = nil },
+                onNavigateAway: {
+                    selectedMusic = nil
+                    dismiss()
+                }
+            )
             .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
         }
     }

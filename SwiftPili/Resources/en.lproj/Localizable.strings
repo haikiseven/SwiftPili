@@ -2122,3 +2122,15 @@
 // MARK: - Mine & Empty States HIG Polish
 "Sign out of current account?" = "Sign out of current account?";
 "No App Reports" = "No App Reports";
+
+// MARK: - Music Detail Polish
+"Search in App" = "Search in App";
+"Copy Song Title" = "Copy Song Title";
+"Copy Artist & Title" = "Copy Artist & Title";
+"Copy Album" = "Copy Album";
+"Copy Music Link" = "Copy Music Link";
+"Videos Using This Music" = "Videos Using This Music";
+"Search More Videos" = "Search More Videos";
+"Open Source Video" = "Open Source Video";
+"UP Space" = "UP Space";
+"%@ uses" = "%@ uses";

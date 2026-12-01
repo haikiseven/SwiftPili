@@ -2122,3 +2122,15 @@
 // MARK: - Mine & Empty States HIG Polish
 "Sign out of current account?" = "确定要退出当前账号吗？";
 "No App Reports" = "暂无异常报告";
+
+// MARK: - Music Detail Polish
+"Search in App" = "站内搜索";
+"Copy Song Title" = "复制歌名";
+"Copy Artist & Title" = "复制歌手与歌名";
+"Copy Album" = "复制专辑名";
+"Copy Music Link" = "复制音乐链接";
+"Videos Using This Music" = "同款音乐视频";
+"Search More Videos" = "站内搜索更多";
+"Open Source Video" = "查看来源视频";
+"UP Space" = "UP 主空间";
+"%@ uses" = "%@ 次使用";

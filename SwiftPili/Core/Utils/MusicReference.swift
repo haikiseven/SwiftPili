@@ -33,6 +33,22 @@ struct MusicDestination: Hashable, Sendable, Identifiable {
 
     var id: MusicReference { reference }
 
+    var cleanedTitleSeed: String? {
+        guard var text = titleSeed?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return nil
+        }
+        if text.hasPrefix("发现《"), text.hasSuffix("》"), text.count > 4 {
+            text = String(text.dropFirst(3).dropLast(1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if text.hasPrefix("《"), text.hasSuffix("》"), text.count > 2 {
+            text = String(text.dropFirst(1).dropLast(1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text.isEmpty ? titleSeed : text
+    }
+
+    var originVideoID: VideoID? {
+        reference.originAid.map(VideoID.aid)
+    }
+
     init(reference: MusicReference, titleSeed: String? = nil, originalURL: URL? = nil) {
         self.reference = reference
         let title = titleSeed?.trimmingCharacters(in: .whitespacesAndNewlines)
