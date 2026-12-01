@@ -171,8 +171,25 @@ jobs:
           (cd build && zip -qr "$IPA_NAME" Payload && shasum -a 256 "$IPA_NAME" > "${IPA_NAME}.sha256")
 
           IPA_SIZE="$(du -sh "build/${IPA_NAME}" | awk '{print $1}')"
+          IPA_BYTES="$(wc -c < "build/${IPA_NAME}" | tr -d ' ')"
           IPA_SHA256="$(awk '{print $1}' "build/${IPA_NAME}.sha256")"
           echo "Packaged build/${IPA_NAME} (${IPA_SIZE}, sha256=${IPA_SHA256})"
+
+          if [ "$RELEASE_MODE" != "none" ]; then
+            RECENT_LOG="$(git log -n 8 --pretty=format:'• %h %s')"
+            python3 ./scripts/generate-altsource.py \
+              --output build/altsource.json \
+              --repo "${GITHUB_REPOSITORY}" \
+              --version "${APP_VERSION}" \
+              --build-version "$(git rev-list --count HEAD)" \
+              --commit "${SHORT_SHA}" \
+              --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${IPA_NAME}" \
+              --size "${IPA_BYTES}" \
+              --sha256 "${IPA_SHA256}" \
+              --date "${BUILD_DATE}" \
+              --changelog "${RECENT_LOG}" \
+              --source-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/nightly/altsource.json"
+          fi
 
           {
             echo "### Build Info"
@@ -222,7 +239,7 @@ jobs:
             else
               gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" >/dev/null 2>&1 || true
             fi
-            gh release create nightly "$IPA_PATH" "$SHA_PATH" \
+            gh release create nightly "$IPA_PATH" "$SHA_PATH" build/altsource.json \
               --target "$GITHUB_SHA" \
               --title "SwiftPili Nightly (${SHORT_SHA})" \
               --notes-file build/release-notes.md \
@@ -235,9 +252,9 @@ jobs:
             fi
 
             if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-              gh release upload "$RELEASE_TAG" "$IPA_PATH" "$SHA_PATH" --clobber
+              gh release upload "$RELEASE_TAG" "$IPA_PATH" "$SHA_PATH" build/altsource.json --clobber
             else
-              gh release create "$RELEASE_TAG" "$IPA_PATH" "$SHA_PATH" \
+              gh release create "$RELEASE_TAG" "$IPA_PATH" "$SHA_PATH" build/altsource.json \
                 --title "SwiftPili ${RELEASE_TAG}" \
                 --generate-notes \
                 --notes-file build/release-notes.md \
