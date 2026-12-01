@@ -1,37 +1,88 @@
 import SwiftUI
 
 struct PlayerVideoEnhancementSheet: View {
+    enum Surface {
+        case sheet
+        case overlay
+    }
+
     let player: PlayerViewModel
+    var surface: Surface = .sheet
     let canEdit: () -> Bool
     let onClose: () -> Void
 
     var body: some View {
+        switch surface {
+        case .sheet:
+            sheetBody
+        case .overlay:
+            overlayBody
+        }
+    }
+
+    private var sheetBody: some View {
         NavigationStack {
-            Form {
-                if let reason = player.videoEnhancementControlStatus.bypassReason {
-                    Section {
-                        Label(
-                            VideoEnhancementBypassDisplay.pausedMenuLabel(for: reason),
-                            systemImage: "pause.circle"
-                        )
-                        .foregroundStyle(.secondary)
+            enhancementForm
+                .navigationTitle("Video Enhancement")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", action: onClose)
                     }
                 }
-
-                superResolutionSection
-                interpolationSection
-            }
-            .disabled(!canEdit())
-            .navigationTitle("Video Enhancement")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", action: onClose)
-                }
-            }
         }
         .accentContentBoundary()
-        .appAdaptiveSheet()
+        .appAdaptiveSheet(
+            compactDetents: [.medium, .large],
+            padSizing: .form,
+            interactiveUpThrough: .medium
+        )
+    }
+
+    private var overlayBody: some View {
+        let shape = RoundedRectangle(cornerRadius: AppRadius.panel, style: .continuous)
+        return VStack(spacing: 0) {
+            HStack {
+                Text("Video Enhancement")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Spacer()
+                Button("Done", action: onClose)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.biliAccent)
+                    .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider().overlay(.white.opacity(0.12))
+
+            enhancementForm
+                .scrollContentBackground(.hidden)
+        }
+        .frame(width: 348)
+        .clipShape(shape)
+        .appGlass(in: shape)
+        .environment(\.colorScheme, .dark)
+        .accentContentBoundary()
+    }
+
+    private var enhancementForm: some View {
+        Form {
+            if let reason = player.videoEnhancementControlStatus.bypassReason {
+                Section {
+                    Label(
+                        VideoEnhancementBypassDisplay.pausedMenuLabel(for: reason),
+                        systemImage: "pause.circle"
+                    )
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            superResolutionSection
+            interpolationSection
+        }
+        .disabled(!canEdit())
     }
 
     private var superResolutionSection: some View {

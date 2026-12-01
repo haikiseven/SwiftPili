@@ -126,9 +126,10 @@ struct PlayerView: View {
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
     @AppStorage(DanmakuFeatureGate.defaultsKey) private var danmakuEnabled = false
     @State private var danmakuPanelPresented = false
-    @State private var landscapeDanmakuDragOffset: CGSize = .zero
     @State private var subtitlePanelPresented = false
-    @State private var landscapeSubtitleDragOffset: CGSize = .zero
+    @State private var playlistPanelPresented = false
+    @State private var landscapeEnhancementPresentation: PlayerVideoEnhancementPresentation?
+    @State private var landscapeEqualizerPresentation: PlayerEqualizerDrawerRequest?
     @State private var gestureDisplay: PlayerGestureDisplay
     private var isSeeking: Bool {
         get { gestureDisplay.isSeeking }
@@ -227,9 +228,7 @@ struct PlayerView: View {
             get: { !usesLandscapeDanmakuDrawer && danmakuPanelPresented && danmakuEnabled },
             set: { presented in
                 danmakuPanelPresented = presented
-                if !presented, isOwner {
-                    vm.setDanmakuSettingsHold(subtitlePanelPresented)
-                }
+                syncSettingsHoldIfOwner()
             }
         )
     }
@@ -239,11 +238,44 @@ struct PlayerView: View {
             get: { !usesLandscapeDanmakuDrawer && subtitlePanelPresented },
             set: { presented in
                 subtitlePanelPresented = presented
-                if !presented, isOwner {
-                    vm.setDanmakuSettingsHold(danmakuPanelPresented && danmakuEnabled)
-                }
+                syncSettingsHoldIfOwner()
             }
         )
+    }
+
+    private var playlistSheetBinding: Binding<Bool> {
+        Binding(
+            get: { !usesLandscapeDanmakuDrawer && playlistPanelPresented },
+            set: { presented in
+                playlistPanelPresented = presented
+                syncSettingsHoldIfOwner()
+            }
+        )
+    }
+
+    private var sponsorBlockSheetBinding: Binding<Bool> {
+        Binding(
+            get: { !usesLandscapeDanmakuDrawer && showSponsorBlock },
+            set: { presented in
+                showSponsorBlock = presented
+                syncSettingsHoldIfOwner()
+            }
+        )
+    }
+
+    private var hasAnyActiveSidePanel: Bool {
+        (danmakuPanelPresented && danmakuEnabled)
+            || subtitlePanelPresented
+            || playlistPanelPresented
+            || showSponsorBlock
+            || landscapeEnhancementPresentation != nil
+            || landscapeEqualizerPresentation != nil
+    }
+
+    private func syncSettingsHoldIfOwner() {
+        if isOwner {
+            vm.setDanmakuSettingsHold(hasAnyActiveSidePanel)
+        }
     }
 
     private var isActiveCastingForOwner: Bool {
@@ -275,18 +307,39 @@ struct PlayerView: View {
 
     private func dismissDanmakuPanel() {
         danmakuPanelPresented = false
-        landscapeDanmakuDragOffset = .zero
-        if isOwner {
-            vm.setDanmakuSettingsHold(subtitlePanelPresented)
-        }
+        syncSettingsHoldIfOwner()
     }
 
     private func dismissSubtitlePanel() {
         subtitlePanelPresented = false
-        landscapeSubtitleDragOffset = .zero
-        if isOwner {
-            vm.setDanmakuSettingsHold(danmakuPanelPresented && danmakuEnabled)
+        syncSettingsHoldIfOwner()
+    }
+
+    private func dismissAllSidePanels() {
+        danmakuPanelPresented = false
+        subtitlePanelPresented = false
+        playlistPanelPresented = false
+        showSponsorBlock = false
+        landscapeEnhancementPresentation = nil
+        landscapeEqualizerPresentation = nil
+        syncSettingsHoldIfOwner()
+    }
+
+    private func canEditLandscapeEnhancement(_ request: PlayerVideoEnhancementPresentation) -> Bool {
+        guard isOwner,
+              landscapeEnhancementPresentation?.id == request.id,
+              ExperimentalSettingsStore.shared.isCurrentAccess(request.scope.access),
+              screenLease == request.scope.screenLease,
+              presentationReceipt == request.scope.receipt,
+              fullscreenHostIdentity == request.scope.hostIdentity,
+              vm.activeSurfaceLease == request.scope.surfaceLease,
+              vm.decoderRecoverySource() == request.scope.source,
+              vm.loadGeneration == request.scope.loadGeneration else {
+            return false
         }
+        let backend = vm.backend
+        return ObjectIdentifier(backend) == request.scope.backend
+            && backend.runtimeGeneration == request.scope.backendGeneration
     }
 
     private var activePortraitFullscreenContext: PlayerPortraitFullscreenContext? {
@@ -692,7 +745,18 @@ struct PlayerView: View {
                                 controlAnimation: controlAnimation,
                                 danmakuPanelPresented: $danmakuPanelPresented,
                                 subtitlePanelPresented: $subtitlePanelPresented,
-                                showSponsorBlock: $showSponsorBlock
+                                showSponsorBlock: $showSponsorBlock,
+                                playlistPanelPresented: $playlistPanelPresented,
+                                onOpenVideoEnhancementDrawer: usesLandscapeDanmakuDrawer ? { request in
+                                    withAnimation(controlAnimation) {
+                                        landscapeEnhancementPresentation = request
+                                    }
+                                } : nil,
+                                onOpenEqualizerDrawer: usesLandscapeDanmakuDrawer ? { request in
+                                    withAnimation(controlAnimation) {
+                                        landscapeEqualizerPresentation = request
+                                    }
+                                } : nil
                             )
                             .opacity(showsControlsOverlay ? 1 : 0)
                             .allowsHitTesting(showsControlsOverlay)
@@ -729,104 +793,7 @@ struct PlayerView: View {
                 .zIndex(2.5)
             }
 
-            if usesLandscapeDanmakuDrawer, subtitlePanelPresented {
-                ZStack(alignment: .trailing) {
-                    Color.black.opacity(0.001)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(controlAnimation) {
-                                dismissSubtitlePanel()
-                            }
-                        }
-
-                    SubtitlePlayerSettingsPanel(player: vm, surface: .overlay) {
-                        withAnimation(controlAnimation) {
-                            dismissSubtitlePanel()
-                        }
-                    }
-                    .offset(
-                        x: max(0, landscapeSubtitleDragOffset.width),
-                        y: max(0, landscapeSubtitleDragOffset.height)
-                    )
-                    .gesture(
-                        DragGesture(minimumDistance: 16)
-                            .onChanged { value in
-                                landscapeSubtitleDragOffset = value.translation
-                            }
-                            .onEnded { value in
-                                let dx = value.translation.width
-                                let dy = value.translation.height
-                                let predictedDx = value.predictedEndTranslation.width
-                                let predictedDy = value.predictedEndTranslation.height
-                                if dy > 44 || dx > 44 || predictedDy > 110 || predictedDx > 110 {
-                                    withAnimation(controlAnimation) {
-                                        dismissSubtitlePanel()
-                                    }
-                                } else {
-                                    withAnimation(reduceMotion ? nil : .spring(duration: 0.24)) {
-                                        landscapeSubtitleDragOffset = .zero
-                                    }
-                                }
-                            }
-                    )
-                    .padding(.top, max(10, chromeInsets.top + 8))
-                    .padding(.trailing, 12 + chromeInsets.horizontal)
-                    .padding(.bottom, max(10, chromeInsets.bottom + 10))
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .zIndex(3)
-            }
-
-            if usesLandscapeDanmakuDrawer,
-               danmakuPanelPresented, danmakuEnabled {
-                ZStack(alignment: .trailing) {
-                    Color.black.opacity(0.001)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(controlAnimation) {
-                                dismissDanmakuPanel()
-                            }
-                        }
-
-                    DanmakuPlayerSettingsPanel(presentation: .fullscreen, surface: .overlay) {
-                        withAnimation(controlAnimation) {
-                            dismissDanmakuPanel()
-                        }
-                    }
-                    .offset(
-                        x: max(0, landscapeDanmakuDragOffset.width),
-                        y: max(0, landscapeDanmakuDragOffset.height)
-                    )
-                    .gesture(
-                        DragGesture(minimumDistance: 16)
-                            .onChanged { value in
-                                landscapeDanmakuDragOffset = value.translation
-                            }
-                            .onEnded { value in
-                                let dx = value.translation.width
-                                let dy = value.translation.height
-                                let predictedDx = value.predictedEndTranslation.width
-                                let predictedDy = value.predictedEndTranslation.height
-                                if dy > 44 || dx > 44 || predictedDy > 110 || predictedDx > 110 {
-                                    withAnimation(controlAnimation) {
-                                        dismissDanmakuPanel()
-                                    }
-                                } else {
-                                    withAnimation(reduceMotion ? nil : .spring(duration: 0.24)) {
-                                        landscapeDanmakuDragOffset = .zero
-                                    }
-                                }
-                            }
-                    )
-                    .padding(.top, max(10, chromeInsets.top + 8))
-                    .padding(.trailing, 12 + chromeInsets.horizontal)
-                    .padding(.bottom, max(10, chromeInsets.bottom + 10))
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .zIndex(3)
-            }
+            landscapeSideDrawersOverlay
 
             if vm.showStats {
                 Color.clear
@@ -1068,11 +1035,119 @@ struct PlayerView: View {
         .ignoresSafeArea(.keyboard, edges: .all)
     }
 
+    @ViewBuilder
+    private var landscapeSideDrawersOverlay: some View {
+        if usesLandscapeDanmakuDrawer {
+            if subtitlePanelPresented {
+                PlayerLandscapeSideDrawerHost(
+                    chromeInsets: chromeInsets,
+                    reduceMotion: reduceMotion,
+                    controlAnimation: controlAnimation,
+                    onDismiss: dismissSubtitlePanel
+                ) {
+                    SubtitlePlayerSettingsPanel(player: vm, surface: .overlay) {
+                        withAnimation(controlAnimation) {
+                            dismissSubtitlePanel()
+                        }
+                    }
+                }
+            } else if danmakuPanelPresented, danmakuEnabled {
+                PlayerLandscapeSideDrawerHost(
+                    chromeInsets: chromeInsets,
+                    reduceMotion: reduceMotion,
+                    controlAnimation: controlAnimation,
+                    onDismiss: dismissDanmakuPanel
+                ) {
+                    DanmakuPlayerSettingsPanel(presentation: .fullscreen, surface: .overlay) {
+                        withAnimation(controlAnimation) {
+                            dismissDanmakuPanel()
+                        }
+                    }
+                }
+            } else if playlistPanelPresented {
+                PlayerLandscapeSideDrawerHost(
+                    chromeInsets: chromeInsets,
+                    reduceMotion: reduceMotion,
+                    controlAnimation: controlAnimation,
+                    onDismiss: { playlistPanelPresented = false }
+                ) {
+                    PlayerPlaylistDrawerSheet(player: vm, surface: .overlay) {
+                        withAnimation(controlAnimation) {
+                            playlistPanelPresented = false
+                        }
+                    }
+                }
+            } else if showSponsorBlock {
+                PlayerLandscapeSideDrawerHost(
+                    chromeInsets: chromeInsets,
+                    reduceMotion: reduceMotion,
+                    controlAnimation: controlAnimation,
+                    onDismiss: { showSponsorBlock = false }
+                ) {
+                    SponsorBlockPanel(vm: vm, surface: .overlay) {
+                        withAnimation(controlAnimation) {
+                            showSponsorBlock = false
+                        }
+                    }
+                }
+            } else if let enhancement = landscapeEnhancementPresentation {
+                PlayerLandscapeSideDrawerHost(
+                    chromeInsets: chromeInsets,
+                    reduceMotion: reduceMotion,
+                    controlAnimation: controlAnimation,
+                    onDismiss: { landscapeEnhancementPresentation = nil }
+                ) {
+                    PlayerVideoEnhancementSheet(
+                        player: vm,
+                        surface: .overlay,
+                        canEdit: { canEditLandscapeEnhancement(enhancement) },
+                        onClose: {
+                            withAnimation(controlAnimation) {
+                                landscapeEnhancementPresentation = nil
+                            }
+                        }
+                    )
+                }
+            } else if let eqRequest = landscapeEqualizerPresentation {
+                PlayerLandscapeSideDrawerHost(
+                    chromeInsets: chromeInsets,
+                    reduceMotion: reduceMotion,
+                    controlAnimation: controlAnimation,
+                    onDismiss: { landscapeEqualizerPresentation = nil }
+                ) {
+                    PlayerEqualizerView(
+                        player: vm,
+                        presentation: eqRequest.identity,
+                        access: eqRequest.access,
+                        surface: .overlay,
+                        onClose: {
+                            withAnimation(controlAnimation) {
+                                landscapeEqualizerPresentation = nil
+                            }
+                        },
+                        presentationAdmission: {
+                            isOwner && screenLease == eqRequest.screenLease
+                                && presentationReceipt == eqRequest.receipt
+                                && fullscreenHostIdentity == eqRequest.hostIdentity
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     private func applyPanelSheetsAndListeners<Content: View>(to content: Content) -> some View {
-        content
-            .sheet(isPresented: $showSponsorBlock) {
+        let withSheets = content
+            .sheet(isPresented: sponsorBlockSheetBinding) {
                 SponsorBlockPanel(vm: vm)
                     .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
+            }
+            .background {
+                Color.clear
+                    .sheet(isPresented: playlistSheetBinding) {
+                        PlayerPlaylistDrawerSheet(player: vm)
+                            .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
+                    }
             }
             .background {
                 Color.clear
@@ -1101,27 +1176,71 @@ struct PlayerView: View {
                             .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
                     }
             }
+        return applyPanelExclusivityListeners(to: withSheets)
+    }
+
+    private func applyPanelExclusivityListeners<Content: View>(to content: Content) -> some View {
+        let primary = content
             .onChange(of: danmakuPanelPresented) { _, presented in
                 if presented {
                     subtitlePanelPresented = false
-                    landscapeSubtitleDragOffset = .zero
-                } else {
-                    landscapeDanmakuDragOffset = .zero
+                    playlistPanelPresented = false
+                    showSponsorBlock = false
+                    landscapeEnhancementPresentation = nil
+                    landscapeEqualizerPresentation = nil
                 }
-                if isOwner {
-                    vm.setDanmakuSettingsHold((presented && danmakuEnabled) || subtitlePanelPresented)
-                }
+                syncSettingsHoldIfOwner()
             }
             .onChange(of: subtitlePanelPresented) { _, presented in
                 if presented {
                     danmakuPanelPresented = false
-                    landscapeDanmakuDragOffset = .zero
-                } else {
-                    landscapeSubtitleDragOffset = .zero
+                    playlistPanelPresented = false
+                    showSponsorBlock = false
+                    landscapeEnhancementPresentation = nil
+                    landscapeEqualizerPresentation = nil
                 }
-                if isOwner {
-                    vm.setDanmakuSettingsHold(presented || (danmakuPanelPresented && danmakuEnabled))
+                syncSettingsHoldIfOwner()
+            }
+            .onChange(of: playlistPanelPresented) { _, presented in
+                if presented {
+                    danmakuPanelPresented = false
+                    subtitlePanelPresented = false
+                    showSponsorBlock = false
+                    landscapeEnhancementPresentation = nil
+                    landscapeEqualizerPresentation = nil
                 }
+                syncSettingsHoldIfOwner()
+            }
+            .onChange(of: showSponsorBlock) { _, presented in
+                if presented {
+                    danmakuPanelPresented = false
+                    subtitlePanelPresented = false
+                    playlistPanelPresented = false
+                    landscapeEnhancementPresentation = nil
+                    landscapeEqualizerPresentation = nil
+                }
+                syncSettingsHoldIfOwner()
+            }
+        return primary
+            .onChange(of: landscapeEnhancementPresentation?.id) { _, id in
+                if id != nil {
+                    danmakuPanelPresented = false
+                    subtitlePanelPresented = false
+                    playlistPanelPresented = false
+                    showSponsorBlock = false
+                    landscapeEqualizerPresentation = nil
+                }
+                syncSettingsHoldIfOwner()
+            }
+            .onChange(of: landscapeEqualizerPresentation?.id) { _, id in
+                if id != nil {
+                    danmakuPanelPresented = false
+                    subtitlePanelPresented = false
+                    playlistPanelPresented = false
+                    showSponsorBlock = false
+                    landscapeEnhancementPresentation = nil
+                }
+                syncSettingsHoldIfOwner()
             }
     }
 
@@ -1543,7 +1662,7 @@ struct PlayerView: View {
                 DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
                 clearKeyboardHUD()
                 resetSurfaceTouch(reason: "fullscreen changed")
-                dismissDanmakuPanel()
+                dismissAllSidePanels()
                 portraitVerticalDragOffset = 0
                 portraitDismissDragActive = false
                 pinchTransitionLatched = false
@@ -1553,7 +1672,7 @@ struct PlayerView: View {
             .onChange(of: isInlinePortraitImmersive) { _, _ in
                 DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
                 resetSurfaceTouch(reason: "inline portrait immersive changed")
-                dismissDanmakuPanel()
+                dismissAllSidePanels()
                 portraitVerticalDragOffset = 0
                 portraitDismissDragActive = false
                 isDraggingHairlineBar = false

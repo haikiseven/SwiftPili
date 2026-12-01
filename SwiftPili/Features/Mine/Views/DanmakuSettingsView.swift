@@ -364,7 +364,8 @@ struct PlayerDanmakuSettingsSheet: View {
         .appAdaptiveSheet(
             compactDetents: [PresentationDetent.height(352)],
             padSizing: .form,
-            dragIndicator: .visible
+            dragIndicator: .visible,
+            interactiveUpThrough: .height(352)
         )
     }
 }

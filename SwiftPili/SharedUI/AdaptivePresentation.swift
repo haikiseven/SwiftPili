@@ -10,12 +10,14 @@ extension View {
     func appAdaptiveSheet(
         compactDetents: Set<PresentationDetent>? = nil,
         padSizing: AppAdaptiveSheetSizing = .form,
-        dragIndicator: Visibility = .visible
+        dragIndicator: Visibility = .visible,
+        interactiveUpThrough: PresentationDetent? = nil
     ) -> some View {
         modifier(AppAdaptiveSheetModifier(
             compactDetents: compactDetents,
             padSizing: padSizing,
-            dragIndicator: dragIndicator
+            dragIndicator: dragIndicator,
+            interactiveUpThrough: interactiveUpThrough
         ))
     }
 }
@@ -24,6 +26,7 @@ private struct AppAdaptiveSheetModifier: ViewModifier {
     let compactDetents: Set<PresentationDetent>?
     let padSizing: AppAdaptiveSheetSizing
     let dragIndicator: Visibility
+    let interactiveUpThrough: PresentationDetent?
 
     @State private var windowHorizontalSizeClass: UIUserInterfaceSizeClass =
         AppWindowMetrics.current?.traitCollection.horizontalSizeClass ?? .unspecified
@@ -78,6 +81,12 @@ private struct AppAdaptiveSheetModifier: ViewModifier {
             } else {
                 content
             }
+        } else if let interactiveUpThrough {
+            content
+                .presentationDetents(resolvedCompactDetents)
+                .presentationDragIndicator(dragIndicator)
+                .presentationBackgroundInteraction(.enabled(upThrough: interactiveUpThrough))
+                .presentationContentInteraction(.scrolls)
         } else {
             content
                 .presentationDetents(resolvedCompactDetents)

@@ -2134,3 +2134,12 @@
 "Open Source Video" = "查看来源视频";
 "UP Space" = "UP 主空间";
 "%@ uses" = "%@ 次使用";
+
+// MARK: - Player Native More UIMenu
+"Feedback & Filter" = "反馈与屏蔽";
+"Display & Audio" = "画面与音效";
+"Danmaku Settings…" = "弹幕设置…";
+"SponsorBlock…" = "空降助手…";
+"Video Enhancement Settings…" = "画面增强设置…";
+"Custom Equalizer…" = "自定义均衡器…";
+"Casting" = "投屏中";

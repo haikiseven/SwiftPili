@@ -2134,3 +2134,12 @@
 "Open Source Video" = "Open Source Video";
 "UP Space" = "UP Space";
 "%@ uses" = "%@ uses";
+
+// MARK: - Player Native More UIMenu
+"Feedback & Filter" = "Feedback & Filter";
+"Display & Audio" = "Display & Audio";
+"Danmaku Settings…" = "Danmaku Settings…";
+"SponsorBlock…" = "SponsorBlock…";
+"Video Enhancement Settings…" = "Video Enhancement Settings…";
+"Custom Equalizer…" = "Custom Equalizer…";
+"Casting" = "Casting";

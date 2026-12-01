@@ -18,6 +18,7 @@ struct PlayerSubtitleSettingsSheet: View {
                 .presentationSizing(.fitted)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
                 .presentationContentInteraction(.scrolls)
             } else {
                 SubtitlePlayerSettingsPanel(
@@ -27,6 +28,7 @@ struct PlayerSubtitleSettingsSheet: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
                 .presentationContentInteraction(.scrolls)
             }
         }

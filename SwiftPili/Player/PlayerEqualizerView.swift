@@ -1,86 +1,176 @@
 import SwiftUI
 
+struct PlayerEqualizerDrawerRequest: Identifiable, Equatable {
+    let id: UUID
+    let identity: PlayerEqualizerPresentationIdentity
+    let access: ExperimentalAccessReceipt
+    let screenLease: PlayerOwnerLease
+    let receipt: PlayerPresentationReceipt?
+    let hostIdentity: UUID?
+
+    init(
+        id: UUID = UUID(),
+        identity: PlayerEqualizerPresentationIdentity,
+        access: ExperimentalAccessReceipt,
+        screenLease: PlayerOwnerLease,
+        receipt: PlayerPresentationReceipt?,
+        hostIdentity: UUID?
+    ) {
+        self.id = id
+        self.identity = identity
+        self.access = access
+        self.screenLease = screenLease
+        self.receipt = receipt
+        self.hostIdentity = hostIdentity
+    }
+}
+
 struct PlayerEqualizerView: View {
+    enum Surface {
+        case sheet
+        case overlay
+    }
+
     let player: PlayerViewModel
     let presentation: PlayerEqualizerPresentationIdentity
     let access: ExperimentalAccessReceipt
+    var surface: Surface = .sheet
+    var onClose: (() -> Void)? = nil
     let presentationAdmission: () -> Bool
     private let experiments = ExperimentalSettingsStore.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        switch surface {
+        case .sheet:
+            sheetBody
+        case .overlay:
+            overlayBody
+        }
+    }
+
+    private var sheetBody: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Toggle("Enable Equalizer", isOn: Binding(
-                        get: { player.equalizerConfiguration.enabled },
-                        set: { enabled in update { $0.enabled = enabled } }
-                    ))
-                    LabeledContent("Status", value: statusLabel)
-                }
-
-                Section("Preset") {
-                    Picker("Preset", selection: Binding(
-                        get: { player.equalizerConfiguration.presetID },
-                        set: {
-                            guard isCurrentPresentation else { return }
-                            player.updateEqualizer(
-                                player.equalizerConfiguration.selectingPreset($0),
-                                presentation: presentation, access: access
-                            )
-                        }
-                    )) {
-                        ForEach(PlayerEqualizerConfiguration.presets) { preset in
-                            Text(presetLabel(preset.id)).tag(preset.id)
-                        }
-                        if player.equalizerConfiguration.presetID == "custom" {
-                            Text("Custom").tag("custom")
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-
-                Section("Frequency Bands") {
-                    ForEach(PlayerEqualizerConfiguration.frequencies.indices, id: \.self) { index in
-                        bandControl(index)
+            equalizerForm
+                .navigationTitle("Equalizer")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { closeView() }
                     }
                 }
-
-                Section("Preamp") {
-                    gainRow("Automatic Headroom", gain: -player.equalizerConfiguration.autoHeadroom)
-                    VStack(alignment: .leading, spacing: 6) {
-                        gainRow("Manual Attenuation", gain: player.equalizerConfiguration.userAttenuation)
-                        Slider(value: Binding(
-                            get: { Double(player.equalizerConfiguration.userAttenuation) },
-                            set: { value in update { $0.userAttenuation = Float(value) } }
-                        ), in: -12...0, step: 0.5)
-                        .accessibilityLabel(Text("Manual Attenuation"))
-                        .accessibilityValue(gainLabel(player.equalizerConfiguration.userAttenuation))
-                    }
-                    gainRow("Effective Preamp", gain: player.equalizerConfiguration.effectivePreamp)
+                .onChange(of: isCurrentPresentation, initial: true) { _, current in
+                    if !current { closeView() }
                 }
-
-                Section {
-                    Button("Restore Defaults") {
-                        guard isCurrentPresentation else { return }
-                        player.updateEqualizer(.defaults, presentation: presentation, access: access)
-                    }
-                }
-            }
-            .disabled(!isCurrentPresentation)
-            .navigationTitle("Equalizer")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .onChange(of: isCurrentPresentation, initial: true) { _, current in
-                if !current { dismiss() }
-            }
         }
         .accentContentBoundary()
-        .appAdaptiveSheet(compactDetents: [.medium], padSizing: .form)
+        .appAdaptiveSheet(
+            compactDetents: [.medium, .large],
+            padSizing: .form,
+            interactiveUpThrough: .medium
+        )
+    }
+
+    private var overlayBody: some View {
+        let shape = RoundedRectangle(cornerRadius: AppRadius.panel, style: .continuous)
+        return VStack(spacing: 0) {
+            overlayHeader
+            Divider().overlay(.white.opacity(0.12))
+            equalizerForm
+                .scrollContentBackground(.hidden)
+        }
+        .frame(width: 348)
+        .clipShape(shape)
+        .appGlass(in: shape)
+        .environment(\.colorScheme, .dark)
+        .accentContentBoundary()
+        .onChange(of: isCurrentPresentation, initial: true) { _, current in
+            if !current { closeView() }
+        }
+    }
+
+    private var overlayHeader: some View {
+        HStack {
+            Text("Equalizer")
+                .font(.headline)
+                .foregroundStyle(.white)
+            Spacer()
+            Button("Done") { closeView() }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.biliAccent)
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var equalizerForm: some View {
+        Form {
+            Section {
+                Toggle("Enable Equalizer", isOn: Binding(
+                    get: { player.equalizerConfiguration.enabled },
+                    set: { enabled in update { $0.enabled = enabled } }
+                ))
+                LabeledContent("Status", value: statusLabel)
+            }
+
+            Section("Preset") {
+                Picker("Preset", selection: Binding(
+                    get: { player.equalizerConfiguration.presetID },
+                    set: {
+                        guard isCurrentPresentation else { return }
+                        player.updateEqualizer(
+                            player.equalizerConfiguration.selectingPreset($0),
+                            presentation: presentation, access: access
+                        )
+                    }
+                )) {
+                    ForEach(PlayerEqualizerConfiguration.presets) { preset in
+                        Text(presetLabel(preset.id)).tag(preset.id)
+                    }
+                    if player.equalizerConfiguration.presetID == "custom" {
+                        Text("Custom").tag("custom")
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+
+            Section("Frequency Bands") {
+                ForEach(PlayerEqualizerConfiguration.frequencies.indices, id: \.self) { index in
+                    bandControl(index)
+                }
+            }
+
+            Section("Preamp") {
+                gainRow("Automatic Headroom", gain: -player.equalizerConfiguration.autoHeadroom)
+                VStack(alignment: .leading, spacing: 6) {
+                    gainRow("Manual Attenuation", gain: player.equalizerConfiguration.userAttenuation)
+                    Slider(value: Binding(
+                        get: { Double(player.equalizerConfiguration.userAttenuation) },
+                        set: { value in update { $0.userAttenuation = Float(value) } }
+                    ), in: -12...0, step: 0.5)
+                    .accessibilityLabel(Text("Manual Attenuation"))
+                    .accessibilityValue(gainLabel(player.equalizerConfiguration.userAttenuation))
+                }
+                gainRow("Effective Preamp", gain: player.equalizerConfiguration.effectivePreamp)
+            }
+
+            Section {
+                Button("Restore Defaults") {
+                    guard isCurrentPresentation else { return }
+                    player.updateEqualizer(.defaults, presentation: presentation, access: access)
+                }
+            }
+        }
+        .disabled(!isCurrentPresentation)
+    }
+
+    private func closeView() {
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
     }
 
     private var isCurrentPresentation: Bool {
@@ -293,54 +383,59 @@ struct PlayerMoreControl: View {
     var onSubtitleSettings: (() -> Void)?
     var onSponsorBlock: (() -> Void)?
     var onCast: (() -> Void)?
+    var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
+    var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
 
     private let experiments = ExperimentalSettingsStore.shared
-    @State private var isMorePresented = false
-    @State private var activeSession: MoreSessionSnapshot?
-    @State private var pendingFollowUp: PendingFollowUp?
-    @State private var equalizerPresentation: EqualizerPresentation?
+    @State private var equalizerPresentation: PlayerEqualizerDrawerRequest?
     @State private var enhancementPresentation: PlayerVideoEnhancementPresentation?
     @State private var gifCreatorRequest: PlayerMoreGIFCreatorRequest?
-    @State private var showChapterSheet = false
     @State private var subtitleSheetPresented = false
 
-    private struct MoreSessionSnapshot: Equatable {
-        let screenLease: PlayerOwnerLease
-        let receipt: PlayerPresentationReceipt?
-        let hostIdentity: UUID?
-        let loadGeneration: Int
-        let streamSource: PlayerViewModel.StreamSource
-    }
-
-    private struct PendingFollowUp {
-        let action: PlayerMoreFollowUpAction
-        let session: MoreSessionSnapshot
-    }
-
-    private struct EqualizerPresentation: Identifiable {
-        let id = UUID()
-        let identity: PlayerEqualizerPresentationIdentity
-        let access: ExperimentalAccessReceipt
-        let screenLease: PlayerOwnerLease
-        let receipt: PlayerPresentationReceipt?
-        let hostIdentity: UUID?
-    }
-
     var body: some View {
-        let withPrimary = applyMoreAndEqualizerSheets(to: triggerButton)
-        let withSecondary = applySecondarySheets(to: withPrimary)
-        applyLifecycleObservers(to: withSecondary)
+        let withPrimary = applyOwnedSubSheets(to: triggerMenu)
+        applyLifecycleObservers(to: withPrimary)
     }
 
-    private var triggerButton: some View {
-        Button {
-            openMoreSheet()
+    private var triggerMenu: some View {
+        Menu {
+            PlayerMoreMenuContent(
+                player: player,
+                policyContext: currentPolicyContext,
+                actionAdmission: { isCurrentMenu },
+                actions: menuActions
+            )
         } label: {
             triggerLabel
         }
-        .buttonStyle(.plain)
+        .menuOrder(.fixed)
         .disabled(!isCurrentMenu)
         .accessibilityLabel(Text("More"))
+    }
+
+    private var menuActions: PlayerMoreMenuActions {
+        PlayerMoreMenuActions(
+            onSwitchToStandardView: portraitConfig?.onSwitchToStandardView,
+            onOpenDetails: portraitConfig?.onOpenDetails,
+            onCast: {
+                if let onCast {
+                    onCast()
+                } else {
+                    PlayerCastingController.shared.presentPicker()
+                }
+            },
+            onDownload: onDownload,
+            onCreateGIF: { openGIFCreator() },
+            onOpenSubtitleSettings: { openSubtitleSettings() },
+            onOpenVideoEnhancement: { openVideoEnhancement() },
+            onSelectEqualizerPreset: { selectEqualizerPreset($0) },
+            onOpenEqualizer: { openEqualizer() },
+            onOpenDanmakuSettings: onDanmakuSettings,
+            onOpenSponsorBlock: onSponsorBlock,
+            onHideVideo: onHideVideo,
+            onBlockOwner: onBlockOwner,
+            onReport: onReport
+        )
     }
 
     @ViewBuilder
@@ -372,18 +467,8 @@ struct PlayerMoreControl: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func applyMoreAndEqualizerSheets<Content: View>(to content: Content) -> some View {
+    private func applyOwnedSubSheets<Content: View>(to content: Content) -> some View {
         content
-            .sheet(isPresented: $isMorePresented, onDismiss: handleMoreSheetDismiss) {
-                PlayerMoreSheetView(
-                    player: player,
-                    policyContext: currentPolicyContext,
-                    actionAdmission: { isCurrentSession(activeSession) },
-                    onRequestFollowUp: { scheduleFollowUp($0) },
-                    onClose: { isMorePresented = false }
-                )
-                .preferredColorScheme(preferredSheetColorScheme)
-            }
             .background {
                 Color.clear
                     .sheet(item: $equalizerPresentation, onDismiss: handleOwnedSubSheetDismiss) { request in
@@ -411,25 +496,6 @@ struct PlayerMoreControl: View {
                         .preferredColorScheme(preferredSheetColorScheme)
                     }
             }
-    }
-
-    private func applySecondarySheets<Content: View>(to content: Content) -> some View {
-        content
-            .background {
-                Color.clear
-                    .sheet(isPresented: $showChapterSheet, onDismiss: handleOwnedSubSheetDismiss) {
-                        PlayerChapterSheet(
-                            chapters: player.videoChapters,
-                            currentTime: player.displayTime
-                        ) { chapter in
-                            player.seek(to: chapter.from)
-                            if !player.isPlaying {
-                                player.play()
-                            }
-                        }
-                        .preferredColorScheme(preferredSheetColorScheme)
-                    }
-            }
             .background {
                 Color.clear
                     .sheet(isPresented: $subtitleSheetPresented, onDismiss: handleOwnedSubSheetDismiss) {
@@ -453,9 +519,9 @@ struct PlayerMoreControl: View {
 
     private func applyLifecycleObservers<Content: View>(to content: Content) -> some View {
         content
-            .onChange(of: isCurrentMoreSession, initial: true) { _, current in
+            .onChange(of: isCurrentMenu, initial: true) { _, current in
                 if !current {
-                    invalidateMoreSession()
+                    resetOwnedSubSheets()
                 }
             }
             .onChange(of: isCurrentEqualizerPresentation, initial: true) { _, current in
@@ -468,13 +534,8 @@ struct PlayerMoreControl: View {
                     closeEnhancement(request)
                 }
             }
-            .onChange(of: player.videoChapters.isEmpty) { _, isEmpty in
-                if isEmpty {
-                    showChapterSheet = false
-                }
-            }
             .onDisappear {
-                resetOnDisappear()
+                resetOwnedSubSheets()
             }
     }
 
@@ -523,13 +584,6 @@ struct PlayerMoreControl: View {
         return player.isCurrentPresentationReceipt(presentationReceipt, hostIdentity: fullscreenHostIdentity)
     }
 
-    private var isCurrentMoreSession: Bool {
-        !PlayerMoreSheetPolicy.shouldDismissForInvalidation(
-            isPresented: isMorePresented,
-            isAdmitted: isCurrentSession(activeSession)
-        )
-    }
-
     private var isCurrentEqualizerPresentation: Bool {
         guard let equalizerPresentation else { return true }
         return isCurrentMenu && player.equalizerPresentationIdentity == equalizerPresentation.identity
@@ -543,7 +597,6 @@ struct PlayerMoreControl: View {
         equalizerPresentation != nil
             || enhancementPresentation != nil
             || gifCreatorRequest != nil
-            || showChapterSheet
             || subtitleSheetPresented
     }
 
@@ -576,144 +629,78 @@ struct PlayerMoreControl: View {
         )
     }
 
-    private func isCurrentSession(_ session: MoreSessionSnapshot?) -> Bool {
-        guard let session, isCurrentMenu else { return false }
-        return screenLease == session.screenLease
-            && presentationReceipt == session.receipt
-            && fullscreenHostIdentity == session.hostIdentity
-            && player.loadGeneration == session.loadGeneration
-            && player.currentSource == session.streamSource
+    // MARK: - Sub-Panel & Direct Actions
+
+    private func openGIFCreator() {
+        guard isCurrentMenu, let request = PlayerMoreGIFCreatorRequest.capture(from: player) else { return }
+        player.setDanmakuSettingsHold(true)
+        gifCreatorRequest = request
     }
 
-    // MARK: - Actions & Follow-Up Transitions
+    private func openSubtitleSettings() {
+        guard isCurrentMenu else { return }
+        if let onSubtitleSettings {
+            onSubtitleSettings()
+        } else {
+            player.setDanmakuSettingsHold(true)
+            subtitleSheetPresented = true
+        }
+    }
 
-    private func openMoreSheet() {
-        guard isCurrentMenu, let screenLease else { return }
-        activeSession = MoreSessionSnapshot(
+    private func openVideoEnhancement() {
+        guard isCurrentMenu,
+              let scope = currentEnhancementScope,
+              experiments.isCurrentAccess(scope.access) else { return }
+        let request = PlayerVideoEnhancementPresentation(scope: scope)
+        if let onOpenVideoEnhancementDrawer {
+            onOpenVideoEnhancementDrawer(request)
+        } else {
+            player.setDanmakuSettingsHold(true)
+            enhancementPresentation = request
+        }
+    }
+
+    private func selectEqualizerPreset(_ presetID: String?) {
+        guard isCurrentMenu,
+              let identity = player.equalizerPresentationIdentity,
+              let access = experiments.captureAccess(.equalizer),
+              let screenLease,
+              identity.owner == screenLease,
+              experiments.isCurrentAccess(access) else { return }
+        var config = player.equalizerConfiguration
+        if let presetID {
+            config = config.selectingPreset(presetID)
+            config.enabled = true
+        } else {
+            config.enabled = false
+        }
+        player.updateEqualizer(config, presentation: identity, access: access)
+    }
+
+    private func openEqualizer() {
+        guard isCurrentMenu,
+              let identity = player.equalizerPresentationIdentity,
+              let access = experiments.captureAccess(.equalizer),
+              let screenLease,
+              identity.owner == screenLease,
+              experiments.isCurrentAccess(access) else { return }
+        let request = PlayerEqualizerDrawerRequest(
+            identity: identity,
+            access: access,
             screenLease: screenLease,
             receipt: presentationReceipt,
-            hostIdentity: fullscreenHostIdentity,
-            loadGeneration: player.loadGeneration,
-            streamSource: player.currentSource
+            hostIdentity: fullscreenHostIdentity
         )
-        pendingFollowUp = nil
-        player.setDanmakuSettingsHold(true)
-        isMorePresented = true
-    }
-
-    private func scheduleFollowUp(_ action: PlayerMoreFollowUpAction) {
-        guard let session = activeSession, isCurrentSession(session) else {
-            invalidateMoreSession()
-            return
-        }
-        pendingFollowUp = PendingFollowUp(action: action, session: session)
-        isMorePresented = false
-    }
-
-    private func handleMoreSheetDismiss() {
-        let queued = pendingFollowUp
-        pendingFollowUp = nil
-        activeSession = nil
-
-        let admittedAction = PlayerMoreSheetPolicy.shouldExecuteFollowUp(
-            queued?.action,
-            isAdmitted: isCurrentSession(queued?.session)
-        )
-        if let action = admittedAction {
-            executeFollowUp(action)
-        } else if PlayerMoreSheetPolicy.shouldReleaseHoldOnMoreDismiss(
-            pendingFollowUp: nil,
-            hasActiveOwnedSubSheet: hasActiveOwnedSubSheet
-        ) {
-            releaseHoldIfOwned()
-        }
-    }
-
-    private func executeFollowUp(_ action: PlayerMoreFollowUpAction) {
-        if !action.preservesControlsHoldDuringHandoff {
-            releaseHoldIfOwned()
-        }
-        switch action {
-        case .switchToStandardView:
-            portraitConfig?.onSwitchToStandardView()
-        case .detailsAndEpisodes:
-            portraitConfig?.onOpenDetails?()
-        case .createGIF:
-            if let request = PlayerMoreGIFCreatorRequest.capture(from: player) {
-                player.setDanmakuSettingsHold(true)
-                gifCreatorRequest = request
-            } else {
-                releaseHoldIfOwned()
-            }
-        case .castToTV:
-            if let onCast {
-                onCast()
-            } else {
-                PlayerCastingController.shared.presentPicker()
-            }
-        case .subtitles:
-            if let onSubtitleSettings {
-                onSubtitleSettings()
-            } else {
-                player.setDanmakuSettingsHold(true)
-                subtitleSheetPresented = true
-            }
-        case .videoEnhancement:
-            if let scope = currentEnhancementScope,
-               experiments.isCurrentAccess(scope.access) {
-                player.setDanmakuSettingsHold(true)
-                enhancementPresentation = PlayerVideoEnhancementPresentation(scope: scope)
-            } else {
-                releaseHoldIfOwned()
-            }
-        case .equalizer:
-            if let identity = player.equalizerPresentationIdentity,
-               let access = experiments.captureAccess(.equalizer),
-               let screenLease,
-               identity.owner == screenLease,
-               experiments.isCurrentAccess(access) {
-                player.setDanmakuSettingsHold(true)
-                equalizerPresentation = EqualizerPresentation(
-                    identity: identity,
-                    access: access,
-                    screenLease: screenLease,
-                    receipt: presentationReceipt,
-                    hostIdentity: fullscreenHostIdentity
-                )
-            } else {
-                releaseHoldIfOwned()
-            }
-        case .chapters:
-            if !player.videoChapters.isEmpty {
-                player.setDanmakuSettingsHold(true)
-                showChapterSheet = true
-            } else {
-                releaseHoldIfOwned()
-            }
-        case .danmakuSettings:
-            if let onDanmakuSettings {
-                onDanmakuSettings()
-            } else {
-                releaseHoldIfOwned()
-            }
-        case .sponsorBlock:
-            onSponsorBlock?()
-        case .download:
-            onDownload?()
-        case .hideVideo:
-            onHideVideo?()
-        case .blockOwner:
-            onBlockOwner?()
-        case .report:
-            onReport?()
+        if let onOpenEqualizerDrawer {
+            onOpenEqualizerDrawer(request)
+        } else {
+            player.setDanmakuSettingsHold(true)
+            equalizerPresentation = request
         }
     }
 
     private func handleOwnedSubSheetDismiss() {
-        if !PlayerMoreSheetPolicy.shouldHoldControls(
-            isMorePresented: isMorePresented,
-            hasActiveOwnedSubSheet: hasActiveOwnedSubSheet
-        ) {
+        if !PlayerMoreSheetPolicy.shouldHoldControls(hasActiveOwnedSubSheet: hasActiveOwnedSubSheet) {
             releaseHoldIfOwned()
         }
     }
@@ -730,26 +717,11 @@ struct PlayerMoreControl: View {
         }
     }
 
-    private func invalidateMoreSession() {
-        pendingFollowUp = nil
-        activeSession = nil
-        if isMorePresented {
-            isMorePresented = false
-        }
-        if !hasActiveOwnedSubSheet {
-            releaseHoldIfOwned()
-        }
-    }
-
-    private func resetOnDisappear() {
-        let hadAnyPresentation = isMorePresented || hasActiveOwnedSubSheet
-        pendingFollowUp = nil
-        activeSession = nil
-        isMorePresented = false
+    private func resetOwnedSubSheets() {
+        let hadAnyPresentation = hasActiveOwnedSubSheet
         equalizerPresentation = nil
         enhancementPresentation = nil
         gifCreatorRequest = nil
-        showChapterSheet = false
         subtitleSheetPresented = false
         if hadAnyPresentation {
             releaseHoldIfOwned()

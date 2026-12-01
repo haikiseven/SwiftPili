@@ -67,7 +67,14 @@ struct VideoDetailFloatingPlaylistCapsule: View {
 // MARK: - Half-Screen Playlist Drawer Sheet
 
 struct PlayerPlaylistDrawerSheet: View {
+    enum Surface {
+        case sheet
+        case overlay
+    }
+
     let player: PlayerViewModel
+    var surface: Surface = .sheet
+    var onClose: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var editMode: EditMode = .inactive
@@ -84,59 +91,131 @@ struct PlayerPlaylistDrawerSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let queue {
-                    playlistContent(queue: queue)
-                } else {
-                    ContentUnavailableView(
-                        "Playlist Ended",
-                        systemImage: "list.bullet.rectangle"
-                    )
-                }
-            }
-            .navigationTitle(navigationTitleText)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if queue?.isPlaylist == true {
-                        Button("Exit Playlist", role: .destructive) {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            player.exitPlaylistMode()
-                            dismiss()
-                        }
-                        .accessibilityIdentifier("playlistDrawer.exit")
-                    }
-                }
-
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let queue, queue.isMutableQueue {
-                        mutableQueueOrderMenu(queue: queue)
-                    }
-
-                    Button("Done") {
-                        if editMode == .active {
-                            withAnimation(.snappy(duration: 0.22)) {
-                                editMode = .inactive
-                            }
-                        } else {
-                            dismiss()
-                        }
-                    }
-                }
+        Group {
+            switch surface {
+            case .sheet:
+                sheetBody
+            case .overlay:
+                overlayBody
             }
         }
-        .appAdaptiveSheet(compactDetents: [.medium, .large], padSizing: .form)
-        .accentContentBoundary()
         .onChange(of: queue == nil) { _, isGone in
             if isGone {
-                dismiss()
+                closeDrawer()
             }
         }
         .onChange(of: queue?.isMutableQueue ?? false) { _, isMutable in
             if !isMutable, editMode == .active {
                 editMode = .inactive
             }
+        }
+    }
+
+    private var sheetBody: some View {
+        NavigationStack {
+            drawerMainContent
+                .navigationTitle(navigationTitleText)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        if queue?.isPlaylist == true {
+                            exitPlaylistButton
+                        }
+                    }
+
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if let queue, queue.isMutableQueue {
+                            mutableQueueOrderMenu(queue: queue)
+                        }
+
+                        Button("Done") {
+                            handleDoneTap()
+                        }
+                    }
+                }
+        }
+        .appAdaptiveSheet(
+            compactDetents: [.medium, .large],
+            padSizing: .form,
+            interactiveUpThrough: .medium
+        )
+        .accentContentBoundary()
+    }
+
+    private var overlayBody: some View {
+        let shape = RoundedRectangle(cornerRadius: AppRadius.panel, style: .continuous)
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text(navigationTitleText)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                if let queue, queue.isMutableQueue {
+                    mutableQueueOrderMenu(queue: queue)
+                }
+                if queue?.isPlaylist == true {
+                    exitPlaylistButton
+                        .font(.caption.weight(.semibold))
+                }
+                Button("Done") {
+                    handleDoneTap()
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.biliAccent)
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider().overlay(.white.opacity(0.12))
+
+            drawerMainContent
+                .scrollContentBackground(.hidden)
+        }
+        .frame(width: 348)
+        .clipShape(shape)
+        .appGlass(in: shape)
+        .environment(\.colorScheme, .dark)
+        .accentContentBoundary()
+    }
+
+    @ViewBuilder
+    private var drawerMainContent: some View {
+        if let queue {
+            playlistContent(queue: queue)
+        } else {
+            ContentUnavailableView(
+                "Playlist Ended",
+                systemImage: "list.bullet.rectangle"
+            )
+        }
+    }
+
+    private var exitPlaylistButton: some View {
+        Button("Exit Playlist", role: .destructive) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            player.exitPlaylistMode()
+            closeDrawer()
+        }
+        .accessibilityIdentifier("playlistDrawer.exit")
+    }
+
+    private func handleDoneTap() {
+        if editMode == .active {
+            withAnimation(.snappy(duration: 0.22)) {
+                editMode = .inactive
+            }
+        } else {
+            closeDrawer()
+        }
+    }
+
+    private func closeDrawer() {
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
         }
     }
 

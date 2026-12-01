@@ -112,24 +112,25 @@ struct OfflinePlaylistPlaybackTests {
         #expect(unchanged == namedContext)
     }
 
-    // MARK: - 2. PlayerMoreSheetPolicy Offline Resume Support
+    // MARK: - 2. PlayerMoreSheetPolicy Offline UIMenu Support
 
-    @Test("PlayerMoreSheetPolicy exposes Resume Last Position in offline mode while excluding live mode")
-    func moreSheetExposesResumeLastPositionForOffline() {
+    @Test("PlayerMoreSheetPolicy exposes Speed and Subtitles in offline UIMenu while omitting Cast and Resolution")
+    func moreMenuExposesOfflinePlaybackControls() {
         let offlineContext = PlayerMoreSheetContext(
             mode: .offline,
             isPortraitFullscreen: true,
             canCreateGIF: true,
             hasAvailableQualities: true
         )
-        let offlinePrefs = PlayerMoreSheetPolicy.preferenceItems(for: offlineContext)
-        #expect(offlinePrefs.contains(.resumeLastPosition))
-        #expect(offlinePrefs.contains(.playbackSpeed))
-        #expect(!offlinePrefs.contains(.resolution))
-        #expect(!PlayerMoreSheetPolicy.quickTiles(for: offlineContext).contains(.castToTV))
+        let offlineItems = PlayerMoreSheetPolicy.playbackItems(for: offlineContext)
+        #expect(offlineItems.contains(.playbackSpeed))
+        #expect(offlineItems.contains(.subtitles))
+        #expect(!offlineItems.contains(.resolution))
+        #expect(!PlayerMoreSheetPolicy.topActions(for: offlineContext).contains(.castToTV))
 
         let liveContext = PlayerMoreSheetContext(mode: .live)
-        #expect(!PlayerMoreSheetPolicy.preferenceItems(for: liveContext).contains(.resumeLastPosition))
+        #expect(!PlayerMoreSheetPolicy.playbackItems(for: liveContext).contains(.playbackSpeed))
+        #expect(!PlayerMoreSheetPolicy.playbackItems(for: liveContext).contains(.subtitles))
     }
 
     // MARK: - 3. OfflinePlaylistOrderOption Mapping

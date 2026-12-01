@@ -1,7 +1,14 @@
 import SwiftUI
 
 struct SponsorBlockPanel: View {
+    enum Surface {
+        case sheet
+        case overlay
+    }
+
     let vm: PlayerViewModel
+    var surface: Surface = .sheet
+    var onClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     private var manager: SponsorBlockManager { SponsorBlockManager.shared }
@@ -20,28 +27,73 @@ struct SponsorBlockPanel: View {
     }
 
     @ViewBuilder private var accentedBody: some View {
-        NavigationStack {
-            List {
-                segmentsSection
-                submitSection
+        switch surface {
+        case .sheet:
+            NavigationStack {
+                panelList
+                    .navigationTitle("SponsorBlock")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { closePanel() }
+                        }
+                    }
             }
-            .navigationTitle("SponsorBlock")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+            .appAdaptiveSheet(
+                compactDetents: [.medium, .large],
+                padSizing: .form,
+                interactiveUpThrough: .medium
+            )
+
+        case .overlay:
+            let shape = RoundedRectangle(cornerRadius: AppRadius.panel, style: .continuous)
+            VStack(spacing: 0) {
+                HStack {
+                    Text("SponsorBlock")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button("Done") { closePanel() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.biliAccent)
+                        .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider().overlay(.white.opacity(0.12))
+
+                panelList
+                    .scrollContentBackground(.hidden)
             }
-            .alert(
-                "SponsorBlock",
-                isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
-            ) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(errorMessage ?? "")
-            }
+            .frame(width: 348)
+            .clipShape(shape)
+            .appGlass(in: shape)
+            .environment(\.colorScheme, .dark)
         }
-        .appAdaptiveSheet(padSizing: .form)
+    }
+
+    private var panelList: some View {
+        List {
+            segmentsSection
+            submitSection
+        }
+        .alert(
+            "SponsorBlock",
+            isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func closePanel() {
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
     }
 
     // MARK: Segments
@@ -169,7 +221,7 @@ struct SponsorBlockPanel: View {
 
     private func jump(to time: Double) async {
         vm.seek(to: time)
-        dismiss()
+        closePanel()
     }
 
     private func vote(_ seg: SponsorSegment, type: Int) async {

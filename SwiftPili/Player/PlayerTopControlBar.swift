@@ -44,8 +44,10 @@ struct PlayerTopControlBar: View {
     @Binding var danmakuPanelPresented: Bool
     @Binding var subtitlePanelPresented: Bool
     @Binding var showSponsorBlock: Bool
+    @Binding var playlistPanelPresented: Bool
+    var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
+    var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
     @AppStorage(DanmakuFeatureGate.defaultsKey) private var danmakuEnabled = false
-    @State private var playlistSheetPresented = false
     @State private var barWidth: CGFloat = 0
 
     private var isNarrowFullscreenBar: Bool {
@@ -201,7 +203,7 @@ struct PlayerTopControlBar: View {
                 if player.isFullscreen {
                     if let drawerQueue = activeFullscreenDrawerQueue {
                         Button {
-                            playlistSheetPresented = true
+                            playlistPanelPresented = true
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "list.bullet.rectangle")
@@ -218,7 +220,10 @@ struct PlayerTopControlBar: View {
                     }
 
                     Menu {
-                        subtitleMenuItems
+                        PlayerSubtitleQuickMenuItems(
+                            player: player,
+                            onOpenSubtitleSettings: toggleSubtitleSettingsPanel
+                        )
                     } label: {
                         Image(systemName: player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble")
                             .playerChromeCapsule(horizontal: 10, minHeight: 44)
@@ -249,7 +254,9 @@ struct PlayerTopControlBar: View {
                 } : nil,
                 onCast: supportsCasting ? {
                     PlayerCastingController.shared.presentPicker()
-                } : nil
+                } : nil,
+                onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
+                onOpenEqualizerDrawer: onOpenEqualizerDrawer
             )
             .accessibilityIdentifier("player.more")
         }
@@ -269,7 +276,7 @@ struct PlayerTopControlBar: View {
         .onChange(of: player.isFullscreen) { _, _ in
             danmakuPanelPresented = false
             subtitlePanelPresented = false
-            playlistSheetPresented = false
+            playlistPanelPresented = false
             syncControlsHold()
         }
         .onChange(of: danmakuEnabled) { _, enabled in
@@ -281,24 +288,21 @@ struct PlayerTopControlBar: View {
         .onChange(of: subtitlePanelPresented) { _, _ in
             syncControlsHold()
         }
-        .onChange(of: playlistSheetPresented) { _, _ in
+        .onChange(of: playlistPanelPresented) { _, _ in
             syncControlsHold()
         }
         .onChange(of: !player.hasDrawerQueue && player.activePlaylistQueue == nil) { _, isGone in
             if isGone {
-                playlistSheetPresented = false
+                playlistPanelPresented = false
             }
         }
         .onDisappear {
-            playlistSheetPresented = false
+            playlistPanelPresented = false
             if screenLease.map(player.isCurrentOwner) ?? false {
                 danmakuPanelPresented = false
                 subtitlePanelPresented = false
                 player.setDanmakuSettingsHold(false)
             }
-        }
-        .sheet(isPresented: $playlistSheetPresented) {
-            PlayerPlaylistDrawerSheet(player: player)
         }
     }
 
@@ -306,7 +310,7 @@ struct PlayerTopControlBar: View {
         player.setDanmakuSettingsHold(
             danmakuPanelPresented
                 || subtitlePanelPresented
-                || playlistSheetPresented
+                || playlistPanelPresented
         )
     }
 
@@ -336,129 +340,6 @@ struct PlayerTopControlBar: View {
     private func openDanmakuSettingsPanel() {
         danmakuPanelPresented = true
         syncControlsHold()
-    }
-
-    @ViewBuilder
-    private var subtitleMenuItems: some View {
-        Button {
-            player.turnOffAllSubtitles()
-        } label: {
-            HStack {
-                Text("Off")
-                if !player.hasAnyActiveSubtitle {
-                    Image(systemName: "checkmark")
-                }
-            }
-        }
-
-        if !player.availableSubtitles.isEmpty {
-            Section("Bilibili Cloud Subtitles") {
-                ForEach(Array(player.availableSubtitles.enumerated()), id: \.offset) { _, item in
-                    Button {
-                        Task { await player.selectSubtitle(item) }
-                    } label: {
-                        HStack {
-                            Text(item.menuDisplayTitle)
-                            if let lan = item.lan,
-                               lan == player.activeSubtitleLan || lan == player.secondarySubtitleLan {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-
-                if player.availableSubtitles.count >= 2 {
-                    Menu {
-                        Button {
-                            Task { await player.selectSecondarySubtitleTrack(id: nil) }
-                        } label: {
-                            HStack {
-                                Text("Off")
-                                if player.secondarySubtitleLan == nil {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                        ForEach(Array(player.availableSubtitles.enumerated()), id: \.offset) { _, item in
-                            if let lan = item.lan, lan != player.activeSubtitleLan {
-                                Button {
-                                    Task { await player.selectSecondarySubtitleTrack(id: lan) }
-                                } label: {
-                                    HStack {
-                                        Text(item.menuDisplayTitle)
-                                        if lan == player.secondarySubtitleLan {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Secondary Subtitle (Bilingual)", systemImage: "captions.bubble")
-                    }
-                }
-            }
-        }
-
-        if !player.importedSubtitleTracks.isEmpty {
-            Section("Local Subtitle File (.srt / .vtt)") {
-                ForEach(player.importedSubtitleTracks) { track in
-                    Button {
-                        Task { await player.selectPrimarySubtitleTrack(id: track.id) }
-                    } label: {
-                        HStack {
-                            Text(track.displayName)
-                            if track.id == player.activeSubtitleLan || track.id == player.secondarySubtitleLan {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if ((player.activeSubtitleLan != nil || player.isAutoTranslationEnabled) && player.supportsAutoSubtitleTranslation)
-            || player.supportsSystemSpeechSubtitles {
-            Divider()
-        }
-
-        if (player.activeSubtitleLan != nil || player.isAutoTranslationEnabled), player.supportsAutoSubtitleTranslation {
-            Button {
-                player.setAutoSubtitleTranslationEnabled(!player.isAutoTranslationEnabled)
-            } label: {
-                HStack {
-                    Label {
-                        Text("Offline Translation")
-                            + Text(verbatim: " (\(player.subtitleTranslationTargetLanguage.shortLabel))")
-                    } icon: {
-                        Image(systemName: "translate")
-                    }
-                    if player.isAutoTranslationEnabled {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-        }
-
-        if player.supportsSystemSpeechSubtitles {
-            Button {
-                player.setSystemSpeechSubtitlesEnabled(!player.isSpeechSubtitleEnabled)
-            } label: {
-                HStack {
-                    Label("Live Speech", systemImage: "waveform")
-                    if player.isSpeechSubtitleEnabled {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-        }
-
-        Divider()
-        Button {
-            toggleSubtitleSettingsPanel()
-        } label: {
-            Label("Subtitle Settings & Bilingual…", systemImage: "slider.horizontal.3")
-        }
     }
 
     private var liveSleepTimerMenu: some View {
@@ -518,7 +399,7 @@ struct PlayerTopControlBar: View {
             }
             if let drawerQueue = activeFullscreenDrawerQueue {
                 Button {
-                    playlistSheetPresented = true
+                    playlistPanelPresented = true
                 } label: {
                     let formatKey = drawerQueue.isPlaylist
                         ? String(localized: "Playlist (%lld/%lld)")
@@ -553,7 +434,10 @@ struct PlayerTopControlBar: View {
                 }
             }
             Menu {
-                subtitleMenuItems
+                PlayerSubtitleQuickMenuItems(
+                    player: player,
+                    onOpenSubtitleSettings: toggleSubtitleSettingsPanel
+                )
             } label: {
                 Label(
                     "Subtitles",

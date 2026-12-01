@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Pure Policy & Follow-Up Types
+// MARK: - Pure Policy & Menu Structure Types
 
 struct PlayerMoreSheetContext: Equatable, Sendable {
     var mode: PlayerMode
@@ -32,78 +32,42 @@ enum PlayerMorePortraitShortcut: String, CaseIterable, Identifiable, Equatable, 
     var id: String { rawValue }
 }
 
-enum PlayerMoreQuickTile: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
-    case createGIF
+enum PlayerMoreTopAction: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case castToTV
-    case subtitles
-    case sleepTimer
-    case aspectMode
-    case dynamicVideoHaptics
-    case videoEnhancement
-    case equalizer
+    case download
+    case createGIF
 
     var id: String { rawValue }
 }
 
-enum PlayerMorePreferenceItem: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+enum PlayerMorePlaybackItem: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case playbackSpeed
     case resolution
+    case subtitles
     case chapters
+    case displayAndAudio
     case danmakuSettings
     case sponsorBlock
-    case skipIntroOutro
-    case resumeLastPosition
-    case loadingDisplayMode
+    case sleepTimer
 
     var id: String { rawValue }
 }
 
-enum PlayerMoreManagementItem: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
-    case playbackInfo
-    case download
-    case hideVideo
-    case blockOwner
-    case report
-
-    var id: String { rawValue }
-}
-
-enum PlayerMoreFollowUpAction: String, Equatable, Hashable, Sendable {
-    case switchToStandardView
-    case detailsAndEpisodes
-    case createGIF
-    case castToTV
-    case subtitles
+enum PlayerMoreDisplayAudioFeature: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+    case aspectMode
     case videoEnhancement
     case equalizer
-    case chapters
-    case danmakuSettings
-    case sponsorBlock
-    case download
+    case dynamicVideoHaptics
+
+    var id: String { rawValue }
+}
+
+enum PlayerMoreFeedbackItem: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case hideVideo
     case blockOwner
     case report
 
-    var preservesControlsHoldDuringHandoff: Bool {
-        switch self {
-        case .createGIF,
-             .subtitles,
-             .videoEnhancement,
-             .equalizer,
-             .chapters,
-             .danmakuSettings:
-            true
-        case .switchToStandardView,
-             .detailsAndEpisodes,
-             .castToTV,
-             .sponsorBlock,
-             .download,
-             .hideVideo,
-             .blockOwner,
-             .report:
-            false
-        }
-    }
+    var id: String { rawValue }
 }
 
 enum PlayerMoreSheetPolicy {
@@ -119,33 +83,22 @@ enum PlayerMoreSheetPolicy {
         return items
     }
 
-    static func quickTiles(for context: PlayerMoreSheetContext) -> [PlayerMoreQuickTile] {
-        var tiles: [PlayerMoreQuickTile] = []
-        if context.canCreateGIF {
-            tiles.append(.createGIF)
-        }
+    static func topActions(for context: PlayerMoreSheetContext) -> [PlayerMoreTopAction] {
+        var actions: [PlayerMoreTopAction] = []
         if context.mode != .offline {
-            tiles.append(.castToTV)
+            actions.append(.castToTV)
         }
-        tiles.append(.subtitles)
-        tiles.append(.sleepTimer)
-        tiles.append(.aspectMode)
-        if context.mode != .live {
-            tiles.append(.dynamicVideoHaptics)
+        if context.hasDownload {
+            actions.append(.download)
         }
-        if context.isVideoEnhancementAllowed,
-           context.isVideoEnhancementEligible,
-           context.hasVideoEnhancementPresentation {
-            tiles.append(.videoEnhancement)
+        if context.canCreateGIF {
+            actions.append(.createGIF)
         }
-        if context.isEqualizerAllowed, context.hasEqualizerPresentation {
-            tiles.append(.equalizer)
-        }
-        return tiles
+        return actions
     }
 
-    static func preferenceItems(for context: PlayerMoreSheetContext) -> [PlayerMorePreferenceItem] {
-        var items: [PlayerMorePreferenceItem] = []
+    static func playbackItems(for context: PlayerMoreSheetContext) -> [PlayerMorePlaybackItem] {
+        var items: [PlayerMorePlaybackItem] = []
         if context.mode.supportsPlaybackRate {
             items.append(.playbackSpeed)
         }
@@ -154,30 +107,41 @@ enum PlayerMoreSheetPolicy {
            context.hasAvailableQualities {
             items.append(.resolution)
         }
+        if context.mode != .live {
+            items.append(.subtitles)
+        }
         if context.hasVideoChapters {
             items.append(.chapters)
         }
+        items.append(.displayAndAudio)
         if context.hasDanmakuSettings {
             items.append(.danmakuSettings)
         }
         if context.hasSponsorBlock {
             items.append(.sponsorBlock)
         }
-        if context.showsAnimeOptions {
-            items.append(.skipIntroOutro)
-        }
-        if context.mode.usesOnlineVODServices || context.mode == .offline {
-            items.append(.resumeLastPosition)
-        }
-        items.append(.loadingDisplayMode)
+        items.append(.sleepTimer)
         return items
     }
 
-    static func managementItems(for context: PlayerMoreSheetContext) -> [PlayerMoreManagementItem] {
-        var items: [PlayerMoreManagementItem] = [.playbackInfo]
-        if context.hasDownload {
-            items.append(.download)
+    static func displayAudioFeatures(for context: PlayerMoreSheetContext) -> [PlayerMoreDisplayAudioFeature] {
+        var features: [PlayerMoreDisplayAudioFeature] = [.aspectMode]
+        if context.isVideoEnhancementAllowed,
+           context.isVideoEnhancementEligible,
+           context.hasVideoEnhancementPresentation {
+            features.append(.videoEnhancement)
         }
+        if context.isEqualizerAllowed, context.hasEqualizerPresentation {
+            features.append(.equalizer)
+        }
+        if context.mode != .live {
+            features.append(.dynamicVideoHaptics)
+        }
+        return features
+    }
+
+    static func feedbackItems(for context: PlayerMoreSheetContext) -> [PlayerMoreFeedbackItem] {
+        var items: [PlayerMoreFeedbackItem] = []
         if context.hasHideVideo {
             items.append(.hideVideo)
         }
@@ -202,36 +166,8 @@ enum PlayerMoreSheetPolicy {
         return all[(index + 1) % all.count]
     }
 
-    static func shouldExecuteFollowUp(
-        _ pending: PlayerMoreFollowUpAction?,
-        isAdmitted: Bool
-    ) -> PlayerMoreFollowUpAction? {
-        guard isAdmitted else { return nil }
-        return pending
-    }
-
-    static func shouldDismissForInvalidation(isPresented: Bool, isAdmitted: Bool) -> Bool {
-        isPresented && !isAdmitted
-    }
-
-    static func shouldHoldControls(
-        isMorePresented: Bool,
-        hasActiveOwnedSubSheet: Bool
-    ) -> Bool {
-        isMorePresented || hasActiveOwnedSubSheet
-    }
-
-    static func shouldReleaseHoldOnMoreDismiss(
-        pendingFollowUp: PlayerMoreFollowUpAction?,
-        hasActiveOwnedSubSheet: Bool
-    ) -> Bool {
-        if hasActiveOwnedSubSheet {
-            return false
-        }
-        if let pendingFollowUp, pendingFollowUp.preservesControlsHoldDuringHandoff {
-            return false
-        }
-        return true
+    static func shouldHoldControls(hasActiveOwnedSubSheet: Bool) -> Bool {
+        hasActiveOwnedSubSheet
     }
 }
 
@@ -284,871 +220,660 @@ struct PlayerVideoEnhancementPresentation: Identifiable {
     let scope: PlayerVideoEnhancementScope
 }
 
-// MARK: - Unified Half-Sheet Control Panel
+// MARK: - Reusable Quick Subtitle Menu Items
 
-struct PlayerMoreSheetView: View {
+struct PlayerSubtitleQuickMenuItems: View {
+    let player: PlayerViewModel
+    var actionAdmission: () -> Bool = { true }
+    let onOpenSubtitleSettings: () -> Void
+
+    var body: some View {
+        Button {
+            guard actionAdmission() else { return }
+            player.turnOffAllSubtitles()
+        } label: {
+            HStack {
+                Text("Off")
+                if !player.hasAnyActiveSubtitle {
+                    Image(systemName: "checkmark")
+                }
+            }
+        }
+
+        if !player.availableSubtitles.isEmpty {
+            Section("Bilibili Cloud Subtitles") {
+                ForEach(Array(player.availableSubtitles.enumerated()), id: \.offset) { _, item in
+                    Button {
+                        guard actionAdmission() else { return }
+                        Task { await player.selectSubtitle(item) }
+                    } label: {
+                        HStack {
+                            Text(item.menuDisplayTitle)
+                            if let lan = item.lan,
+                               lan == player.activeSubtitleLan || lan == player.secondarySubtitleLan {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+
+                if player.availableSubtitles.count >= 2 {
+                    secondarySubtitleMenu
+                }
+            }
+        }
+
+        if !player.importedSubtitleTracks.isEmpty {
+            Section("Local Subtitle File (.srt / .vtt)") {
+                ForEach(player.importedSubtitleTracks) { track in
+                    Button {
+                        guard actionAdmission() else { return }
+                        Task { await player.selectPrimarySubtitleTrack(id: track.id) }
+                    } label: {
+                        HStack {
+                            Text(track.displayName)
+                            if track.id == player.activeSubtitleLan || track.id == player.secondarySubtitleLan {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if ((player.activeSubtitleLan != nil || player.isAutoTranslationEnabled) && player.supportsAutoSubtitleTranslation)
+            || player.supportsSystemSpeechSubtitles {
+            Divider()
+        }
+
+        if (player.activeSubtitleLan != nil || player.isAutoTranslationEnabled),
+           player.supportsAutoSubtitleTranslation {
+            Button {
+                guard actionAdmission() else { return }
+                player.setAutoSubtitleTranslationEnabled(!player.isAutoTranslationEnabled)
+            } label: {
+                HStack {
+                    Label {
+                        Text("Offline Translation")
+                            + Text(verbatim: " (\(player.subtitleTranslationTargetLanguage.shortLabel))")
+                    } icon: {
+                        Image(systemName: "translate")
+                    }
+                    if player.isAutoTranslationEnabled {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+        }
+
+        if player.supportsSystemSpeechSubtitles {
+            Button {
+                guard actionAdmission() else { return }
+                player.setSystemSpeechSubtitlesEnabled(!player.isSpeechSubtitleEnabled)
+            } label: {
+                HStack {
+                    Label("Live Speech", systemImage: "waveform")
+                    if player.isSpeechSubtitleEnabled {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+        }
+
+        Divider()
+        Button {
+            guard actionAdmission() else { return }
+            onOpenSubtitleSettings()
+        } label: {
+            Label("Subtitle Settings & Bilingual…", systemImage: "slider.horizontal.3")
+        }
+    }
+
+    private var secondarySubtitleMenu: some View {
+        Menu {
+            Button {
+                guard actionAdmission() else { return }
+                Task { await player.selectSecondarySubtitleTrack(id: nil) }
+            } label: {
+                HStack {
+                    Text("Off")
+                    if player.secondarySubtitleLan == nil {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+            ForEach(Array(player.availableSubtitles.enumerated()), id: \.offset) { _, item in
+                if let lan = item.lan, lan != player.activeSubtitleLan {
+                    Button {
+                        guard actionAdmission() else { return }
+                        Task { await player.selectSecondarySubtitleTrack(id: lan) }
+                    } label: {
+                        HStack {
+                            Text(item.menuDisplayTitle)
+                            if lan == player.secondarySubtitleLan {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label("Secondary Subtitle (Bilingual)", systemImage: "captions.bubble")
+        }
+    }
+}
+
+// MARK: - Native Compact UIMenu Content
+
+struct PlayerMoreMenuActions {
+    var onSwitchToStandardView: (() -> Void)?
+    var onOpenDetails: (() -> Void)?
+    var onCast: (() -> Void)?
+    var onDownload: (() -> Void)?
+    var onCreateGIF: (() -> Void)?
+    var onOpenSubtitleSettings: () -> Void
+    var onOpenVideoEnhancement: () -> Void
+    var onSelectEqualizerPreset: (String?) -> Void
+    var onOpenEqualizer: () -> Void
+    var onOpenDanmakuSettings: (() -> Void)?
+    var onOpenSponsorBlock: (() -> Void)?
+    var onHideVideo: (() -> Void)?
+    var onBlockOwner: (() -> Void)?
+    var onReport: (() -> Void)?
+}
+
+struct PlayerMoreMenuContent: View {
     let player: PlayerViewModel
     let policyContext: PlayerMoreSheetContext
     let actionAdmission: () -> Bool
-    let onRequestFollowUp: (PlayerMoreFollowUpAction) -> Void
-    let onClose: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var resumeOn = PlayerPlaybackPreferences.resumePlayback
-    @State private var skipOn = PlayerPlaybackPreferences.animeSkipIntroOutro
-    @State private var dynamicVideoHapticsOn = PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
-    @AppStorage(PlayerPlaybackPreferences.loadingDisplayModeKey) private var loadingDisplayModeRaw = ""
-    @AppStorage(PlayerPlaybackPreferences.speedCapsulePersistenceKey) private var speedCapsulePersistenceRaw = ""
-    @AppStorage("show_network_speed") private var legacyShowNetworkSpeed = false
+    let actions: PlayerMoreMenuActions
 
     private var castingController: PlayerCastingController { PlayerCastingController.shared }
 
-    private var isDynamicVideoHapticsEnabled: Bool {
-        _ = dynamicVideoHapticsOn
-        return PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
-    }
-
-    private var activeLoadingDisplayMode: PlayerLoadingDisplayMode {
-        _ = loadingDisplayModeRaw
-        _ = legacyShowNetworkSpeed
-        return PlayerPlaybackPreferences.loadingDisplayMode
-    }
-
-    private var activeSpeedCapsulePersistence: PlayerSpeedCapsulePersistence {
-        _ = speedCapsulePersistenceRaw
-        return PlayerPlaybackPreferences.speedCapsulePersistence
-    }
-
     var body: some View {
-        NavigationStack {
-            sheetContent
-                .navigationTitle("More Options")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { onClose() }
-                    }
-                }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationContentInteraction(.scrolls)
-        .accentContentBoundary()
-        .onAppear {
-            resumeOn = PlayerPlaybackPreferences.resumePlayback
-            skipOn = PlayerPlaybackPreferences.animeSkipIntroOutro
-            dynamicVideoHapticsOn = PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
-        }
-    }
-
-    private var sheetContent: some View {
         let portraitShortcuts = PlayerMoreSheetPolicy.portraitShortcuts(for: policyContext)
-        let quickTiles = PlayerMoreSheetPolicy.quickTiles(for: policyContext)
-        let preferenceItems = PlayerMoreSheetPolicy.preferenceItems(for: policyContext)
-        let managementItems = PlayerMoreSheetPolicy.managementItems(for: policyContext)
+        let topActions = PlayerMoreSheetPolicy.topActions(for: policyContext)
+        let playbackItems = PlayerMoreSheetPolicy.playbackItems(for: policyContext)
+        let feedbackItems = PlayerMoreSheetPolicy.feedbackItems(for: policyContext)
 
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if !portraitShortcuts.isEmpty {
-                    portraitShortcutRow(portraitShortcuts)
-                }
-
-                if !quickTiles.isEmpty {
-                    quickActionsSection(quickTiles)
-                }
-
-                if !preferenceItems.isEmpty {
-                    preferencesSection(preferenceItems)
-                }
-
-                if !managementItems.isEmpty {
-                    managementSection(managementItems)
+        if !portraitShortcuts.isEmpty {
+            Section {
+                ForEach(portraitShortcuts) { shortcut in
+                    portraitShortcutItem(shortcut)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
         }
-        .background(Color(.systemGroupedBackground))
-    }
 
-    // MARK: - Portrait Top Shortcut Capsules
-
-    private func portraitShortcutRow(_ shortcuts: [PlayerMorePortraitShortcut]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(shortcuts) { shortcut in
-                    portraitShortcutCapsule(shortcut)
+        if topActions.count >= 2 {
+            ControlGroup {
+                ForEach(topActions) { action in
+                    topActionItem(action)
                 }
             }
-            .padding(.vertical, 2)
+        } else if let single = topActions.first {
+            Section {
+                topActionItem(single)
+            }
+        }
+
+        Section {
+            ForEach(playbackItems) { item in
+                playbackMenuItem(item)
+            }
+        }
+
+        Section {
+            playbackInfoToggleButton
+            if feedbackItems.count == 1, let single = feedbackItems.first {
+                feedbackButton(single)
+            } else if feedbackItems.count > 1 {
+                Menu {
+                    ForEach(feedbackItems) { item in
+                        feedbackButton(item)
+                    }
+                } label: {
+                    Label("Feedback & Filter", systemImage: "hand.raised")
+                }
+            }
         }
     }
+
+    // MARK: - Portrait Shortcuts
 
     @ViewBuilder
-    private func portraitShortcutCapsule(_ shortcut: PlayerMorePortraitShortcut) -> some View {
+    private func portraitShortcutItem(_ shortcut: PlayerMorePortraitShortcut) -> some View {
         switch shortcut {
         case .switchToStandardView:
             Button {
                 guard actionAdmission() else { return }
-                onRequestFollowUp(.switchToStandardView)
+                actions.onSwitchToStandardView?()
             } label: {
-                portraitCapsuleLabel(
-                    title: "Switch to Standard View",
-                    systemImage: "rectangle.topthird.inset.filled",
-                    isActive: false
-                )
+                Label("Standard View", systemImage: "rectangle.compress.vertical")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.portrait.switchToStandardView")
 
         case .detailsAndEpisodes:
             Button {
                 guard actionAdmission() else { return }
-                onRequestFollowUp(.detailsAndEpisodes)
+                actions.onOpenDetails?()
             } label: {
-                portraitCapsuleLabel(
-                    title: "Details & Episodes",
-                    systemImage: "info.bubble",
-                    isActive: false
-                )
+                Label("Details & Episodes", systemImage: "list.bullet.below.rectangle")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.portrait.detailsAndEpisodes")
 
         case .pureView:
-            let isOn = player.portraitPureViewEnabled
             Button {
                 guard actionAdmission() else { return }
-                let nextValue = !player.portraitPureViewEnabled
-                player.portraitPureViewEnabled = nextValue
-                if nextValue {
-                    onClose()
-                }
+                player.portraitPureViewEnabled.toggle()
             } label: {
-                portraitCapsuleLabel(
-                    title: "Pure View",
-                    systemImage: isOn ? "eye.slash.fill" : "eye",
-                    isActive: isOn
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.portrait.pureView")
-        }
-    }
-
-    private func portraitCapsuleLabel(
-        title: LocalizedStringKey,
-        systemImage: String,
-        isActive: Bool
-    ) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: systemImage)
-                .font(.caption.weight(.semibold))
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-        }
-        .foregroundStyle(isActive ? Color.biliAccent : .primary)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(portraitCapsuleBackground(isActive: isActive))
-    }
-
-    private func portraitCapsuleBackground(isActive: Bool) -> some View {
-        Capsule()
-            .fill(isActive ? Color.biliAccent.opacity(0.14) : AppFill.card)
-            .overlay {
-                Capsule()
-                    .strokeBorder(
-                        AppStroke.chipBorder(
-                            isSelected: isActive,
-                            tint: Color.biliAccent,
-                            colorScheme: colorScheme
-                        ),
-                        lineWidth: AppStroke.hairlineWidth
-                    )
-            }
-    }
-
-    // MARK: - Section 1: 4-Column Quick Action Grid
-
-    private func quickActionsSection(_ tiles: [PlayerMoreQuickTile]) -> some View {
-        let columns = Array(
-            repeating: GridItem(.flexible(), spacing: 10, alignment: .top),
-            count: 4
-        )
-        return VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("Quick Actions")
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(tiles) { tile in
-                    quickTileView(tile)
+                HStack {
+                    Label("Pure View", systemImage: player.portraitPureViewEnabled ? "eye.slash.fill" : "eye.slash")
+                    if player.portraitPureViewEnabled {
+                        Image(systemName: "checkmark")
+                    }
                 }
             }
         }
     }
+
+    // MARK: - Top ControlGroup Actions
 
     @ViewBuilder
-    private func quickTileView(_ tile: PlayerMoreQuickTile) -> some View {
-        switch tile {
-        case .createGIF:
-            Button {
-                guard actionAdmission() else { return }
-                onRequestFollowUp(.createGIF)
-            } label: {
-                quickTileCard(
-                    title: "Create GIF",
-                    systemImage: "photo.badge.plus",
-                    status: "GIF",
-                    isActive: false
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.tile.createGIF")
-
+    private func topActionItem(_ action: PlayerMoreTopAction) -> some View {
+        switch action {
         case .castToTV:
             Button {
                 guard actionAdmission() else { return }
-                onRequestFollowUp(.castToTV)
+                actions.onCast?()
             } label: {
-                quickTileCard(
-                    title: "Cast to TV",
-                    systemImage: castingController.isActiveCasting ? "tv.fill" : "airplayvideo",
-                    status: castStatusText,
-                    isActive: castingController.isActiveCasting
+                Label(
+                    castingController.isActiveCasting ? "Casting" : "Cast",
+                    systemImage: castingController.isActiveCasting ? "tv.fill" : "airplayvideo"
                 )
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.tile.castToTV")
-
-        case .subtitles:
-            Button {
-                guard actionAdmission() else { return }
-                onRequestFollowUp(.subtitles)
-            } label: {
-                quickTileCard(
-                    title: "Subtitles",
-                    systemImage: player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble",
-                    status: player.activeSubtitleSummaryLabel ?? String(localized: "Off"),
-                    isActive: player.hasAnyActiveSubtitle
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.tile.subtitles")
-
-        case .sleepTimer:
-            Menu {
-                ForEach(PlayerMoreSheetPolicy.sleepTimerOptions(for: player.mode)) { option in
-                    Button {
-                        guard actionAdmission() else { return }
-                        player.setSleepTimer(option)
-                    } label: {
-                        HStack {
-                            Text(option.label)
-                            if option == player.sleepTimerOption {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                quickTileCard(
-                    title: "Sleep Timer",
-                    systemImage: player.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill",
-                    status: player.sleepTimerMenuBadge ?? String(localized: "Off"),
-                    isActive: player.sleepTimerOption != .off
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.tile.sleepTimer")
-
-        case .aspectMode:
-            Menu {
-                ForEach(VideoScaleMode.allCases) { mode in
-                    Button {
-                        guard actionAdmission() else { return }
-                        player.scaleMode = mode
-                    } label: {
-                        HStack {
-                            Text(mode.label)
-                            if mode == player.scaleMode {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                quickTileCard(
-                    title: "Aspect Mode",
-                    systemImage: "aspectratio",
-                    status: player.scaleMode.label,
-                    isActive: player.scaleMode != .fit
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.tile.aspectMode")
-
-        case .dynamicVideoHaptics:
-            let isOn = isDynamicVideoHapticsEnabled
-            Button {
-                guard actionAdmission() else { return }
-                let nextValue = !PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
-                dynamicVideoHapticsOn = nextValue
-                PlayerPlaybackPreferences.dynamicVideoHapticsEnabled = nextValue
-                PlayerHapticsManager.shared.dynamicVideoHapticsEnabled = nextValue
-                PlayerHapticsManager.shared.syncPlaybackState(player: player)
-            } label: {
-                quickTileCard(
-                    title: "Dynamic Video Haptics",
-                    systemImage: "waveform.path",
-                    status: isOn ? String(localized: "On") : String(localized: "Off"),
-                    isActive: isOn
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.tile.dynamicVideoHaptics")
-
-        case .videoEnhancement:
-            let unavailable = player.videoEnhancementUnavailableDisplayReason != nil
-            Button {
-                guard actionAdmission(), !unavailable else { return }
-                onRequestFollowUp(.videoEnhancement)
-            } label: {
-                quickTileCard(
-                    title: "Video Enhancement",
-                    systemImage: "sparkles.tv",
-                    status: enhancementStatusText,
-                    isActive: player.videoEnhancementControlStatus.isActive
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(unavailable)
-            .opacity(unavailable ? 0.52 : 1.0)
-            .accessibilityIdentifier("player.moreSheet.tile.videoEnhancement")
-
-        case .equalizer:
-            Button {
-                guard actionAdmission() else { return }
-                onRequestFollowUp(.equalizer)
-            } label: {
-                quickTileCard(
-                    title: "Equalizer",
-                    systemImage: "slider.vertical.3",
-                    status: PlayerEqualizerDisplay.summary(for: player.equalizerConfiguration),
-                    isActive: player.equalizerConfiguration.enabled
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.moreSheet.tile.equalizer")
-        }
-    }
-
-    private func quickTileCard(
-        title: LocalizedStringKey,
-        systemImage: String,
-        status: String,
-        isActive: Bool
-    ) -> some View {
-        VStack(spacing: 6) {
-            quickTileIcon(systemImage: systemImage, isActive: isActive)
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .minimumScaleFactor(0.85)
-            Text(verbatim: status)
-                .font(.caption2)
-                .foregroundStyle(isActive ? Color.biliAccent : .secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .frame(maxWidth: .infinity, minHeight: 84)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 10)
-        .background(quickTileBackground(isActive: isActive))
-    }
-
-    private func quickTileIcon(systemImage: String, isActive: Bool) -> some View {
-        Image(systemName: systemImage)
-            .font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(isActive ? Color.biliAccent : .primary)
-            .frame(width: 34, height: 34)
-            .background(
-                Circle().fill(isActive ? Color.biliAccent.opacity(0.16) : AppFill.inset)
-            )
-    }
-
-    private func quickTileBackground(isActive: Bool) -> some View {
-        RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-            .fill(isActive ? Color.biliAccent.opacity(0.10) : AppFill.card)
-            .overlay {
-                RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-                    .strokeBorder(
-                        AppStroke.chipBorder(
-                            isSelected: isActive,
-                            tint: Color.biliAccent,
-                            colorScheme: colorScheme
-                        ),
-                        lineWidth: AppStroke.hairlineWidth
-                    )
-            }
-    }
-
-    private var castStatusText: String {
-        switch castingController.state {
-        case .castingAirPlay(let routeName):
-            routeName
-        case .castingDLNA(let device):
-            device.friendlyName
-        case .connecting(let deviceName):
-            deviceName
-        case .idle, .failed:
-            String(localized: "Off")
-        }
-    }
-
-    private var enhancementStatusText: String {
-        if player.videoEnhancementUnavailableDisplayReason != nil {
-            return String(localized: "Unavailable")
-        }
-        if player.videoSuperResolutionMode == .off, !player.videoFrameInterpolationEnabled {
-            return String(localized: "Off")
-        }
-        if player.videoEnhancementControlStatus.bypassReason != nil {
-            return String(localized: "Paused")
-        }
-        var parts: [String] = []
-        if player.videoSuperResolutionMode != .off {
-            parts.append(player.videoSuperResolutionMode.menuLabel)
-        }
-        if player.videoFrameInterpolationEnabled {
-            if let fps = player.videoInterpolationRate.targetFPS {
-                parts.append("\(fps)fps")
-            } else {
-                parts.append(String(localized: "FRC"))
-            }
-        }
-        return parts.isEmpty ? String(localized: "On") : parts.joined(separator: " / ")
-    }
-
-    // MARK: - Section 2: Playback & Danmaku Preferences
-
-    private func preferencesSection(_ items: [PlayerMorePreferenceItem]) -> some View {
-        let showsSpeed = items.contains(.playbackSpeed)
-        let showsResolution = items.contains(.resolution)
-        let rowItems = items.filter { $0 != .playbackSpeed && $0 != .resolution }
-
-        return VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("Playback & Danmaku")
-
-            if showsSpeed || showsResolution {
-                VStack(alignment: .leading, spacing: 12) {
-                    if showsSpeed {
-                        speedStripControl
-                    }
-                    if showsSpeed && showsResolution {
-                        Divider()
-                    }
-                    if showsResolution {
-                        resolutionStripControl
-                    }
-                }
-                .padding(14)
-                .background(sectionCardBackground)
-            }
-
-            if !rowItems.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(rowItems.enumerated()), id: \.element.id) { index, item in
-                        preferenceRow(item)
-                        if index < rowItems.count - 1 {
-                            Divider()
-                                .padding(.leading, 44)
-                        }
-                    }
-                }
-                .background(sectionCardBackground)
-            }
-        }
-    }
-
-    private var speedStripControl: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Speed", systemImage: "speedometer")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text(verbatim: "\(String(format: "%.2g", Double(player.playbackRate)))x")
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.biliAccent)
-            }
-            HStack(spacing: 6) {
-                ForEach(PlayerMoreSheetPolicy.playbackRates, id: \.self) { rate in
-                    let isSelected = abs(Double(player.playbackRate) - rate) < 0.01
-                    Button {
-                        guard actionAdmission() else { return }
-                        player.setRate(Float(rate), flushPipeline: true)
-                    } label: {
-                        speedPillLabel(rate: rate, isSelected: isSelected)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("player.moreSheet.speed.\(rate)")
-                }
-            }
-        }
-    }
-
-    private func speedPillLabel(rate: Double, isSelected: Bool) -> some View {
-        Text(verbatim: "\(String(format: "%.2g", rate))x")
-            .font(.caption.weight(.semibold))
-            .monospacedDigit()
-            .foregroundStyle(isSelected ? .white : .primary)
-            .frame(maxWidth: .infinity, minHeight: 32)
-            .background(
-                Capsule().fill(isSelected ? Color.biliAccent : AppFill.inset)
-            )
-    }
-
-    private var resolutionStripControl: some View {
-        let currentLabel = PlayerViewModel.qualityMap[player.currentQuality] ?? "\(player.currentQuality)"
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Resolution", systemImage: "rectangle.on.rectangle")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text(verbatim: currentLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.biliAccent)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(player.availableQualities, id: \.id) { quality in
-                        let isSelected = quality.id == player.currentQuality
-                        Button {
-                            guard actionAdmission() else { return }
-                            Task { await player.switchQuality(quality.id) }
-                        } label: {
-                            resolutionPillLabel(title: quality.desc, isSelected: isSelected)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    private func resolutionPillLabel(title: String, isSelected: Bool) -> some View {
-        Text(verbatim: title)
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-            .foregroundStyle(isSelected ? .white : .primary)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 32)
-            .background(
-                Capsule().fill(isSelected ? Color.biliAccent : AppFill.inset)
-            )
-    }
-
-    @ViewBuilder
-    private func preferenceRow(_ item: PlayerMorePreferenceItem) -> some View {
-        switch item {
-        case .playbackSpeed, .resolution:
-            EmptyView()
-
-        case .chapters:
-            navigationRowButton(
-                title: "Chapters",
-                systemImage: "list.bullet.indent",
-                trailingText: "\(player.videoChapters.count)"
-            ) {
-                onRequestFollowUp(.chapters)
-            }
-            .accessibilityIdentifier("player.moreSheet.pref.chapters")
-
-        case .danmakuSettings:
-            navigationRowButton(
-                title: "Danmaku Settings",
-                systemImage: "slider.horizontal.3",
-                trailingText: nil
-            ) {
-                onRequestFollowUp(.danmakuSettings)
-            }
-            .accessibilityIdentifier("player.moreSheet.pref.danmakuSettings")
-
-        case .sponsorBlock:
-            navigationRowButton(
-                title: "SponsorBlock",
-                systemImage: "shield.lefthalf.filled",
-                trailingText: nil
-            ) {
-                onRequestFollowUp(.sponsorBlock)
-            }
-            .accessibilityIdentifier("player.moreSheet.pref.sponsorBlock")
-
-        case .skipIntroOutro:
-            toggleRow(
-                title: "Skip Intro & Outro",
-                systemImage: "forward.frame",
-                isOn: Binding(
-                    get: {
-                        _ = skipOn
-                        return PlayerPlaybackPreferences.animeSkipIntroOutro
-                    },
-                    set: { newValue in
-                        guard actionAdmission() else { return }
-                        skipOn = newValue
-                        PlayerPlaybackPreferences.animeSkipIntroOutro = newValue
-                        PlayerLog.log("[PlayerOptions] skip intro/outro -> \(newValue ? "ON" : "OFF")")
-                    }
-                )
-            )
-            .accessibilityIdentifier("player.moreSheet.pref.skipIntroOutro")
-
-        case .resumeLastPosition:
-            toggleRow(
-                title: "Resume Last Position",
-                systemImage: "clock.arrow.circlepath",
-                isOn: Binding(
-                    get: {
-                        _ = resumeOn
-                        return PlayerPlaybackPreferences.resumePlayback
-                    },
-                    set: { newValue in
-                        guard actionAdmission() else { return }
-                        resumeOn = newValue
-                        PlayerPlaybackPreferences.resumePlayback = newValue
-                        PlayerLog.log("[PlayerOptions] resume last position -> \(newValue ? "ON" : "OFF")")
-                    }
-                )
-            )
-            .accessibilityIdentifier("player.moreSheet.pref.resumeLastPosition")
-
-        case .loadingDisplayMode:
-            loadingDisplayModeRow
-                .accessibilityIdentifier("player.moreSheet.pref.loadingDisplayMode")
-        }
-    }
-
-    private var loadingDisplayModeRow: some View {
-        let currentMode = activeLoadingDisplayMode
-        let currentPersistence = activeSpeedCapsulePersistence
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                rowIcon("gauge.with.dots.needle.33percent")
-                Text("Loading & Speed Display")
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 8)
-            }
-            HStack(spacing: 8) {
-                ForEach(PlayerLoadingDisplayMode.allCases, id: \.self) { mode in
-                    let isSelected = mode == currentMode
-                    Button {
-                        guard actionAdmission() else { return }
-                        PlayerPlaybackPreferences.loadingDisplayMode = mode
-                    } label: {
-                        loadingModePillLabel(title: mode.label, isSelected: isSelected)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            if currentMode == .seekBarCapsule {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Speed Capsule Visibility")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 6) {
-                        ForEach(PlayerSpeedCapsulePersistence.allCases, id: \.self) { option in
-                            let isSelected = option == currentPersistence
-                            Button {
-                                guard actionAdmission() else { return }
-                                PlayerPlaybackPreferences.speedCapsulePersistence = option
-                            } label: {
-                                loadingModePillLabel(title: option.shortLabel, isSelected: isSelected)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-    }
-
-    private func loadingModePillLabel(title: String, isSelected: Bool) -> some View {
-        Text(verbatim: title)
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
-            .foregroundStyle(isSelected ? .white : .primary)
-            .frame(maxWidth: .infinity, minHeight: 32)
-            .padding(.horizontal, 8)
-            .background(
-                Capsule().fill(isSelected ? Color.biliAccent : AppFill.inset)
-            )
-    }
-
-    // MARK: - Section 3: Diagnostics & Content Management
-
-    private func managementSection(_ items: [PlayerMoreManagementItem]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("Diagnostics & Content")
-            VStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    managementRow(item)
-                    if index < items.count - 1 {
-                        Divider()
-                            .padding(.leading, 44)
-                    }
-                }
-            }
-            .background(sectionCardBackground)
-        }
-    }
-
-    @ViewBuilder
-    private func managementRow(_ item: PlayerMoreManagementItem) -> some View {
-        switch item {
-        case .playbackInfo:
-            toggleRow(
-                title: "Playback Info",
-                systemImage: "info.circle",
-                isOn: Binding(
-                    get: { player.showStats },
-                    set: { newValue in
-                        guard actionAdmission() else { return }
-                        player.showStats = newValue
-                    }
-                )
-            )
-            .accessibilityIdentifier("player.moreSheet.management.playbackInfo")
 
         case .download:
-            navigationRowButton(
-                title: "Download",
-                systemImage: "arrow.down.circle",
-                trailingText: nil
-            ) {
-                onRequestFollowUp(.download)
+            Button {
+                guard actionAdmission() else { return }
+                actions.onDownload?()
+            } label: {
+                Label("Download", systemImage: "arrow.down.circle")
             }
-            .accessibilityIdentifier("player.moreSheet.management.download")
 
-        case .hideVideo:
-            navigationRowButton(
-                title: "Locally Hide Video",
-                systemImage: "eye.slash",
-                trailingText: nil,
-                isDestructive: false
-            ) {
-                onRequestFollowUp(.hideVideo)
+        case .createGIF:
+            Button {
+                guard actionAdmission() else { return }
+                actions.onCreateGIF?()
+            } label: {
+                Label("Create GIF", systemImage: "photo.badge.plus")
             }
-            .accessibilityIdentifier("player.moreSheet.management.hideVideo")
+        }
+    }
 
-        case .blockOwner:
-            navigationRowButton(
-                title: "Locally Block UP",
-                systemImage: "person.slash",
-                trailingText: nil,
-                isDestructive: false
-            ) {
-                onRequestFollowUp(.blockOwner)
-            }
-            .accessibilityIdentifier("player.moreSheet.management.blockOwner")
+    // MARK: - Core Playback Items
 
-        case .report:
-            navigationRowButton(
-                title: "Report",
-                systemImage: "exclamationmark.triangle",
-                trailingText: nil,
-                isDestructive: true
-            ) {
-                onRequestFollowUp(.report)
+    @ViewBuilder
+    private func playbackMenuItem(_ item: PlayerMorePlaybackItem) -> some View {
+        switch item {
+        case .playbackSpeed:
+            speedSubmenu
+
+        case .resolution:
+            resolutionSubmenu
+
+        case .subtitles:
+            Menu {
+                PlayerSubtitleQuickMenuItems(
+                    player: player,
+                    actionAdmission: actionAdmission,
+                    onOpenSubtitleSettings: actions.onOpenSubtitleSettings
+                )
+            } label: {
+                Label {
+                    if let summary = player.activeSubtitleSummaryLabel {
+                        Text("Subtitles") + Text(verbatim: " (\(summary))")
+                    } else {
+                        Text("Subtitles")
+                    }
+                } icon: {
+                    Image(systemName: player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble")
+                }
             }
-            .accessibilityIdentifier("player.moreSheet.management.report")
+
+        case .chapters:
+            chaptersSubmenu
+
+        case .displayAndAudio:
+            displayAndAudioSubmenu
+
+        case .danmakuSettings:
+            Button {
+                guard actionAdmission() else { return }
+                actions.onOpenDanmakuSettings?()
+            } label: {
+                Label("Danmaku Settings…", systemImage: "slider.horizontal.3")
+            }
+
+        case .sponsorBlock:
+            Button {
+                guard actionAdmission() else { return }
+                actions.onOpenSponsorBlock?()
+            } label: {
+                Label("SponsorBlock…", systemImage: "shield.lefthalf.filled")
+            }
+
+        case .sleepTimer:
+            sleepTimerSubmenu
         }
     }
 
-    // MARK: - Reusable Row Primitives
-
-    private func sectionHeader(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 4)
-    }
-
-    private var sectionCardBackground: some View {
-        RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-            .fill(AppFill.card)
-            .overlay {
-                RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-                    .strokeBorder(
-                        AppStroke.cardBorder(for: colorScheme),
-                        lineWidth: AppStroke.hairlineWidth
-                    )
+    private var speedSubmenu: some View {
+        let rateText = "\(String(format: "%.2g", Double(player.playbackRate)))x"
+        return Menu {
+            ForEach(PlayerMoreSheetPolicy.playbackRates, id: \.self) { rate in
+                let isSelected = abs(Double(player.playbackRate) - rate) < 0.01
+                Button {
+                    guard actionAdmission() else { return }
+                    player.setRate(Float(rate), flushPipeline: true)
+                } label: {
+                    HStack {
+                        Text(verbatim: "\(String(format: "%.2g", rate))x")
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
             }
-    }
-
-    private func rowIcon(_ systemName: String, tint: Color = .secondary) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: 16, weight: .medium))
-            .foregroundStyle(tint)
-            .frame(width: 22)
-    }
-
-    private func toggleRow(
-        title: LocalizedStringKey,
-        systemImage: String,
-        isOn: Binding<Bool>
-    ) -> some View {
-        Toggle(isOn: isOn) {
-            HStack(spacing: 10) {
-                rowIcon(systemImage)
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
+        } label: {
+            Label {
+                Text("Speed") + Text(verbatim: " (\(rateText))")
+            } icon: {
+                Image(systemName: "speedometer")
             }
         }
-        .tint(Color.biliAccent)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
-    private func navigationRowButton(
-        title: LocalizedStringKey,
-        systemImage: String,
-        trailingText: String?,
-        isDestructive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
+    private var resolutionSubmenu: some View {
+        let currentLabel = PlayerViewModel.qualityMap[player.currentQuality] ?? "\(player.currentQuality)"
+        return Menu {
+            ForEach(player.availableQualities, id: \.id) { quality in
+                Button {
+                    guard actionAdmission() else { return }
+                    Task { await player.switchQuality(quality.id) }
+                } label: {
+                    HStack {
+                        Text(quality.desc)
+                        if quality.id == player.currentQuality {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label {
+                Text("Resolution") + Text(verbatim: " (\(currentLabel))")
+            } icon: {
+                Image(systemName: "rectangle.on.rectangle")
+            }
+        }
+    }
+
+    private var chaptersSubmenu: some View {
+        let chapters = player.videoChapters
+        let activeID = VideoChapter.activeChapter(at: player.displayTime, in: chapters)?.id
+        return Menu {
+            ForEach(chapters) { chapter in
+                Button {
+                    guard actionAdmission() else { return }
+                    player.seek(to: chapter.from)
+                    if !player.isPlaying {
+                        player.play()
+                    }
+                } label: {
+                    HStack {
+                        Text(verbatim: "\(FormatUtils.duration(Int(chapter.from)))  \(chapter.title)")
+                        if chapter.id == activeID {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label {
+                Text("Chapters") + Text(verbatim: " (\(chapters.count))")
+            } icon: {
+                Image(systemName: "list.bullet.indent")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var displayAndAudioSubmenu: some View {
+        let features = PlayerMoreSheetPolicy.displayAudioFeatures(for: policyContext)
+        if features == [.aspectMode] {
+            aspectModeSubmenu
+        } else {
+            Menu {
+                Section("Aspect Mode") {
+                    ForEach(VideoScaleMode.allCases) { mode in
+                        Button {
+                            guard actionAdmission() else { return }
+                            player.scaleMode = mode
+                        } label: {
+                            HStack {
+                                Text(mode.label)
+                                if mode == player.scaleMode {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if features.contains(.videoEnhancement) {
+                    videoEnhancementMenuSection
+                }
+
+                if features.contains(.equalizer) {
+                    equalizerMenuSection
+                }
+
+                if features.contains(.dynamicVideoHaptics) {
+                    Section {
+                        dynamicHapticsButton
+                    }
+                }
+            } label: {
+                Label("Display & Audio", systemImage: "sparkles.tv")
+            }
+        }
+    }
+
+    private var aspectModeSubmenu: some View {
+        Menu {
+            ForEach(VideoScaleMode.allCases) { mode in
+                Button {
+                    guard actionAdmission() else { return }
+                    player.scaleMode = mode
+                } label: {
+                    HStack {
+                        Text(mode.label)
+                        if mode == player.scaleMode {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label("Aspect Mode", systemImage: "aspectratio")
+        }
+    }
+
+    @ViewBuilder
+    private var videoEnhancementMenuSection: some View {
+        let unavailable = player.videoEnhancementUnavailableDisplayReason != nil
+        Section("Video Enhancement") {
+            Button {
+                guard actionAdmission(), !unavailable else { return }
+                let next: VideoSuperResolutionMode = player.videoSuperResolutionMode == .metalFXSpatial ? .off : .metalFXSpatial
+                player.setVideoSuperResolutionMode(next)
+            } label: {
+                HStack {
+                    Label("MetalFX Spatial", systemImage: "wand.and.stars")
+                    if player.videoSuperResolutionMode == .metalFXSpatial {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+            .disabled(unavailable)
+
+            Button {
+                guard actionAdmission(), !unavailable else { return }
+                player.setVideoFrameInterpolationEnabled(!player.videoFrameInterpolationEnabled)
+            } label: {
+                HStack {
+                    Label("Frame Interpolation", systemImage: "film.stack")
+                    if player.videoFrameInterpolationEnabled {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+            .disabled(unavailable)
+
+            Button {
+                guard actionAdmission(), !unavailable else { return }
+                actions.onOpenVideoEnhancement()
+            } label: {
+                Label("Video Enhancement Settings…", systemImage: "slider.horizontal.3")
+            }
+            .disabled(unavailable)
+        }
+    }
+
+    private var equalizerMenuSection: some View {
+        let eq = player.equalizerConfiguration
+        return Section("Equalizer") {
+            Button {
+                guard actionAdmission() else { return }
+                actions.onSelectEqualizerPreset(nil)
+            } label: {
+                HStack {
+                    Text("Off")
+                    if !eq.enabled {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+
+            ForEach(PlayerEqualizerConfiguration.presets) { preset in
+                Button {
+                    guard actionAdmission() else { return }
+                    actions.onSelectEqualizerPreset(preset.id)
+                } label: {
+                    HStack {
+                        Text(PlayerEqualizerDisplay.presetLabel(preset.id))
+                        if eq.enabled && eq.presetID == preset.id {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+
+            Button {
+                guard actionAdmission() else { return }
+                actions.onOpenEqualizer()
+            } label: {
+                Label("Custom Equalizer…", systemImage: "slider.vertical.3")
+            }
+        }
+    }
+
+    private var dynamicHapticsButton: some View {
+        let isOn = PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
+        return Button {
+            guard actionAdmission() else { return }
+            let nextValue = !PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
+            PlayerPlaybackPreferences.dynamicVideoHapticsEnabled = nextValue
+            PlayerHapticsManager.shared.dynamicVideoHapticsEnabled = nextValue
+            PlayerHapticsManager.shared.syncPlaybackState(player: player)
+        } label: {
+            HStack {
+                Label("Dynamic Video Haptics", systemImage: "waveform.path")
+                if isOn {
+                    Image(systemName: "checkmark")
+                }
+            }
+        }
+    }
+
+    private var sleepTimerSubmenu: some View {
+        Menu {
+            ForEach(PlayerMoreSheetPolicy.sleepTimerOptions(for: player.mode)) { option in
+                Button {
+                    guard actionAdmission() else { return }
+                    player.setSleepTimer(option)
+                } label: {
+                    HStack {
+                        Text(option.label)
+                        if option == player.sleepTimerOption {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label {
+                if let badge = player.sleepTimerMenuBadge {
+                    Text("Sleep Timer") + Text(verbatim: " (\(badge))")
+                } else {
+                    Text("Sleep Timer")
+                }
+            } icon: {
+                Image(systemName: player.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill")
+            }
+        }
+    }
+
+    // MARK: - Diagnostics & Feedback
+
+    private var playbackInfoToggleButton: some View {
         Button {
             guard actionAdmission() else { return }
-            action()
+            player.showStats.toggle()
         } label: {
-            HStack(spacing: 10) {
-                rowIcon(systemImage, tint: isDestructive ? .red : .secondary)
-                Text(title)
-                    .font(.subheadline.weight(isDestructive ? .medium : .regular))
-                    .foregroundStyle(isDestructive ? .red : .primary)
-                Spacer(minLength: 8)
-                if let trailingText {
-                    Text(verbatim: trailingText)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+            HStack {
+                Label("Playback Info", systemImage: "info.circle")
+                if player.showStats {
+                    Image(systemName: "checkmark")
                 }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isDestructive ? Color.red.opacity(0.6) : Color.secondary.opacity(0.6))
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func feedbackButton(_ item: PlayerMoreFeedbackItem) -> some View {
+        switch item {
+        case .hideVideo:
+            Button {
+                guard actionAdmission() else { return }
+                actions.onHideVideo?()
+            } label: {
+                Label("Locally Hide Video", systemImage: "eye.slash")
+            }
+
+        case .blockOwner:
+            Button {
+                guard actionAdmission() else { return }
+                actions.onBlockOwner?()
+            } label: {
+                Label("Locally Block UP", systemImage: "person.slash")
+            }
+
+        case .report:
+            Button(role: .destructive) {
+                guard actionAdmission() else { return }
+                actions.onReport?()
+            } label: {
+                Label("Report", systemImage: "exclamationmark.triangle")
+            }
+        }
     }
 }

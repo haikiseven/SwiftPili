@@ -40,6 +40,9 @@ struct PlayerControlsOverlay: View {
     @Binding var danmakuPanelPresented: Bool
     @Binding var subtitlePanelPresented: Bool
     @Binding var showSponsorBlock: Bool
+    @Binding var playlistPanelPresented: Bool
+    var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
+    var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
 
     var body: some View {
         ZStack {
@@ -55,7 +58,10 @@ struct PlayerControlsOverlay: View {
                     chromeInsets: chromeInsets,
                     danmakuPanelPresented: $danmakuPanelPresented,
                     subtitlePanelPresented: $subtitlePanelPresented,
-                    showSponsorBlock: $showSponsorBlock
+                    showSponsorBlock: $showSponsorBlock,
+                    playlistPanelPresented: $playlistPanelPresented,
+                    onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
+                    onOpenEqualizerDrawer: onOpenEqualizerDrawer
                 )
                 Spacer()
                 if transportPlacement == .playerBottomEdge, !suppressTransportRow {
@@ -75,5 +81,66 @@ struct PlayerControlsOverlay: View {
         }
         .ignoresSafeArea(.keyboard, edges: .all)
         .transition(.opacity)
+    }
+}
+
+struct PlayerLandscapeSideDrawerHost<Content: View>: View {
+    let chromeInsets: PlayerChromeInsets
+    let reduceMotion: Bool
+    let controlAnimation: Animation?
+    let onDismiss: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var dragOffset: CGSize = .zero
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Color.black.opacity(0.001)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(controlAnimation) {
+                        onDismiss()
+                    }
+                }
+
+            drawerPanel
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .zIndex(3)
+    }
+
+    private var drawerPanel: some View {
+        content()
+            .offset(
+                x: max(0, dragOffset.width),
+                y: max(0, dragOffset.height)
+            )
+            .gesture(dismissDragGesture)
+            .padding(.top, max(10, chromeInsets.top + 8))
+            .padding(.trailing, 12 + chromeInsets.horizontal)
+            .padding(.bottom, max(10, chromeInsets.bottom + 10))
+    }
+
+    private var dismissDragGesture: some Gesture {
+        DragGesture(minimumDistance: 16)
+            .onChanged { value in
+                dragOffset = value.translation
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let predictedDx = value.predictedEndTranslation.width
+                let predictedDy = value.predictedEndTranslation.height
+                if dy > 44 || dx > 44 || predictedDy > 110 || predictedDx > 110 {
+                    withAnimation(controlAnimation) {
+                        onDismiss()
+                    }
+                } else {
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.24)) {
+                        dragOffset = .zero
+                    }
+                }
+            }
     }
 }
