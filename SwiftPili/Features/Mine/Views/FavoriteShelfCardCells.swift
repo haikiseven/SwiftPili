@@ -25,7 +25,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
         accessibilityTraits = .button
 
         coverBox.translatesAutoresizingMaskIntoConstraints = false
-        coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .cardBottom, showsBorder: true)
+        coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: true)
         contentView.addSubview(coverBox)
 
         unavailableBadge.translatesAutoresizingMaskIntoConstraints = false

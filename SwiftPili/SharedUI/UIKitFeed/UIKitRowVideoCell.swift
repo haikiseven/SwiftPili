@@ -66,7 +66,7 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         coverBox.translatesAutoresizingMaskIntoConstraints = false
         coverBox.configureStyle(
             cornerRadius: VideoCardMetrics.cornerRadius,
-            scrim: .cardBottom,
+            scrim: .none,
             showsBorder: true
         )
         contentView.addSubview(coverBox)
@@ -244,7 +244,7 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         guard activeStyle != style else { return }
         activeStyle = style
         let radius = style == .feed ? VideoCardMetrics.cornerRadius : AppRadius.thumbnail
-        coverBox.configureStyle(cornerRadius: radius, scrim: .cardBottom, showsBorder: true)
+        coverBox.configureStyle(cornerRadius: radius, scrim: .none, showsBorder: true)
         contentView.backgroundColor = .clear
         contentView.layer.cornerRadius = 0
         contentView.layer.borderWidth = 0

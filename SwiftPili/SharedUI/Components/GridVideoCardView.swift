@@ -32,7 +32,30 @@ struct GridVideoCardView: View, Equatable {
             VideoCoverImage(sources: sources, columnWidth: columnWidth)
                 .videoCoverFrame(cornerRadius: VideoCardMetrics.cornerRadius)
                 .overlay(alignment: .bottom) {
-                    coverOverlayBar
+                    HStack(spacing: 6) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.fill")
+                                .font(.caption2)
+                            Text(FormatUtils.viewCount(viewCount))
+                                .appFont(.overlayBadge, monospacedDigit: true)
+                                .fontWeight(.medium)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if let durationText, !durationText.isEmpty {
+                            Text(durationText)
+                                .appFont(.overlayBadge, monospacedDigit: true)
+                                .fontWeight(.medium)
+                        } else if duration > 0 {
+                            Text(FormatUtils.duration(duration))
+                                .appFont(.overlayBadge, monospacedDigit: true)
+                                .fontWeight(.medium)
+                        }
+                    }
+                    .foregroundStyle(.white.opacity(0.95))
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 6)
+                    .allowsHitTesting(false)
                 }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -60,55 +83,5 @@ struct GridVideoCardView: View, Equatable {
             .padding(.top, 6)
         }
         .videoCardSurface()
-    }
-
-    private var coverOverlayBar: some View {
-        ZStack(alignment: .bottom) {
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .black.opacity(0.30), location: 0.44),
-                    .init(color: .black.opacity(0.72), location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 44)
-
-            HStack(spacing: 6) {
-                HStack(spacing: 3) {
-                    Image(systemName: "play.fill")
-                        .font(.caption2)
-                    Text(FormatUtils.viewCount(viewCount))
-                        .appFont(.overlayBadge, monospacedDigit: true)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if let durationText, !durationText.isEmpty {
-                    Text(durationText)
-                        .appFont(.overlayBadge, monospacedDigit: true)
-                        .fontWeight(.medium)
-                } else if duration > 0 {
-                    Text(FormatUtils.duration(duration))
-                        .appFont(.overlayBadge, monospacedDigit: true)
-                        .fontWeight(.medium)
-                }
-            }
-            .foregroundStyle(.white.opacity(0.97))
-            .shadow(color: .black.opacity(0.45), radius: 2, y: 0.8)
-            .padding(.horizontal, 8)
-            .padding(.bottom, 6)
-        }
-        .clipShape(
-            UnevenRoundedRectangle(
-                topLeadingRadius: 0,
-                bottomLeadingRadius: VideoCardMetrics.cornerRadius,
-                bottomTrailingRadius: VideoCardMetrics.cornerRadius,
-                topTrailingRadius: 0,
-                style: .continuous
-            )
-        )
-        .allowsHitTesting(false)
     }
 }

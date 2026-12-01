@@ -37,7 +37,6 @@ private struct MusicDetailContent: View {
     let destination: MusicDestination
     var onNavigateAway: (() -> Void)?
     @State private var model: MusicDetailViewModel
-    @State private var isWidescreenCover = false
     @State private var showCopiedFeedback = false
     @State private var copyFeedbackTask: Task<Void, Never>?
     @Environment(AppCoordinator.self) private var coordinator
@@ -65,12 +64,19 @@ private struct MusicDetailContent: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            LazyVStack(alignment: .leading, spacing: 20) {
                 heroHeader
                 primaryActionRow
 
                 if let detail = model.detail {
-                    detailSections(detail)
+                    artistsSection(detail)
+                    metadataCardSection(detail)
+                    if !model.recommendedVideos.isEmpty {
+                        recommendedVideosHeader
+                        ForEach(model.recommendedVideos) { item in
+                            recommendedVideoRow(item)
+                        }
+                    }
                 } else if model.isLoading || !model.hasAttemptedLoad {
                     loadingSection
                 } else {
@@ -126,7 +132,7 @@ private struct MusicDetailContent: View {
         }
     }
 
-    // MARK: - Apple Music Style Hero Header (Zero Black Bars)
+    // MARK: - Lightweight Apple Music Header (Zero Offscreen Shadows, CDN-Resized Square Cover)
 
     private var heroHeader: some View {
         VStack(spacing: 14) {
@@ -139,71 +145,29 @@ private struct MusicDetailContent: View {
 
     @ViewBuilder
     private var artworkView: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         if let rawCover = nonblank(model.detail?.mvCover) {
-            let coverURL = rawCover.httpsURL
-            if isWidescreenCover {
-                widescreenArtwork(urlString: coverURL)
-            } else {
-                squareArtwork(urlString: coverURL)
+            CoverImage(
+                urlString: rawCover.httpsURL,
+                displaySize: CGSize(width: 156, height: 156),
+                contentMode: .fill,
+                requestsServerCrop: true
+            )
+            .clipShape(shape)
+            .overlay {
+                shape.strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
             }
         } else {
-            placeholderArtwork
-        }
-    }
-
-    private func squareArtwork(urlString: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return CoverImage(
-            urlString: urlString,
-            displaySize: CGSize(width: 168, height: 168),
-            contentMode: .fill,
-            onLoadedImage: { image in
-                let wide = MusicCoverAspectPolicy.isWidescreen(size: image.size)
-                if wide != isWidescreenCover {
-                    isWidescreenCover = wide
-                }
+            ZStack {
+                shape.fill(AppFill.card)
+                Image(systemName: "music.note")
+                    .font(.system(size: 38, weight: .medium))
+                    .foregroundStyle(.secondary)
             }
-        )
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
-        }
-        .shadow(color: .black.opacity(0.16), radius: 12, x: 0, y: 6)
-    }
-
-    private func widescreenArtwork(urlString: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-        return CoverImage(
-            urlString: urlString,
-            contentMode: .fill,
-            fillsOfferedBox: true,
-            onLoadedImage: { image in
-                let wide = MusicCoverAspectPolicy.isWidescreen(size: image.size)
-                if wide != isWidescreenCover {
-                    isWidescreenCover = wide
-                }
+            .frame(width: 156, height: 156)
+            .overlay {
+                shape.strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
             }
-        )
-        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-        .frame(maxWidth: 360)
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
-        }
-        .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 5)
-    }
-
-    private var placeholderArtwork: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return ZStack {
-            shape.fill(AppFill.card)
-            Image(systemName: "music.note")
-                .font(.system(size: 42, weight: .medium))
-                .foregroundStyle(.secondary)
-        }
-        .frame(width: 140, height: 140)
-        .overlay {
-            shape.strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
         }
     }
 
@@ -213,7 +177,6 @@ private struct MusicDetailContent: View {
                 .font(.title3.weight(.bold))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.primary)
-                .textSelection(.enabled)
                 .contextMenu { titleContextMenu }
 
             if let artistText = nonblank(model.detail?.artistText) {
@@ -264,7 +227,7 @@ private struct MusicDetailContent: View {
         }
     }
 
-    // MARK: - Primary Action Row (In-App Jump + Copy)
+    // MARK: - Primary Action Row
 
     private var primaryActionRow: some View {
         HStack(spacing: 10) {
@@ -334,7 +297,6 @@ private struct MusicDetailContent: View {
             .font(.subheadline.weight(.medium))
             .padding(.horizontal, 4)
             .padding(.vertical, 5)
-            .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
@@ -395,15 +357,6 @@ private struct MusicDetailContent: View {
     }
 
     // MARK: - Detail Sections
-
-    @ViewBuilder
-    private func detailSections(_ detail: MusicDetail) -> some View {
-        artistsSection(detail)
-        metadataCardSection(detail)
-        if !model.recommendedVideos.isEmpty {
-            recommendedVideosSection
-        }
-    }
 
     @ViewBuilder
     private func artistsSection(_ detail: MusicDetail) -> some View {
@@ -507,7 +460,6 @@ private struct MusicDetailContent: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.trailing)
-                .textSelection(.enabled)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -526,33 +478,26 @@ private struct MusicDetailContent: View {
         }
     }
 
-    // MARK: - In-App Videos Using This Music
+    // MARK: - Lazily Loaded In-App Videos Using This Music
 
-    private var recommendedVideosSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                sectionHeader("Videos Using This Music")
-                Spacer()
-                Button {
-                    navigateToRoute(.search(.all, keyword: resolvedSearchKeyword))
-                } label: {
-                    HStack(spacing: 3) {
-                        Text("Search More Videos")
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Color.biliAccent)
+    private var recommendedVideosHeader: some View {
+        HStack {
+            sectionHeader("Videos Using This Music")
+            Spacer()
+            Button {
+                navigateToRoute(.search(.all, keyword: resolvedSearchKeyword))
+            } label: {
+                HStack(spacing: 3) {
+                    Text("Search More Videos")
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
                 }
-                .buttonStyle(.plain)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Color.biliAccent)
             }
-
-            VStack(spacing: 10) {
-                ForEach(model.recommendedVideos) { item in
-                    recommendedVideoRow(item)
-                }
-            }
+            .buttonStyle(.plain)
         }
+        .padding(.bottom, -10)
     }
 
     @ViewBuilder
@@ -571,26 +516,11 @@ private struct MusicDetailContent: View {
                     sources: VideoCoverSources(widescreen: item.coverURL),
                     duration: item.duration ?? 0,
                     ownerName: item.cleanOwnerName,
-                    viewCount: item.play ?? 0
+                    viewCount: item.play ?? 0,
+                    explicitColumnWidth: 360
                 )
-                .padding(8)
-                .background(cardSurface)
             }
             .buttonStyle(.plain)
-            .contextMenu {
-                Button {
-                    copyToPasteboard(item.cleanTitle)
-                } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
-                }
-                if let mid = item.mid, mid > 0 {
-                    Button {
-                        navigateToRoute(.userSpace(mid))
-                    } label: {
-                        Label("UP Space", systemImage: "person.circle")
-                    }
-                }
-            }
         }
     }
 

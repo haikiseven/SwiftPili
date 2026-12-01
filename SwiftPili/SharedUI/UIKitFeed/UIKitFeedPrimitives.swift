@@ -152,10 +152,9 @@ final class UIKitCoverBoxView: UIView {
             scrimLayer.isHidden = false
             scrimLayer.colors = [
                 UIColor.clear.cgColor,
-                UIColor.black.withAlphaComponent(0.30).cgColor,
-                UIColor.black.withAlphaComponent(0.72).cgColor,
+                UIColor.black.withAlphaComponent(0.55).cgColor,
             ]
-            scrimLayer.locations = [0.0, 0.44, 1.0]
+            scrimLayer.locations = [0.0, 1.0]
         case .heroOverlay:
             scrimLayer.isHidden = false
             scrimLayer.colors = [
@@ -188,7 +187,7 @@ final class UIKitCoverBoxView: UIView {
         case .none:
             scrimLayer.frame = .zero
         case .cardBottom:
-            let scrimHeight: CGFloat = min(44, bounds.height)
+            let scrimHeight: CGFloat = min(34, bounds.height)
             scrimLayer.frame = CGRect(
                 x: 0,
                 y: bounds.height - scrimHeight,

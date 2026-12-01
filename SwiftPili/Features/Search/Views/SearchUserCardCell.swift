@@ -388,7 +388,7 @@ private final class SearchRepresentativeVideoTile: UIControl {
 
         coverBox.translatesAutoresizingMaskIntoConstraints = false
         coverBox.isUserInteractionEnabled = false
-        coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .cardBottom, showsBorder: true)
+        coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: true)
         addSubview(coverBox)
 
         overlayBar.translatesAutoresizingMaskIntoConstraints = false

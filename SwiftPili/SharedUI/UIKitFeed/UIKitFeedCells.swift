@@ -56,7 +56,7 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         coverBox.translatesAutoresizingMaskIntoConstraints = false
         coverBox.configureStyle(
             cornerRadius: VideoCardMetrics.cornerRadius,
-            scrim: .cardBottom,
+            scrim: .none,
             showsBorder: true
         )
         contentView.addSubview(coverBox)
@@ -72,19 +72,13 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         overlayBar.isUserInteractionEnabled = false
         coverBox.addSubview(overlayBar)
 
-        let overlayColor = UIColor.white.withAlphaComponent(0.97)
+        let overlayColor = UIColor.white.withAlphaComponent(0.95)
         playIcon.tintColor = overlayColor
         playIcon.contentMode = .scaleAspectFit
-        playIcon.layer.shadowColor = UIColor.black.cgColor
-        playIcon.layer.shadowOpacity = 0.45
-        playIcon.layer.shadowRadius = 2.0
-        playIcon.layer.shadowOffset = CGSize(width: 0, height: 0.8)
         playIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
         playIcon.setContentHuggingPriority(.required, for: .horizontal)
 
         viewsLabel.textColor = overlayColor
-        viewsLabel.shadowColor = UIColor.black.withAlphaComponent(0.45)
-        viewsLabel.shadowOffset = CGSize(width: 0, height: 0.8)
         viewsLabel.numberOfLines = 1
         viewsLabel.adjustsFontForContentSizeCategory = true
         viewsLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -94,8 +88,6 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         overlaySpacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
 
         durationLabel.textColor = overlayColor
-        durationLabel.shadowColor = UIColor.black.withAlphaComponent(0.45)
-        durationLabel.shadowOffset = CGSize(width: 0, height: 0.8)
         durationLabel.numberOfLines = 1
         durationLabel.adjustsFontForContentSizeCategory = true
         durationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)

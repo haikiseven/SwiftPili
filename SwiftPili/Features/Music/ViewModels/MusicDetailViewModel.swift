@@ -11,7 +11,8 @@ final class MusicDetailViewModel {
     private(set) var hasAttemptedLoad = false
     private(set) var failure: String?
     @ObservationIgnored private var requestID: UUID?
-    @ObservationIgnored private var requestTask: Task<(MusicDetail, [MusicRecommendVideo]), any Error>?
+    @ObservationIgnored private var requestTask: Task<MusicDetail, any Error>?
+    @ObservationIgnored private var recommendTask: Task<Void, Never>?
 
     init(reference: MusicReference) {
         self.reference = reference
@@ -25,35 +26,36 @@ final class MusicDetailViewModel {
         isLoading = true
         failure = nil
         let musicID = reference.musicID
-        let task = Task { () throws -> (MusicDetail, [MusicRecommendVideo]) in
-            async let detailFetch = MusicAPI.detail(musicID: musicID)
-            async let videosFetch: [MusicRecommendVideo] = {
-                (try? await MusicAPI.recommendVideos(musicID: musicID, pageSize: 20)) ?? []
-            }()
-            let resolvedDetail = try await detailFetch
-            let resolvedVideos = await videosFetch
-            return (resolvedDetail, resolvedVideos)
-        }
-        requestTask = task
-        defer {
+        let detailTask = Task { try await MusicAPI.detail(musicID: musicID) }
+        requestTask = detailTask
+
+        do {
+            let resolvedDetail = try await withTaskCancellationHandler {
+                try await detailTask.value
+            } onCancel: {
+                detailTask.cancel()
+            }
+            guard !Task.isCancelled, requestID == identifier else { return }
+            detail = resolvedDetail
+            isLoading = false
+            requestTask = nil
+
+            recommendTask?.cancel()
+            recommendTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let videos = (try? await MusicAPI.recommendVideos(musicID: musicID, pageSize: 12)) ?? []
+                guard !Task.isCancelled, self.requestID == identifier else { return }
+                self.recommendedVideos = videos
+            }
+        } catch {
             if requestID == identifier {
                 requestID = nil
                 requestTask = nil
                 isLoading = false
             }
-        }
-        do {
-            let (resolvedDetail, resolvedVideos) = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-            guard !Task.isCancelled, requestID == identifier else { return }
-            detail = resolvedDetail
-            recommendedVideos = resolvedVideos
-        } catch {
-            guard !Task.isCancelled, requestID == identifier,
-                  !(error is CancellationError), (error as? BiliError)?.isCancellation != true else { return }
+            guard !Task.isCancelled,
+                  !(error is CancellationError),
+                  (error as? BiliError)?.isCancellation != true else { return }
             failure = error.localizedDescription
         }
     }
@@ -62,6 +64,8 @@ final class MusicDetailViewModel {
         requestID = nil
         requestTask?.cancel()
         requestTask = nil
+        recommendTask?.cancel()
+        recommendTask = nil
         isLoading = false
     }
 }
