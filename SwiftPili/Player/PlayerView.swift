@@ -11,6 +11,23 @@ private final class PlayerSurfaceDragStore {
     }
 }
 
+private struct PlayerLiveBufferingHost: View {
+    let player: PlayerViewModel
+    let isBuffering: Bool
+    let isSuppressed: Bool
+    let reportsCenterVisibility: Bool
+
+    var body: some View {
+        PlayerDebouncedBufferingOverlay(
+            isBuffering: isBuffering,
+            isSuppressed: isSuppressed,
+            networkSpeedBytesPerSecond: isBuffering ? player.stats.networkSpeed : 0,
+            mode: player.mode,
+            reportsCenterVisibility: reportsCenterVisibility
+        )
+    }
+}
+
 final class PlayerVerticalPagingCoordinator {
     struct Handlers {
         var canPagePrevious: @MainActor () -> Bool = { false }
@@ -651,7 +668,8 @@ struct PlayerView: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
 
-            PlayerDebouncedBufferingOverlay(
+            PlayerLiveBufferingHost(
+                player: vm,
                 isBuffering: isOwner && vm.isBuffering && !showsFirstFrameCover && !isActiveCastingForOwner,
                 isSuppressed: PlayerBufferingPresentationPolicy.shouldSuppressCenterSpinner(
                     isSeeking: isSeeking,
@@ -662,8 +680,6 @@ struct PlayerView: View {
                     isPlaybackUnavailable: isPlaybackUnavailable,
                     isPlaybackEnded: isPlaybackEnded
                 ),
-                networkSpeedBytesPerSecond: vm.stats.networkSpeed,
-                mode: vm.mode,
                 reportsCenterVisibility: isOwner
             )
             .allowsHitTesting(false)

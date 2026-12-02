@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct PlayerEqualizerDrawerRequest: Identifiable, Equatable {
     let id: UUID
@@ -373,6 +374,7 @@ struct PlayerMoreControl: View {
     let fullscreenHostIdentity: UUID?
     var showsAnimeOptions = false
     var portraitConfig: PlayerMorePortraitConfig? = nil
+    var omitsExpandedToolbarDuplicates = false
     var triggerStyle: PlayerMoreTriggerStyle = .playerChrome
     var preferredSheetColorScheme: ColorScheme? = nil
     var onDownload: (() -> Void)?
@@ -387,6 +389,8 @@ struct PlayerMoreControl: View {
     var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
 
     private let experiments = ExperimentalSettingsStore.shared
+    @State private var isMenuPresented = false
+    @State private var handedOffToExternalPanel = false
     @State private var equalizerPresentation: PlayerEqualizerDrawerRequest?
     @State private var enhancementPresentation: PlayerVideoEnhancementPresentation?
     @State private var gifCreatorRequest: PlayerMoreGIFCreatorRequest?
@@ -398,18 +402,22 @@ struct PlayerMoreControl: View {
     }
 
     private var triggerMenu: some View {
-        Menu {
-            PlayerMoreMenuContent(
-                player: player,
-                policyContext: currentPolicyContext,
-                actionAdmission: { isCurrentMenu },
-                actions: menuActions
-            )
-        } label: {
-            triggerLabel
-        }
-        .menuOrder(.fixed)
-        .disabled(!isCurrentMenu)
+        PlayerMoreUIKitMenuTrigger(
+            triggerStyle: triggerStyle,
+            isEnabled: isCurrentMenu,
+            buildElements: {
+                PlayerMoreUIMenuBuilder.buildElements(
+                    player: player,
+                    policyContext: currentPolicyContext,
+                    actionAdmission: { isCurrentMenu },
+                    actions: menuActions
+                )
+            },
+            onPresentationChanged: { presented in
+                handleMenuPresentationChanged(presented)
+            }
+        )
+        .frame(width: 44, height: 44)
         .accessibilityLabel(Text("More"))
     }
 
@@ -430,41 +438,22 @@ struct PlayerMoreControl: View {
             onOpenVideoEnhancement: { openVideoEnhancement() },
             onSelectEqualizerPreset: { selectEqualizerPreset($0) },
             onOpenEqualizer: { openEqualizer() },
-            onOpenDanmakuSettings: onDanmakuSettings,
-            onOpenSponsorBlock: onSponsorBlock,
+            onOpenDanmakuSettings: onDanmakuSettings.map { callback in
+                {
+                    handedOffToExternalPanel = true
+                    callback()
+                }
+            },
+            onOpenSponsorBlock: onSponsorBlock.map { callback in
+                {
+                    handedOffToExternalPanel = true
+                    callback()
+                }
+            },
             onHideVideo: onHideVideo,
             onBlockOwner: onBlockOwner,
             onReport: onReport
         )
-    }
-
-    @ViewBuilder
-    private var triggerLabel: some View {
-        switch triggerStyle {
-        case .playerChrome:
-            Image(systemName: "ellipsis")
-                .foregroundStyle(.white)
-                .playerChromeCircle()
-        case .portraitFeather:
-            Image(systemName: "ellipsis")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background { portraitFeatherSurface }
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-    }
-
-    private var portraitFeatherSurface: some View {
-        ZStack {
-            Circle().fill(.ultraThinMaterial)
-            Circle().fill(Color.black.opacity(0.28))
-        }
-        .overlay {
-            Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.5)
-        }
-        .environment(\.colorScheme, .dark)
     }
 
     private func applyOwnedSubSheets<Content: View>(to content: Content) -> some View {
@@ -566,7 +555,8 @@ struct PlayerMoreControl: View {
             hasDownload: onDownload != nil,
             hasHideVideo: onHideVideo != nil,
             hasBlockOwner: onBlockOwner != nil,
-            hasReport: onReport != nil
+            hasReport: onReport != nil,
+            omitsExpandedToolbarDuplicates: omitsExpandedToolbarDuplicates
         )
     }
 
@@ -640,6 +630,7 @@ struct PlayerMoreControl: View {
     private func openSubtitleSettings() {
         guard isCurrentMenu else { return }
         if let onSubtitleSettings {
+            handedOffToExternalPanel = true
             onSubtitleSettings()
         } else {
             player.setDanmakuSettingsHold(true)
@@ -653,6 +644,7 @@ struct PlayerMoreControl: View {
               experiments.isCurrentAccess(scope.access) else { return }
         let request = PlayerVideoEnhancementPresentation(scope: scope)
         if let onOpenVideoEnhancementDrawer {
+            handedOffToExternalPanel = true
             onOpenVideoEnhancementDrawer(request)
         } else {
             player.setDanmakuSettingsHold(true)
@@ -692,6 +684,7 @@ struct PlayerMoreControl: View {
             hostIdentity: fullscreenHostIdentity
         )
         if let onOpenEqualizerDrawer {
+            handedOffToExternalPanel = true
             onOpenEqualizerDrawer(request)
         } else {
             player.setDanmakuSettingsHold(true)
@@ -699,8 +692,31 @@ struct PlayerMoreControl: View {
         }
     }
 
+    private func handleMenuPresentationChanged(_ presented: Bool) {
+        isMenuPresented = presented
+        if presented {
+            handedOffToExternalPanel = false
+            if isCurrentMenu {
+                player.setDanmakuSettingsHold(true)
+            }
+        } else {
+            let handedOff = handedOffToExternalPanel
+            handedOffToExternalPanel = false
+            if !handedOff,
+               !PlayerMoreSheetPolicy.shouldHoldControls(
+                   isMenuPresented: false,
+                   hasActiveOwnedSubSheet: hasActiveOwnedSubSheet
+               ) {
+                releaseHoldIfOwned()
+            }
+        }
+    }
+
     private func handleOwnedSubSheetDismiss() {
-        if !PlayerMoreSheetPolicy.shouldHoldControls(hasActiveOwnedSubSheet: hasActiveOwnedSubSheet) {
+        if !PlayerMoreSheetPolicy.shouldHoldControls(
+            isMenuPresented: isMenuPresented,
+            hasActiveOwnedSubSheet: hasActiveOwnedSubSheet
+        ) {
             releaseHoldIfOwned()
         }
     }
@@ -718,7 +734,9 @@ struct PlayerMoreControl: View {
     }
 
     private func resetOwnedSubSheets() {
-        let hadAnyPresentation = hasActiveOwnedSubSheet
+        let hadAnyPresentation = isMenuPresented || hasActiveOwnedSubSheet
+        isMenuPresented = false
+        handedOffToExternalPanel = false
         equalizerPresentation = nil
         enhancementPresentation = nil
         gifCreatorRequest = nil
@@ -731,6 +749,156 @@ struct PlayerMoreControl: View {
     private func releaseHoldIfOwned() {
         if screenLease.map(player.isCurrentOwner) ?? false {
             player.setDanmakuSettingsHold(false)
+        }
+    }
+}
+
+// MARK: - UIKit Menu Trigger (Prevents SwiftUI Re-render Resets While Menu Scrolls)
+
+private struct PlayerMoreUIKitMenuTrigger: UIViewRepresentable {
+    let triggerStyle: PlayerMoreTriggerStyle
+    let isEnabled: Bool
+    let buildElements: @MainActor () -> [UIMenuElement]
+    let onPresentationChanged: @MainActor (Bool) -> Void
+
+    func makeUIView(context _: Context) -> PlayerMoreUIKitButton {
+        let button = PlayerMoreUIKitButton(triggerStyle: triggerStyle)
+        button.isEnabled = isEnabled
+        button.buildMenuElements = buildElements
+        button.onMenuPresentationChanged = onPresentationChanged
+        button.refreshDeferredMenuIfIdle()
+        return button
+    }
+
+    func updateUIView(_ button: PlayerMoreUIKitButton, context _: Context) {
+        button.applyStyle(triggerStyle)
+        button.isEnabled = isEnabled
+        button.buildMenuElements = buildElements
+        button.onMenuPresentationChanged = onPresentationChanged
+        button.refreshDeferredMenuIfIdle()
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView _: PlayerMoreUIKitButton,
+        context _: Context
+    ) -> CGSize? {
+        CGSize(width: 44, height: 44)
+    }
+}
+
+@MainActor
+final class PlayerMoreUIKitButton: UIButton {
+    var buildMenuElements: (@MainActor () -> [UIMenuElement])?
+    var onMenuPresentationChanged: (@MainActor (Bool) -> Void)?
+    private(set) var isMenuPresented = false
+    private var currentStyle: PlayerMoreTriggerStyle
+
+    private let platterContainer = UIView()
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let darkTintView = UIView()
+    private let iconView = UIImageView()
+
+    init(triggerStyle: PlayerMoreTriggerStyle) {
+        self.currentStyle = triggerStyle
+        super.init(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        showsMenuAsPrimaryAction = true
+        overrideUserInterfaceStyle = .dark
+        accessibilityLabel = String(localized: "More")
+
+        platterContainer.isUserInteractionEnabled = false
+        platterContainer.clipsToBounds = true
+        platterContainer.layer.borderWidth = 0.5
+        platterContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        addSubview(platterContainer)
+
+        blurView.isUserInteractionEnabled = false
+        platterContainer.addSubview(blurView)
+
+        darkTintView.isUserInteractionEnabled = false
+        darkTintView.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        platterContainer.addSubview(darkTintView)
+
+        iconView.isUserInteractionEnabled = false
+        iconView.tintColor = .white
+        iconView.contentMode = .center
+        platterContainer.addSubview(iconView)
+
+        applyStyle(triggerStyle, force: true)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("PlayerMoreUIKitButton is created in code only")
+    }
+
+    func applyStyle(_ style: PlayerMoreTriggerStyle, force: Bool = false) {
+        guard force || style != currentStyle else { return }
+        currentStyle = style
+        let fontSize: CGFloat = style == .portraitFeather ? 15 : 14
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: fontSize, weight: .semibold)
+        iconView.image = UIImage(systemName: "ellipsis", withConfiguration: symbolConfig)
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let diameter: CGFloat = currentStyle == .portraitFeather ? 36 : 34
+        let platterFrame = CGRect(
+            x: (bounds.width - diameter) * 0.5,
+            y: (bounds.height - diameter) * 0.5,
+            width: diameter,
+            height: diameter
+        )
+        platterContainer.frame = platterFrame
+        platterContainer.layer.cornerRadius = diameter * 0.5
+        blurView.frame = platterContainer.bounds
+        darkTintView.frame = platterContainer.bounds
+        iconView.frame = platterContainer.bounds
+    }
+
+    func refreshDeferredMenuIfIdle() {
+        guard !isMenuPresented else { return }
+        menu = UIMenu(
+            options: [],
+            children: [
+                UIDeferredMenuElement.uncached { [weak self] completion in
+                    MainActor.assumeIsolated {
+                        completion(self?.buildMenuElements?() ?? [])
+                    }
+                }
+            ]
+        )
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willDisplayMenuFor configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+    ) {
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        isMenuPresented = true
+        onMenuPresentationChanged?(true)
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+    ) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        let finish: @Sendable () -> Void = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isMenuPresented = false
+                self.onMenuPresentationChanged?(false)
+                self.refreshDeferredMenuIfIdle()
+            }
+        }
+        if let animator {
+            animator.addCompletion(finish)
+        } else {
+            finish()
         }
     }
 }

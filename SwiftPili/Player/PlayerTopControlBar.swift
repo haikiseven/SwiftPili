@@ -239,6 +239,7 @@ struct PlayerTopControlBar: View {
                 player: player, screenLease: screenLease,
                 presentationReceipt: presentationReceipt, fullscreenHostIdentity: fullscreenHostIdentity,
                 showsAnimeOptions: showsAnimeOptions,
+                omitsExpandedToolbarDuplicates: player.isFullscreen && !isNarrowFullscreenBar,
                 onDownload: pageNavigationActions?.onDownload,
                 onReport: pageNavigationActions?.onReport,
                 onHideVideo: pageNavigationActions?.onHideVideo,

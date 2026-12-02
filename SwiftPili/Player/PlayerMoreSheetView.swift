@@ -22,6 +22,7 @@ struct PlayerMoreSheetContext: Equatable, Sendable {
     var hasHideVideo: Bool = false
     var hasBlockOwner: Bool = false
     var hasReport: Bool = false
+    var omitsExpandedToolbarDuplicates: Bool = false
 }
 
 enum PlayerMorePortraitShortcut: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
@@ -53,7 +54,7 @@ enum PlayerMorePlaybackItem: String, CaseIterable, Identifiable, Equatable, Hash
     var id: String { rawValue }
 }
 
-enum PlayerMoreDisplayAudioFeature: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+enum PlayerMoreDisplayAudioFeature: String, CaseIterable, Identifiable, Equatable, Sendable {
     case aspectMode
     case videoEnhancement
     case equalizer
@@ -85,7 +86,7 @@ enum PlayerMoreSheetPolicy {
 
     static func topActions(for context: PlayerMoreSheetContext) -> [PlayerMoreTopAction] {
         var actions: [PlayerMoreTopAction] = []
-        if context.mode != .offline {
+        if context.mode != .offline, !context.omitsExpandedToolbarDuplicates {
             actions.append(.castToTV)
         }
         if context.hasDownload {
@@ -107,17 +108,17 @@ enum PlayerMoreSheetPolicy {
            context.hasAvailableQualities {
             items.append(.resolution)
         }
-        if context.mode != .live {
+        if context.mode != .live, !context.omitsExpandedToolbarDuplicates {
             items.append(.subtitles)
         }
         if context.hasVideoChapters {
             items.append(.chapters)
         }
         items.append(.displayAndAudio)
-        if context.hasDanmakuSettings {
+        if context.hasDanmakuSettings, !context.omitsExpandedToolbarDuplicates {
             items.append(.danmakuSettings)
         }
-        if context.hasSponsorBlock {
+        if context.hasSponsorBlock, !context.omitsExpandedToolbarDuplicates {
             items.append(.sponsorBlock)
         }
         items.append(.sleepTimer)
@@ -166,8 +167,11 @@ enum PlayerMoreSheetPolicy {
         return all[(index + 1) % all.count]
     }
 
-    static func shouldHoldControls(hasActiveOwnedSubSheet: Bool) -> Bool {
-        hasActiveOwnedSubSheet
+    static func shouldHoldControls(
+        isMenuPresented: Bool = false,
+        hasActiveOwnedSubSheet: Bool
+    ) -> Bool {
+        isMenuPresented || hasActiveOwnedSubSheet
     }
 }
 
@@ -220,7 +224,7 @@ struct PlayerVideoEnhancementPresentation: Identifiable {
     let scope: PlayerVideoEnhancementScope
 }
 
-// MARK: - Reusable Quick Subtitle Menu Items
+// MARK: - Reusable SwiftUI Quick Subtitle Menu Items (Fullscreen CC Button)
 
 struct PlayerSubtitleQuickMenuItems: View {
     let player: PlayerViewModel
@@ -363,7 +367,7 @@ struct PlayerSubtitleQuickMenuItems: View {
     }
 }
 
-// MARK: - Native Compact UIMenu Content
+// MARK: - Snapshot UIKit UIMenu Builder (Zero Live Observation Mutation While Open)
 
 struct PlayerMoreMenuActions {
     var onSwitchToStandardView: (() -> Void)?
@@ -382,497 +386,608 @@ struct PlayerMoreMenuActions {
     var onReport: (() -> Void)?
 }
 
-struct PlayerMoreMenuContent: View {
-    let player: PlayerViewModel
-    let policyContext: PlayerMoreSheetContext
-    let actionAdmission: () -> Bool
-    let actions: PlayerMoreMenuActions
+@MainActor
+enum PlayerMoreUIMenuBuilder {
+    static func buildElements(
+        player: PlayerViewModel,
+        policyContext: PlayerMoreSheetContext,
+        actionAdmission: @escaping @MainActor () -> Bool,
+        actions: PlayerMoreMenuActions
+    ) -> [UIMenuElement] {
+        var sections: [UIMenuElement] = []
 
-    private var castingController: PlayerCastingController { PlayerCastingController.shared }
-
-    var body: some View {
         let portraitShortcuts = PlayerMoreSheetPolicy.portraitShortcuts(for: policyContext)
-        let topActions = PlayerMoreSheetPolicy.topActions(for: policyContext)
-        let playbackItems = PlayerMoreSheetPolicy.playbackItems(for: policyContext)
-        let feedbackItems = PlayerMoreSheetPolicy.feedbackItems(for: policyContext)
-
         if !portraitShortcuts.isEmpty {
-            Section {
-                ForEach(portraitShortcuts) { shortcut in
-                    portraitShortcutItem(shortcut)
-                }
+            let children = portraitShortcuts.map {
+                portraitShortcutAction($0, player: player, actionAdmission: actionAdmission, actions: actions)
             }
+            sections.append(UIMenu(title: "", options: .displayInline, children: children))
         }
 
+        let topActions = PlayerMoreSheetPolicy.topActions(for: policyContext)
         if topActions.count >= 2 {
-            ControlGroup {
-                ForEach(topActions) { action in
-                    topActionItem(action)
-                }
+            let children = topActions.map {
+                topActionElement($0, actionAdmission: actionAdmission, actions: actions)
             }
+            let topGroup = UIMenu(title: "", options: .displayInline, children: children)
+            topGroup.preferredElementSize = .medium
+            sections.append(topGroup)
         } else if let single = topActions.first {
-            Section {
-                topActionItem(single)
-            }
+            sections.append(
+                UIMenu(
+                    title: "",
+                    options: .displayInline,
+                    children: [topActionElement(single, actionAdmission: actionAdmission, actions: actions)]
+                )
+            )
         }
 
-        Section {
-            ForEach(playbackItems) { item in
-                playbackMenuItem(item)
+        let playbackItems = PlayerMoreSheetPolicy.playbackItems(for: policyContext)
+        if !playbackItems.isEmpty {
+            let children = playbackItems.map {
+                playbackElement(
+                    $0,
+                    player: player,
+                    policyContext: policyContext,
+                    actionAdmission: actionAdmission,
+                    actions: actions
+                )
             }
+            sections.append(UIMenu(title: "", options: .displayInline, children: children))
         }
 
-        Section {
-            playbackInfoToggleButton
-            if feedbackItems.count == 1, let single = feedbackItems.first {
-                feedbackButton(single)
-            } else if feedbackItems.count > 1 {
-                Menu {
-                    ForEach(feedbackItems) { item in
-                        feedbackButton(item)
-                    }
-                } label: {
-                    Label("Feedback & Filter", systemImage: "hand.raised")
-                }
+        var bottomChildren: [UIMenuElement] = [
+            UIAction(
+                title: String(localized: "Playback Info"),
+                image: UIImage(systemName: "info.circle"),
+                state: player.showStats ? .on : .off
+            ) { _ in
+                guard actionAdmission() else { return }
+                player.showStats.toggle()
             }
+        ]
+
+        let feedbackItems = PlayerMoreSheetPolicy.feedbackItems(for: policyContext)
+        if feedbackItems.count == 1, let single = feedbackItems.first {
+            bottomChildren.append(feedbackAction(single, actionAdmission: actionAdmission, actions: actions))
+        } else if feedbackItems.count > 1 {
+            let feedbackChildren = feedbackItems.map {
+                feedbackAction($0, actionAdmission: actionAdmission, actions: actions)
+            }
+            bottomChildren.append(
+                UIMenu(
+                    title: String(localized: "Feedback & Filter"),
+                    image: UIImage(systemName: "hand.raised"),
+                    children: feedbackChildren
+                )
+            )
         }
+
+        sections.append(UIMenu(title: "", options: .displayInline, children: bottomChildren))
+        return sections
     }
 
     // MARK: - Portrait Shortcuts
 
-    @ViewBuilder
-    private func portraitShortcutItem(_ shortcut: PlayerMorePortraitShortcut) -> some View {
+    private static func portraitShortcutAction(
+        _ shortcut: PlayerMorePortraitShortcut,
+        player: PlayerViewModel,
+        actionAdmission: @escaping @MainActor () -> Bool,
+        actions: PlayerMoreMenuActions
+    ) -> UIMenuElement {
         switch shortcut {
         case .switchToStandardView:
-            Button {
+            return UIAction(
+                title: String(localized: "Standard View"),
+                image: UIImage(systemName: "rectangle.compress.vertical")
+            ) { _ in
                 guard actionAdmission() else { return }
                 actions.onSwitchToStandardView?()
-            } label: {
-                Label("Standard View", systemImage: "rectangle.compress.vertical")
             }
 
         case .detailsAndEpisodes:
-            Button {
+            return UIAction(
+                title: String(localized: "Details & Episodes"),
+                image: UIImage(systemName: "list.bullet.below.rectangle")
+            ) { _ in
                 guard actionAdmission() else { return }
                 actions.onOpenDetails?()
-            } label: {
-                Label("Details & Episodes", systemImage: "list.bullet.below.rectangle")
             }
 
         case .pureView:
-            Button {
+            return UIAction(
+                title: String(localized: "Pure View"),
+                image: UIImage(systemName: player.portraitPureViewEnabled ? "eye.slash.fill" : "eye.slash"),
+                state: player.portraitPureViewEnabled ? .on : .off
+            ) { _ in
                 guard actionAdmission() else { return }
                 player.portraitPureViewEnabled.toggle()
-            } label: {
-                HStack {
-                    Label("Pure View", systemImage: player.portraitPureViewEnabled ? "eye.slash.fill" : "eye.slash")
-                    if player.portraitPureViewEnabled {
-                        Image(systemName: "checkmark")
-                    }
-                }
             }
         }
     }
 
-    // MARK: - Top ControlGroup Actions
+    // MARK: - Top Actions
 
-    @ViewBuilder
-    private func topActionItem(_ action: PlayerMoreTopAction) -> some View {
+    private static func topActionElement(
+        _ action: PlayerMoreTopAction,
+        actionAdmission: @escaping @MainActor () -> Bool,
+        actions: PlayerMoreMenuActions
+    ) -> UIMenuElement {
+        let isCasting = PlayerCastingController.shared.isActiveCasting
         switch action {
         case .castToTV:
-            Button {
+            return UIAction(
+                title: isCasting ? String(localized: "Casting") : String(localized: "Cast"),
+                image: UIImage(systemName: isCasting ? "tv.fill" : "airplayvideo")
+            ) { _ in
                 guard actionAdmission() else { return }
                 actions.onCast?()
-            } label: {
-                Label(
-                    castingController.isActiveCasting ? "Casting" : "Cast",
-                    systemImage: castingController.isActiveCasting ? "tv.fill" : "airplayvideo"
-                )
             }
 
         case .download:
-            Button {
+            return UIAction(
+                title: String(localized: "Download"),
+                image: UIImage(systemName: "arrow.down.circle")
+            ) { _ in
                 guard actionAdmission() else { return }
                 actions.onDownload?()
-            } label: {
-                Label("Download", systemImage: "arrow.down.circle")
             }
 
         case .createGIF:
-            Button {
+            return UIAction(
+                title: String(localized: "Create GIF"),
+                image: UIImage(systemName: "photo.badge.plus")
+            ) { _ in
                 guard actionAdmission() else { return }
                 actions.onCreateGIF?()
-            } label: {
-                Label("Create GIF", systemImage: "photo.badge.plus")
             }
         }
     }
 
-    // MARK: - Core Playback Items
+    // MARK: - Core Playback Elements
 
-    @ViewBuilder
-    private func playbackMenuItem(_ item: PlayerMorePlaybackItem) -> some View {
+    private static func playbackElement(
+        _ item: PlayerMorePlaybackItem,
+        player: PlayerViewModel,
+        policyContext: PlayerMoreSheetContext,
+        actionAdmission: @escaping @MainActor () -> Bool,
+        actions: PlayerMoreMenuActions
+    ) -> UIMenuElement {
         switch item {
         case .playbackSpeed:
-            speedSubmenu
-
-        case .resolution:
-            resolutionSubmenu
-
-        case .subtitles:
-            Menu {
-                PlayerSubtitleQuickMenuItems(
-                    player: player,
-                    actionAdmission: actionAdmission,
-                    onOpenSubtitleSettings: actions.onOpenSubtitleSettings
-                )
-            } label: {
-                Label {
-                    if let summary = player.activeSubtitleSummaryLabel {
-                        Text("Subtitles") + Text(verbatim: " (\(summary))")
-                    } else {
-                        Text("Subtitles")
-                    }
-                } icon: {
-                    Image(systemName: player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble")
-                }
-            }
-
-        case .chapters:
-            chaptersSubmenu
-
-        case .displayAndAudio:
-            displayAndAudioSubmenu
-
-        case .danmakuSettings:
-            Button {
-                guard actionAdmission() else { return }
-                actions.onOpenDanmakuSettings?()
-            } label: {
-                Label("Danmaku Settings…", systemImage: "slider.horizontal.3")
-            }
-
-        case .sponsorBlock:
-            Button {
-                guard actionAdmission() else { return }
-                actions.onOpenSponsorBlock?()
-            } label: {
-                Label("SponsorBlock…", systemImage: "shield.lefthalf.filled")
-            }
-
-        case .sleepTimer:
-            sleepTimerSubmenu
-        }
-    }
-
-    private var speedSubmenu: some View {
-        let rateText = "\(String(format: "%.2g", Double(player.playbackRate)))x"
-        return Menu {
-            ForEach(PlayerMoreSheetPolicy.playbackRates, id: \.self) { rate in
+            let rateText = "\(String(format: "%.2g", Double(player.playbackRate)))x"
+            let children = PlayerMoreSheetPolicy.playbackRates.map { rate in
                 let isSelected = abs(Double(player.playbackRate) - rate) < 0.01
-                Button {
+                return UIAction(
+                    title: "\(String(format: "%.2g", rate))x",
+                    state: isSelected ? .on : .off
+                ) { _ in
                     guard actionAdmission() else { return }
                     player.setRate(Float(rate), flushPipeline: true)
-                } label: {
-                    HStack {
-                        Text(verbatim: "\(String(format: "%.2g", rate))x")
-                        if isSelected {
-                            Image(systemName: "checkmark")
-                        }
-                    }
                 }
             }
-        } label: {
-            Label {
-                Text("Speed") + Text(verbatim: " (\(rateText))")
-            } icon: {
-                Image(systemName: "speedometer")
-            }
-        }
-    }
+            return UIMenu(
+                title: String(localized: "Speed"),
+                subtitle: rateText,
+                image: UIImage(systemName: "speedometer"),
+                children: children
+            )
 
-    private var resolutionSubmenu: some View {
-        let currentLabel = PlayerViewModel.qualityMap[player.currentQuality] ?? "\(player.currentQuality)"
-        return Menu {
-            ForEach(player.availableQualities, id: \.id) { quality in
-                Button {
+        case .resolution:
+            let currentLabel = PlayerViewModel.qualityMap[player.currentQuality] ?? "\(player.currentQuality)"
+            let children = player.availableQualities.map { quality in
+                UIAction(
+                    title: quality.desc,
+                    state: quality.id == player.currentQuality ? .on : .off
+                ) { _ in
                     guard actionAdmission() else { return }
                     Task { await player.switchQuality(quality.id) }
-                } label: {
-                    HStack {
-                        Text(quality.desc)
-                        if quality.id == player.currentQuality {
-                            Image(systemName: "checkmark")
-                        }
-                    }
                 }
             }
-        } label: {
-            Label {
-                Text("Resolution") + Text(verbatim: " (\(currentLabel))")
-            } icon: {
-                Image(systemName: "rectangle.on.rectangle")
-            }
-        }
-    }
+            return UIMenu(
+                title: String(localized: "Resolution"),
+                subtitle: currentLabel,
+                image: UIImage(systemName: "rectangle.on.rectangle"),
+                children: children
+            )
 
-    private var chaptersSubmenu: some View {
-        let chapters = player.videoChapters
-        let activeID = VideoChapter.activeChapter(at: player.displayTime, in: chapters)?.id
-        return Menu {
-            ForEach(chapters) { chapter in
-                Button {
+        case .subtitles:
+            return buildSubtitleSubmenu(
+                player: player,
+                actionAdmission: actionAdmission,
+                onOpenSubtitleSettings: actions.onOpenSubtitleSettings
+            )
+
+        case .chapters:
+            let chapters = player.videoChapters
+            let activeID = VideoChapter.activeChapter(at: player.displayTime, in: chapters)?.id
+            let children = chapters.map { chapter in
+                UIAction(
+                    title: "\(FormatUtils.duration(Int(chapter.from)))  \(chapter.title)",
+                    state: chapter.id == activeID ? .on : .off
+                ) { _ in
                     guard actionAdmission() else { return }
                     player.seek(to: chapter.from)
                     if !player.isPlaying {
                         player.play()
                     }
-                } label: {
-                    HStack {
-                        Text(verbatim: "\(FormatUtils.duration(Int(chapter.from)))  \(chapter.title)")
-                        if chapter.id == activeID {
-                            Image(systemName: "checkmark")
-                        }
-                    }
                 }
             }
-        } label: {
-            Label {
-                Text("Chapters") + Text(verbatim: " (\(chapters.count))")
-            } icon: {
-                Image(systemName: "list.bullet.indent")
-            }
-        }
-    }
+            return UIMenu(
+                title: String(localized: "Chapters"),
+                subtitle: "\(chapters.count)",
+                image: UIImage(systemName: "list.bullet.indent"),
+                children: children
+            )
 
-    @ViewBuilder
-    private var displayAndAudioSubmenu: some View {
-        let features = PlayerMoreSheetPolicy.displayAudioFeatures(for: policyContext)
-        if features == [.aspectMode] {
-            aspectModeSubmenu
-        } else {
-            Menu {
-                Section("Aspect Mode") {
-                    ForEach(VideoScaleMode.allCases) { mode in
-                        Button {
-                            guard actionAdmission() else { return }
-                            player.scaleMode = mode
-                        } label: {
-                            HStack {
-                                Text(mode.label)
-                                if mode == player.scaleMode {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
+        case .displayAndAudio:
+            return buildDisplayAndAudioElement(
+                player: player,
+                policyContext: policyContext,
+                actionAdmission: actionAdmission,
+                actions: actions
+            )
 
-                if features.contains(.videoEnhancement) {
-                    videoEnhancementMenuSection
-                }
-
-                if features.contains(.equalizer) {
-                    equalizerMenuSection
-                }
-
-                if features.contains(.dynamicVideoHaptics) {
-                    Section {
-                        dynamicHapticsButton
-                    }
-                }
-            } label: {
-                Label("Display & Audio", systemImage: "sparkles.tv")
-            }
-        }
-    }
-
-    private var aspectModeSubmenu: some View {
-        Menu {
-            ForEach(VideoScaleMode.allCases) { mode in
-                Button {
-                    guard actionAdmission() else { return }
-                    player.scaleMode = mode
-                } label: {
-                    HStack {
-                        Text(mode.label)
-                        if mode == player.scaleMode {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-        } label: {
-            Label("Aspect Mode", systemImage: "aspectratio")
-        }
-    }
-
-    @ViewBuilder
-    private var videoEnhancementMenuSection: some View {
-        let unavailable = player.videoEnhancementUnavailableDisplayReason != nil
-        Section("Video Enhancement") {
-            Button {
-                guard actionAdmission(), !unavailable else { return }
-                let next: VideoSuperResolutionMode = player.videoSuperResolutionMode == .metalFXSpatial ? .off : .metalFXSpatial
-                player.setVideoSuperResolutionMode(next)
-            } label: {
-                HStack {
-                    Label("MetalFX Spatial", systemImage: "wand.and.stars")
-                    if player.videoSuperResolutionMode == .metalFXSpatial {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-            .disabled(unavailable)
-
-            Button {
-                guard actionAdmission(), !unavailable else { return }
-                player.setVideoFrameInterpolationEnabled(!player.videoFrameInterpolationEnabled)
-            } label: {
-                HStack {
-                    Label("Frame Interpolation", systemImage: "film.stack")
-                    if player.videoFrameInterpolationEnabled {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-            .disabled(unavailable)
-
-            Button {
-                guard actionAdmission(), !unavailable else { return }
-                actions.onOpenVideoEnhancement()
-            } label: {
-                Label("Video Enhancement Settings…", systemImage: "slider.horizontal.3")
-            }
-            .disabled(unavailable)
-        }
-    }
-
-    private var equalizerMenuSection: some View {
-        let eq = player.equalizerConfiguration
-        return Section("Equalizer") {
-            Button {
+        case .danmakuSettings:
+            return UIAction(
+                title: String(localized: "Danmaku Settings…"),
+                image: UIImage(systemName: "slider.horizontal.3")
+            ) { _ in
                 guard actionAdmission() else { return }
-                actions.onSelectEqualizerPreset(nil)
-            } label: {
-                HStack {
-                    Text("Off")
-                    if !eq.enabled {
-                        Image(systemName: "checkmark")
-                    }
-                }
+                actions.onOpenDanmakuSettings?()
             }
 
-            ForEach(PlayerEqualizerConfiguration.presets) { preset in
-                Button {
-                    guard actionAdmission() else { return }
-                    actions.onSelectEqualizerPreset(preset.id)
-                } label: {
-                    HStack {
-                        Text(PlayerEqualizerDisplay.presetLabel(preset.id))
-                        if eq.enabled && eq.presetID == preset.id {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-
-            Button {
+        case .sponsorBlock:
+            return UIAction(
+                title: String(localized: "SponsorBlock…"),
+                image: UIImage(systemName: "shield.lefthalf.filled")
+            ) { _ in
                 guard actionAdmission() else { return }
-                actions.onOpenEqualizer()
-            } label: {
-                Label("Custom Equalizer…", systemImage: "slider.vertical.3")
+                actions.onOpenSponsorBlock?()
             }
-        }
-    }
 
-    private var dynamicHapticsButton: some View {
-        let isOn = PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
-        return Button {
-            guard actionAdmission() else { return }
-            let nextValue = !PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
-            PlayerPlaybackPreferences.dynamicVideoHapticsEnabled = nextValue
-            PlayerHapticsManager.shared.dynamicVideoHapticsEnabled = nextValue
-            PlayerHapticsManager.shared.syncPlaybackState(player: player)
-        } label: {
-            HStack {
-                Label("Dynamic Video Haptics", systemImage: "waveform.path")
-                if isOn {
-                    Image(systemName: "checkmark")
-                }
-            }
-        }
-    }
-
-    private var sleepTimerSubmenu: some View {
-        Menu {
-            ForEach(PlayerMoreSheetPolicy.sleepTimerOptions(for: player.mode)) { option in
-                Button {
+        case .sleepTimer:
+            let children = PlayerMoreSheetPolicy.sleepTimerOptions(for: player.mode).map { option in
+                UIAction(
+                    title: option.label,
+                    state: option == player.sleepTimerOption ? .on : .off
+                ) { _ in
                     guard actionAdmission() else { return }
                     player.setSleepTimer(option)
-                } label: {
-                    HStack {
-                        Text(option.label)
-                        if option == player.sleepTimerOption {
-                            Image(systemName: "checkmark")
-                        }
+                }
+            }
+            return UIMenu(
+                title: String(localized: "Sleep Timer"),
+                subtitle: player.sleepTimerMenuBadge,
+                image: UIImage(systemName: player.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill"),
+                children: children
+            )
+        }
+    }
+
+    private static func buildSubtitleSubmenu(
+        player: PlayerViewModel,
+        actionAdmission: @escaping @MainActor () -> Bool,
+        onOpenSubtitleSettings: @escaping () -> Void
+    ) -> UIMenu {
+        var elements: [UIMenuElement] = [
+            UIAction(
+                title: String(localized: "Off"),
+                state: !player.hasAnyActiveSubtitle ? .on : .off
+            ) { _ in
+                guard actionAdmission() else { return }
+                player.turnOffAllSubtitles()
+            }
+        ]
+
+        if !player.availableSubtitles.isEmpty {
+            var cloudChildren: [UIMenuElement] = player.availableSubtitles.map { item in
+                let isSelected = item.lan != nil
+                    && (item.lan == player.activeSubtitleLan || item.lan == player.secondarySubtitleLan)
+                return UIAction(
+                    title: item.menuDisplayTitle,
+                    state: isSelected ? .on : .off
+                ) { _ in
+                    guard actionAdmission() else { return }
+                    Task { await player.selectSubtitle(item) }
+                }
+            }
+
+            if player.availableSubtitles.count >= 2 {
+                var secondaryChildren: [UIMenuElement] = [
+                    UIAction(
+                        title: String(localized: "Off"),
+                        state: player.secondarySubtitleLan == nil ? .on : .off
+                    ) { _ in
+                        guard actionAdmission() else { return }
+                        Task { await player.selectSecondarySubtitleTrack(id: nil) }
+                    }
+                ]
+                for item in player.availableSubtitles {
+                    if let lan = item.lan, lan != player.activeSubtitleLan {
+                        secondaryChildren.append(
+                            UIAction(
+                                title: item.menuDisplayTitle,
+                                state: lan == player.secondarySubtitleLan ? .on : .off
+                            ) { _ in
+                                guard actionAdmission() else { return }
+                                Task { await player.selectSecondarySubtitleTrack(id: lan) }
+                            }
+                        )
                     }
                 }
+                cloudChildren.append(
+                    UIMenu(
+                        title: String(localized: "Secondary Subtitle (Bilingual)"),
+                        image: UIImage(systemName: "captions.bubble"),
+                        children: secondaryChildren
+                    )
+                )
             }
-        } label: {
-            Label {
-                if let badge = player.sleepTimerMenuBadge {
-                    Text("Sleep Timer") + Text(verbatim: " (\(badge))")
-                } else {
-                    Text("Sleep Timer")
-                }
-            } icon: {
-                Image(systemName: player.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill")
-            }
+
+            elements.append(
+                UIMenu(
+                    title: String(localized: "Bilibili Cloud Subtitles"),
+                    options: .displayInline,
+                    children: cloudChildren
+                )
+            )
         }
+
+        if !player.importedSubtitleTracks.isEmpty {
+            let localChildren = player.importedSubtitleTracks.map { track in
+                let isSelected = track.id == player.activeSubtitleLan || track.id == player.secondarySubtitleLan
+                return UIAction(
+                    title: track.displayName,
+                    state: isSelected ? .on : .off
+                ) { _ in
+                    guard actionAdmission() else { return }
+                    Task { await player.selectPrimarySubtitleTrack(id: track.id) }
+                }
+            }
+            elements.append(
+                UIMenu(
+                    title: String(localized: "Local Subtitle File (.srt / .vtt)"),
+                    options: .displayInline,
+                    children: localChildren
+                )
+            )
+        }
+
+        var speechAndTranslate: [UIMenuElement] = []
+        if (player.activeSubtitleLan != nil || player.isAutoTranslationEnabled),
+           player.supportsAutoSubtitleTranslation {
+            let title = "\(String(localized: "Offline Translation")) (\(player.subtitleTranslationTargetLanguage.shortLabel))"
+            speechAndTranslate.append(
+                UIAction(
+                    title: title,
+                    image: UIImage(systemName: "translate"),
+                    state: player.isAutoTranslationEnabled ? .on : .off
+                ) { _ in
+                    guard actionAdmission() else { return }
+                    player.setAutoSubtitleTranslationEnabled(!player.isAutoTranslationEnabled)
+                }
+            )
+        }
+
+        if player.supportsSystemSpeechSubtitles {
+            speechAndTranslate.append(
+                UIAction(
+                    title: String(localized: "Live Speech"),
+                    image: UIImage(systemName: "waveform"),
+                    state: player.isSpeechSubtitleEnabled ? .on : .off
+                ) { _ in
+                    guard actionAdmission() else { return }
+                    player.setSystemSpeechSubtitlesEnabled(!player.isSpeechSubtitleEnabled)
+                }
+            )
+        }
+
+        if !speechAndTranslate.isEmpty {
+            elements.append(UIMenu(title: "", options: .displayInline, children: speechAndTranslate))
+        }
+
+        elements.append(
+            UIMenu(
+                title: "",
+                options: .displayInline,
+                children: [
+                    UIAction(
+                        title: String(localized: "Subtitle Settings & Bilingual…"),
+                        image: UIImage(systemName: "slider.horizontal.3")
+                    ) { _ in
+                        guard actionAdmission() else { return }
+                        onOpenSubtitleSettings()
+                    }
+                ]
+            )
+        )
+
+        return UIMenu(
+            title: String(localized: "Subtitles"),
+            subtitle: player.activeSubtitleSummaryLabel,
+            image: UIImage(systemName: player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble"),
+            children: elements
+        )
     }
 
-    // MARK: - Diagnostics & Feedback
-
-    private var playbackInfoToggleButton: some View {
-        Button {
-            guard actionAdmission() else { return }
-            player.showStats.toggle()
-        } label: {
-            HStack {
-                Label("Playback Info", systemImage: "info.circle")
-                if player.showStats {
-                    Image(systemName: "checkmark")
-                }
+    private static func buildDisplayAndAudioElement(
+        player: PlayerViewModel,
+        policyContext: PlayerMoreSheetContext,
+        actionAdmission: @escaping @MainActor () -> Bool,
+        actions: PlayerMoreMenuActions
+    ) -> UIMenuElement {
+        let features = PlayerMoreSheetPolicy.displayAudioFeatures(for: policyContext)
+        let aspectChildren = VideoScaleMode.allCases.map { mode in
+            UIAction(
+                title: mode.label,
+                state: mode == player.scaleMode ? .on : .off
+            ) { _ in
+                guard actionAdmission() else { return }
+                player.scaleMode = mode
             }
         }
+
+        if features == [.aspectMode] {
+            return UIMenu(
+                title: String(localized: "Aspect Mode"),
+                subtitle: player.scaleMode.label,
+                image: UIImage(systemName: "aspectratio"),
+                children: aspectChildren
+            )
+        }
+
+        var children: [UIMenuElement] = [
+            UIMenu(
+                title: String(localized: "Aspect Mode"),
+                options: .displayInline,
+                children: aspectChildren
+            )
+        ]
+
+        if features.contains(.videoEnhancement) {
+            let unavailable = player.videoEnhancementUnavailableDisplayReason != nil
+            let attrs: UIMenuElement.Attributes = unavailable ? [.disabled] : []
+            let enhancementChildren: [UIMenuElement] = [
+                UIAction(
+                    title: String(localized: "MetalFX Spatial"),
+                    image: UIImage(systemName: "wand.and.stars"),
+                    attributes: attrs,
+                    state: player.videoSuperResolutionMode == .metalFXSpatial ? .on : .off
+                ) { _ in
+                    guard actionAdmission(), !unavailable else { return }
+                    let next: VideoSuperResolutionMode = player.videoSuperResolutionMode == .metalFXSpatial ? .off : .metalFXSpatial
+                    player.setVideoSuperResolutionMode(next)
+                },
+                UIAction(
+                    title: String(localized: "Frame Interpolation"),
+                    image: UIImage(systemName: "film.stack"),
+                    attributes: attrs,
+                    state: player.videoFrameInterpolationEnabled ? .on : .off
+                ) { _ in
+                    guard actionAdmission(), !unavailable else { return }
+                    player.setVideoFrameInterpolationEnabled(!player.videoFrameInterpolationEnabled)
+                },
+                UIAction(
+                    title: String(localized: "Video Enhancement Settings…"),
+                    image: UIImage(systemName: "slider.horizontal.3"),
+                    attributes: attrs
+                ) { _ in
+                    guard actionAdmission(), !unavailable else { return }
+                    actions.onOpenVideoEnhancement()
+                },
+            ]
+            children.append(
+                UIMenu(
+                    title: String(localized: "Video Enhancement"),
+                    options: .displayInline,
+                    children: enhancementChildren
+                )
+            )
+        }
+
+        if features.contains(.equalizer) {
+            let eq = player.equalizerConfiguration
+            var eqChildren: [UIMenuElement] = [
+                UIAction(
+                    title: String(localized: "Off"),
+                    state: !eq.enabled ? .on : .off
+                ) { _ in
+                    guard actionAdmission() else { return }
+                    actions.onSelectEqualizerPreset(nil)
+                }
+            ]
+            for preset in PlayerEqualizerConfiguration.presets {
+                eqChildren.append(
+                    UIAction(
+                        title: PlayerEqualizerDisplay.presetLabel(preset.id),
+                        state: (eq.enabled && eq.presetID == preset.id) ? .on : .off
+                    ) { _ in
+                        guard actionAdmission() else { return }
+                        actions.onSelectEqualizerPreset(preset.id)
+                    }
+                )
+            }
+            eqChildren.append(
+                UIAction(
+                    title: String(localized: "Custom Equalizer…"),
+                    image: UIImage(systemName: "slider.vertical.3")
+                ) { _ in
+                    guard actionAdmission() else { return }
+                    actions.onOpenEqualizer()
+                }
+            )
+            children.append(
+                UIMenu(
+                    title: String(localized: "Equalizer"),
+                    options: .displayInline,
+                    children: eqChildren
+                )
+            )
+        }
+
+        if features.contains(.dynamicVideoHaptics) {
+            let isOn = PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
+            children.append(
+                UIMenu(
+                    title: "",
+                    options: .displayInline,
+                    children: [
+                        UIAction(
+                            title: String(localized: "Dynamic Video Haptics"),
+                            image: UIImage(systemName: "waveform.path"),
+                            state: isOn ? .on : .off
+                        ) { _ in
+                            guard actionAdmission() else { return }
+                            let nextValue = !PlayerHapticsManager.shared.dynamicVideoHapticsEnabled
+                            PlayerPlaybackPreferences.dynamicVideoHapticsEnabled = nextValue
+                            PlayerHapticsManager.shared.dynamicVideoHapticsEnabled = nextValue
+                            PlayerHapticsManager.shared.syncPlaybackState(player: player)
+                        }
+                    ]
+                )
+            )
+        }
+
+        return UIMenu(
+            title: String(localized: "Display & Audio"),
+            image: UIImage(systemName: "sparkles.tv"),
+            children: children
+        )
     }
 
-    @ViewBuilder
-    private func feedbackButton(_ item: PlayerMoreFeedbackItem) -> some View {
+    private static func feedbackAction(
+        _ item: PlayerMoreFeedbackItem,
+        actionAdmission: @escaping @MainActor () -> Bool,
+        actions: PlayerMoreMenuActions
+    ) -> UIMenuElement {
         switch item {
         case .hideVideo:
-            Button {
+            return UIAction(
+                title: String(localized: "Locally Hide Video"),
+                image: UIImage(systemName: "eye.slash")
+            ) { _ in
                 guard actionAdmission() else { return }
                 actions.onHideVideo?()
-            } label: {
-                Label("Locally Hide Video", systemImage: "eye.slash")
             }
 
         case .blockOwner:
-            Button {
+            return UIAction(
+                title: String(localized: "Locally Block UP"),
+                image: UIImage(systemName: "person.slash")
+            ) { _ in
                 guard actionAdmission() else { return }
                 actions.onBlockOwner?()
-            } label: {
-                Label("Locally Block UP", systemImage: "person.slash")
             }
 
         case .report:
-            Button(role: .destructive) {
+            return UIAction(
+                title: String(localized: "Report"),
+                image: UIImage(systemName: "exclamationmark.triangle"),
+                attributes: .destructive
+            ) { _ in
                 guard actionAdmission() else { return }
                 actions.onReport?()
-            } label: {
-                Label("Report", systemImage: "exclamationmark.triangle")
             }
         }
     }

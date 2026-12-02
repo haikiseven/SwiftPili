@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import SwiftPili
 
 @Suite("Player More UIMenu Policy")
@@ -191,7 +192,47 @@ struct PlayerMoreSheetPolicyTests {
         #expect(PlayerMoreSheetPolicy.nextScaleMode(after: .fit) == .fill)
         #expect(PlayerMoreSheetPolicy.nextScaleMode(after: .fill) == .stretch)
         #expect(PlayerMoreSheetPolicy.nextScaleMode(after: .stretch) == .fit)
-        #expect(PlayerMoreSheetPolicy.shouldHoldControls(hasActiveOwnedSubSheet: true))
-        #expect(!PlayerMoreSheetPolicy.shouldHoldControls(hasActiveOwnedSubSheet: false))
+        #expect(PlayerMoreSheetPolicy.shouldHoldControls(isMenuPresented: true, hasActiveOwnedSubSheet: false))
+        #expect(PlayerMoreSheetPolicy.shouldHoldControls(isMenuPresented: false, hasActiveOwnedSubSheet: true))
+        #expect(!PlayerMoreSheetPolicy.shouldHoldControls(isMenuPresented: false, hasActiveOwnedSubSheet: false))
+    }
+
+    @Test("Wide landscape fullscreen deduplicates controls already visible on the expanded top bar so the menu fits without overflow")
+    func wideFullscreenDeduplicatesToolbarControls() {
+        let context = PlayerMoreSheetContext(
+            mode: .vod,
+            canCreateGIF: true,
+            hasVideoChapters: true,
+            hasDanmakuSettings: true,
+            hasSponsorBlock: true,
+            hasDownload: true,
+            hasReport: true,
+            omitsExpandedToolbarDuplicates: true
+        )
+
+        #expect(PlayerMoreSheetPolicy.topActions(for: context) == [.download, .createGIF])
+        #expect(
+            PlayerMoreSheetPolicy.playbackItems(for: context) == [
+                .playbackSpeed,
+                .chapters,
+                .displayAndAudio,
+                .sleepTimer,
+            ]
+        )
+    }
+
+    @Test("PlayerMoreUIKitButton keeps its active UIMenu instance untouched across SwiftUI updates while presented")
+    @MainActor
+    func uikitMenuButtonFreezesMenuInstanceWhileOpen() {
+        let button = PlayerMoreUIKitButton(triggerStyle: .playerChrome)
+        button.buildMenuElements = {
+            [UIAction(title: "Test") { _ in }]
+        }
+        button.refreshDeferredMenuIfIdle()
+        let idleMenu = button.menu
+        #expect(idleMenu != nil)
+
+        button.refreshDeferredMenuIfIdle()
+        #expect(button.menu !== idleMenu)
     }
 }
