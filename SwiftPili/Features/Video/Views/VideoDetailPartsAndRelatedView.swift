@@ -277,6 +277,143 @@ struct VideoDetailJointCreatorsStripView: View {
     }
 }
 
+enum VideoEpisodeDrawerDisplayMode: String, CaseIterable, Sendable {
+    case list
+    case grid
+
+    static let storageKey = "videoDetail.episodeDrawerDisplayMode"
+
+    var next: Self {
+        self == .list ? .grid : .list
+    }
+
+    var toggleIconName: String {
+        self == .list ? "square.grid.2x2" : "list.bullet"
+    }
+
+    var toggleAccessibilityLabel: LocalizedStringKey {
+        self == .list ? "Grid View" : "List View"
+    }
+
+    static func partGridColumnCount(pages: [VideoInfo.VideoPage], isRegularWidth: Bool) -> Int {
+        let hasLongSubtitle = pages.contains { page in
+            let trimmed = page.part.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.count > 4
+        }
+        if isRegularWidth {
+            return hasLongSubtitle ? 3 : 5
+        }
+        return hasLongSubtitle ? 2 : 4
+    }
+
+    static func matchesPart(_ page: VideoInfo.VideoPage, query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let code = "P\(page.page)"
+        return code.localizedStandardContains(trimmed)
+            || "\(page.page)".localizedStandardContains(trimmed)
+            || page.part.localizedStandardContains(trimmed)
+    }
+
+    static func matchesSeasonEpisode(
+        _ episode: VideoInfo.UGCSeason.Episode,
+        index: Int,
+        query: String
+    ) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let code = "EP\(index)"
+        return code.localizedStandardContains(trimmed)
+            || "\(index)".localizedStandardContains(trimmed)
+            || episode.displayTitle.localizedStandardContains(trimmed)
+    }
+}
+
+private struct VideoDetailDockedEpisodeBar: View {
+    let iconName: String
+    let sectionTitle: Text
+    let progressBadge: String
+    let durationText: String?
+    let currentItemTitle: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 12) {
+                leadingIconPlatter
+                centerTextBlock
+                Spacer(minLength: 4)
+                trailingExpandLabel
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(AppFill.card, in: shape)
+            .overlay {
+                shape.strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.appControl)
+    }
+
+    private var leadingIconPlatter: some View {
+        Circle()
+            .fill(Color.biliAccent.opacity(0.14))
+            .frame(width: 34, height: 34)
+            .overlay {
+                Image(systemName: iconName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.biliAccent)
+            }
+    }
+
+    private var centerTextBlock: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                sectionTitle
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Text(progressBadge)
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.biliAccent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.biliAccent.opacity(0.12), in: Capsule())
+
+                if let durationText, !durationText.isEmpty {
+                    Text(durationText)
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            Text(currentItemTitle)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
+    private var trailingExpandLabel: some View {
+        HStack(spacing: 3) {
+            Text("All")
+                .font(.footnote.weight(.medium))
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+        }
+        .foregroundStyle(.secondary)
+    }
+}
+
 struct VideoDetailPartsSelectorView: View {
     @AppMotion private var motion
     let pages: [VideoInfo.VideoPage]
@@ -285,49 +422,41 @@ struct VideoDetailPartsSelectorView: View {
 
     @State private var partPicks = 0
     @State private var pickedPartCid: Int?
-    @Namespace private var partIndicator
+    @State private var showPartsSheet = false
+
+    private var activePage: VideoInfo.VideoPage {
+        let targetCid = pickedPartCid ?? model.currentCid
+        return pages.first(where: { $0.cid == targetCid }) ?? pages[0]
+    }
+
+    private var activePartTitle: String {
+        let trimmed = activePage.part.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "P\(activePage.page)" : trimmed
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DetailSectionHeader("Parts", count: pages.count)
-                .padding(.horizontal, horizontalInset)
-
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(pages, id: \.cid) { page in
-                            let selected = page.cid == (pickedPartCid ?? model.currentCid)
-                            PlaybackEntryChip(
-                                label: "P\(page.page)",
-                                detail: FormatUtils.duration(page.duration),
-                                title: page.part,
-                                isSelected: selected,
-                                indicator: partIndicator
-                            ) {
-                                guard !selected else { return }
-                                partPicks &+= 1
-                                pickPart(page)
-                            }
-                            .id(page.cid)
-                        }
-                    }
-                    .padding(.horizontal, horizontalInset)
-                }
-                .onAppear {
-                    if let cid = pickedPartCid ?? model.currentCid {
-                        proxy.scrollTo(cid, anchor: .center)
-                    }
-                }
-                .onChange(of: model.currentCid) { _, cid in
-                    guard let cid else { return }
-                    withAnimation(motion.feedbackAnimation(normal: .snappy(duration: 0.24))) {
-                        proxy.scrollTo(cid, anchor: .center)
-                    }
-                }
+        VideoDetailDockedEpisodeBar(
+            iconName: "list.number",
+            sectionTitle: Text("Parts"),
+            progressBadge: "P\(activePage.page)/\(pages.count)",
+            durationText: activePage.duration > 0 ? FormatUtils.duration(activePage.duration) : nil,
+            currentItemTitle: activePartTitle
+        ) {
+            showPartsSheet = true
+        }
+        .padding(.horizontal, horizontalInset)
+        .padding(.bottom, 4)
+        .appSelectionHaptic(userPicks: partPicks)
+        .sheet(isPresented: $showPartsSheet) {
+            VideoDetailPartsSheet(
+                pages: pages,
+                currentCid: pickedPartCid ?? model.currentCid ?? activePage.cid
+            ) { page in
+                guard page.cid != (pickedPartCid ?? model.currentCid) else { return }
+                partPicks &+= 1
+                pickPart(page)
             }
         }
-        .padding(.bottom, 6)
-        .appSelectionHaptic(userPicks: partPicks)
     }
 
     private func pickPart(_ page: VideoInfo.VideoPage) {
@@ -341,6 +470,235 @@ struct VideoDetailPartsSelectorView: View {
         Task {
             await model.switchPage(page)
             if pickedPartCid == page.cid { pickedPartCid = nil }
+        }
+    }
+}
+
+private struct VideoDetailPartsSheet: View {
+    let pages: [VideoInfo.VideoPage]
+    let currentCid: Int
+    let onSelectPart: (VideoInfo.VideoPage) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(VideoEpisodeDrawerDisplayMode.storageKey)
+    private var displayModeRaw = VideoEpisodeDrawerDisplayMode.list.rawValue
+    @State private var searchQuery = ""
+
+    private var displayMode: VideoEpisodeDrawerDisplayMode {
+        VideoEpisodeDrawerDisplayMode(rawValue: displayModeRaw) ?? .list
+    }
+
+    private var filteredPages: [VideoInfo.VideoPage] {
+        pages.filter { VideoEpisodeDrawerDisplayMode.matchesPart($0, query: searchQuery) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            sheetBodyContent
+                .navigationTitle(Text("Parts"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { toolbarContent }
+                .modifier(OptionalEpisodeSearchModifier(
+                    isEnabled: pages.count >= 8,
+                    query: $searchQuery
+                ))
+        }
+        .appAdaptiveSheet(
+            compactDetents: [.medium, .large],
+            padSizing: .form,
+            interactiveUpThrough: .medium
+        )
+        .accentContentBoundary()
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button {
+                displayModeRaw = displayMode.next.rawValue
+            } label: {
+                Image(systemName: displayMode.toggleIconName)
+            }
+            .accessibilityLabel(Text(displayMode.toggleAccessibilityLabel))
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Done") { dismiss() }
+        }
+    }
+
+    @ViewBuilder
+    private var sheetBodyContent: some View {
+        if filteredPages.isEmpty {
+            ContentUnavailableView.search(text: searchQuery)
+        } else {
+            switch displayMode {
+            case .list:
+                partsListView
+            case .grid:
+                partsGridView
+            }
+        }
+    }
+
+    private var partsListView: some View {
+        ScrollViewReader { proxy in
+            List(filteredPages, id: \.cid) { page in
+                let isCurrent = page.cid == currentCid
+                partListRow(page, isCurrent: isCurrent)
+                    .id(page.cid)
+                    .listRowBackground(isCurrent ? Color.biliAccent.opacity(0.10) : nil)
+            }
+            .listStyle(.plain)
+            .onAppear {
+                proxy.scrollTo(currentCid, anchor: .center)
+            }
+        }
+    }
+
+    private func partListRow(_ page: VideoInfo.VideoPage, isCurrent: Bool) -> some View {
+        let trimmed = page.part.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmed.isEmpty ? "P\(page.page)" : trimmed
+        return Button {
+            dismiss()
+            onSelectPart(page)
+        } label: {
+            HStack(spacing: 10) {
+                Text("P\(page.page)")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isCurrent ? .white : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        isCurrent ? Color.biliAccent : AppFill.inset,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+
+                Text(title)
+                    .font(.subheadline.weight(isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isCurrent ? Color.biliAccent : .primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                Spacer(minLength: 8)
+
+                if page.duration > 0 {
+                    Text(FormatUtils.duration(page.duration))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+
+                if isCurrent {
+                    Image(systemName: "waveform")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.biliAccent)
+                }
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+
+    private var partsGridView: some View {
+        let columnCount = VideoEpisodeDrawerDisplayMode.partGridColumnCount(
+            pages: pages,
+            isRegularWidth: sizeClass == .regular
+        )
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: columnCount)
+        let hasAnySubtitle = pages.contains {
+            !$0.part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(filteredPages, id: \.cid) { page in
+                        let isCurrent = page.cid == currentCid
+                        partGridCell(page, isCurrent: isCurrent, showsSubtitle: hasAnySubtitle && columnCount <= 3)
+                            .id(page.cid)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .onAppear {
+                proxy.scrollTo(currentCid, anchor: .center)
+            }
+        }
+    }
+
+    private func partGridCell(
+        _ page: VideoInfo.VideoPage,
+        isCurrent: Bool,
+        showsSubtitle: Bool
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
+        let trimmed = page.part.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Button {
+            dismiss()
+            onSelectPart(page)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    if isCurrent {
+                        Image(systemName: "play.fill")
+                            .font(.caption2)
+                    }
+                    Text("P\(page.page)")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                    Spacer(minLength: 2)
+                    if page.duration > 0 {
+                        Text(FormatUtils.duration(page.duration))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(isCurrent ? Color.biliAccent.opacity(0.85) : .secondary)
+                    }
+                }
+                if showsSubtitle {
+                    Text(trimmed.isEmpty ? " " : trimmed)
+                        .font(.caption)
+                        .foregroundStyle(isCurrent ? Color.biliAccent : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .foregroundStyle(isCurrent ? Color.biliAccent : .primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isCurrent ? Color.biliAccent.opacity(0.14) : AppFill.card, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    AppStroke.chipBorder(isSelected: isCurrent, tint: .biliAccent, colorScheme: colorScheme),
+                    lineWidth: AppStroke.hairlineWidth
+                )
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.appControl)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+}
+
+private struct OptionalEpisodeSearchModifier: ViewModifier {
+    let isEnabled: Bool
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: Text("Search episodes")
+            )
+        } else {
+            content
         }
     }
 }
@@ -359,55 +717,37 @@ struct VideoDetailUGCSeasonSectionView: View {
         season.allEpisodes
     }
 
-    private var activeEpisodeScrollID: String? {
+    private var activeEpisodeIndex: Int {
         let activeCid = model.currentCid
-        let matched = allEpisodes.first(where: {
+        if let idx = allEpisodes.firstIndex(where: {
             $0.aid == info.aid && (activeCid == nil || $0.cid == activeCid)
-        }) ?? allEpisodes.first(where: { $0.aid == info.aid })
-        return matched.map(Self.episodeScrollID(for:))
+        }) {
+            return idx
+        }
+        return allEpisodes.firstIndex(where: { $0.aid == info.aid }) ?? 0
     }
 
-    private static func episodeScrollID(for episode: VideoInfo.UGCSeason.Episode) -> String {
-        "\(episode.id)-\(episode.cid)"
+    private var activeEpisode: VideoInfo.UGCSeason.Episode {
+        allEpisodes[activeEpisodeIndex]
+    }
+
+    private var sectionHeaderText: Text {
+        let trimmed = season.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? Text("Collection") : Text(verbatim: trimmed)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            headerRow
-                .padding(.horizontal, horizontalInset)
-
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(allEpisodes.enumerated()), id: \.offset) { index, episode in
-                            let episodeScrollID = Self.episodeScrollID(for: episode)
-                            let selected = episodeScrollID == activeEpisodeScrollID
-                            PlaybackEntryChip(
-                                label: "EP\(index + 1)",
-                                detail: episode.durationSeconds.map(FormatUtils.duration),
-                                title: episode.displayTitle,
-                                isSelected: selected
-                            ) {
-                                openEpisode(episode)
-                            }
-                            .id(episodeScrollID)
-                        }
-                    }
-                    .padding(.horizontal, horizontalInset)
-                }
-                .onAppear {
-                    if let activeEpisodeScrollID {
-                        proxy.scrollTo(activeEpisodeScrollID, anchor: .center)
-                    }
-                }
-                .onChange(of: activeEpisodeScrollID) { _, scrollID in
-                    if let scrollID {
-                        proxy.scrollTo(scrollID, anchor: .center)
-                    }
-                }
-            }
+        VideoDetailDockedEpisodeBar(
+            iconName: "rectangle.stack.fill",
+            sectionTitle: sectionHeaderText,
+            progressBadge: "\(activeEpisodeIndex + 1)/\(allEpisodes.count)",
+            durationText: activeEpisode.durationSeconds.flatMap { $0 > 0 ? FormatUtils.duration($0) : nil },
+            currentItemTitle: activeEpisode.displayTitle
+        ) {
+            showFullSheet = true
         }
-        .padding(.bottom, 6)
+        .padding(.horizontal, horizontalInset)
+        .padding(.bottom, 4)
         .sheet(isPresented: $showFullSheet) {
             VideoDetailUGCSeasonSheet(
                 season: season,
@@ -418,42 +758,6 @@ struct VideoDetailUGCSeasonSectionView: View {
                 openEpisode(episode)
             }
         }
-    }
-
-    private var headerRow: some View {
-        Button {
-            showFullSheet = true
-        } label: {
-            Group {
-                if season.title.isEmpty {
-                    DetailSectionHeader(title: "Collection", count: allEpisodes.count) {
-                        headerChevron
-                    }
-                } else {
-                    HStack(spacing: 6) {
-                        Text(verbatim: season.title)
-                            .appFont(.sectionTitle)
-                            .fontWeight(.semibold)
-                            .lineLimit(1)
-                        Text("\(allEpisodes.count)")
-                            .appFont(.messageMeta)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
-                        headerChevron
-                    }
-                }
-            }
-            .foregroundStyle(.primary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var headerChevron: some View {
-        Image(systemName: "chevron.right")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.tertiary)
     }
 
     private func openEpisode(_ episode: VideoInfo.UGCSeason.Episode) {
@@ -484,7 +788,16 @@ private struct VideoDetailUGCSeasonSheet: View {
     let onSelectEpisode: (VideoInfo.UGCSeason.Episode) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(VideoEpisodeDrawerDisplayMode.storageKey)
+    private var displayModeRaw = VideoEpisodeDrawerDisplayMode.list.rawValue
     @State private var selectedSectionID: Int
+    @State private var searchQuery = ""
+
+    private var displayMode: VideoEpisodeDrawerDisplayMode {
+        VideoEpisodeDrawerDisplayMode(rawValue: displayModeRaw) ?? .list
+    }
 
     private var sections: [VideoInfo.UGCSeason.Section] {
         (season.sections ?? []).filter { !($0.episodes ?? []).isEmpty }
@@ -492,6 +805,18 @@ private struct VideoDetailUGCSeasonSheet: View {
 
     private var activeEpisodes: [VideoInfo.UGCSeason.Episode] {
         sections.first(where: { $0.id == selectedSectionID })?.episodes ?? season.allEpisodes
+    }
+
+    private var filteredIndexedEpisodes: [(index: Int, episode: VideoInfo.UGCSeason.Episode)] {
+        activeEpisodes.enumerated().compactMap { offset, episode in
+            let oneBased = offset + 1
+            guard VideoEpisodeDrawerDisplayMode.matchesSeasonEpisode(
+                episode,
+                index: oneBased,
+                query: searchQuery
+            ) else { return nil }
+            return (oneBased, episode)
+        }
     }
 
     private var activeEpisodeScrollID: String? {
@@ -536,35 +861,144 @@ private struct VideoDetailUGCSeasonSheet: View {
                     sectionPickerBar
                     Divider()
                 }
-
-                ScrollViewReader { proxy in
-                    List(Array(activeEpisodes.enumerated()), id: \.offset) { index, episode in
-                        let episodeScrollID = Self.episodeScrollID(for: episode)
-                        let isCurrent = episodeScrollID == activeEpisodeScrollID
-                        episodeRow(episode, index: index + 1, isCurrent: isCurrent)
-                            .id(episodeScrollID)
-                            .listRowBackground(
-                                isCurrent ? Color.biliAccent.opacity(0.10) : nil
-                            )
-                    }
-                    .listStyle(.plain)
-                    .onAppear {
-                        if let activeEpisodeScrollID {
-                            proxy.scrollTo(activeEpisodeScrollID, anchor: .center)
-                        }
-                    }
-                }
+                seasonContentBody
             }
-            .navigationTitle(season.title)
+            .navigationTitle(season.title.isEmpty ? String(localized: "Collection") : season.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+            .toolbar { toolbarContent }
+            .modifier(OptionalEpisodeSearchModifier(
+                isEnabled: activeEpisodes.count >= 8,
+                query: $searchQuery
+            ))
+        }
+        .appAdaptiveSheet(
+            compactDetents: [.medium, .large],
+            padSizing: .form,
+            interactiveUpThrough: .medium
+        )
+        .accentContentBoundary()
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button {
+                displayModeRaw = displayMode.next.rawValue
+            } label: {
+                Image(systemName: displayMode.toggleIconName)
+            }
+            .accessibilityLabel(Text(displayMode.toggleAccessibilityLabel))
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Done") { dismiss() }
+        }
+    }
+
+    @ViewBuilder
+    private var seasonContentBody: some View {
+        if filteredIndexedEpisodes.isEmpty {
+            ContentUnavailableView.search(text: searchQuery)
+        } else {
+            switch displayMode {
+            case .list:
+                seasonListView
+            case .grid:
+                seasonGridView
+            }
+        }
+    }
+
+    private var seasonListView: some View {
+        ScrollViewReader { proxy in
+            List(filteredIndexedEpisodes, id: \.index) { entry in
+                let episodeScrollID = Self.episodeScrollID(for: entry.episode)
+                let isCurrent = episodeScrollID == activeEpisodeScrollID
+                episodeRow(entry.episode, index: entry.index, isCurrent: isCurrent)
+                    .id(episodeScrollID)
+                    .listRowBackground(isCurrent ? Color.biliAccent.opacity(0.10) : nil)
+            }
+            .listStyle(.plain)
+            .onAppear {
+                if let activeEpisodeScrollID {
+                    proxy.scrollTo(activeEpisodeScrollID, anchor: .center)
                 }
             }
         }
-        .appAdaptiveSheet(compactDetents: [.medium], padSizing: .form)
-        .accentContentBoundary()
+    }
+
+    private var seasonGridView: some View {
+        let columnCount = sizeClass == .regular ? 3 : 2
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: columnCount)
+
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(filteredIndexedEpisodes, id: \.index) { entry in
+                        let episodeScrollID = Self.episodeScrollID(for: entry.episode)
+                        let isCurrent = episodeScrollID == activeEpisodeScrollID
+                        seasonGridCell(entry.episode, index: entry.index, isCurrent: isCurrent)
+                            .id(episodeScrollID)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .onAppear {
+                if let activeEpisodeScrollID {
+                    proxy.scrollTo(activeEpisodeScrollID, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func seasonGridCell(
+        _ episode: VideoInfo.UGCSeason.Episode,
+        index: Int,
+        isCurrent: Bool
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
+        return Button {
+            dismiss()
+            onSelectEpisode(episode)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 4) {
+                    if isCurrent {
+                        Image(systemName: "play.fill")
+                            .font(.caption2)
+                    }
+                    Text("EP\(index)")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                    Spacer(minLength: 2)
+                    if let seconds = episode.durationSeconds, seconds > 0 {
+                        Text(FormatUtils.duration(seconds))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(isCurrent ? Color.biliAccent.opacity(0.85) : .secondary)
+                    }
+                }
+                Text(episode.displayTitle)
+                    .font(.caption.weight(isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isCurrent ? Color.biliAccent : .primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 30, alignment: .topLeading)
+            }
+            .foregroundStyle(isCurrent ? Color.biliAccent : .secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(isCurrent ? Color.biliAccent.opacity(0.14) : AppFill.card, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    AppStroke.chipBorder(isSelected: isCurrent, tint: .biliAccent, colorScheme: colorScheme),
+                    lineWidth: AppStroke.hairlineWidth
+                )
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.appControl)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 
     private var sectionPickerBar: some View {
@@ -644,7 +1078,8 @@ private struct VideoDetailUGCSeasonSheet: View {
                 CoverImage(
                     urlString: cover,
                     displaySize: CGSize(width: 104, height: 58),
-                    contentMode: .fill
+                    contentMode: .fill,
+                    requestsServerCrop: true
                 )
                 .frame(width: 104, height: 58)
                 .clipShape(RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous))

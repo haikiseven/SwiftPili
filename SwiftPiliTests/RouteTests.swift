@@ -389,4 +389,32 @@ struct BiliLinkParsingTests {
         #expect(summary.fallbackLikeCount == 128)
         #expect(summary.fallbackLiked == true)
     }
+
+    @Test("VideoEpisodeDrawerDisplayMode computes adaptive grid columns and filters parts by number or title")
+    func videoEpisodeDrawerDisplayModeHelpers() throws {
+        let shortPagesJSON = """
+        [
+          {"cid": 1, "page": 1, "part": "01", "duration": 120},
+          {"cid": 2, "page": 2, "part": "02", "duration": 130}
+        ]
+        """.data(using: .utf8)!
+        let shortPages = try JSONDecoder().decode([VideoInfo.VideoPage].self, from: shortPagesJSON)
+        #expect(VideoEpisodeDrawerDisplayMode.partGridColumnCount(pages: shortPages, isRegularWidth: false) == 4)
+        #expect(VideoEpisodeDrawerDisplayMode.partGridColumnCount(pages: shortPages, isRegularWidth: true) == 5)
+
+        let longPagesJSON = """
+        [
+          {"cid": 10, "page": 1, "part": "第一章 Swift 并发基础与 Actor 模型", "duration": 900},
+          {"cid": 20, "page": 2, "part": "第二章 Structured Concurrency 实战", "duration": 1020}
+        ]
+        """.data(using: .utf8)!
+        let longPages = try JSONDecoder().decode([VideoInfo.VideoPage].self, from: longPagesJSON)
+        #expect(VideoEpisodeDrawerDisplayMode.partGridColumnCount(pages: longPages, isRegularWidth: false) == 2)
+        #expect(VideoEpisodeDrawerDisplayMode.partGridColumnCount(pages: longPages, isRegularWidth: true) == 3)
+        #expect(VideoEpisodeDrawerDisplayMode.matchesPart(longPages[0], query: "P1"))
+        #expect(VideoEpisodeDrawerDisplayMode.matchesPart(longPages[1], query: "Structured"))
+        #expect(!VideoEpisodeDrawerDisplayMode.matchesPart(longPages[0], query: "Structured"))
+        #expect(VideoEpisodeDrawerDisplayMode.list.next == .grid)
+        #expect(VideoEpisodeDrawerDisplayMode.grid.next == .list)
+    }
 }

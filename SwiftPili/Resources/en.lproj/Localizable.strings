@@ -2135,6 +2135,9 @@
 "UP Space" = "UP Space";
 "%@ uses" = "%@ uses";
 "View Moment & Comments" = "View Moment & Comments";
+"Grid View" = "Grid View";
+"List View" = "List View";
+"Search episodes" = "Search episodes";
 
 // MARK: - Player Native More UIMenu
 "Feedback & Filter" = "Feedback & Filter";

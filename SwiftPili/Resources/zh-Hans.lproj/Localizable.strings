@@ -2135,6 +2135,9 @@
 "UP Space" = "UP 主空间";
 "%@ uses" = "%@ 次使用";
 "View Moment & Comments" = "查看动态与评论";
+"Grid View" = "网格视图";
+"List View" = "列表视图";
+"Search episodes" = "搜索分集";
 
 // MARK: - Player Native More UIMenu
 "Feedback & Filter" = "反馈与屏蔽";
