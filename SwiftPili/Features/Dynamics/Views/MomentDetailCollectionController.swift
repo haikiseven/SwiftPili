@@ -62,10 +62,12 @@ final class MomentDetailCollectionViewController: UIViewController,
     private var reactionCache = IndexCache<MomentDetailViewModel.ReactionEntry, String>()
     private var liked = false
     private var likeCount = 0
+    private var followState: UIKitDynamicAuthorRowView.FollowState?
     private var actions: MomentDetailCollectionActions?
 
     private var currentContentWidth: CGFloat = FeedWidth.seed
     private var hasAppliedInitialSnapshot = false
+    private var isScrolledPastAuthor = false
     private var externalBottomSafeAreaInset: CGFloat = 0
     private var activeRefreshToken: UUID?
     private var refreshTask: Task<Void, Never>?
@@ -167,7 +169,12 @@ final class MomentDetailCollectionViewController: UIViewController,
         item = view.item
         liked = view.liked
         likeCount = view.likeCount
+        followState = view.followState
         actions = view.actions
+        if oldInput != nil, oldInput?.dynamicID != view.input.dynamicID, isScrolledPastAuthor {
+            isScrolledPastAuthor = false
+            actions?.onScrolledPastAuthorChanged(false)
+        }
 
         let envChanged = environmentsDiffer(oldEnv, newEnv)
         if isViewLoaded, hasAppliedInitialSnapshot, !envChanged, oldInput == view.input {
@@ -188,6 +195,9 @@ final class MomentDetailCollectionViewController: UIViewController,
             performWithoutLayoutAnimations {
                 collectionView.collectionViewLayout.invalidateLayout()
             }
+        }
+        if oldInput?.headerFingerprint != view.input.headerFingerprint || envChanged {
+            refreshVisibleStickyHeader()
         }
         let reconfigures = computeReconfigureKeys(
             oldInput: oldInput, newInput: view.input,
@@ -225,6 +235,19 @@ final class MomentDetailCollectionViewController: UIViewController,
             lastPaginationKey = nil
         }
         return (oldEdges, oldCommentIDs)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        let scrolled = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        let next: Bool
+        if isScrolledPastAuthor {
+            next = scrolled >= 38
+        } else {
+            next = scrolled > 52
+        }
+        guard next != isScrolledPastAuthor else { return }
+        isScrolledPastAuthor = next
+        actions?.onScrolledPastAuthorChanged(next)
     }
 
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool { false }
@@ -275,23 +298,22 @@ private extension MomentDetailCollectionViewController {
     }
 
     func makeCollectionLayout() -> UICollectionViewLayout {
-        let layout = UICollectionViewCompositionalLayout { [weak self] sectionIndex, env in
+        UICollectionViewCompositionalLayout { [weak self] sectionIndex, env in
             guard let self else { return nil }
             let sections = currentSections
             guard sectionIndex < sections.count else { return nil }
             return makeSectionLayout(sections[sectionIndex], effectiveWidth: env.container.effectiveContentSize.width)
         }
-        layout.register(
-            MomentDetailPanelBackgroundView.self,
-            forDecorationViewOfKind: MomentDetailPanelBackgroundView.kind
-        )
-        return layout
+    }
+
+    func resolvedSideInset(effectiveWidth: CGFloat) -> CGFloat {
+        let outerMargin = AppSpacing.m
+        let column = max(1, min(effectiveWidth - outerMargin * 2, ReadableWidth.feed))
+        return max(outerMargin, ((effectiveWidth - column) / 2).rounded(.down))
     }
 
     func makeSectionLayout(_ key: MomentDetailSectionKey, effectiveWidth: CGFloat) -> NSCollectionLayoutSection {
-        let outerMargin = AppSpacing.m
-        let column = max(1, min(effectiveWidth - outerMargin * 2, ReadableWidth.feed))
-        let sideInset = max(outerMargin, ((effectiveWidth - column) / 2).rounded(.down))
+        let sideInset = resolvedSideInset(effectiveWidth: effectiveWidth)
         let estHeight: CGFloat = switch key {
         case .state: 180
         case .card: 260
@@ -312,22 +334,24 @@ private extension MomentDetailCollectionViewController {
             )
         case .card:
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: AppSpacing.s, leading: sideInset, bottom: AppSpacing.m, trailing: sideInset
+                top: AppSpacing.xs, leading: sideInset, bottom: AppSpacing.s, trailing: sideInset
             )
         case .interactions:
-            let cardInnerPadding: CGFloat = 14
-            let innerInset = sideInset + cardInnerPadding
+            section.supplementaryContentInsetsReference = .none
             section.interGroupSpacing = 0
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: 4, leading: innerInset, bottom: AppSpacing.l + clearance, trailing: innerInset
+                top: 12, leading: sideInset, bottom: AppSpacing.l + clearance, trailing: sideInset
             )
-            let background = NSCollectionLayoutDecorationItem.background(
-                elementKind: MomentDetailPanelBackgroundView.kind
+            let headerSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1), heightDimension: .estimated(46)
             )
-            background.contentInsets = NSDirectionalEdgeInsets(
-                top: 0, leading: sideInset, bottom: clearance, trailing: sideInset
+            let header = NSCollectionLayoutBoundarySupplementaryItem(
+                layoutSize: headerSize,
+                elementKind: UICollectionView.elementKindSectionHeader,
+                alignment: .top
             )
-            section.decorationItems = [background]
+            header.pinToVisibleBounds = true
+            section.boundarySupplementaryItems = [header]
         }
         return section
     }
@@ -340,9 +364,12 @@ private extension MomentDetailCollectionViewController {
                     item: item,
                     interactionStore: nil,
                     fallbackLikeState: (liked, likeCount),
+                    followState: followState,
                     availableWidth: readableCardWidth,
                     expanded: true,
-                    showsCardBackground: true,
+                    showsCardBackground: false,
+                    usesFlushHorizontalInsets: true,
+                    showsDetailMetaFooter: true,
                     actions: makeCardActions()
                 ))
             }
@@ -355,7 +382,12 @@ private extension MomentDetailCollectionViewController {
                 self?.configureHostedCell(cell, for: key)
             }
         )
-        dataSource = UICollectionViewDiffableDataSource<MomentDetailSectionKey, MomentDetailCellKey>(
+        let headerReg = UICollectionView.SupplementaryRegistration<MomentDetailStickyHeaderView>(
+            elementKind: UICollectionView.elementKindSectionHeader
+        ) { [weak self] supplementaryView, _, _ in
+            self?.configureStickyHeader(supplementaryView)
+        }
+        let ds = UICollectionViewDiffableDataSource<MomentDetailSectionKey, MomentDetailCellKey>(
             collectionView: collectionView
         ) { [weak self] collection, indexPath, key in
             guard let self else { return nil }
@@ -368,6 +400,35 @@ private extension MomentDetailCollectionViewController {
                 return collection.dequeueConfiguredReusableCell(using: hostedReg, for: indexPath, item: key)
             }
         }
+        ds.supplementaryViewProvider = { collection, _, indexPath in
+            collection.dequeueConfiguredReusableSupplementary(using: headerReg, for: indexPath)
+        }
+        dataSource = ds
+    }
+
+    func configureStickyHeader(_ headerView: MomentDetailStickyHeaderView) {
+        guard let makeHeaderView = actions?.makeHeaderView else { return }
+        let env = hostEnvironment
+        let effectiveW = max(
+            1,
+            collectionView.bounds.width - collectionView.safeAreaInsets.left - collectionView.safeAreaInsets.right
+        )
+        let hInset = resolvedSideInset(effectiveWidth: effectiveW)
+        headerView.configure(content: AnyView(
+            makeHeaderView()
+                .padding(.horizontal, hInset)
+                .environment(\.self, env)
+        ))
+    }
+
+    func refreshVisibleStickyHeader() {
+        guard let interactionsIndex = currentSections.firstIndex(of: .interactions) else { return }
+        let path = IndexPath(item: 0, section: interactionsIndex)
+        if let headerView = collectionView.supplementaryView(
+            forElementKind: UICollectionView.elementKindSectionHeader, at: path
+        ) as? MomentDetailStickyHeaderView {
+            configureStickyHeader(headerView)
+        }
     }
 
     func configureHostedCell(_ cell: UICollectionViewCell, for key: MomentDetailCellKey) {
@@ -375,13 +436,12 @@ private extension MomentDetailCollectionViewController {
         cell.contentView.backgroundColor = .clear
         let content: AnyView? = switch key {
         case .state: actions?.makeStateView()
-        case .header: actions?.makeHeaderView()
         case .comment(let rpid): commentCache.byID[rpid].flatMap { comment in
             makeDividedCellView(
                 actions?.makeCommentRow(comment),
                 showsTopSpacing: rpid != commentCache.orderedIDs.first,
                 showsBottomDivider: rpid != commentCache.orderedIDs.last,
-                verticalPadding: 10,
+                verticalPadding: 11,
                 dividerLeadingInset: 48
             )
         }
@@ -390,7 +450,7 @@ private extension MomentDetailCollectionViewController {
                 actions?.makeForwardRow(forward),
                 showsTopSpacing: id != forwardCache.orderedIDs.first,
                 showsBottomDivider: id != forwardCache.orderedIDs.last,
-                verticalPadding: 8,
+                verticalPadding: 9,
                 dividerLeadingInset: 46
             )
         }
@@ -399,7 +459,7 @@ private extension MomentDetailCollectionViewController {
                 actions?.makeReactionRow(entry),
                 showsTopSpacing: id != reactionCache.orderedIDs.first,
                 showsBottomDivider: id != reactionCache.orderedIDs.last,
-                verticalPadding: 8,
+                verticalPadding: 9,
                 dividerLeadingInset: 46
             )
         }
@@ -409,7 +469,7 @@ private extension MomentDetailCollectionViewController {
         }
         guard let content else { cell.contentConfiguration = nil; return }
         let env = hostEnvironment
-        let innerWidth = max(1, readableCardWidth - 28)
+        let innerWidth = readableCardWidth
         let liveOpenURL = OpenURLAction { [weak self] url in
             guard let self else { return .systemAction }
             self.hostEnvironment.openURL(url)
@@ -448,7 +508,7 @@ private extension MomentDetailCollectionViewController {
                     .padding(.top, showsTopSpacing ? verticalPadding : 0)
                 if showsBottomDivider {
                     Divider()
-                        .opacity(0.45)
+                        .opacity(0.42)
                         .padding(.top, verticalPadding)
                         .padding(.leading, dividerLeadingInset)
                 }
@@ -466,9 +526,10 @@ private extension MomentDetailCollectionViewController {
             onOpenLiveRoom: { [weak self] roomID in self?.actions?.onOpenLiveRoom(roomID) },
             onOpenURL: { [weak self] url in self?.hostEnvironment.openURL(url) },
             onImageTap: { [weak self] preview in self?.actions?.onImageTap(preview) },
-            onRepost: { [weak self] in self?.actions?.onRepost() },
-            onComment: { [weak self] in self?.actions?.onFocusComment() },
-            onLike: { [weak self] in self?.actions?.onToggleLike() }
+            onRepost: nil,
+            onComment: nil,
+            onLike: nil,
+            onToggleFollow: { [weak self] in self?.actions?.onToggleFollow() }
         )
     }
 
@@ -529,7 +590,6 @@ private extension MomentDetailCollectionViewController {
         if let item {
             snapshot.appendSections([.card, .interactions])
             snapshot.appendItems([.card(item.id)], toSection: .card)
-            snapshot.appendItems([.header], toSection: .interactions)
             appendInteractionItems(for: input, to: &snapshot)
         } else {
             snapshot.appendSections([.state])
@@ -554,6 +614,9 @@ private extension MomentDetailCollectionViewController {
                 hasReconfigureTargets = true
             }
         }
+        if reconfigureAll {
+            refreshVisibleStickyHeader()
+        }
         if !hasReconfigureTargets,
            currentSnapshot.sectionIdentifiers == snapshot.sectionIdentifiers,
            currentSnapshot.itemIdentifiers == snapshot.itemIdentifiers {
@@ -568,6 +631,7 @@ private extension MomentDetailCollectionViewController {
             }
             currentSections = snapshot.sectionIdentifiers
             dataSource.apply(snapshot, animatingDifferences: false)
+            refreshVisibleStickyHeader()
             if shouldAnchorHeader {
                 collectionView.layoutIfNeeded()
                 anchorScrollToInteractionsHeaderIfScrolledPast()
@@ -575,10 +639,16 @@ private extension MomentDetailCollectionViewController {
         }
     }
 
+    func unpinnedInteractionsMinY() -> CGFloat? {
+        guard let item,
+              let cardPath = dataSource?.indexPath(for: .card(item.id)),
+              let cardAttrs = collectionView.layoutAttributesForItem(at: cardPath) else { return nil }
+        return cardAttrs.frame.maxY + AppSpacing.s
+    }
+
     func anchorScrollToInteractionsHeaderIfScrolledPast() {
-        guard let headerPath = dataSource?.indexPath(for: .header),
-              let attrs = collectionView.layoutAttributesForItem(at: headerPath) else { return }
-        let targetY = attrs.frame.minY - collectionView.adjustedContentInset.top
+        guard let minY = unpinnedInteractionsMinY() else { return }
+        let targetY = minY - collectionView.adjustedContentInset.top
         if collectionView.contentOffset.y > targetY + 0.5 {
             collectionView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
         }
@@ -619,7 +689,6 @@ private extension MomentDetailCollectionViewController {
         var keys: [MomentDetailCellKey] = []
         if oldInput.stateFingerprint != newInput.stateFingerprint { keys.append(.state) }
         if let card = newInput.cardFingerprint, oldInput.cardFingerprint != card { keys.append(.card(card.id)) }
-        if oldInput.headerFingerprint != newInput.headerFingerprint { keys.append(.header) }
         if oldInput.footerFingerprint != newInput.footerFingerprint { keys.append(.footer) }
         if oldInput.commentFingerprints != newInput.commentFingerprints {
             let oldComments = Dictionary(
@@ -703,18 +772,16 @@ private extension MomentDetailCollectionViewController {
         sectionScrollTask?.cancel()
         sectionScrollTask = Task { @MainActor [weak self] in
             await Task.yield()
-            guard let self, !Task.isCancelled, self.currentInput?.section == expectedSection,
-                  let indexPath = self.dataSource?.indexPath(for: .header) else { return }
-            let visibleBounds = self.collectionView.bounds.inset(by: self.collectionView.adjustedContentInset)
-            if self.collectionView.indexPathsForVisibleItems.contains(indexPath),
-               let attrs = self.collectionView.layoutAttributesForItem(at: indexPath),
-               attrs.frame.intersects(visibleBounds) {
-                return
-            }
+            guard let self, !Task.isCancelled, self.currentInput?.section == expectedSection else { return }
             self.collectionView.layoutIfNeeded()
-            self.collectionView.scrollToItem(
-                at: indexPath, at: .top, animated: !UIAccessibility.isReduceMotionEnabled
-            )
+            guard let minY = self.unpinnedInteractionsMinY() else { return }
+            let targetY = minY - self.collectionView.adjustedContentInset.top
+            if self.collectionView.contentOffset.y > targetY + 0.5 {
+                self.collectionView.setContentOffset(
+                    CGPoint(x: 0, y: targetY),
+                    animated: !UIAccessibility.isReduceMotionEnabled
+                )
+            }
         }
     }
 
@@ -779,7 +846,11 @@ private extension MomentDetailCollectionViewController {
         case .card:
             guard let item else { return [] }
             return UIKitDynamicCardMediaExtractor.coverRequests(
-                for: item, cardWidth: readableCardWidth, scale: scale
+                for: item,
+                cardWidth: readableCardWidth,
+                expanded: true,
+                usesFlushHorizontalInsets: true,
+                scale: scale
             )
         case .comment(let rpid):
             guard let comment = commentCache.byID[rpid] else { return [] }

@@ -37,6 +37,9 @@ final class MomentDetailViewModel {
     var commentsClosed = false
     var liked = false
     var likeCount = 0
+    var localForwardDelta = 0
+    var isFollowingAuthor: Bool?
+    var isTogglingFollow = false
     var commentSort: CommentSort = .top
 
     @ObservationIgnored private var page = 1
@@ -99,9 +102,43 @@ final class MomentDetailViewModel {
 
     var commentType: Int { item?.basic?.commentType ?? 17 }
     var authorMid: Int? { item?.modules?.moduleAuthor?.mid }
-    var forwardCount: Int { item?.modules?.moduleStat?.forward?.count ?? 0 }
-    var hasKnownForwardCount: Bool { item?.modules?.moduleStat?.forward?.count != nil }
+    var authorName: String? { item?.modules?.moduleAuthor?.name }
+    var authorFace: String? { item?.modules?.moduleAuthor?.face }
+    var forwardCount: Int { max(0, (item?.modules?.moduleStat?.forward?.count ?? 0) + localForwardDelta) }
+    var hasKnownForwardCount: Bool { item?.modules?.moduleStat?.forward?.count != nil || localForwardDelta > 0 }
     var hasKnownLikeCount: Bool { item?.modules?.moduleStat?.like?.count != nil }
+
+    var canFollowAuthor: Bool {
+        guard let mid = authorMid, mid > 0 else { return false }
+        let viewerMid = AuthManager.shared.dedeUserID.flatMap(Int.init)
+        return mid != viewerMid
+    }
+
+    static func shareURL(for dynamicId: String) -> URL? {
+        let trimmed = dynamicId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return URL(string: "https://t.bilibili.com/\(trimmed)")
+    }
+
+    var copyableBodyText: String? {
+        guard let dynamic = item?.modules?.moduleDynamic else { return nil }
+        var sections: [String] = []
+        if let title = dynamic.major?.opus?.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            sections.append(title)
+        }
+        if let desc = dynamic.desc?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !desc.isEmpty {
+            sections.append(desc)
+        } else if let summary = dynamic.major?.opus?.summary?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !summary.isEmpty {
+            sections.append(summary)
+        } else if let archiveTitle = dynamic.major?.archive?.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !archiveTitle.isEmpty {
+            sections.append(archiveTitle)
+        }
+        return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
+    }
 
     var readyCommentSource: CommentSourceReceipt? {
         guard let generation = readyCommentGeneration,
@@ -171,8 +208,19 @@ final class MomentDetailViewModel {
                 return
             }
             self.item = item
+            localForwardDelta = 0
             liked = item.modules?.moduleStat?.like?.status ?? false
             likeCount = item.modules?.moduleStat?.like?.count ?? 0
+            isFollowingAuthor = item.modules?.moduleAuthor?.following
+            if isFollowingAuthor == nil, AuthManager.shared.isLoggedIn,
+               let mid = item.modules?.moduleAuthor?.mid, mid > 0,
+               mid != AuthManager.shared.dedeUserID.flatMap(Int.init) {
+                Task { [weak self] in
+                    guard let self, let rel = try? await UserAPI.getRelation(mid: mid),
+                          self.detailGeneration == generation else { return }
+                    self.isFollowingAuthor = rel.isFollowing
+                }
+            }
             adoptCommentSource(item, requestedID: dynamicId, generation: generation)
             let commentsSettled = await loadMoreComments()
             guard generation == detailGeneration, !Task.isCancelled, commentsSettled else { return }
@@ -294,10 +342,32 @@ final class MomentDetailViewModel {
 // MARK: - Write actions
 
 extension MomentDetailViewModel {
+    func toggleFollowAuthor() async {
+        guard canFollowAuthor, let mid = authorMid, !isTogglingFollow else { return }
+        let wasFollowing = isFollowingAuthor ?? false
+        let nextFollowing = !wasFollowing
+        isTogglingFollow = true
+        isFollowingAuthor = nextFollowing
+        defer { isTogglingFollow = false }
+        do {
+            if nextFollowing {
+                try await UserAPI.follow(mid: mid)
+            } else {
+                try await UserAPI.unfollow(mid: mid)
+            }
+        } catch {
+            isFollowingAuthor = wasFollowing
+            if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
+                AppNoticeCenter.shared.showError(String(localized: "Action failed"))
+            }
+        }
+    }
+
     func repost(content: String) async -> Bool {
         guard let dynamicId = item?.idStr else { return false }
         do {
             _ = try await DynamicAPI.repostDynamic(dynamicId: dynamicId, content: content)
+            localForwardDelta += 1
             return true
         } catch {
             PlayerLog.log("[MomentDetailVM] repost failed: \(error)")

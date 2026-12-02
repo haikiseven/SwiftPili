@@ -1,5 +1,29 @@
 import Foundation
 
+struct CommentThreadRouteTarget: Hashable, Sendable {
+    let oid: Int
+    let type: Int
+    let upMid: Int?
+    let highlightRpid: Int?
+    let root: CommentResult.CommentItem
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.oid == rhs.oid
+            && lhs.type == rhs.type
+            && lhs.upMid == rhs.upMid
+            && lhs.highlightRpid == rhs.highlightRpid
+            && lhs.root.rpid == rhs.root.rpid
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(oid)
+        hasher.combine(type)
+        hasher.combine(upMid)
+        hasher.combine(highlightRpid)
+        hasher.combine(root.rpid)
+    }
+}
+
 enum Route: Hashable {
     case videoDetail(VideoRouteTarget)
     case liveRoom(Int, zoom: RouteZoomSource = .none)
@@ -18,6 +42,7 @@ enum Route: Hashable {
     case favoriteDetail(Int, String, isSeason: Bool = false)
     case bangumiDetail(Int, zoom: RouteZoomSource = .none)
     case momentDetail(String)
+    case commentThread(CommentThreadRouteTarget)
     case articleReader(Int)
     case musicInfo(MusicDestination)
     case inAppWeb(URL)
@@ -34,7 +59,7 @@ extension Route {
             true
         case .videoDetail, .liveRoom, .bangumiDetail, .offlinePlayer, .offlinePager, .inAppWeb,
              .userSpace, .search, .favorites, .favoriteDetail, .history, .following,
-             .followers, .watchLater, .downloads, .messages:
+             .followers, .watchLater, .downloads, .messages, .commentThread:
             false
         }
     }
@@ -100,7 +125,7 @@ enum RouteColumn: Hashable, Sendable {
 
     static func of(_ route: Route) -> RouteColumn {
         switch route {
-        case .videoDetail, .liveRoom, .bangumiDetail, .momentDetail,
+        case .videoDetail, .liveRoom, .bangumiDetail, .momentDetail, .commentThread,
              .articleReader, .offlinePlayer, .offlinePager, .chat, .musicInfo, .inAppWeb:
             .detail
         case .search, .favorites, .favoriteDetail, .history, .following,

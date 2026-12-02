@@ -889,6 +889,17 @@ extension AppCoordinator {
         case .momentDetail(let dynamicId):
             MomentDetailView(dynamicId: dynamicId)
                 .toolbar(.visible, for: .navigationBar)
+        case .commentThread(let target):
+            CommentThreadView(
+                oid: target.oid,
+                rootComment: target.root,
+                highlightRpid: target.highlightRpid,
+                type: target.type,
+                upMid: target.upMid,
+                isStandalonePage: true
+            )
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
         case .articleReader(let cvid):
             ArticleReaderView(cvid: cvid)
                 .toolbar(.visible, for: .navigationBar)

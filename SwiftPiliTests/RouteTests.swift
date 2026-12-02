@@ -440,4 +440,96 @@ struct BiliLinkParsingTests {
         let empty = MomentForwardRow.formattedForwardText(rawText: "   ", nodes: [])
         #expect(empty == nil)
     }
+
+    @MainActor
+    @Test("Moment detail metadata, archive stats, full-width single image layout, and commentThread route")
+    func momentDetailEditorialRefinements() throws {
+        let detailJSON = """
+        {
+          "id_str": "1029384756",
+          "modules": {
+            "module_author": {
+              "name": "测试UP",
+              "face": "https://i0.hdslb.com/bfs/face/member/noface.jpg",
+              "mid": 8888,
+              "following": true,
+              "pub_ts": 1700000000,
+              "pub_location_text": "IP属地：上海",
+              "pub_action": "投稿了视频"
+            },
+            "module_dynamic": {
+              "desc": {"text": "这是一段动态详情正文"},
+              "major": {
+                "type": "MAJOR_TYPE_ARCHIVE",
+                "archive": {
+                  "aid": "123",
+                  "bvid": "BV1xx411c7mD",
+                  "title": "测试视频标题",
+                  "cover": "https://i0.hdslb.com/bfs/archive/sample.jpg",
+                  "duration_text": "05:20",
+                  "stat": {"play": "12.8万", "danmaku": "642"}
+                }
+              }
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        let item = try JSONDecoder().decode(DynamicFeedResult.DynamicItem.self, from: detailJSON)
+        let author = try #require(item.modules?.moduleAuthor)
+        #expect(author.following == true)
+        #expect(author.pubLocationText == "IP属地：上海")
+        #expect(author.pubAction == "投稿了视频")
+        let footer = try #require(author.detailMetaFooterText)
+        #expect(footer.contains("IP属地：上海"))
+        #expect(!footer.contains("\u{00B7}"))
+
+        let archive = try #require(item.modules?.moduleDynamic?.major?.archive)
+        let statSub = try #require(archive.formattedStatSubtitle)
+        #expect(statSub.contains("12.8万"))
+        #expect(statSub.contains("642"))
+        #expect(!statSub.contains("\u{00B7}"))
+
+        let feedLayout = UIKitDynamicDrawGridView.computeLayout(
+            count: 1,
+            firstPixelSize: CGSize(width: 1200, height: 900),
+            availableWidth: 390,
+            maxWidth: nil,
+            fullWidthSingleImage: false
+        )
+        let detailLayout = UIKitDynamicDrawGridView.computeLayout(
+            count: 1,
+            firstPixelSize: CGSize(width: 1200, height: 900),
+            availableWidth: 390,
+            maxWidth: nil,
+            fullWidthSingleImage: true
+        )
+        #expect(feedLayout.frames[0].width <= 320)
+        #expect(detailLayout.frames[0].width == 390)
+        #expect(detailLayout.frames[0].height == 293)
+
+        let vm = MomentDetailViewModel()
+        vm.item = item
+        #expect(vm.copyableBodyText == "这是一段动态详情正文")
+        #expect(MomentDetailViewModel.shareURL(for: "1029384756")?.absoluteString == "https://t.bilibili.com/1029384756")
+
+        let commentJSON = """
+        {
+          "rpid": 777,
+          "oid": 123,
+          "mid": 8888,
+          "rcount": 5,
+          "count": 5,
+          "like": 10,
+          "ctime": 1700000000,
+          "member": {"mid": "8888", "uname": "测试UP", "avatar": ""},
+          "content": {"message": "置顶评论"}
+        }
+        """.data(using: .utf8)!
+        let rootComment = try JSONDecoder().decode(CommentResult.CommentItem.self, from: commentJSON)
+        let route = Route.commentThread(CommentThreadRouteTarget(
+            oid: 123, type: 1, upMid: 8888, highlightRpid: nil, root: rootComment
+        ))
+        #expect(!route.requiresCoverCloseButton)
+        #expect(RouteColumn.of(route) == .detail)
+    }
 }

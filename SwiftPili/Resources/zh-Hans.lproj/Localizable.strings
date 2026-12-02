@@ -2148,3 +2148,13 @@
 "Custom Equalizer…" = "自定义均衡器…";
 "Casting" = "投屏中";
 "Play Video" = "播放视频";
+"Posted %@" = "发布于 %@";
+"%@ views" = "%@观看";
+"%@ danmaku" = "%@弹幕";
+"Action failed" = "操作失败";
+"Share Link" = "分享链接";
+"Copy Dynamic Link" = "复制动态链接";
+"Copy Text" = "复制正文";
+"More Actions" = "更多操作";
+"Sign in to comment..." = "登录后参与评论…";
+"[Image draft]" = "[图片草稿]";

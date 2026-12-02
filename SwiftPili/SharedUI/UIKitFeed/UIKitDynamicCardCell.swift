@@ -14,15 +14,19 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         var onRepost: (() -> Void)?
         var onComment: (() -> Void)?
         var onLike: (() -> Void)?
+        var onToggleFollow: (() -> Void)?
     }
 
     struct Model {
         let item: DynamicFeedResult.DynamicItem
         var interactionStore: MomentInteractionStore?
         var fallbackLikeState: (liked: Bool, count: Int) = (false, 0)
+        var followState: UIKitDynamicAuthorRowView.FollowState?
         var availableWidth: CGFloat?
         var expanded: Bool = false
         var showsCardBackground: Bool = true
+        var usesFlushHorizontalInsets: Bool = false
+        var showsDetailMetaFooter: Bool = false
         var actions: Actions = .init()
     }
 
@@ -73,8 +77,14 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
     private let quoteAccentBar = UIView()
     private let quoteStack = UIStackView()
     private var quotedSlots: [QuotedSlotView] = []
+    private let detailMetaFooterLabel = UILabel()
     private let actionBar = UIKitDynamicActionBarView()
 
+    private var rootLeadingConstraint: NSLayoutConstraint?
+    private var rootTrailingConstraint: NSLayoutConstraint?
+    private var rootTopConstraint: NSLayoutConstraint?
+    private var rootBottomConstraint: NSLayoutConstraint?
+    private var showsCardPlatter = true
     private var onOpenPost: (() -> Void)?
     private var lastPlatterStyleKey: String?
 
@@ -101,7 +111,7 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         rootStack.axis = .vertical
         rootStack.alignment = .fill
-        rootStack.spacing = 10
+        rootStack.spacing = 12
         platter.addSubview(rootStack)
 
         quoteContainer.backgroundColor = .tertiarySystemFill
@@ -116,29 +126,50 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         quoteStack.spacing = 10
         quoteContainer.addSubview(quoteStack)
 
-        [authorRow, mainSourceView, quoteContainer, actionBar].forEach {
+        detailMetaFooterLabel.isHidden = true
+        detailMetaFooterLabel.numberOfLines = 2
+        detailMetaFooterLabel.textColor = .tertiaryLabel
+        detailMetaFooterLabel.adjustsFontForContentSizeCategory = true
+
+        [authorRow, mainSourceView, quoteContainer, detailMetaFooterLabel, actionBar].forEach {
             rootStack.addArrangedSubview($0)
         }
-        rootStack.setCustomSpacing(8, after: authorRow)
+        rootStack.setCustomSpacing(10, after: authorRow)
+
+        let topC = rootStack.topAnchor.constraint(equalTo: platter.topAnchor, constant: 14)
+        let leadC = rootStack.leadingAnchor.constraint(equalTo: platter.leadingAnchor, constant: 16)
+        let trailC = rootStack.trailingAnchor.constraint(equalTo: platter.trailingAnchor, constant: -16)
+        let botC = rootStack.bottomAnchor.constraint(equalTo: platter.bottomAnchor, constant: -4)
+        rootTopConstraint = topC
+        rootLeadingConstraint = leadC
+        rootTrailingConstraint = trailC
+        rootBottomConstraint = botC
 
         NSLayoutConstraint.activate([
             platter.topAnchor.constraint(equalTo: contentView.topAnchor),
             platter.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             platter.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             platter.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            rootStack.topAnchor.constraint(equalTo: platter.topAnchor, constant: 14),
-            rootStack.leadingAnchor.constraint(equalTo: platter.leadingAnchor, constant: 16),
-            rootStack.trailingAnchor.constraint(equalTo: platter.trailingAnchor, constant: -16),
-            rootStack.bottomAnchor.constraint(equalTo: platter.bottomAnchor, constant: -4),
+            topC,
+            leadC,
+            trailC,
+            botC,
             quoteStack.topAnchor.constraint(equalTo: quoteContainer.topAnchor, constant: 12),
             quoteStack.leadingAnchor.constraint(equalTo: quoteContainer.leadingAnchor, constant: 12),
             quoteStack.trailingAnchor.constraint(equalTo: quoteContainer.trailingAnchor, constant: -12),
             quoteStack.bottomAnchor.constraint(equalTo: quoteContainer.bottomAnchor, constant: -12),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitDynamicCardCell, _) in
+        registerForTraitChanges([
+            UITraitUserInterfaceStyle.self,
+            UITraitPreferredContentSizeCategory.self,
+        ]) { (self: UIKitDynamicCardCell, _) in
             self.applyPlatterStyle()
+            self.detailMetaFooterLabel.font = UIKitFeedFont.systemFont(
+                textStyle: .footnote, traitCollection: self.traitCollection
+            )
         }
+        detailMetaFooterLabel.font = UIKitFeedFont.systemFont(textStyle: .footnote, traitCollection: traitCollection)
         applyPlatterStyle()
     }
 
@@ -148,17 +179,31 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         let resolvedOpenPost: (() -> Void)? = (!model.expanded && hasPostID) ? model.actions.onOpenPost : nil
         onOpenPost = resolvedOpenPost
 
+        if showsCardPlatter != model.showsCardBackground {
+            showsCardPlatter = model.showsCardBackground
+            lastPlatterStyleKey = nil
+        }
         platter.backgroundColor = model.showsCardBackground ? .secondarySystemGroupedBackground : .clear
+        let hPad: CGFloat = model.usesFlushHorizontalInsets ? 0 : 16
+        rootLeadingConstraint?.constant = hPad
+        rootTrailingConstraint?.constant = -hPad
+        rootTopConstraint?.constant = model.usesFlushHorizontalInsets ? 8 : 14
         applyPlatterStyle()
 
         let seedWidth = model.availableWidth
             ?? (bounds.width > 1 ? bounds.width : FeedWidth.fullContainerSeed(cappedTo: ReadableWidth.feed))
-        let innerWidth = max(160, seedWidth - 32)
+        let innerWidth = max(160, seedWidth - hPad * 2)
 
         if let author = item.modules?.moduleAuthor {
             authorRow.isHidden = false
             authorRow.onOpenProfile = model.actions.onOpenProfile
-            authorRow.configure(author: author, contentType: Self.contentType(for: item))
+            authorRow.onToggleFollow = model.actions.onToggleFollow
+            authorRow.configure(
+                author: author,
+                contentType: Self.contentType(for: item),
+                isDetail: model.expanded,
+                followState: model.followState
+            )
         } else {
             authorRow.isHidden = true
             authorRow.prepareForReuse()
@@ -174,9 +219,22 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
 
         configureQuoteChain(item: item, model: model, innerWidth: innerWidth)
 
+        if model.showsDetailMetaFooter,
+           let footerText = item.modules?.moduleAuthor?.detailMetaFooterText {
+            detailMetaFooterLabel.isHidden = false
+            detailMetaFooterLabel.text = footerText
+            detailMetaFooterLabel.font = UIKitFeedFont.systemFont(
+                textStyle: .footnote, traitCollection: traitCollection
+            )
+        } else {
+            detailMetaFooterLabel.isHidden = true
+            detailMetaFooterLabel.text = nil
+        }
+
         let showsActions = model.interactionStore != nil || model.actions.onLike != nil
             || model.actions.onComment != nil || model.actions.onRepost != nil
         actionBar.isHidden = !showsActions
+        rootBottomConstraint?.constant = showsActions ? -4 : -10
         if showsActions {
             actionBar.configure(
                 item: item,
@@ -208,6 +266,8 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         accessibilityCustomActions = nil
         authorRow.prepareForReuse()
         mainSourceView.prepareForReuse()
+        detailMetaFooterLabel.isHidden = true
+        detailMetaFooterLabel.text = nil
         for slot in quotedSlots {
             slot.contentView.prepareForReuse()
             slot.onTapPost = nil
@@ -243,11 +303,11 @@ private extension UIKitDynamicCardCell {
     func applyPlatterStyle() {
         let traits = traitCollection
         let store = AccentStore.shared
-        let key = "\(traits.userInterfaceStyle.rawValue):\(store.theme?.rawValue ?? ""):\(store.scope.rawValue)"
+        let key = "\(traits.userInterfaceStyle.rawValue):\(store.theme?.rawValue ?? ""):\(store.scope.rawValue):\(showsCardPlatter)"
         guard lastPlatterStyleKey != key else { return }
         lastPlatterStyleKey = key
         let isDark = traits.userInterfaceStyle == .dark
-        platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+        platter.layer.borderWidth = showsCardPlatter ? UIKitFeedLayoutMetrics.hairlineWidth : 0
         platter.layer.borderColor = (isDark
             ? UIColor.white.withAlphaComponent(0.08)
             : UIColor.black.withAlphaComponent(0.06)).cgColor

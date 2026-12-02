@@ -5,25 +5,32 @@ enum UIKitDynamicCardMediaExtractor {
     static func coverRequests(
         for item: DynamicFeedResult.DynamicItem,
         cardWidth: CGFloat,
+        expanded: Bool = false,
+        usesFlushHorizontalInsets: Bool = false,
         scale: CGFloat
     ) -> [UIKitCoverPipeline.CoverRequest] {
         var requests: [UIKitCoverPipeline.CoverRequest] = []
         let safeScale = scale > 0 ? scale : 1
+        let avatarSize: CGFloat = expanded ? 42 : 38
 
         if let face = item.modules?.moduleAuthor?.face {
             let avatar = UIKitCoverPipeline.avatarRequest(
-                urlString: face, pointSize: 38, scale: safeScale
+                urlString: face, pointSize: avatarSize, scale: safeScale
             )
             if avatar.url != nil { requests.append(avatar) }
         }
 
-        let innerWidth = max(160, cardWidth - 32)
-        appendSourceRequests(for: item, width: innerWidth, quoted: false, scale: safeScale, into: &requests)
+        let innerWidth = usesFlushHorizontalInsets ? max(160, cardWidth) : max(160, cardWidth - 32)
+        appendSourceRequests(
+            for: item, width: innerWidth, quoted: false, expanded: expanded, scale: safeScale, into: &requests
+        )
 
-        let quotedWidth = max(160, innerWidth - 26)
+        let quotedWidth = max(160, innerWidth - 24)
         var next = item.orig?.item
         while let quoted = next {
-            appendSourceRequests(for: quoted, width: quotedWidth, quoted: true, scale: safeScale, into: &requests)
+            appendSourceRequests(
+                for: quoted, width: quotedWidth, quoted: true, expanded: expanded, scale: safeScale, into: &requests
+            )
             next = quoted.orig?.item
         }
         return requests
@@ -34,12 +41,15 @@ enum UIKitDynamicCardMediaExtractor {
         for owner: DynamicFeedResult.DynamicItem,
         width: CGFloat,
         quoted: Bool,
+        expanded: Bool,
         scale: CGFloat,
         into requests: inout [UIKitCoverPipeline.CoverRequest]
     ) {
         let dynamic = owner.modules?.moduleDynamic
         if let descNodes = dynamic?.desc?.richTextNodes {
-            appendInlinePictureRequests(nodes: descNodes, width: width, scale: scale, into: &requests)
+            appendInlinePictureRequests(
+                nodes: descNodes, width: width, fullWidthSingleImage: expanded && !quoted, scale: scale, into: &requests
+            )
         }
         guard let major = dynamic?.major else { return }
 
@@ -60,13 +70,19 @@ enum UIKitDynamicCardMediaExtractor {
                 return UIKitDynamicDrawGridView.MediaItem(url: url, pixelSize: size)
             }
             requests.append(contentsOf: UIKitDynamicDrawGridView.coverRequests(
-                for: media, availableWidth: width, scale: scale
+                for: media,
+                availableWidth: width,
+                fullWidthSingleImage: expanded && !quoted,
+                scale: scale
             ))
         }
 
         if let opus = major.opus {
             if let summaryNodes = opus.summary?.richTextNodes {
-                appendInlinePictureRequests(nodes: summaryNodes, width: width, scale: scale, into: &requests)
+                appendInlinePictureRequests(
+                    nodes: summaryNodes, width: width, fullWidthSingleImage: expanded && !quoted,
+                    scale: scale, into: &requests
+                )
             }
             if let pics = opus.pics, !pics.isEmpty {
                 let media = pics.compactMap { pic -> UIKitDynamicDrawGridView.MediaItem? in
@@ -76,7 +92,10 @@ enum UIKitDynamicCardMediaExtractor {
                     return UIKitDynamicDrawGridView.MediaItem(url: url, pixelSize: size)
                 }
                 requests.append(contentsOf: UIKitDynamicDrawGridView.coverRequests(
-                    for: media, availableWidth: width, scale: scale
+                    for: media,
+                    availableWidth: width,
+                    fullWidthSingleImage: expanded && !quoted,
+                    scale: scale
                 ))
             }
         }
@@ -86,6 +105,7 @@ enum UIKitDynamicCardMediaExtractor {
     private static func appendInlinePictureRequests(
         nodes: [DynamicRichContent.Node],
         width: CGFloat,
+        fullWidthSingleImage: Bool,
         scale: CGFloat,
         into requests: inout [UIKitCoverPipeline.CoverRequest]
     ) {
@@ -94,7 +114,10 @@ enum UIKitDynamicCardMediaExtractor {
             let media = UIKitDynamicRichTextBuilder.mediaItems(from: attachment.node.pics ?? [])
             if !media.isEmpty {
                 requests.append(contentsOf: UIKitDynamicDrawGridView.coverRequests(
-                    for: media, availableWidth: width, scale: scale
+                    for: media,
+                    availableWidth: width,
+                    fullWidthSingleImage: fullWidthSingleImage,
+                    scale: scale
                 ))
             }
         }

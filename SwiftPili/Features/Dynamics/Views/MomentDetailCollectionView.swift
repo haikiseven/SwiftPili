@@ -26,6 +26,8 @@ struct MomentDetailSnapshotInput: Equatable {
         let likeCount: Int
         let commentCount: Int?
         let forwardCount: Int?
+        let isFollowingAuthor: Bool?
+        let isTogglingFollow: Bool
     }
 
     struct HeaderFingerprint: Equatable, Hashable, Sendable {
@@ -88,9 +90,8 @@ struct MomentDetailCollectionActions {
     let onOpenArticle: (Int) -> Void
     let onOpenLiveRoom: (Int) -> Void
     let onImageTap: (ImagePreviewItem) -> Void
-    let onRepost: () -> Void
-    let onFocusComment: () -> Void
-    let onToggleLike: () -> Void
+    let onToggleFollow: () -> Void
+    let onScrolledPastAuthorChanged: (Bool) -> Void
     let makeStateView: () -> AnyView
     let makeHeaderView: () -> AnyView
     let makeCommentRow: (CommentResult.CommentItem) -> AnyView
@@ -109,6 +110,7 @@ struct MomentDetailCollectionView: View {
     let reactions: [MomentDetailViewModel.ReactionEntry]
     let liked: Bool
     let likeCount: Int
+    let followState: UIKitDynamicAuthorRowView.FollowState?
     let actions: MomentDetailCollectionActions
 
     @Environment(\.self) private var hostEnvironment
@@ -177,7 +179,6 @@ enum MomentDetailSectionKey: Hashable, Sendable {
 enum MomentDetailCellKey: Hashable, Sendable {
     case state
     case card(String)
-    case header
     case comment(Int)
     case commentSkeleton(Int)
     case forward(String)
@@ -187,27 +188,86 @@ enum MomentDetailCellKey: Hashable, Sendable {
 }
 
 @MainActor
-final class MomentDetailPanelBackgroundView: UICollectionReusableView {
-    static let kind = "moment-detail-panel-background"
+final class MomentDetailStickyHeaderView: UICollectionReusableView {
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let solidBackdrop = UIView()
+    private let topHairline = UIView()
+    private let bottomHairline = UIView()
+    private var hostController: UIHostingController<AnyView>?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .secondarySystemGroupedBackground
-        layer.cornerRadius = AppRadius.panel
-        layer.cornerCurve = .continuous
-        layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
-        applyBorderColor()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: MomentDetailPanelBackgroundView, _) in
-            self.applyBorderColor()
+        backgroundColor = .clear
+
+        blurView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(blurView)
+
+        solidBackdrop.translatesAutoresizingMaskIntoConstraints = false
+        solidBackdrop.backgroundColor = .systemBackground
+        addSubview(solidBackdrop)
+
+        topHairline.translatesAutoresizingMaskIntoConstraints = false
+        bottomHairline.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(topHairline)
+        addSubview(bottomHairline)
+
+        let hairline = UIKitFeedLayoutMetrics.hairlineWidth
+        NSLayoutConstraint.activate([
+            blurView.topAnchor.constraint(equalTo: topAnchor),
+            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            solidBackdrop.topAnchor.constraint(equalTo: topAnchor),
+            solidBackdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+            solidBackdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+            solidBackdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+            topHairline.topAnchor.constraint(equalTo: topAnchor),
+            topHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
+            topHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
+            topHairline.heightAnchor.constraint(equalToConstant: hairline),
+            bottomHairline.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bottomHairline.heightAnchor.constraint(equalToConstant: hairline),
+        ])
+
+        applyBackdropStyle()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: MomentDetailStickyHeaderView, _) in
+            self.applyBackdropStyle()
         }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func applyBorderColor() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        layer.borderColor = (isDark
-            ? UIColor.white.withAlphaComponent(0.08)
-            : UIColor.black.withAlphaComponent(0.06)).cgColor
+    func configure(content: AnyView) {
+        applyBackdropStyle()
+        if let host = hostController {
+            host.rootView = content
+            host.view.invalidateIntrinsicContentSize()
+            return
+        }
+        let host = UIHostingController(rootView: content)
+        host.sizingOptions = [.intrinsicContentSize]
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host.view)
+        bringSubviewToFront(topHairline)
+        bringSubviewToFront(bottomHairline)
+        NSLayoutConstraint.activate([
+            host.view.topAnchor.constraint(equalTo: topAnchor),
+            host.view.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.view.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        hostController = host
+    }
+
+    private func applyBackdropStyle() {
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        blurView.isHidden = reduceTransparency
+        solidBackdrop.isHidden = !reduceTransparency
+        let sep = UIColor.separator.resolvedColor(with: traitCollection)
+        topHairline.backgroundColor = sep.withAlphaComponent(0.32)
+        bottomHairline.backgroundColor = sep.withAlphaComponent(0.45)
     }
 }

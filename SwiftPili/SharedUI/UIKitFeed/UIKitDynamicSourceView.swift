@@ -183,12 +183,13 @@ private extension UIKitDynamicSourceContentView {
         target.onOpenURL = actions.onOpenURL
         target.onImageTap = actions.onImageTap
         let limit: Int? = (expanded || openPost == nil) ? nil : (quoted || isSummary ? 4 : 6)
+        let detailTypography = expanded && !quoted
         target.configure(.init(
             text: text,
             nodes: nodes,
             sourceID: sourceID,
-            textStyle: .subheadline,
-            lineSpacing: quoted ? 1.5 : 2.5,
+            textStyle: detailTypography ? .body : .subheadline,
+            lineSpacing: detailTypography ? 4.5 : (quoted ? 1.5 : 2.5),
             lineLimit: limit,
             detectTimestamps: true,
             availableWidth: width
@@ -218,7 +219,7 @@ private extension UIKitDynamicSourceContentView {
                 ownerName: ownerName, quoted: quoted, width: width, titleLineLimit: mediaTitleLimit
             )
         } else if let draw = major.draw, let items = draw.items, !items.isEmpty {
-            configureDraw(items, width: width)
+            configureDraw(items, width: width, fullWidthSingleImage: expanded && !quoted)
         } else if let pgc = major.pgc {
             mediaCardView.isHidden = false
             mediaCardView.onTap = nil
@@ -272,9 +273,12 @@ private extension UIKitDynamicSourceContentView {
         titleLineLimit: Int?
     ) {
         mediaCardView.isHidden = false
+        let resolvedSubtitle = quoted
+            ? (archive.formattedStatSubtitle ?? String(localized: "Video"))
+            : archive.formattedStatSubtitle
         mediaCardView.configure(.init(
             title: archive.title, cover: archive.cover, kind: .video(duration: archive.durationText),
-            subtitle: quoted ? String(localized: "Video") : nil, quoted: quoted,
+            subtitle: resolvedSubtitle, quoted: quoted,
             titleLineLimit: titleLineLimit, availableWidth: width
         ))
         let target = VideoRouteTarget.make(
@@ -314,7 +318,8 @@ private extension UIKitDynamicSourceContentView {
 
     func configureDraw(
         _ items: [DynamicFeedResult.DynamicItem.DynamicModules.ModuleDynamic.DynamicMajor.DrawInfo.DrawItem],
-        width: CGFloat
+        width: CGFloat,
+        fullWidthSingleImage: Bool = false
     ) {
         let media = items.compactMap { item -> UIKitDynamicDrawGridView.MediaItem? in
             guard let src = item.src, let url = URL(string: src.httpsURL) else { return nil }
@@ -329,7 +334,9 @@ private extension UIKitDynamicSourceContentView {
         guard !media.isEmpty else { return }
         drawGridView.isHidden = false
         drawGridView.onImageTap = actions.onImageTap
-        drawGridView.configure(items: media, availableWidth: width)
+        drawGridView.configure(
+            items: media, availableWidth: width, fullWidthSingleImage: fullWidthSingleImage
+        )
     }
 
     // swiftlint:disable:next function_parameter_count
@@ -346,8 +353,11 @@ private extension UIKitDynamicSourceContentView {
         if let title = opus.title, !title.isEmpty {
             opusTitleLabel.isHidden = false
             opusTitleLabel.text = title
+            let isDetail = expanded && !quoted
             opusTitleLabel.font = UIKitFeedFont.systemFont(
-                textStyle: expanded ? .headline : .body, weight: .medium, traitCollection: traits
+                textStyle: isDetail ? .title3 : (expanded ? .headline : .body),
+                weight: isDetail ? .semibold : .medium,
+                traitCollection: traits
             )
             let isA11y = traits.preferredContentSizeCategory.isAccessibilityCategory
             opusTitleLabel.numberOfLines = (expanded || openPost == nil || isA11y) ? 0 : 2
@@ -375,7 +385,9 @@ private extension UIKitDynamicSourceContentView {
                     )
                 }
             }
-            if !drawItems.isEmpty { configureDraw(drawItems, width: width) }
+            if !drawItems.isEmpty {
+                configureDraw(drawItems, width: width, fullWidthSingleImage: expanded && !quoted)
+            }
         }
         if let cvid = owner.articleCvid, cvid > 0 {
             articleCvid = cvid

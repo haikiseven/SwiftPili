@@ -71,6 +71,7 @@ final class UIKitDynamicDrawGridView: UIView {
     private var originGeneration = UUID()
     private var lastWidth: CGFloat = 0
     private var maxWidth: CGFloat?
+    private var fullWidthSingleImage = false
     private var heightConstraint: NSLayoutConstraint?
 
     override init(frame: CGRect) {
@@ -84,7 +85,12 @@ final class UIKitDynamicDrawGridView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(items: [MediaItem], availableWidth: CGFloat, maxWidth: CGFloat? = nil) {
+    func configure(
+        items: [MediaItem],
+        availableWidth: CGFloat,
+        maxWidth: CGFloat? = nil,
+        fullWidthSingleImage: Bool = false
+    ) {
         let nextURLs = items.map(\.url)
         if nextURLs != currentURLs {
             originGeneration = UUID()
@@ -92,6 +98,7 @@ final class UIKitDynamicDrawGridView: UIView {
         }
         self.items = items
         self.maxWidth = maxWidth
+        self.fullWidthSingleImage = fullWidthSingleImage
         self.lastWidth = max(1, availableWidth)
         ensureTileCount(min(items.count, 9))
         applyLayout(width: lastWidth)
@@ -110,6 +117,7 @@ final class UIKitDynamicDrawGridView: UIView {
         items = []
         onImageTap = nil
         maxWidth = nil
+        fullWidthSingleImage = false
         lastWidth = 0
         heightConstraint?.constant = 0
         for tile in tiles {
@@ -126,11 +134,13 @@ final class UIKitDynamicDrawGridView: UIView {
         for items: [MediaItem],
         availableWidth: CGFloat,
         maxWidth: CGFloat? = nil,
+        fullWidthSingleImage: Bool = false,
         scale: CGFloat
     ) -> [UIKitCoverPipeline.CoverRequest] {
         let layout = computeLayout(
             count: items.count, firstPixelSize: items.first?.pixelSize,
-            availableWidth: availableWidth, maxWidth: maxWidth
+            availableWidth: availableWidth, maxWidth: maxWidth,
+            fullWidthSingleImage: fullWidthSingleImage
         )
         let drawn = min(items.count, 9)
         return (0 ..< drawn).compactMap { index -> UIKitCoverPipeline.CoverRequest? in
@@ -143,7 +153,7 @@ final class UIKitDynamicDrawGridView: UIView {
                     displayMode: .fill, sourceURL: item.url.absoluteString
                 )
             }
-            let cropped = items.count > 1 || item.isLongImage || item.pixelSize == nil
+            let cropped = items.count > 1 || item.isLongImage || item.pixelSize == nil || fullWidthSingleImage
             return UIKitCoverPipeline.request(
                 urlString: item.url.absoluteString,
                 drawnBox: box,
@@ -166,13 +176,17 @@ final class UIKitDynamicDrawGridView: UIView {
     private func applyLayout(width: CGFloat) {
         let layout = Self.computeLayout(
             count: items.count, firstPixelSize: items.first?.pixelSize,
-            availableWidth: width, maxWidth: maxWidth
+            availableWidth: width, maxWidth: maxWidth,
+            fullWidthSingleImage: fullWidthSingleImage
         )
         heightConstraint?.constant = layout.totalHeight
         let urls = currentURLs
         let drawn = min(items.count, 9)
-        let cornerRadius = drawn == 1 ? AppRadius.control : AppRadius.thumbnail
+        let cornerRadius = fullWidthSingleImage
+            ? (drawn == 1 ? AppRadius.card : AppRadius.control)
+            : (drawn == 1 ? AppRadius.control : AppRadius.thumbnail)
         let traits = traitCollection
+        let tileBorderColor = UIColor.quaternaryLabel.resolvedColor(with: traits).cgColor
 
         for (index, tile) in tiles.enumerated() {
             guard index < drawn else {
@@ -184,6 +198,8 @@ final class UIKitDynamicDrawGridView: UIView {
             tile.isHidden = false
             tile.frame = layout.frames[index]
             tile.layer.cornerRadius = cornerRadius
+            tile.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+            tile.layer.borderColor = tileBorderColor
             tile.onSelect = { [weak self] tapped in
                 guard let self else { return }
                 let origin = ImagePreviewOrigin(
@@ -218,7 +234,7 @@ final class UIKitDynamicDrawGridView: UIView {
             )
             return
         }
-        let cropped = !isSingle || item.isLongImage || item.pixelSize == nil
+        let cropped = !isSingle || item.isLongImage || item.pixelSize == nil || fullWidthSingleImage
         let request = UIKitCoverPipeline.request(
             urlString: item.url.absoluteString,
             drawnBox: size,
@@ -236,6 +252,7 @@ final class UIKitDynamicDrawGridView: UIView {
                 x: 0, y: 0, width: 1, height: min(1, max(0.05, boxRatio / imgRatio))
             )
         } else {
+            tile.imageView.contentMode = .scaleAspectFill
             tile.imageView.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
         }
     }
@@ -272,18 +289,36 @@ final class UIKitDynamicDrawGridView: UIView {
         }
     }
 
-    private static func computeLayout(
+    static func computeLayout(
         count: Int,
         firstPixelSize: CGSize?,
         availableWidth: CGFloat,
-        maxWidth: CGFloat?
+        maxWidth: CGFloat?,
+        fullWidthSingleImage: Bool = false
     ) -> (frames: [CGRect], totalHeight: CGFloat) {
         let drawn = min(max(count, 0), 9)
         guard drawn > 0 else { return ([], 0) }
-        let spacing = CommentMediaMetrics.gridSpacing
+        let spacing: CGFloat = fullWidthSingleImage ? 6 : CommentMediaMetrics.gridSpacing
         let cappedWidth = max(1, min(availableWidth, maxWidth ?? availableWidth))
 
         if drawn == 1 {
+            if fullWidthSingleImage {
+                let width = cappedWidth.rounded(.down)
+                let size: CGSize
+                if let pixelSize = firstPixelSize, pixelSize.width > 0, pixelSize.height > 0 {
+                    let ratio = pixelSize.height / pixelSize.width
+                    if ratio > 2.6 {
+                        size = CGSize(width: width, height: min(width * 1.38, 480).rounded())
+                    } else {
+                        let naturalHeight = width * ratio
+                        let clampedHeight = min(max(width * 0.45, naturalHeight), 520)
+                        size = CGSize(width: width, height: clampedHeight.rounded())
+                    }
+                } else {
+                    size = CGSize(width: width, height: (width * 3 / 4).rounded())
+                }
+                return ([CGRect(origin: .zero, size: size)], size.height)
+            }
             let limit = min(maxWidth ?? 320, 320)
             let width = max(1, min(availableWidth, limit))
             let size: CGSize

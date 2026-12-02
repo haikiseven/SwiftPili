@@ -1,8 +1,15 @@
+import SwiftUI
 import UIKit
 
 @MainActor
 final class UIKitDynamicAuthorRowView: UIView {
+    struct FollowState: Equatable {
+        let isFollowing: Bool
+        var isBusy: Bool = false
+    }
+
     var onOpenProfile: ((Int) -> Void)?
+    var onToggleFollow: (() -> Void)?
 
     private let outerStack = UIStackView()
     private let identityButton = UIControl()
@@ -11,11 +18,16 @@ final class UIKitDynamicAuthorRowView: UIView {
     private let metaStack = UIStackView()
     private let timeLabel = UILabel()
     private let typeLabel = UILabel()
+    private let followButton = UIButton(type: .system)
 
     private static let avatarPlaceholder = UIImage(systemName: "person.crop.circle.fill")
 
     private var activeAvatarRequest: UIKitCoverPipeline.CoverRequest?
+    private var avatarWidthConstraint: NSLayoutConstraint?
+    private var avatarHeightConstraint: NSLayoutConstraint?
     private var authorMID: Int?
+    private var currentFollowState: FollowState?
+    private var isDetailPresentation = false
     private var lastStyledTraitKey: String?
 
     override init(frame: CGRect) {
@@ -81,8 +93,15 @@ final class UIKitDynamicAuthorRowView: UIView {
         spacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
         spacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
 
+        followButton.translatesAutoresizingMaskIntoConstraints = false
+        followButton.isHidden = true
+        followButton.setContentHuggingPriority(.required, for: .horizontal)
+        followButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        followButton.addTarget(self, action: #selector(handleFollowTap), for: .touchUpInside)
+
         outerStack.addArrangedSubview(identityButton)
         outerStack.addArrangedSubview(spacer)
+        outerStack.addArrangedSubview(followButton)
 
         activateConstraints(identityRow: identityRow)
 
@@ -91,20 +110,26 @@ final class UIKitDynamicAuthorRowView: UIView {
             UITraitPreferredContentSizeCategory.self,
         ]) { (self: UIKitDynamicAuthorRowView, _) in
             self.applyTraitStyling()
+            self.applyFollowButtonStyle()
         }
         applyTraitStyling()
     }
 
     private func activateConstraints(identityRow: UIStackView) {
+        let widthC = avatarView.widthAnchor.constraint(equalToConstant: 38)
+        let heightC = avatarView.heightAnchor.constraint(equalToConstant: 38)
+        avatarWidthConstraint = widthC
+        avatarHeightConstraint = heightC
         NSLayoutConstraint.activate([
             outerStack.topAnchor.constraint(equalTo: topAnchor),
             outerStack.leadingAnchor.constraint(equalTo: leadingAnchor),
             outerStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             outerStack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            avatarView.widthAnchor.constraint(equalToConstant: 38),
-            avatarView.heightAnchor.constraint(equalToConstant: 38),
+            widthC,
+            heightC,
             identityButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             identityButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            followButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
             identityRow.topAnchor.constraint(greaterThanOrEqualTo: identityButton.topAnchor),
             identityRow.bottomAnchor.constraint(lessThanOrEqualTo: identityButton.bottomAnchor),
             identityRow.centerYAnchor.constraint(equalTo: identityButton.centerYAnchor),
@@ -115,9 +140,20 @@ final class UIKitDynamicAuthorRowView: UIView {
 
     func configure(
         author: DynamicFeedResult.DynamicItem.DynamicModules.ModuleAuthor,
-        contentType: String?
+        contentType: String?,
+        isDetail: Bool = false,
+        followState: FollowState? = nil
     ) {
         let traits = traitCollection
+        if isDetailPresentation != isDetail {
+            isDetailPresentation = isDetail
+            lastStyledTraitKey = nil
+        }
+        let avatarSize: CGFloat = isDetail ? 42 : 38
+        avatarWidthConstraint?.constant = avatarSize
+        avatarHeightConstraint?.constant = avatarSize
+        avatarView.layer.cornerRadius = avatarSize * 0.5
+
         authorMID = (author.mid ?? 0) > 0 ? author.mid : nil
         identityButton.isEnabled = authorMID != nil
         if let name = author.name, authorMID != nil {
@@ -129,7 +165,7 @@ final class UIKitDynamicAuthorRowView: UIView {
         avatarView.isHidden = author.face == nil
         if let face = author.face {
             let request = UIKitCoverPipeline.avatarRequest(
-                urlString: face, pointSize: 38, scale: traits.displayScale
+                urlString: face, pointSize: avatarSize, scale: traits.displayScale
             )
             UIKitCoverPipeline.apply(
                 to: avatarView,
@@ -145,18 +181,25 @@ final class UIKitDynamicAuthorRowView: UIView {
         nameLabel.text = author.name ?? ""
         let timeText = author.pubTs.map { FormatUtils.timeAgo(from: $0) }
         let hasTime = timeText?.isEmpty == false
-        let hasType = contentType?.isEmpty == false
+        let resolvedType = contentType ?? author.pubAction
+        let hasType = resolvedType?.isEmpty == false
         timeLabel.text = hasTime ? timeText : nil
         timeLabel.isHidden = !hasTime
-        typeLabel.text = hasType ? contentType : nil
+        typeLabel.text = hasType ? resolvedType : nil
         typeLabel.isHidden = !hasType
         metaStack.isHidden = !hasTime && !hasType
+
+        currentFollowState = followState
         applyTraitStyling()
+        applyFollowButtonStyle()
     }
 
     func prepareForReuse() {
         authorMID = nil
         onOpenProfile = nil
+        onToggleFollow = nil
+        currentFollowState = nil
+        followButton.isHidden = true
         UIKitCoverPipeline.cancel(on: avatarView, activeRequest: &activeAvatarRequest)
         nameLabel.text = nil
         timeLabel.text = nil
@@ -168,11 +211,15 @@ final class UIKitDynamicAuthorRowView: UIView {
 
     private func applyTraitStyling() {
         let traits = traitCollection
-        let key = "\(traits.preferredContentSizeCategory.rawValue):\(traits.userInterfaceStyle.rawValue)"
+        let key = "\(traits.preferredContentSizeCategory.rawValue):\(traits.userInterfaceStyle.rawValue):\(isDetailPresentation)"
         guard lastStyledTraitKey != key else { return }
         lastStyledTraitKey = key
         avatarView.layer.borderColor = UIColor.quaternaryLabel.resolvedColor(with: traits).cgColor
-        nameLabel.font = UIKitFeedFont.systemFont(textStyle: .callout, weight: .semibold, traitCollection: traits)
+        nameLabel.font = UIKitFeedFont.systemFont(
+            textStyle: isDetailPresentation ? .body : .callout,
+            weight: .semibold,
+            traitCollection: traits
+        )
         let metaFont = UIKitFeedFont.systemFont(textStyle: .caption, traitCollection: traits)
         timeLabel.font = metaFont
         typeLabel.font = metaFont
@@ -182,7 +229,47 @@ final class UIKitDynamicAuthorRowView: UIView {
         typeLabel.numberOfLines = isA11y ? 2 : 1
     }
 
+    private func applyFollowButtonStyle() {
+        guard let state = currentFollowState, onToggleFollow != nil else {
+            followButton.isHidden = true
+            return
+        }
+        followButton.isHidden = false
+        followButton.isEnabled = !state.isBusy
+        let traits = traitCollection
+        let font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .semibold, traitCollection: traits)
+        let accent = UIColor(AccentStore.shared.semanticAccent)
+        var config = state.isFollowing ? UIButton.Configuration.tinted() : UIButton.Configuration.filled()
+        config.cornerStyle = .capsule
+        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+        if state.isFollowing {
+            config.baseBackgroundColor = .secondarySystemFill
+            config.baseForegroundColor = .secondaryLabel
+            config.attributedTitle = AttributedString(
+                String(localized: "Following"),
+                attributes: AttributeContainer([.font: font, .foregroundColor: UIColor.secondaryLabel])
+            )
+        } else {
+            config.baseBackgroundColor = accent
+            config.baseForegroundColor = .white
+            config.image = UIImage(
+                systemName: "plus",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+            )
+            config.imagePadding = 4
+            config.attributedTitle = AttributedString(
+                String(localized: "Follow"),
+                attributes: AttributeContainer([.font: font, .foregroundColor: UIColor.white])
+            )
+        }
+        followButton.configuration = config
+    }
+
     @objc private func handleProfileTap() {
         if let authorMID { onOpenProfile?(authorMID) }
+    }
+
+    @objc private func handleFollowTap() {
+        onToggleFollow?()
     }
 }

@@ -2816,10 +2816,17 @@ struct DynamicFeedResult: Decodable, Sendable {
                 let face: String?
                 let mid: Int?
                 let pubTs: Int?
+                let following: Bool?
+                let pubTime: String?
+                let pubAction: String?
+                let pubLocationText: String?
 
                 enum CodingKeys: String, CodingKey {
-                    case name, face, mid
+                    case name, face, mid, following
                     case pubTs = "pub_ts"
+                    case pubTime = "pub_time"
+                    case pubAction = "pub_action"
+                    case pubLocationText = "pub_location_text"
                 }
 
                 init(from decoder: Decoder) throws {
@@ -2827,6 +2834,10 @@ struct DynamicFeedResult: Decodable, Sendable {
                     name = try container.decodeIfPresent(String.self, forKey: .name)
                     face = try container.decodeIfPresent(String.self, forKey: .face)
                     mid = try container.decodeIfPresent(Int.self, forKey: .mid)
+                    following = try? container.decodeIfPresent(Bool.self, forKey: .following)
+                    pubTime = try? container.decodeIfPresent(String.self, forKey: .pubTime)
+                    pubAction = try? container.decodeIfPresent(String.self, forKey: .pubAction)
+                    pubLocationText = try? container.decodeIfPresent(String.self, forKey: .pubLocationText)
                     if let intVal = try? container.decodeIfPresent(Int.self, forKey: .pubTs) {
                         pubTs = intVal
                     } else if let strVal = try? container.decodeIfPresent(String.self, forKey: .pubTs) {
@@ -2834,6 +2845,34 @@ struct DynamicFeedResult: Decodable, Sendable {
                     } else {
                         pubTs = nil
                     }
+                }
+
+                var detailMetaFooterText: String? {
+                    var parts: [String] = []
+                    if let pubTs, pubTs > 0 {
+                        let formatter = DateFormatter()
+                        formatter.locale = Locale(identifier: "en_US_POSIX")
+                        formatter.timeZone = .autoupdatingCurrent
+                        let date = Date(timeIntervalSince1970: TimeInterval(pubTs))
+                        let sameYear = Calendar.autoupdatingCurrent.isDate(
+                            date, equalTo: Date(), toGranularity: .year
+                        )
+                        formatter.dateFormat = sameYear ? "MM-dd HH:mm" : "yyyy-MM-dd HH:mm"
+                        parts.append(
+                            String(
+                                format: String(localized: "Posted %@"),
+                                formatter.string(from: date)
+                            )
+                        )
+                    } else if let pubTime = pubTime?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !pubTime.isEmpty {
+                        parts.append(pubTime)
+                    }
+                    if let loc = pubLocationText?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !loc.isEmpty {
+                        parts.append(loc)
+                    }
+                    return parts.isEmpty ? nil : parts.joined(separator: "  ")
                 }
             }
 
@@ -2875,16 +2914,53 @@ struct DynamicFeedResult: Decodable, Sendable {
                     let ugcSeason: UgcSeasonInfo?
 
                     struct ArchiveInfo: Decodable, Sendable {
+                        struct ArchiveStat: Decodable, Sendable {
+                            let play: String?
+                            let danmaku: String?
+                        }
+
                         let aid: String?
                         let bvid: String?
                         let title: String?
                         let cover: String?
                         let desc: String?
                         let durationText: String?
+                        let stat: ArchiveStat?
+
+                        init(
+                            aid: String?,
+                            bvid: String?,
+                            title: String?,
+                            cover: String?,
+                            desc: String?,
+                            durationText: String?,
+                            stat: ArchiveStat? = nil
+                        ) {
+                            self.aid = aid
+                            self.bvid = bvid
+                            self.title = title
+                            self.cover = cover
+                            self.desc = desc
+                            self.durationText = durationText
+                            self.stat = stat
+                        }
 
                         enum CodingKeys: String, CodingKey {
-                            case aid, bvid, title, cover, desc
+                            case aid, bvid, title, cover, desc, stat
                             case durationText = "duration_text"
+                        }
+
+                        var formattedStatSubtitle: String? {
+                            var parts: [String] = []
+                            if let play = stat?.play?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !play.isEmpty, play != "-" {
+                                parts.append(String(format: String(localized: "%@ views"), play))
+                            }
+                            if let dm = stat?.danmaku?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !dm.isEmpty, dm != "-" {
+                                parts.append(String(format: String(localized: "%@ danmaku"), dm))
+                            }
+                            return parts.isEmpty ? nil : parts.joined(separator: "  ")
                         }
                     }
 

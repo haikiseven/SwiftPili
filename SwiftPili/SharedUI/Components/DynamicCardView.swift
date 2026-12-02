@@ -4,13 +4,16 @@ struct DynamicCardView: View {
     let item: DynamicFeedResult.DynamicItem
     var likeState: (liked: Bool, count: Int) = (false, 0)
     var interactionStore: MomentInteractionStore?
+    var followState: (isFollowing: Bool, isBusy: Bool)?
     var expanded = false
     var showsCardBackground = true
+    var showsDetailMetaFooter = false
     var onOpenPost: (() -> Void)?
     var onImageTap: ((ImagePreviewItem) -> Void)?
     var onLike: (() -> Void)?
     var onComment: (() -> Void)?
     var onRepost: (() -> Void)?
+    var onToggleFollow: (() -> Void)?
     typealias Major = DynamicFeedResult.DynamicItem.DynamicModules.ModuleDynamic.DynamicMajor
 
     @Environment(AppCoordinator.self) private var coordinator
@@ -66,6 +69,13 @@ struct DynamicCardView: View {
     private var postBodyAndActions: some View {
         sourceContent(item)
         if !quotedSources.isEmpty { quoteChain }
+        if showsDetailMetaFooter,
+           let footerText = item.modules?.moduleAuthor?.detailMetaFooterText {
+            Text(verbatim: footerText)
+                .font(.footnote)
+                .foregroundStyle(.tertiary)
+                .padding(.top, 2)
+        }
         if interactionStore != nil || onLike != nil || onComment != nil || onRepost != nil {
             DynamicActionBar(
                 item: item,
@@ -101,9 +111,11 @@ struct DynamicCardView: View {
         openPost: (() -> Void)? = nil
     ) -> some View {
         let action = quoted ? openPost : postAction
+        let isDetail = expanded && !quoted
         return DynamicRichBodyView(
             text: text, nodes: nodes, sourceID: owner.idStr,
-            font: .subheadline, lineSpacing: quoted ? 1.5 : 2.5,
+            font: isDetail ? .body : .subheadline,
+            lineSpacing: isDetail ? 4.5 : (quoted ? 1.5 : 2.5),
             lineLimit: expanded || action == nil ? nil : (quoted || isSummary ? 4 : 6),
             onOpenPost: action, onImageTap: onImageTap
         )
@@ -112,16 +124,16 @@ struct DynamicCardView: View {
     @ViewBuilder
     private var authorRow: some View {
         if let author = item.modules?.moduleAuthor {
+            let avatarDiameter: CGFloat = expanded ? 42 : 38
             HStack(alignment: .center, spacing: 8) {
                 profileTarget(mid: author.mid, name: author.name) {
                     HStack(alignment: .center, spacing: 10) {
                         if let face = author.face {
-                            AvatarImage(urlString: face, size: 38)
-                                .overlay(Circle().strokeBorder(.quaternary, lineWidth: 0.5))
+                            AvatarImage(urlString: face, size: avatarDiameter)
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(author.name ?? "")
-                                .font(.callout.weight(.semibold))
+                                .font((expanded ? Font.body : Font.callout).weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                             authorMetaRow(for: author)
@@ -131,6 +143,31 @@ struct DynamicCardView: View {
                     .contentShape(Rectangle())
                 }
                 Spacer(minLength: 0)
+                if let followState, let onToggleFollow {
+                    Button(action: onToggleFollow) {
+                        if followState.isFollowing {
+                            Text("Following")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(Color(.secondarySystemFill), in: Capsule())
+                        } else {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text("Follow")
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Color.biliAccent, in: Capsule())
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(followState.isBusy)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -345,9 +382,12 @@ private extension DynamicCardView {
             coverURL: archive.cover ?? "", ownerName: ownerName ?? "",
             durationSeconds: FormatUtils.parseDurationSeconds(archive.durationText)
         )
+        let resolvedSub = quoted
+            ? (archive.formattedStatSubtitle ?? String(localized: "Video"))
+            : archive.formattedStatSubtitle
         let card = DynamicMediaCard(
             title: archive.title, cover: archive.cover, kind: .video(duration: archive.durationText),
-            subtitle: quoted ? String(localized: "Video") : nil, quoted: quoted, titleLineLimit: mediaTitleLimit
+            subtitle: resolvedSub, quoted: quoted, titleLineLimit: mediaTitleLimit
         )
         return Group {
             if let target { VideoNavigationButton(target: target) { card.contentShape(Rectangle()) } } else { card }
@@ -396,7 +436,8 @@ private extension DynamicCardView {
     ) -> some View {
         if let title = opus.title, !title.isEmpty {
             Text(title)
-                .font(expanded ? .headline : .body).fontWeight(.medium).foregroundStyle(.primary)
+                .font((expanded && !quoted) ? Font.title3.weight(.semibold) : (expanded ? Font.headline : Font.body).weight(.medium))
+                .foregroundStyle(.primary)
                 .lineLimit(postAction == nil || dynamicTypeSize.isAccessibilitySize ? nil : 2)
         }
         if let opusBody {
