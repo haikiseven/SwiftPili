@@ -340,4 +340,53 @@ struct BiliLinkParsingTests {
         #expect(video.coverURL == "https://i2.hdslb.com/bfs/archive/sample.jpg")
         #expect(video.cleanBadgeLabel == "人气飙升")
     }
+
+    @MainActor
+    @Test("DynamicsWaterfallCollectionLayout and DynamicsWaterfallSummary compute 2/3/4 columns and staggered card summaries")
+    func dynamicsWaterfallLayoutAndSummaryExtraction() throws {
+        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 393, isAccessibilityCategory: false) == 2)
+        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 440, isAccessibilityCategory: false) == 2)
+        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 768, isAccessibilityCategory: false) == 3)
+        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 1024, isAccessibilityCategory: false) == 4)
+        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 393, isAccessibilityCategory: true) == 1)
+
+        #expect(abs(DynamicsWaterfallSummary.clampAspectRatio(width: 900, height: 1200) - 1.3333) < 0.01)
+        #expect(DynamicsWaterfallSummary.clampAspectRatio(width: 400, height: 2000) == 1.35)
+        #expect(DynamicsWaterfallSummary.clampAspectRatio(width: 2000, height: 400) == 0.65)
+        #expect(DynamicsWaterfallSummary.clampAspectRatio(width: nil, height: nil) == 1.0)
+
+        let drawJSON = """
+        {
+          "id_str": "987654321",
+          "type": "DYNAMIC_TYPE_DRAW",
+          "modules": {
+            "module_author": {"mid": 42, "name": "画师A", "face": "http://i0.hdslb.com/bfs/face/a.jpg"},
+            "module_dynamic": {
+              "desc": {"text": "今日份摸鱼速涂"},
+              "major": {
+                "type": "MAJOR_TYPE_DRAW",
+                "draw": {
+                  "items": [
+                    {"src": "http://i0.hdslb.com/bfs/album/1.jpg", "width": 1000, "height": 1300},
+                    {"src": "http://i0.hdslb.com/bfs/album/2.jpg", "width": 1000, "height": 1000}
+                  ]
+                }
+              }
+            },
+            "module_stat": {"like": {"count": 128, "status": true}, "comment": {"count": 19}}
+          }
+        }
+        """.data(using: .utf8)!
+        let drawItem = try JSONDecoder().decode(DynamicFeedResult.DynamicItem.self, from: drawJSON)
+        let summary = DynamicsWaterfallSummary.extract(from: drawItem)
+        #expect(summary.postID == "987654321")
+        #expect(summary.coverURL == "https://i0.hdslb.com/bfs/album/1.jpg")
+        #expect(abs(summary.coverAspectRatio - 1.3) < 0.001)
+        #expect(summary.topBadge == .photoCount(2))
+        #expect(summary.bodyText == "今日份摸鱼速涂")
+        #expect(summary.authorName == "画师A")
+        #expect(summary.authorMID == 42)
+        #expect(summary.fallbackLikeCount == 128)
+        #expect(summary.fallbackLiked == true)
+    }
 }

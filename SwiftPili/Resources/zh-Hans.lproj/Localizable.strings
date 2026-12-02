@@ -2134,6 +2134,7 @@
 "Open Source Video" = "查看来源视频";
 "UP Space" = "UP 主空间";
 "%@ uses" = "%@ 次使用";
+"View Moment & Comments" = "查看动态与评论";
 
 // MARK: - Player Native More UIMenu
 "Feedback & Filter" = "反馈与屏蔽";

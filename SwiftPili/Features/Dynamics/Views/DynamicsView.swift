@@ -6,10 +6,24 @@ private struct MomentComposeSession: Identifiable {
     let identityRevision: UInt64
 }
 
+private enum DynamicsPrimaryTab: String, Hashable, Sendable {
+    case all
+    case bangumi
+    case article
+
+    init(selection: DynamicFeedSelection) {
+        switch selection {
+        case .category(.bangumi): self = .bangumi
+        case .category(.article): self = .article
+        case .category(.all), .people: self = .all
+        }
+    }
+}
+
 struct DynamicsView: View {
     @State private var viewModel = DynamicsViewModel()
-    @State private var visitedSelections: [DynamicFeedSelection] = [.category(.all)]
-    @State private var recentSelections: [DynamicFeedSelection] = [.category(.all)]
+    @State private var visitedTabs: [DynamicsPrimaryTab] = [.all]
+    @State private var allTabAuthorMID: Int?
     @State private var peopleCatalog = DynamicsFollowingPeopleCatalog()
     @State private var composeSession: MomentComposeSession?
     @State private var showFollowingPeople = false
@@ -19,33 +33,50 @@ struct DynamicsView: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    private static let maxVisitedSelections = 3
     private var usesRegularChrome: Bool { horizontalSizeClass == .regular }
+    private var activePrimaryTab: DynamicsPrimaryTab { DynamicsPrimaryTab(selection: viewModel.selection) }
+
+    private func selection(for tab: DynamicsPrimaryTab) -> DynamicFeedSelection {
+        switch tab {
+        case .all:
+            if let mid = allTabAuthorMID {
+                return .people(authorMID: mid)
+            }
+            return .category(.all)
+        case .bangumi:
+            return .category(.bangumi)
+        case .article:
+            return .category(.article)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             DynamicsTopHeaderBar(
-                selection: viewModel.selection,
-                selectionKey: DynamicsSelectionKey(viewModel.selection),
-                selectedAuthorMID: viewModel.selectedAuthorMID,
+                activeTab: activePrimaryTab,
+                hasActiveAuthorFilter: allTabAuthorMID != nil,
                 showsComposeButton: !usesRegularChrome && AuthManager.shared.isLoggedIn,
-                onSelect: { target in
-                    chooseSelection(target)
+                onSelectTab: { tab in
+                    selectPrimaryTab(tab)
                 },
                 onCompose: beginComposeMoment
             )
 
             ZStack {
-                ForEach(visitedSelections, id: \.self) { tabSelection in
-                    let isSelected = viewModel.selection == tabSelection
+                ForEach(visitedTabs, id: \.self) { tab in
+                    let isSelected = activePrimaryTab == tab
+                    let resolvedSelection = selection(for: tab)
                     DynamicsFeedTabView(
-                        tabSelection: tabSelection,
-                        selectionKey: DynamicsSelectionKey(tabSelection),
+                        primaryTab: tab,
+                        tabSelection: resolvedSelection,
+                        selectionKey: DynamicsSelectionKey(resolvedSelection),
                         isSelected: isSelected,
                         viewModel: viewModel,
                         peopleCatalog: peopleCatalog,
                         coordinator: coordinator,
-                        onSelect: chooseSelection,
+                        onSelectAuthor: { authorMID in
+                            selectAllTabAuthor(authorMID)
+                        },
                         onMoreFollowing: { showFollowingPeople = true },
                         onPreviewImage: { previewImages = $0 },
                         onCommentFallback: { commentTarget = $0 },
@@ -104,9 +135,9 @@ struct DynamicsView: View {
         .sheet(isPresented: $showFollowingPeople) {
             DynamicsFollowingPeoplePickerSheet(
                 catalog: peopleCatalog,
-                selectedMID: viewModel.selectedAuthorMID,
+                selectedMID: allTabAuthorMID,
                 onSelect: { authorMID in
-                    chooseSelection(.people(authorMID: authorMID))
+                    selectAllTabAuthor(authorMID)
                 }
             )
             .appAdaptiveSheet(padSizing: .form)
@@ -118,9 +149,11 @@ struct DynamicsView: View {
                 await viewModel.load()
             }
         }
-        .task(id: viewModel.isPeopleMode) {
-            if viewModel.isPeopleMode {
+        .task(id: AuthManager.shared.isLoggedIn) {
+            if AuthManager.shared.isLoggedIn {
                 await peopleCatalog.loadRecentPeopleIfNeeded()
+            } else {
+                allTabAuthorMID = nil
             }
         }
     }
@@ -133,18 +166,27 @@ struct DynamicsView: View {
         )
     }
 
-    private func chooseSelection(_ target: DynamicFeedSelection) {
-        recentSelections.removeAll { $0 == target }
-        recentSelections.append(target)
-        if !visitedSelections.contains(target) {
-            visitedSelections.append(target)
-            if visitedSelections.count > Self.maxVisitedSelections,
-               let evictTarget = recentSelections.first(where: {
-                   $0 != target && $0 != .category(.all)
-               }) {
-                visitedSelections.removeAll { $0 == evictTarget }
-                recentSelections.removeAll { $0 == evictTarget }
-            }
+    private func selectPrimaryTab(_ tab: DynamicsPrimaryTab) {
+        if !visitedTabs.contains(tab) {
+            visitedTabs.append(tab)
+        }
+        if tab == .all, activePrimaryTab == .all, allTabAuthorMID != nil {
+            allTabAuthorMID = nil
+            viewModel.select(.category(.all))
+            return
+        }
+        viewModel.select(selection(for: tab))
+    }
+
+    private func selectAllTabAuthor(_ authorMID: Int?) {
+        allTabAuthorMID = authorMID
+        if !visitedTabs.contains(.all) {
+            visitedTabs.append(.all)
+        }
+        let target: DynamicFeedSelection = if let authorMID {
+            .people(authorMID: authorMID)
+        } else {
+            .category(.all)
         }
         viewModel.select(target)
     }
@@ -209,6 +251,7 @@ private final class DynamicsTabCache {
     )
 
     func sync(
+        primaryTab: DynamicsPrimaryTab,
         tabSelection: DynamicFeedSelection,
         viewModel: DynamicsViewModel,
         peopleCatalog: DynamicsFollowingPeopleCatalog,
@@ -217,6 +260,7 @@ private final class DynamicsTabCache {
         let tabItems = viewModel.displayedItems(for: tabSelection)
         let sourceRevision = viewModel.itemsRevision
         let isLoggedIn = AuthManager.shared.isLoggedIn
+        let showsPeopleRail = isLoggedIn && primaryTab == .all
         let feedbackState: DynamicsEmptyFeedbackState = if !isLoggedIn {
             .signIn
         } else if tabItems.isEmpty, let tabError = viewModel.displayedError(for: tabSelection) {
@@ -226,16 +270,20 @@ private final class DynamicsTabCache {
         } else {
             .none
         }
-        let usesInline = isLoggedIn && tabSelection.isPeopleMode && feedbackState != .none
+        let usesInline = showsPeopleRail && feedbackState != .none
         let peopleHeader: DynamicsPeopleHeaderState?
-        if isLoggedIn && tabSelection.isPeopleMode {
-            let selectedPerson = peopleCatalog.person(for: tabSelection.authorMID)
+        if showsPeopleRail {
+            let activeMID = tabSelection.authorMID
+            let selectedPerson = peopleCatalog.person(for: activeMID)
             peopleHeader = DynamicsPeopleHeaderState(
-                people: peopleCatalog.recentPeople, selectedMID: tabSelection.authorMID,
+                people: peopleCatalog.recentPeople,
+                selectedMID: activeMID,
                 selectedPerson: selectedPerson,
                 viewingPersonName: selectedPerson?.displayName,
-                isLoading: peopleCatalog.isLoadingRecent, hasLoaded: peopleCatalog.recentHasLoaded,
-                hasMore: peopleCatalog.recentHasMore, failure: peopleCatalog.recentFailure,
+                isLoading: peopleCatalog.isLoadingRecent,
+                hasLoaded: peopleCatalog.recentHasLoaded,
+                hasMore: peopleCatalog.recentHasMore,
+                failure: peopleCatalog.recentFailure,
                 usesAccessibilityLayout: isAccessibilitySize
             )
         } else {
@@ -254,23 +302,28 @@ private final class DynamicsTabCache {
         }
 
         snapshot = Snapshot(
-            items: tabItems, fingerprints: fingerprints, itemsRevision: localRevision,
-            peopleHeader: peopleHeader, feedbackState: feedbackState, usesInlinePeopleFeedback: usesInline,
+            items: tabItems,
+            fingerprints: fingerprints,
+            itemsRevision: localRevision,
+            peopleHeader: peopleHeader,
+            feedbackState: feedbackState,
+            usesInlinePeopleFeedback: usesInline,
             showsPaginationSpinner: viewModel.displayedIsLoading(for: tabSelection) && !tabItems.isEmpty,
-            placeholderCount: (isLoggedIn && tabItems.isEmpty && feedbackState == .none) ? 3 : 0
+            placeholderCount: (isLoggedIn && tabItems.isEmpty && feedbackState == .none) ? 6 : 0
         )
         return snapshot
     }
 }
 
 private struct DynamicsFeedTabView: View, Equatable {
+    let primaryTab: DynamicsPrimaryTab
     let tabSelection: DynamicFeedSelection
     let selectionKey: DynamicsSelectionKey
     let isSelected: Bool
     let viewModel: DynamicsViewModel
     let peopleCatalog: DynamicsFollowingPeopleCatalog
     let coordinator: AppCoordinator
-    let onSelect: (DynamicFeedSelection) -> Void
+    let onSelectAuthor: (Int?) -> Void
     let onMoreFollowing: () -> Void
     let onPreviewImage: (ImagePreviewItem) -> Void
     let onCommentFallback: (DynamicFeedResult.DynamicItem) -> Void
@@ -280,25 +333,35 @@ private struct DynamicsFeedTabView: View, Equatable {
     @State private var cache = DynamicsTabCache()
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.selectionKey == rhs.selectionKey && lhs.isSelected == rhs.isSelected
-            && lhs.viewModel === rhs.viewModel && lhs.peopleCatalog === rhs.peopleCatalog
+        lhs.primaryTab == rhs.primaryTab
+            && lhs.selectionKey == rhs.selectionKey
+            && lhs.isSelected == rhs.isSelected
+            && lhs.viewModel === rhs.viewModel
+            && lhs.peopleCatalog === rhs.peopleCatalog
             && lhs.coordinator === rhs.coordinator
     }
 
     var body: some View {
         let snap = isSelected
             ? cache.sync(
-                tabSelection: tabSelection, viewModel: viewModel,
-                peopleCatalog: peopleCatalog, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                primaryTab: primaryTab,
+                tabSelection: tabSelection,
+                viewModel: viewModel,
+                peopleCatalog: peopleCatalog,
+                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
             )
             : cache.snapshot
         let showsOverlay = !snap.usesInlinePeopleFeedback && snap.feedbackState != .none
         let inlineFeedback = snap.usesInlinePeopleFeedback ? snap.feedbackState : .none
         let renderKey = DynamicsRenderKey(
-            itemsRevision: snap.itemsRevision, peopleHeader: snap.peopleHeader,
-            inlineFeedback: DynamicsFeedbackKey(inlineFeedback), placeholderCount: snap.placeholderCount,
-            scrollToTopTick: coordinator.scrollToTopTick, showsPaginationSpinner: snap.showsPaginationSpinner,
-            isActive: isSelected, isDynamicsTabSelected: coordinator.selectedTab == .dynamics
+            itemsRevision: snap.itemsRevision,
+            peopleHeader: snap.peopleHeader,
+            inlineFeedback: DynamicsFeedbackKey(inlineFeedback),
+            placeholderCount: snap.placeholderCount,
+            scrollToTopTick: coordinator.scrollToTopTick,
+            showsPaginationSpinner: snap.showsPaginationSpinner,
+            isActive: isSelected,
+            isDynamicsTabSelected: coordinator.selectedTab == .dynamics
         )
 
         ZStack {
@@ -333,7 +396,13 @@ private struct DynamicsFeedTabView: View, Equatable {
     private func makeCollectionActions() -> DynamicsFeedCollectionActions {
         DynamicsFeedCollectionActions(
             onRefresh: {
-                await viewModel.refresh()
+                if primaryTab == .all {
+                    async let feedRefresh: Void = viewModel.refresh()
+                    async let peopleRefresh: Void = peopleCatalog.refreshRecentPeople()
+                    _ = await (feedRefresh, peopleRefresh)
+                } else {
+                    await viewModel.refresh()
+                }
                 return false
             },
             onNearEndAppear: {
@@ -377,7 +446,7 @@ private struct DynamicsFeedTabView: View, Equatable {
     }
 
     private func peopleHeaderView(for state: DynamicsPeopleHeaderState) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.m) {
+        VStack(alignment: .leading, spacing: 6) {
             DynamicsFollowingPeopleRail(
                 people: state.people,
                 selectedMID: state.selectedMID,
@@ -387,19 +456,36 @@ private struct DynamicsFeedTabView: View, Equatable {
                 hasMore: state.hasMore,
                 failure: state.failure,
                 usesAccessibilityLayout: state.usesAccessibilityLayout,
-                onSelectAll: { onSelect(.people(authorMID: nil)) },
-                onSelect: { onSelect(.people(authorMID: $0.mid)) },
+                onSelectAll: { onSelectAuthor(nil) },
+                onSelect: { onSelectAuthor($0.mid) },
                 onMore: onMoreFollowing,
                 onLoadMore: { Task { await peopleCatalog.loadMoreRecentPeople() } },
                 onRetry: { Task { await peopleCatalog.loadMoreRecentPeople() } }
             )
 
             if let viewingName = state.viewingPersonName {
-                Text("Viewing \(viewingName)'s dynamics")
-                    .appFont(.messageMeta)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, AppSpacing.s)
+                HStack(spacing: 8) {
+                    Text("Viewing \(viewingName)'s dynamics")
+                        .appFont(.messageMeta)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Button {
+                        onSelectAuthor(nil)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                            Text("All")
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(Color.biliAccent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(AppFill.card, in: Capsule())
             }
         }
     }
@@ -475,29 +561,35 @@ private struct DynamicsFeedTabView: View, Equatable {
 }
 
 private struct DynamicsTopHeaderBar: View, Equatable {
-    let selection: DynamicFeedSelection
-    let selectionKey: DynamicsSelectionKey
-    let selectedAuthorMID: Int?
+    let activeTab: DynamicsPrimaryTab
+    let hasActiveAuthorFilter: Bool
     let showsComposeButton: Bool
-    let onSelect: (DynamicFeedSelection) -> Void
+    let onSelectTab: (DynamicsPrimaryTab) -> Void
     let onCompose: () -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.selectionKey == rhs.selectionKey
-            && lhs.selectedAuthorMID == rhs.selectedAuthorMID
+        lhs.activeTab == rhs.activeTab
+            && lhs.hasActiveAuthorFilter == rhs.hasActiveAuthorFilter
             && lhs.showsComposeButton == rhs.showsComposeButton
     }
 
     private var tabItems: [SectionTabBar<String>.Item] {
         [
-            .init(id: "all", label: Text(DynamicsViewModel.FeedFilter.all.title),
-                  isSelected: selection == .category(.all)) { onSelect(.category(.all)) },
-            .init(id: "people", label: Text("Following People"),
-                  isSelected: selection.isPeopleMode) { onSelect(.people(authorMID: selectedAuthorMID)) },
-            .init(id: "bangumi", label: Text(DynamicsViewModel.FeedFilter.bangumi.title),
-                  isSelected: selection == .category(.bangumi)) { onSelect(.category(.bangumi)) },
-            .init(id: "article", label: Text(DynamicsViewModel.FeedFilter.article.title),
-                  isSelected: selection == .category(.article)) { onSelect(.category(.article)) }
+            .init(
+                id: "all",
+                label: Text(DynamicsViewModel.FeedFilter.all.title),
+                isSelected: activeTab == .all
+            ) { onSelectTab(.all) },
+            .init(
+                id: "bangumi",
+                label: Text(DynamicsViewModel.FeedFilter.bangumi.title),
+                isSelected: activeTab == .bangumi
+            ) { onSelectTab(.bangumi) },
+            .init(
+                id: "article",
+                label: Text(DynamicsViewModel.FeedFilter.article.title),
+                isSelected: activeTab == .article
+            ) { onSelectTab(.article) },
         ]
     }
 
@@ -517,7 +609,6 @@ private struct DynamicsTopHeaderBar: View, Equatable {
         }
         .padding(.horizontal, AppSpacing.m)
         .padding(.vertical, 6)
-        .frame(maxWidth: ReadableWidth.feed, alignment: .leading)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

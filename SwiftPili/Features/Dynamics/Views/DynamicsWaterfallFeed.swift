@@ -1,0 +1,1103 @@
+import Kingfisher
+import SwiftUI
+import UIKit
+
+// MARK: - Waterfall Summary Extraction
+
+struct DynamicsWaterfallSummary: Sendable {
+    enum PrimaryTarget: Sendable {
+        case video(VideoRouteTarget)
+        case liveRoom(Int)
+        case article(Int)
+        case post
+    }
+
+    enum TopBadge: Equatable, Sendable {
+        case photoCount(Int)
+        case videoPlay
+        case label(String, isAccent: Bool)
+    }
+
+    let postID: String?
+    let primaryTarget: PrimaryTarget
+    let coverURL: String?
+    let coverAspectRatio: CGFloat
+    let topBadge: TopBadge?
+    let bottomDuration: String?
+    let repostHeader: String?
+    let headlineText: String?
+    let bodyText: String?
+    let pollTitle: String?
+    let authorName: String
+    let authorFace: String?
+    let authorMID: Int?
+    let fallbackLikeCount: Int
+    let fallbackLiked: Bool
+    let commentCount: Int
+
+    static func clampAspectRatio(width: Int?, height: Int?, fallback: CGFloat = 1.0) -> CGFloat {
+        guard let w = width, let h = height, w > 0, h > 0 else { return fallback }
+        let ratio = CGFloat(h) / CGFloat(w)
+        return min(max(ratio, 0.65), 1.35)
+    }
+
+    static func extract(from item: DynamicFeedResult.DynamicItem) -> DynamicsWaterfallSummary {
+        let author = item.modules?.moduleAuthor
+        let authorName = Self.clean(author?.name) ?? ""
+        let authorFace = Self.clean(author?.face)?.httpsURL
+        let authorMID = (author?.mid ?? 0) > 0 ? author?.mid : nil
+
+        let stat = item.modules?.moduleStat
+        let likeCount = stat?.like?.count ?? 0
+        let liked = stat?.like?.status ?? false
+        let commentCount = stat?.comment?.count ?? 0
+        let postID = Self.clean(item.idStr)
+
+        let isRepost = item.orig != nil
+        let mediaSource = Self.resolveMediaSource(item: item)
+        let extractedMedia = Self.extractMedia(from: mediaSource, isRepost: isRepost)
+
+        let ownComment = Self.extractPlainBody(from: item)
+        let quotedAuthor = item.orig?.item.modules?.moduleAuthor?.name.flatMap(Self.clean)
+        let repostHeader = quotedAuthor.map { "@\($0)" }
+
+        let headline: String?
+        let body: String?
+
+        if isRepost {
+            headline = extractedMedia.headline
+            if let ownComment {
+                body = ownComment
+            } else {
+                body = extractedMedia.body
+            }
+        } else {
+            headline = extractedMedia.headline
+            body = ownComment ?? extractedMedia.body
+        }
+
+        let voteDesc = Self.clean(item.modules?.moduleDynamic?.additional?.vote?.desc)
+            ?? Self.clean(item.orig?.item.modules?.moduleDynamic?.additional?.vote?.desc)
+
+        return DynamicsWaterfallSummary(
+            postID: postID,
+            primaryTarget: isRepost ? .post : extractedMedia.target,
+            coverURL: extractedMedia.coverURL,
+            coverAspectRatio: extractedMedia.aspectRatio,
+            topBadge: extractedMedia.topBadge,
+            bottomDuration: extractedMedia.bottomDuration,
+            repostHeader: repostHeader,
+            headlineText: headline,
+            bodyText: (headline != nil && body == headline) ? nil : body,
+            pollTitle: voteDesc,
+            authorName: authorName,
+            authorFace: authorFace,
+            authorMID: authorMID,
+            fallbackLikeCount: likeCount,
+            fallbackLiked: liked,
+            commentCount: commentCount
+        )
+    }
+
+    private struct ExtractedMedia {
+        var target: PrimaryTarget = .post
+        var coverURL: String?
+        var aspectRatio: CGFloat = 1.0
+        var topBadge: TopBadge?
+        var bottomDuration: String?
+        var headline: String?
+        var body: String?
+    }
+
+    private static func resolveMediaSource(item: DynamicFeedResult.DynamicItem) -> DynamicFeedResult.DynamicItem {
+        if item.modules?.moduleDynamic?.major != nil {
+            return item
+        }
+        if let orig = item.orig?.item {
+            return orig
+        }
+        return item
+    }
+
+    private static func extractMedia(
+        from source: DynamicFeedResult.DynamicItem,
+        isRepost: Bool
+    ) -> ExtractedMedia {
+        var result = ExtractedMedia()
+        let ownerName = Self.clean(source.modules?.moduleAuthor?.name) ?? ""
+        guard let major = source.modules?.moduleDynamic?.major else {
+            result.body = extractPlainBody(from: source)
+            return result
+        }
+
+        if let archive = major.archive {
+            result.coverURL = clean(archive.cover)?.httpsURL
+            result.aspectRatio = 9.0 / 16.0
+            result.topBadge = .videoPlay
+            result.bottomDuration = clean(archive.durationText)
+            result.headline = clean(archive.title)
+            if !isRepost,
+               let target = VideoRouteTarget.make(
+                   bvid: archive.bvid,
+                   aid: archive.aid.flatMap(Int.init),
+                   title: archive.title ?? "",
+                   coverURL: archive.cover ?? "",
+                   ownerName: ownerName,
+                   durationSeconds: FormatUtils.parseDurationSeconds(archive.durationText)
+               ) {
+                result.target = .video(target)
+            }
+        } else if let ugc = major.ugcSeason {
+            result.coverURL = clean(ugc.cover)?.httpsURL
+            result.aspectRatio = 9.0 / 16.0
+            result.topBadge = .videoPlay
+            result.bottomDuration = clean(ugc.durationText)
+            result.headline = clean(ugc.title)
+            if !isRepost,
+               let target = VideoRouteTarget.make(
+                   bvid: nil,
+                   aid: ugc.aid,
+                   title: ugc.title ?? "",
+                   coverURL: ugc.cover ?? "",
+                   ownerName: ownerName,
+                   durationSeconds: FormatUtils.parseDurationSeconds(ugc.durationText)
+               ) {
+                result.target = .video(target)
+            }
+        } else if let draw = major.draw, let items = draw.items, !items.isEmpty {
+            let valid = items.compactMap { item -> (String, Int?, Int?)? in
+                guard let src = clean(item.src)?.httpsURL else { return nil }
+                return (src, item.width, item.height)
+            }
+            if let first = valid.first {
+                result.coverURL = first.0
+                result.aspectRatio = clampAspectRatio(width: first.1, height: first.2, fallback: 1.0)
+                if valid.count > 1 {
+                    result.topBadge = .photoCount(valid.count)
+                } else if first.0.lowercased().hasSuffix(".gif") {
+                    result.topBadge = .label("GIF", isAccent: false)
+                }
+            }
+            result.body = extractPlainBody(from: source)
+        } else if let opus = major.opus {
+            let validPics = (opus.pics ?? []).compactMap { pic -> (String, Int?, Int?)? in
+                guard let url = clean(pic.url)?.httpsURL else { return nil }
+                return (url, pic.width, pic.height)
+            }
+            if let first = validPics.first {
+                result.coverURL = first.0
+                result.aspectRatio = clampAspectRatio(width: first.1, height: first.2, fallback: 1.0)
+                if validPics.count > 1 {
+                    result.topBadge = .photoCount(validPics.count)
+                } else if first.0.lowercased().hasSuffix(".gif") {
+                    result.topBadge = .label("GIF", isAccent: false)
+                }
+            }
+            result.headline = clean(opus.title)
+            result.body = clean(opus.summary?.text) ?? extractPlainBody(from: source)
+            if !isRepost, result.coverURL == nil, let cvid = source.articleCvid, cvid > 0 {
+                result.target = .article(cvid)
+            }
+        } else if let article = major.article {
+            result.coverURL = article.covers?.compactMap(clean).first?.httpsURL
+            result.aspectRatio = 9.0 / 16.0
+            result.topBadge = .label(clean(article.label) ?? String(localized: "Article"), isAccent: false)
+            result.headline = clean(article.title)
+            result.body = clean(article.desc)
+            if !isRepost, let cvid = source.articleCvid, cvid > 0 {
+                result.target = .article(cvid)
+            }
+        } else if let pgc = major.pgc {
+            result.coverURL = clean(pgc.cover)?.httpsURL
+            result.aspectRatio = 9.0 / 16.0
+            result.topBadge = .label(String(localized: "Anime"), isAccent: true)
+            result.headline = clean(pgc.title)
+        } else if let liveRcmd = major.liveRcmd, liveRcmd.content != nil {
+            let parsed = liveRcmd.parsed
+            result.coverURL = clean(parsed.cover)?.httpsURL
+            result.aspectRatio = 9.0 / 16.0
+            result.topBadge = .label(String(localized: "Live"), isAccent: true)
+            result.headline = clean(parsed.title) ?? parsed.areaName
+            if !isRepost, let roomID = parsed.roomID, roomID > 0 {
+                result.target = .liveRoom(roomID)
+            }
+        } else if let common = major.common {
+            result.coverURL = clean(common.cover)?.httpsURL
+            result.aspectRatio = 1.0
+            if let label = clean(common.label) {
+                result.topBadge = .label(label, isAccent: false)
+            }
+            result.headline = clean(common.title)
+            result.body = clean(common.desc)
+        } else {
+            result.body = extractPlainBody(from: source)
+        }
+        return result
+    }
+
+    private static func extractPlainBody(from item: DynamicFeedResult.DynamicItem) -> String? {
+        if let text = clean(item.modules?.moduleDynamic?.desc?.text) {
+            return collapseWhitespace(text)
+        }
+        if let summary = clean(item.modules?.moduleDynamic?.major?.opus?.summary?.text) {
+            return collapseWhitespace(summary)
+        }
+        return nil
+    }
+
+    private static func collapseWhitespace(_ raw: String) -> String? {
+        let lines = raw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let joined = lines.joined(separator: "\n")
+        return joined.isEmpty ? nil : joined
+    }
+
+    private static func clean(_ value: String?) -> String? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed?.isEmpty == false ? trimmed : nil
+    }
+}
+
+// MARK: - Deterministic Frame Metrics
+
+@MainActor
+enum DynamicsWaterfallMetrics {
+    static let horizontalPadding: CGFloat = 10
+    static let topTextPaddingWithCover: CGFloat = 9
+    static let topTextPaddingWithoutCover: CGFloat = 12
+    static let bottomPadding: CGFloat = 10
+    static let textSpacing: CGFloat = 5
+    static let footerTopSpacing: CGFloat = 8
+    static let footerHeight: CGFloat = 22
+    static let pollPillHeight: CGFloat = 24
+    static let avatarSize: CGFloat = 20
+
+    struct LayoutFrames {
+        let totalHeight: CGFloat
+        let coverFrame: CGRect
+        let repostFrame: CGRect
+        let headlineFrame: CGRect
+        let bodyFrame: CGRect
+        let pollFrame: CGRect
+        let footerFrame: CGRect
+        let headlineLines: Int
+        let bodyLines: Int
+    }
+
+    static func headlineFont(traits: UITraitCollection) -> UIFont {
+        UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .semibold, traitCollection: traits)
+    }
+
+    static func bodyFont(hasHeadline: Bool, traits: UITraitCollection) -> UIFont {
+        UIKitFeedFont.systemFont(
+            textStyle: hasHeadline ? .footnote : .subheadline,
+            weight: .regular,
+            traitCollection: traits
+        )
+    }
+
+    static func repostFont(traits: UITraitCollection) -> UIFont {
+        UIKitFeedFont.systemFont(textStyle: .caption, weight: .semibold, traitCollection: traits)
+    }
+
+    static func computeLayout(
+        summary: DynamicsWaterfallSummary,
+        columnWidth: CGFloat,
+        traits: UITraitCollection
+    ) -> LayoutFrames {
+        let width = max(60, columnWidth)
+        let innerWidth = max(20, width - horizontalPadding * 2)
+        let hasCover = summary.coverURL != nil
+        let coverHeight = hasCover ? (width * summary.coverAspectRatio).rounded() : 0
+        let coverFrame = CGRect(x: 0, y: 0, width: width, height: coverHeight)
+
+        var y = hasCover ? coverHeight + topTextPaddingWithCover : topTextPaddingWithoutCover
+        var addedTextBlock = false
+
+        var repostFrame: CGRect = .zero
+        if let repost = summary.repostHeader, !repost.isEmpty {
+            let font = repostFont(traits: traits)
+            let h = ceil(font.lineHeight)
+            repostFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: h)
+            y += h + 4
+            addedTextBlock = true
+        }
+
+        let headlineLines = 2
+        var headlineFrame: CGRect = .zero
+        let hasHeadline = summary.headlineText != nil
+        if let headline = summary.headlineText, !headline.isEmpty {
+            let font = headlineFont(traits: traits)
+            let h = measuredTextHeight(text: headline, font: font, width: innerWidth, maxLines: headlineLines)
+            headlineFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: h)
+            y += h
+            addedTextBlock = true
+        }
+
+        let bodyLines: Int = if !hasCover && !hasHeadline {
+            5
+        } else if hasHeadline {
+            2
+        } else {
+            3
+        }
+        var bodyFrame: CGRect = .zero
+        if let body = summary.bodyText, !body.isEmpty {
+            if hasHeadline { y += textSpacing }
+            let font = bodyFont(hasHeadline: hasHeadline, traits: traits)
+            let h = measuredTextHeight(text: body, font: font, width: innerWidth, maxLines: bodyLines)
+            bodyFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: h)
+            y += h
+            addedTextBlock = true
+        }
+
+        var pollFrame: CGRect = .zero
+        if let poll = summary.pollTitle, !poll.isEmpty {
+            if addedTextBlock { y += textSpacing }
+            pollFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: pollPillHeight)
+            y += pollPillHeight
+            addedTextBlock = true
+        }
+
+        y += addedTextBlock ? footerTopSpacing : 2
+        let footerFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: footerHeight)
+        let totalHeight = ceil(footerFrame.maxY + bottomPadding)
+
+        return LayoutFrames(
+            totalHeight: totalHeight,
+            coverFrame: coverFrame,
+            repostFrame: repostFrame,
+            headlineFrame: headlineFrame,
+            bodyFrame: bodyFrame,
+            pollFrame: pollFrame,
+            footerFrame: footerFrame,
+            headlineLines: headlineLines,
+            bodyLines: bodyLines
+        )
+    }
+
+    private static func measuredTextHeight(
+        text: String,
+        font: UIFont,
+        width: CGFloat,
+        maxLines: Int
+    ) -> CGFloat {
+        let maxHeight = ceil(font.lineHeight * CGFloat(maxLines) + 2)
+        let rect = (text as NSString).boundingRect(
+            with: CGSize(width: width, height: maxHeight),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font],
+            context: nil
+        )
+        return min(maxHeight, max(ceil(font.lineHeight), ceil(rect.height)))
+    }
+}
+
+// MARK: - Pure UIKit 120fps Waterfall Card Cell
+
+@MainActor
+final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
+    struct Actions {
+        var onPrimaryTap: (() -> Void)?
+        var onOpenPost: (() -> Void)?
+        var onOpenProfile: ((Int) -> Void)?
+        var onRepost: (() -> Void)?
+        var onLike: (() -> Void)?
+    }
+
+    private let platter = UIView()
+    private let coverImageView = UIImageView()
+    private let topBadgeView = UIView()
+    private let topBadgeIcon = UIImageView()
+    private let topBadgeLabel = UILabel()
+    private let durationBadge = UIKitDurationBadge(isCapsule: false, horizontalPadding: 5, verticalPadding: 2)
+
+    private let repostLabel = UILabel()
+    private let headlineLabel = UILabel()
+    private let bodyLabel = UILabel()
+    private let pollBadge = UIView()
+    private let pollIcon = UIImageView()
+    private let pollLabel = UILabel()
+
+    private let authorControl = UIControl()
+    private let avatarView = UIImageView()
+    private let authorNameLabel = UILabel()
+    private let likeButton = UIButton(type: .custom)
+
+    private var activeCoverRequest: UIKitCoverPipeline.CoverRequest?
+    private var activeAvatarRequest: UIKitCoverPipeline.CoverRequest?
+    private weak var interactionStore: MomentInteractionStore?
+    private var currentItem: DynamicFeedResult.DynamicItem?
+    private var currentSummary: DynamicsWaterfallSummary?
+    private var currentFrames: DynamicsWaterfallMetrics.LayoutFrames?
+    private var lastAppliedWidth: CGFloat = 0
+    private var observationToken = UUID()
+    private var actions = Actions()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupViews()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setupViews() {
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        platter.layer.cornerRadius = VideoCardMetrics.cornerRadius
+        platter.layer.cornerCurve = .continuous
+        platter.clipsToBounds = true
+        contentView.addSubview(platter)
+
+        let cardTap = UITapGestureRecognizer(target: self, action: #selector(handleCardTap))
+        platter.addGestureRecognizer(cardTap)
+        platter.addInteraction(UIContextMenuInteraction(delegate: self))
+
+        coverImageView.contentMode = .scaleAspectFill
+        coverImageView.clipsToBounds = true
+        coverImageView.backgroundColor = .secondarySystemFill
+        platter.addSubview(coverImageView)
+
+        topBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+        topBadgeView.layer.cornerRadius = 6
+        topBadgeView.layer.cornerCurve = .continuous
+        topBadgeView.isUserInteractionEnabled = false
+        topBadgeView.isHidden = true
+        platter.addSubview(topBadgeView)
+
+        topBadgeIcon.tintColor = .white
+        topBadgeIcon.contentMode = .scaleAspectFit
+        topBadgeView.addSubview(topBadgeIcon)
+
+        topBadgeLabel.textColor = .white
+        topBadgeLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        topBadgeView.addSubview(topBadgeLabel)
+
+        durationBadge.isHidden = true
+        platter.addSubview(durationBadge)
+
+        repostLabel.numberOfLines = 1
+        repostLabel.lineBreakMode = .byTruncatingTail
+        platter.addSubview(repostLabel)
+
+        headlineLabel.textColor = .label
+        headlineLabel.lineBreakMode = .byTruncatingTail
+        platter.addSubview(headlineLabel)
+
+        bodyLabel.lineBreakMode = .byTruncatingTail
+        platter.addSubview(bodyLabel)
+
+        pollBadge.backgroundColor = .tertiarySystemFill
+        pollBadge.layer.cornerRadius = 6
+        pollBadge.layer.cornerCurve = .continuous
+        pollBadge.isUserInteractionEnabled = false
+        pollBadge.isHidden = true
+        platter.addSubview(pollBadge)
+
+        pollIcon.image = UIImage(systemName: "chart.bar.xaxis")
+        pollIcon.contentMode = .scaleAspectFit
+        pollBadge.addSubview(pollIcon)
+
+        pollLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        pollLabel.textColor = .secondaryLabel
+        pollLabel.lineBreakMode = .byTruncatingTail
+        pollBadge.addSubview(pollLabel)
+
+        authorControl.addTarget(self, action: #selector(handleAuthorTap), for: .touchUpInside)
+        platter.addSubview(authorControl)
+
+        avatarView.contentMode = .scaleAspectFill
+        avatarView.clipsToBounds = true
+        avatarView.backgroundColor = .tertiarySystemFill
+        avatarView.layer.cornerRadius = DynamicsWaterfallMetrics.avatarSize / 2
+        avatarView.layer.borderWidth = 0.5
+        avatarView.isUserInteractionEnabled = false
+        authorControl.addSubview(avatarView)
+
+        authorNameLabel.textColor = .secondaryLabel
+        authorNameLabel.numberOfLines = 1
+        authorNameLabel.lineBreakMode = .byTruncatingTail
+        authorNameLabel.isUserInteractionEnabled = false
+        authorControl.addSubview(authorNameLabel)
+
+        likeButton.addTarget(self, action: #selector(handleLikeTap), for: .touchUpInside)
+        likeButton.contentHorizontalAlignment = .trailing
+        platter.addSubview(likeButton)
+
+        registerForTraitChanges([
+            UITraitUserInterfaceStyle.self,
+            UITraitPreferredContentSizeCategory.self,
+        ]) { (self: UIKitDynamicWaterfallCardCell, _) in
+            self.applySurfaceColors()
+            if let summary = self.currentSummary {
+                self.currentFrames = nil
+                self.applyTypography(summary: summary)
+                self.refreshLikeAppearance()
+                self.setNeedsLayout()
+            }
+        }
+        applySurfaceColors()
+    }
+
+    func configure(
+        item: DynamicFeedResult.DynamicItem,
+        summary: DynamicsWaterfallSummary,
+        frames: DynamicsWaterfallMetrics.LayoutFrames,
+        columnWidth: CGFloat,
+        interactionStore: MomentInteractionStore?,
+        actions: Actions
+    ) {
+        self.currentItem = item
+        self.currentSummary = summary
+        self.currentFrames = frames
+        self.lastAppliedWidth = columnWidth
+        self.interactionStore = interactionStore
+        self.actions = actions
+        self.observationToken = UUID()
+
+        applySurfaceColors()
+        applyTypography(summary: summary)
+        configureCoverAndBadges(summary: summary, coverSize: frames.coverFrame.size)
+        configureAuthor(summary: summary)
+        refreshLikeAppearance()
+        if interactionStore != nil {
+            observeLikeState(token: observationToken)
+        }
+        setNeedsLayout()
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        observationToken = UUID()
+        UIKitCoverPipeline.cancel(on: coverImageView, activeRequest: &activeCoverRequest)
+        UIKitCoverPipeline.cancel(on: avatarView, activeRequest: &activeAvatarRequest)
+        coverImageView.image = nil
+        avatarView.image = nil
+        currentItem = nil
+        currentSummary = nil
+        currentFrames = nil
+        interactionStore = nil
+        actions = Actions()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        platter.frame = contentView.bounds
+        guard let summary = currentSummary else { return }
+
+        let width = platter.bounds.width
+        let frames: DynamicsWaterfallMetrics.LayoutFrames
+        if let cached = currentFrames, abs(width - lastAppliedWidth) < 0.5 {
+            frames = cached
+        } else {
+            let recomputed = DynamicsWaterfallMetrics.computeLayout(
+                summary: summary,
+                columnWidth: width,
+                traits: traitCollection
+            )
+            currentFrames = recomputed
+            lastAppliedWidth = width
+            frames = recomputed
+        }
+
+        coverImageView.frame = frames.coverFrame
+        layoutBadgesOnCover(coverFrame: frames.coverFrame)
+
+        repostLabel.frame = frames.repostFrame
+        headlineLabel.frame = frames.headlineFrame
+        bodyLabel.frame = frames.bodyFrame
+
+        if !pollBadge.isHidden {
+            pollBadge.frame = frames.pollFrame
+            pollIcon.frame = CGRect(x: 7, y: 5, width: 13, height: 14)
+            pollLabel.frame = CGRect(
+                x: 24,
+                y: 0,
+                width: max(0, frames.pollFrame.width - 30),
+                height: frames.pollFrame.height
+            )
+        }
+
+        let footer = frames.footerFrame
+        let likeSize = likeButton.sizeThatFits(CGSize(width: 80, height: 32))
+        let likeWidth = min(76, max(38, ceil(likeSize.width)))
+        likeButton.frame = CGRect(
+            x: footer.maxX - likeWidth,
+            y: footer.midY - 16,
+            width: likeWidth,
+            height: 32
+        )
+
+        let authorWidth = max(24, likeButton.frame.minX - footer.minX - 6)
+        authorControl.frame = CGRect(
+            x: footer.minX,
+            y: footer.midY - 16,
+            width: authorWidth,
+            height: 32
+        )
+        let avatarY = (authorControl.bounds.height - DynamicsWaterfallMetrics.avatarSize) / 2
+        avatarView.frame = CGRect(
+            x: 0,
+            y: avatarY,
+            width: DynamicsWaterfallMetrics.avatarSize,
+            height: DynamicsWaterfallMetrics.avatarSize
+        )
+        let nameX = DynamicsWaterfallMetrics.avatarSize + 6
+        authorNameLabel.frame = CGRect(
+            x: nameX,
+            y: 0,
+            width: max(0, authorWidth - nameX),
+            height: authorControl.bounds.height
+        )
+    }
+
+    // MARK: - Subview Configuration
+
+    private func applySurfaceColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        platter.backgroundColor = .secondarySystemGroupedBackground
+        platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+        platter.layer.borderColor = UIColor.white
+            .withAlphaComponent(isDark ? 0.08 : 0.0)
+            .cgColor
+        if !isDark {
+            platter.layer.borderColor = UIColor.black.withAlphaComponent(0.06).cgColor
+        }
+        avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        let accent = UIColor(AccentStore.shared.semanticAccent)
+        repostLabel.textColor = accent
+        pollIcon.tintColor = accent
+    }
+
+    private func applyTypography(summary: DynamicsWaterfallSummary) {
+        let traits = traitCollection
+        repostLabel.isHidden = summary.repostHeader == nil
+        repostLabel.text = summary.repostHeader
+        repostLabel.font = DynamicsWaterfallMetrics.repostFont(traits: traits)
+
+        let hasHeadline = summary.headlineText != nil
+        headlineLabel.isHidden = !hasHeadline
+        headlineLabel.text = summary.headlineText
+        headlineLabel.font = DynamicsWaterfallMetrics.headlineFont(traits: traits)
+        headlineLabel.numberOfLines = 2
+
+        let hasBody = summary.bodyText != nil
+        bodyLabel.isHidden = !hasBody
+        bodyLabel.text = summary.bodyText
+        bodyLabel.font = DynamicsWaterfallMetrics.bodyFont(hasHeadline: hasHeadline, traits: traits)
+        bodyLabel.textColor = hasHeadline ? .secondaryLabel : .label
+        bodyLabel.numberOfLines = (!hasHeadline && summary.coverURL == nil) ? 5 : (hasHeadline ? 2 : 3)
+
+        let hasPoll = summary.pollTitle != nil
+        pollBadge.isHidden = !hasPoll
+        pollLabel.text = summary.pollTitle
+
+        authorNameLabel.font = UIKitFeedFont.systemFont(
+            textStyle: .caption,
+            weight: .regular,
+            traitCollection: traits
+        )
+    }
+
+    private func configureCoverAndBadges(summary: DynamicsWaterfallSummary, coverSize: CGSize) {
+        let scale = max(1, traitCollection.displayScale)
+        if let coverURL = summary.coverURL, coverSize.width > 1, coverSize.height > 1 {
+            coverImageView.isHidden = false
+            let req = UIKitCoverPipeline.request(
+                urlString: coverURL,
+                drawnBox: coverSize,
+                displayMode: .fill,
+                requestsServerCrop: true,
+                scale: scale
+            )
+            UIKitCoverPipeline.apply(to: coverImageView, request: req, activeRequest: &activeCoverRequest)
+        } else {
+            UIKitCoverPipeline.cancel(on: coverImageView, activeRequest: &activeCoverRequest)
+            coverImageView.image = nil
+            coverImageView.isHidden = true
+        }
+
+        if coverImageView.isHidden {
+            topBadgeView.isHidden = true
+            durationBadge.isHidden = true
+            return
+        }
+
+        if let duration = summary.bottomDuration, !duration.isEmpty {
+            durationBadge.isHidden = false
+            durationBadge.configure(
+                text: duration,
+                font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+            )
+        } else {
+            durationBadge.isHidden = true
+        }
+
+        if let badge = summary.topBadge {
+            topBadgeView.isHidden = false
+            switch badge {
+            case .photoCount(let count):
+                topBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+                topBadgeIcon.isHidden = false
+                topBadgeIcon.image = UIImage(systemName: "photo.on.rectangle")
+                topBadgeLabel.isHidden = false
+                topBadgeLabel.text = "\(count)"
+            case .videoPlay:
+                topBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.58)
+                topBadgeIcon.isHidden = false
+                topBadgeIcon.image = UIImage(systemName: "play.fill")
+                topBadgeLabel.isHidden = true
+                topBadgeLabel.text = nil
+            case .label(let text, let isAccent):
+                topBadgeView.backgroundColor = isAccent
+                    ? UIColor(AccentStore.shared.semanticAccent).withAlphaComponent(0.90)
+                    : UIColor.black.withAlphaComponent(0.62)
+                topBadgeIcon.isHidden = true
+                topBadgeLabel.isHidden = false
+                topBadgeLabel.text = text
+            }
+        } else {
+            topBadgeView.isHidden = true
+        }
+    }
+
+    private func layoutBadgesOnCover(coverFrame: CGRect) {
+        guard !coverImageView.isHidden, coverFrame.height > 1 else { return }
+
+        if !durationBadge.isHidden {
+            let size = durationBadge.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+            durationBadge.frame = CGRect(
+                x: coverFrame.maxX - size.width - 6,
+                y: coverFrame.maxY - size.height - 6,
+                width: size.width,
+                height: size.height
+            )
+        }
+
+        if !topBadgeView.isHidden {
+            if topBadgeLabel.isHidden {
+                topBadgeView.layer.cornerRadius = 11
+                topBadgeView.frame = CGRect(x: coverFrame.maxX - 28, y: 6, width: 22, height: 22)
+                topBadgeIcon.frame = CGRect(x: 6, y: 6, width: 10, height: 10)
+            } else if topBadgeIcon.isHidden {
+                let textW = ceil((topBadgeLabel.text as NSString?)?.size(
+                    withAttributes: [.font: topBadgeLabel.font as Any]
+                ).width ?? 18)
+                let badgeW = textW + 10
+                topBadgeView.layer.cornerRadius = 5
+                topBadgeView.frame = CGRect(x: coverFrame.maxX - badgeW - 6, y: 6, width: badgeW, height: 18)
+                topBadgeLabel.frame = CGRect(x: 5, y: 0, width: textW, height: 18)
+            } else {
+                let textW = ceil((topBadgeLabel.text as NSString?)?.size(
+                    withAttributes: [.font: topBadgeLabel.font as Any]
+                ).width ?? 12)
+                let badgeW = 18 + textW + 7
+                topBadgeView.layer.cornerRadius = 6
+                topBadgeView.frame = CGRect(x: coverFrame.maxX - badgeW - 6, y: 6, width: badgeW, height: 19)
+                topBadgeIcon.frame = CGRect(x: 5, y: 4, width: 11, height: 11)
+                topBadgeLabel.frame = CGRect(x: 18, y: 0, width: textW, height: 19)
+            }
+        }
+    }
+
+    private func configureAuthor(summary: DynamicsWaterfallSummary) {
+        authorNameLabel.text = summary.authorName
+        authorControl.isEnabled = summary.authorMID != nil
+        let scale = max(1, traitCollection.displayScale)
+        if let face = summary.authorFace, !face.isEmpty {
+            let req = UIKitCoverPipeline.avatarRequest(
+                urlString: face,
+                pointSize: DynamicsWaterfallMetrics.avatarSize,
+                scale: scale
+            )
+            UIKitCoverPipeline.apply(
+                to: avatarView,
+                request: req,
+                activeRequest: &activeAvatarRequest,
+                placeholderImage: UIImage(systemName: "person.crop.circle.fill")
+            )
+            avatarView.tintColor = .tertiaryLabel
+        } else {
+            UIKitCoverPipeline.cancel(on: avatarView, activeRequest: &activeAvatarRequest)
+            avatarView.image = UIImage(systemName: "person.crop.circle.fill")
+            avatarView.tintColor = .tertiaryLabel
+        }
+    }
+
+    private func currentLikeState() -> (liked: Bool, count: Int) {
+        if let item = currentItem, let store = interactionStore {
+            return store.likeState(for: item)
+        }
+        return (currentSummary?.fallbackLiked ?? false, currentSummary?.fallbackLikeCount ?? 0)
+    }
+
+    private func refreshLikeAppearance() {
+        let state = currentLikeState()
+        let accent = UIColor(AccentStore.shared.semanticAccent)
+        let color: UIColor = state.liked ? accent : .secondaryLabel
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+        let image = UIImage(
+            systemName: state.liked ? "heart.fill" : "heart",
+            withConfiguration: symbolConfig
+        )
+        var config = UIButton.Configuration.plain()
+        config.image = image
+        config.imagePlacement = .leading
+        config.imagePadding = 3
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 0)
+        config.baseForegroundColor = color
+        if state.count > 0 {
+            let font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: state.liked ? .semibold : .regular)
+            config.attributedTitle = AttributedString(
+                FormatUtils.viewCount(state.count),
+                attributes: AttributeContainer([.font: font, .foregroundColor: color])
+            )
+        }
+        likeButton.configuration = config
+        likeButton.accessibilityLabel = String(localized: "Like")
+    }
+
+    private func observeLikeState(token: UUID) {
+        guard token == observationToken, let store = interactionStore, let item = currentItem else { return }
+        withObservationTracking {
+            _ = store.likeState(for: item)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.observationToken == token else { return }
+                self.refreshLikeAppearance()
+                self.setNeedsLayout()
+                self.observeLikeState(token: token)
+            }
+        }
+    }
+
+    // MARK: - Actions & Context Menu
+
+    @objc private func handleCardTap() {
+        actions.onPrimaryTap?()
+    }
+
+    @objc private func handleAuthorTap() {
+        guard let mid = currentSummary?.authorMID else { return }
+        actions.onOpenProfile?(mid)
+    }
+
+    @objc private func handleLikeTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        actions.onLike?()
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard let summary = currentSummary else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            guard let self else { return UIMenu(children: []) }
+            var children: [UIMenuElement] = []
+            if summary.postID != nil, let onOpenPost = self.actions.onOpenPost {
+                children.append(UIAction(
+                    title: String(localized: "View Moment & Comments"),
+                    image: UIImage(systemName: "bubble.right")
+                ) { _ in onOpenPost() })
+            }
+            if let onRepost = self.actions.onRepost {
+                children.append(UIAction(
+                    title: String(localized: "Repost"),
+                    image: UIImage(systemName: "arrow.2.squarepath")
+                ) { _ in onRepost() })
+            }
+            if let mid = summary.authorMID, let onOpenProfile = self.actions.onOpenProfile {
+                children.append(UIAction(
+                    title: String(localized: "UP Space"),
+                    image: UIImage(systemName: "person.circle")
+                ) { _ in onOpenProfile(mid) })
+            }
+            return UIMenu(children: children)
+        }
+    }
+}
+
+// MARK: - Compact Skeleton Cell for Waterfall Loading
+
+@MainActor
+final class UIKitDynamicWaterfallSkeletonCell: UICollectionViewCell {
+    private let platter = UIView()
+    private let coverBlock = UIView()
+    private let titleLine1 = UIView()
+    private let titleLine2 = UIView()
+    private let avatarCircle = UIView()
+    private let authorLine = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        platter.backgroundColor = .secondarySystemGroupedBackground
+        platter.layer.cornerRadius = VideoCardMetrics.cornerRadius
+        platter.layer.cornerCurve = .continuous
+        platter.clipsToBounds = true
+        contentView.addSubview(platter)
+
+        for block in [coverBlock, titleLine1, titleLine2, avatarCircle, authorLine] {
+            block.backgroundColor = .tertiarySystemFill
+            platter.addSubview(block)
+        }
+        titleLine1.layer.cornerRadius = 4
+        titleLine2.layer.cornerRadius = 4
+        avatarCircle.layer.cornerRadius = 10
+        authorLine.layer.cornerRadius = 4
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(accessibilityLabel: String?) {
+        isAccessibilityElement = accessibilityLabel != nil
+        self.accessibilityLabel = accessibilityLabel
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        platter.frame = contentView.bounds
+        let w = platter.bounds.width
+        let h = platter.bounds.height
+        let coverH = max(80, h - 78)
+        coverBlock.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
+        titleLine1.frame = CGRect(x: 10, y: coverH + 10, width: max(20, w - 24), height: 12)
+        titleLine2.frame = CGRect(x: 10, y: coverH + 27, width: max(20, (w - 24) * 0.65), height: 12)
+        avatarCircle.frame = CGRect(x: 10, y: h - 28, width: 20, height: 20)
+        authorLine.frame = CGRect(x: 36, y: h - 23, width: min(72, max(20, w - 56)), height: 10)
+    }
+}
+
+// MARK: - True Staggered Masonry Collection Layout
+
+@MainActor
+final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
+    struct MetricsProvider {
+        let sectionIdentifier: (Int) -> String?
+        let peopleHeaderHeight: () -> CGFloat
+        let itemHeight: (IndexPath, CGFloat) -> CGFloat
+        let skeletonHeight: (Int, CGFloat) -> CGFloat
+    }
+
+    var provider: MetricsProvider?
+
+    private var cachedAttributes: [IndexPath: UICollectionViewLayoutAttributes] = [:]
+    private var orderedAttributes: [UICollectionViewLayoutAttributes] = []
+    private var contentHeight: CGFloat = 0
+    private var lastPreparedWidth: CGFloat = 0
+
+    static let horizontalInset: CGFloat = 10
+    static let columnSpacing: CGFloat = 8
+    static let rowSpacing: CGFloat = 8
+
+    static func columnCount(for availableWidth: CGFloat, isAccessibilityCategory: Bool) -> Int {
+        guard availableWidth.isFinite, availableWidth > 0 else { return 2 }
+        if isAccessibilityCategory && availableWidth < 620 {
+            return 1
+        }
+        return FeedColumnPolicy.columnCount(.videoGrid, availableWidth: availableWidth)
+    }
+
+    static func columnWidth(for containerWidth: CGFloat, isAccessibilityCategory: Bool) -> CGFloat {
+        let usable = max(1, containerWidth - horizontalInset * 2)
+        let cols = columnCount(for: containerWidth, isAccessibilityCategory: isAccessibilityCategory)
+        let totalSpacing = CGFloat(max(0, cols - 1)) * columnSpacing
+        return floor((usable - totalSpacing) / CGFloat(max(1, cols)))
+    }
+
+    override func prepare() {
+        super.prepare()
+        cachedAttributes.removeAll(keepingCapacity: true)
+        orderedAttributes.removeAll(keepingCapacity: true)
+        contentHeight = 0
+
+        guard let collectionView, let provider else { return }
+        let containerWidth = collectionView.bounds.width
+        guard containerWidth > 1 else { return }
+        lastPreparedWidth = containerWidth
+
+        let isA11y = collectionView.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let cols = Self.columnCount(for: containerWidth, isAccessibilityCategory: isA11y)
+        let colWidth = Self.columnWidth(for: containerWidth, isAccessibilityCategory: isA11y)
+        let fullWidth = max(1, containerWidth - Self.horizontalInset * 2)
+
+        var currentY: CGFloat = 6
+        let sectionCount = collectionView.numberOfSections
+
+        for section in 0..<sectionCount {
+            let itemCount = collectionView.numberOfItems(inSection: section)
+            guard itemCount > 0 else { continue }
+            let kind = provider.sectionIdentifier(section) ?? ""
+
+            switch kind {
+            case "peopleHeader":
+                let indexPath = IndexPath(item: 0, section: section)
+                let h = provider.peopleHeaderHeight()
+                let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
+                attr.frame = CGRect(x: Self.horizontalInset, y: currentY, width: fullWidth, height: h)
+                cachedAttributes[indexPath] = attr
+                orderedAttributes.append(attr)
+                currentY = attr.frame.maxY + 8
+
+            case "items", "skeletons":
+                var colHeights = Array(repeating: currentY, count: max(1, cols))
+                for item in 0..<itemCount {
+                    let indexPath = IndexPath(item: item, section: section)
+                    let targetCol = colHeights.enumerated().min(by: { $0.element < $1.element })?.offset ?? 0
+                    let x = Self.horizontalInset + CGFloat(targetCol) * (colWidth + Self.columnSpacing)
+                    let y = colHeights[targetCol]
+                    let h = kind == "items"
+                        ? provider.itemHeight(indexPath, colWidth)
+                        : provider.skeletonHeight(item, colWidth)
+                    let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
+                    attr.frame = CGRect(x: x, y: y, width: colWidth, height: h)
+                    cachedAttributes[indexPath] = attr
+                    orderedAttributes.append(attr)
+                    colHeights[targetCol] = attr.frame.maxY + Self.rowSpacing
+                }
+                currentY = (colHeights.max() ?? currentY) + 4
+
+            case "feedback":
+                let indexPath = IndexPath(item: 0, section: section)
+                let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
+                attr.frame = CGRect(x: Self.horizontalInset, y: currentY + 12, width: fullWidth, height: 260)
+                cachedAttributes[indexPath] = attr
+                orderedAttributes.append(attr)
+                currentY = attr.frame.maxY + 12
+
+            default:
+                let indexPath = IndexPath(item: 0, section: section)
+                let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
+                attr.frame = CGRect(x: Self.horizontalInset, y: currentY, width: fullWidth, height: 64)
+                cachedAttributes[indexPath] = attr
+                orderedAttributes.append(attr)
+                currentY = attr.frame.maxY
+            }
+        }
+
+        contentHeight = currentY + 16
+    }
+
+    override var collectionViewContentSize: CGSize {
+        guard let collectionView else { return .zero }
+        return CGSize(width: collectionView.bounds.width, height: contentHeight)
+    }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        orderedAttributes.filter { $0.frame.intersects(rect) }
+    }
+
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        cachedAttributes[indexPath]
+    }
+
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        abs(newBounds.width - lastPreparedWidth) > 0.5
+    }
+}

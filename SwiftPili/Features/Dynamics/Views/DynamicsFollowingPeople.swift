@@ -28,7 +28,7 @@ struct DynamicsFollowingPeopleRail: View {
     }
 
     private var avatarRail: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             allDynamicsButton
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 4) {
@@ -40,7 +40,7 @@ struct DynamicsFollowingPeopleRail: View {
             .frame(maxWidth: .infinity)
             moreFollowingButton
         }
-        .frame(minHeight: 88)
+        .frame(height: 82)
     }
 
     private var accessibilityControls: some View {
@@ -141,16 +141,16 @@ struct DynamicsFollowingPeopleRail: View {
     private var loadingPlaceholders: some View {
         HStack(spacing: 4) {
             ForEach(0..<4, id: \.self) { _ in
-                VStack(spacing: 6) {
+                VStack(spacing: 5) {
                     Circle()
                         .fill(Color.imagePlaceholder)
                         .frame(width: 44, height: 44)
+                        .frame(width: 52, height: 52)
                     RoundedRectangle(cornerRadius: AppRadius.badge)
                         .fill(Color.imagePlaceholder)
                         .frame(width: 42, height: 8)
                 }
-                .frame(width: 62)
-                .frame(minHeight: 68)
+                .frame(width: 66, height: 78)
             }
         }
         .allowsHitTesting(false)
@@ -161,24 +161,37 @@ struct DynamicsFollowingPeopleRail: View {
     private var allDynamicsButton: some View {
         let isSelected = selectedMID == nil
         return Button(action: onSelectAll) {
-            VStack(spacing: 6) {
-                Image(systemName: "square.grid.2x2")
-                    .font(.body)
-                    .foregroundStyle(isSelected ? Color.biliAccent : .secondary)
-                    .frame(width: 44, height: 44)
-                    .background(isSelected ? Color.biliAccent.opacity(0.14) : AppFill.inset, in: Circle())
-                    .appValueFeedback(value: isSelected)
-                Text("All Dynamics")
+            VStack(spacing: 5) {
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .strokeBorder(Color.biliAccent, lineWidth: 2)
+                            .frame(width: 50, height: 50)
+                    }
+                    Circle()
+                        .fill(isSelected ? Color.biliAccent.opacity(0.14) : AppFill.inset)
+                        .frame(width: 44, height: 44)
+                        .overlay {
+                            Circle()
+                                .strokeBorder(.primary.opacity(isSelected ? 0 : 0.10), lineWidth: 0.5)
+                        }
+                        .overlay {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(isSelected ? Color.biliAccent : .secondary)
+                        }
+                }
+                .frame(width: 52, height: 52)
+                .appValueFeedback(value: isSelected)
+
+                Text("All")
                     .appFont(.messageMeta)
                     .fontWeight(isSelected ? .semibold : .regular)
                     .foregroundStyle(isSelected ? Color.biliAccent : Color.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 68, alignment: .top)
+                    .lineLimit(1)
+                    .frame(width: 56)
             }
-            .frame(width: 76)
-            .frame(minHeight: 84)
+            .frame(width: 60, height: 78)
             .contentShape(Rectangle())
         }
         .buttonStyle(.appControl)
@@ -189,22 +202,28 @@ struct DynamicsFollowingPeopleRail: View {
 
     private var moreFollowingButton: some View {
         Button(action: onMore) {
-            VStack(spacing: 6) {
-                Image(systemName: "person.2")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
+            VStack(spacing: 5) {
+                Circle()
+                    .fill(AppFill.inset)
                     .frame(width: 44, height: 44)
-                    .background(AppFill.inset, in: Circle())
-                Text("More Following")
+                    .overlay {
+                        Circle()
+                            .strokeBorder(.primary.opacity(0.10), lineWidth: 0.5)
+                    }
+                    .overlay {
+                        Image(systemName: "person.2")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(width: 52, height: 52)
+
+                Text("More")
                     .appFont(.messageMeta)
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 68, alignment: .top)
+                    .lineLimit(1)
+                    .frame(width: 54)
             }
-            .frame(width: 76)
-            .frame(minHeight: 84)
+            .frame(width: 58, height: 78)
             .contentShape(Rectangle())
         }
         .buttonStyle(.appControl)
@@ -214,37 +233,51 @@ struct DynamicsFollowingPeopleRail: View {
 
     private func personButton(_ person: DynamicFollowingPerson) -> some View {
         let isSelected = selectedMID == person.mid
-        return Button { onSelect(person) } label: {
-            VStack(spacing: 6) {
-                ZStack(alignment: .topTrailing) {
+        return Button {
+            if isSelected {
+                onSelectAll()
+            } else {
+                onSelect(person)
+            }
+        } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .strokeBorder(Color.biliAccent, lineWidth: 2)
+                            .frame(width: 50, height: 50)
+                    } else if person.hasUpdate {
+                        Circle()
+                            .strokeBorder(Color.biliAccent.opacity(0.45), lineWidth: 1.5)
+                            .frame(width: 50, height: 50)
+                    }
+
                     AvatarImage(urlString: person.face, size: 44)
-                        .overlay {
-                            Circle()
-                                .stroke(Color.biliAccent, lineWidth: 2)
-                                .padding(-2)
-                                .opacity(isSelected ? 1 : 0)
-                                .appValueFeedback(value: isSelected)
-                        }
+                }
+                .frame(width: 52, height: 52)
+                .overlay(alignment: .topTrailing) {
                     if person.hasUpdate {
                         Circle()
                             .fill(Color.biliAccent)
-                            .frame(width: 9, height: 9)
-                            .overlay(Circle().strokeBorder(Color(.systemGroupedBackground), lineWidth: 1.5))
-                            .offset(x: 1, y: -1)
+                            .frame(width: 10, height: 10)
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(Color(.systemGroupedBackground), lineWidth: 2)
+                            }
+                            .offset(x: -1, y: 1)
                     }
                 }
-                .frame(width: 48, height: 44)
+                .appValueFeedback(value: isSelected)
+
                 Text(person.displayName)
                     .appFont(.messageMeta)
                     .fontWeight(isSelected ? .semibold : .regular)
                     .foregroundStyle(isSelected ? Color.biliAccent : Color.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 66, alignment: .top)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(width: 62)
             }
-            .frame(width: 70)
-            .frame(minHeight: 84)
+            .frame(width: 66, height: 78)
             .contentShape(Rectangle())
         }
         .buttonStyle(.appControl)

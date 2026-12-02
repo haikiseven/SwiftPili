@@ -79,7 +79,7 @@ struct DynamicsFeedCollectionView: View {
     }
 }
 
-private enum DynamicsSectionKey: Hashable, Sendable {
+private enum DynamicsSectionKey: String, Hashable, Sendable {
     case peopleHeader, items, skeletons, feedback, footer
 }
 
@@ -104,8 +104,7 @@ private final class DynamicsLoadingFooterCell: UICollectionViewCell {
         contentView.addSubview(indicator)
         NSLayoutConstraint.activate([
             indicator.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            indicator.topAnchor.constraint(equalTo: contentView.topAnchor, constant: AppSpacing.xl),
-            indicator.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -AppSpacing.xl),
+            indicator.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
         ])
     }
 
@@ -122,6 +121,13 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
         let lastID: String?
     }
 
+    private struct LayoutCacheKey: Hashable {
+        let id: String
+        let widthBucket: Int
+        let sizeCategory: UIContentSizeCategory
+    }
+
+    private let waterfallLayout = DynamicsWaterfallCollectionLayout()
     private var dataSource: UICollectionViewDiffableDataSource<DynamicsSectionKey, DynamicsCellKey>?
     private var currentSections: [DynamicsSectionKey] = []
     private var items: [DynamicFeedResult.DynamicItem] = []
@@ -129,6 +135,8 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
     private var lastItemsRevision: UInt64?
     private var fingerprintByID: [String: DynamicsItemFingerprint] = [:]
     private var itemByID: [String: DynamicFeedResult.DynamicItem] = [:]
+    private var summaryByID: [String: DynamicsWaterfallSummary] = [:]
+    private var framesCache: [LayoutCacheKey: DynamicsWaterfallMetrics.LayoutFrames] = [:]
     private var itemIndexByID: [String: Int] = [:]
     private var orderedItemIDs: [String] = []
     private var interactionStore: MomentInteractionStore?
@@ -138,26 +146,38 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
     private var showsPaginationSpinner = false
     private var onOpenURL: ((URL) -> Void)?
     private var actions: DynamicsFeedCollectionActions?
-    private var geometryTask: Task<Void, Never>?
 
-    override var layoutHorizontalInset: CGFloat { AppSpacing.m }
+    override var layoutHorizontalInset: CGFloat { DynamicsWaterfallCollectionLayout.horizontalInset }
     override var allowsSelectionHighlight: Bool { false }
 
-    private var readableCardWidth: CGFloat {
-        max(1, min(currentContentWidth, ReadableWidth.feed - AppSpacing.m * 2))
-    }
-
     override func makeCollectionLayout() -> UICollectionViewLayout {
-        UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
-            guard let self else { return nil }
-            let sections = currentSections
-            guard sectionIndex < sections.count else { return nil }
-            let next: DynamicsSectionKey? = sectionIndex + 1 < sections.count ? sections[sectionIndex + 1] : nil
-            return makeSectionLayout(
-                sections[sectionIndex], effectiveWidth: environment.container.effectiveContentSize.width,
-                isFirst: sectionIndex == 0, nextSection: next
-            )
-        }
+        waterfallLayout.provider = DynamicsWaterfallCollectionLayout.MetricsProvider(
+            sectionIdentifier: { [weak self] section in
+                guard let self, section < currentSections.count else { return nil }
+                return currentSections[section].rawValue
+            },
+            peopleHeaderHeight: { [weak self] in
+                guard let state = self?.peopleHeader else { return 0 }
+                if state.usesAccessibilityLayout {
+                    return state.viewingPersonName != nil ? 108 : 72
+                }
+                return state.viewingPersonName != nil ? 128 : 94
+            },
+            itemHeight: { [weak self] indexPath, columnWidth in
+                guard let self else { return 220 }
+                guard let cellKey = dataSource?.itemIdentifier(for: indexPath),
+                      case .item(let id) = cellKey,
+                      let summary = summaryByID[id] else {
+                    return 220
+                }
+                return resolvedFrames(id: id, summary: summary, columnWidth: columnWidth).totalHeight
+            },
+            skeletonHeight: { index, _ in
+                let heights: [CGFloat] = [212, 258, 236, 198, 250, 224]
+                return heights[index % heights.count]
+            }
+        )
+        return waterfallLayout
     }
 
     override func viewDidLoad() {
@@ -168,15 +188,17 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
-        let oldReadable = min(oldWidth, ReadableWidth.feed - AppSpacing.m * 2)
-        guard abs(readableCardWidth - oldReadable) > 0.5 || abs(newWidth - lastReconfiguredWidth) > 1.5 else { return }
+        guard abs(newWidth - lastReconfiguredWidth) > 0.5 else { return }
         prefetchCoordinator.cancelAll()
-        collectionView.collectionViewLayout.invalidateLayout()
-        scheduleGeometryReconfigure()
+        lastReconfiguredWidth = newWidth
+        waterfallLayout.invalidateLayout()
     }
 
-    override func traitsDidChange() { scheduleGeometryReconfigure() }
-    override func tearDown() { geometryTask?.cancel(); geometryTask = nil; super.tearDown() }
+    override func traitsDidChange() {
+        framesCache.removeAll(keepingCapacity: true)
+        waterfallLayout.invalidateLayout()
+    }
+
     override func shouldSelectItem(at indexPath: IndexPath) -> Bool { false }
 
     @objc(collectionView:shouldHighlightItemAtIndexPath:)
@@ -191,7 +213,7 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
               let index = itemIndexByID[id] else { return }
         let key = PaginationKey(count: items.count, lastID: orderedItemIDs.last)
         triggerNearEndPaginationIfNeeded(
-            index: index, totalCount: items.count, key: key, thresholdOffset: 4,
+            index: index, totalCount: items.count, key: key, thresholdOffset: 6,
             action: { [weak self] in self?.actions?.onNearEndAppear() }
         )
     }
@@ -220,6 +242,7 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
 
         let previousCount = items.count
         let previousLastID = orderedItemIDs.last
+        let previousFirstID = orderedItemIDs.first
         let previousFingerprints = fingerprintByID
 
         lastItemsRevision = view.itemsRevision
@@ -244,7 +267,12 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
                 reconfigure.append(.item(fingerprint.stableID))
             }
         }
+        let switchedFeedDataset = itemsChanged && orderedItemIDs.first != previousFirstID && previousCount > 0
         applySnapshot(reconfigureKeys: reconfigure)
+        waterfallLayout.invalidateLayout()
+        if switchedFeedDataset, collectionView.contentOffset.y > restingTopContentOffsetY + 40 {
+            scrollToTop(animated: false)
+        }
     }
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
@@ -259,27 +287,65 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
 private extension DynamicsFeedCollectionViewController {
     struct Registrations {
         let peopleHeader: UICollectionView.CellRegistration<UICollectionViewCell, DynamicsPeopleHeaderState>
-        let card: UICollectionView.CellRegistration<UIKitDynamicCardCell, DynamicFeedResult.DynamicItem>
-        let skeleton: UICollectionView.CellRegistration<UIKitDynamicSkeletonCell, Int>
+        let card: UICollectionView.CellRegistration<UIKitDynamicWaterfallCardCell, String>
+        let skeleton: UICollectionView.CellRegistration<UIKitDynamicWaterfallSkeletonCell, Int>
         let feedback: UICollectionView.CellRegistration<UICollectionViewCell, DynamicsEmptyFeedbackState>
         let footer: UICollectionView.CellRegistration<DynamicsLoadingFooterCell, Void>
+    }
+
+    var activeColumnWidth: CGFloat {
+        let containerWidth = max(1, collectionView.bounds.width > 1 ? collectionView.bounds.width : currentContentWidth)
+        let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        return DynamicsWaterfallCollectionLayout.columnWidth(
+            for: containerWidth,
+            isAccessibilityCategory: isA11y
+        )
+    }
+
+    func resolvedFrames(
+        id: String,
+        summary: DynamicsWaterfallSummary,
+        columnWidth: CGFloat
+    ) -> DynamicsWaterfallMetrics.LayoutFrames {
+        let key = LayoutCacheKey(
+            id: id,
+            widthBucket: Int((columnWidth * 2).rounded()),
+            sizeCategory: traitCollection.preferredContentSizeCategory
+        )
+        if let cached = framesCache[key] {
+            return cached
+        }
+        let computed = DynamicsWaterfallMetrics.computeLayout(
+            summary: summary,
+            columnWidth: columnWidth,
+            traits: traitCollection
+        )
+        framesCache[key] = computed
+        return computed
     }
 
     func rebuildItemCaches() {
         var ids: [String] = []
         var itemsMap: [String: DynamicFeedResult.DynamicItem] = [:]
+        var summariesMap: [String: DynamicsWaterfallSummary] = [:]
         var indexMap: [String: Int] = [:]
         var fingerprintMap: [String: DynamicsItemFingerprint] = [:]
+
         for (offset, item) in items.enumerated() {
             let id = fingerprints[offset].stableID
             guard itemsMap[id] == nil else { continue }
             ids.append(id)
             itemsMap[id] = item
+            summariesMap[id] = summaryByID[id] ?? DynamicsWaterfallSummary.extract(from: item)
             indexMap[id] = offset
             fingerprintMap[id] = fingerprints[offset]
         }
+
+        let validSet = Set(ids)
+        framesCache = framesCache.filter { validSet.contains($0.key.id) }
         orderedItemIDs = ids
         itemByID = itemsMap
+        summaryByID = summariesMap
         itemIndexByID = indexMap
         fingerprintByID = fingerprintMap
     }
@@ -296,9 +362,7 @@ private extension DynamicsFeedCollectionViewController {
                     collection.dequeueConfiguredReusableCell(using: regs.peopleHeader, for: indexPath, item: $0)
                 }
             case .item(let id):
-                return itemByID[id].map {
-                    collection.dequeueConfiguredReusableCell(using: regs.card, for: indexPath, item: $0)
-                }
+                return collection.dequeueConfiguredReusableCell(using: regs.card, for: indexPath, item: id)
             case .skeleton(let index):
                 return collection.dequeueConfiguredReusableCell(using: regs.skeleton, for: indexPath, item: index)
             case .feedback(let state):
@@ -318,20 +382,25 @@ private extension DynamicsFeedCollectionViewController {
                 cell.contentConfiguration = UIHostingConfiguration { view }.margins(.all, 0).background(.clear)
             }
         )
-        let card = UICollectionView.CellRegistration<UIKitDynamicCardCell, DynamicFeedResult.DynamicItem>(
-            handler: { [weak self] cell, _, item in
-                guard let self else { return }
-                cell.configure(UIKitDynamicCardCell.Model(
+        let card = UICollectionView.CellRegistration<UIKitDynamicWaterfallCardCell, String>(
+            handler: { [weak self] cell, _, id in
+                guard let self,
+                      let item = itemByID[id],
+                      let summary = summaryByID[id] else { return }
+                let colWidth = activeColumnWidth
+                let frames = resolvedFrames(id: id, summary: summary, columnWidth: colWidth)
+                cell.configure(
                     item: item,
+                    summary: summary,
+                    frames: frames,
+                    columnWidth: colWidth,
                     interactionStore: interactionStore,
-                    availableWidth: readableCardWidth,
-                    actions: makeCardActions(for: item)
-                ))
+                    actions: makeWaterfallActions(item: item, summary: summary)
+                )
             }
         )
-        let skeleton = UICollectionView.CellRegistration<UIKitDynamicSkeletonCell, Int> { cell, _, index in
+        let skeleton = UICollectionView.CellRegistration<UIKitDynamicWaterfallSkeletonCell, Int> { cell, _, index in
             cell.configure(
-                showsCardBackground: true,
                 accessibilityLabel: index == 0 ? String(localized: "Loading moments") : nil
             )
         }
@@ -353,55 +422,40 @@ private extension DynamicsFeedCollectionViewController {
         )
     }
 
-    func makeCardActions(for item: DynamicFeedResult.DynamicItem) -> UIKitDynamicCardCell.Actions {
-        let openPost: (() -> Void)? = item.idStr.flatMap { postID in
-            guard !postID.isEmpty else { return nil }
-            return { [weak self] in self?.actions?.onOpenPost(postID) }
+    func makeWaterfallActions(
+        item: DynamicFeedResult.DynamicItem,
+        summary: DynamicsWaterfallSummary
+    ) -> UIKitDynamicWaterfallCardCell.Actions {
+        let openPost: (() -> Void)? = summary.postID.map { postID in
+            { [weak self] in self?.actions?.onOpenPost(postID) }
         }
-        return UIKitDynamicCardCell.Actions(
+        let primaryTap: () -> Void = { [weak self] in
+            guard let self else { return }
+            switch summary.primaryTarget {
+            case .video(let target):
+                actions?.onOpenVideo(target)
+            case .liveRoom(let roomID):
+                actions?.onOpenLiveRoom(roomID)
+            case .article(let cvid):
+                actions?.onOpenArticle(cvid)
+            case .post:
+                if let postID = summary.postID {
+                    actions?.onOpenPost(postID)
+                } else {
+                    actions?.onComment(item)
+                }
+            }
+        }
+        return UIKitDynamicWaterfallCardCell.Actions(
+            onPrimaryTap: primaryTap,
             onOpenPost: openPost,
-            onOpenQuotedPost: { [weak self] qid in self?.actions?.onOpenPost(qid) },
             onOpenProfile: { [weak self] mid in self?.actions?.onOpenProfile(mid) },
-            onOpenVideo: { [weak self] target in self?.actions?.onOpenVideo(target) },
-            onOpenArticle: { [weak self] cvid in self?.actions?.onOpenArticle(cvid) },
-            onOpenLiveRoom: { [weak self] roomID in self?.actions?.onOpenLiveRoom(roomID) },
-            onOpenURL: { [weak self] url in self?.onOpenURL?(url) },
-            onImageTap: { [weak self] preview in self?.actions?.onImageTap(preview) },
             onRepost: { [weak self] in self?.actions?.onRepost(item) },
-            onComment: { [weak self] in self?.actions?.onComment(item) },
             onLike: { [weak self] in self?.actions?.onLike(item) }
         )
     }
 
-    func makeSectionLayout(
-        _ sectionKey: DynamicsSectionKey, effectiveWidth: CGFloat, isFirst: Bool, nextSection: DynamicsSectionKey?
-    ) -> NSCollectionLayoutSection {
-        let columnWidth = max(1, min(effectiveWidth, ReadableWidth.feed) - AppSpacing.m * 2)
-        let sideInset = max(AppSpacing.m, ((effectiveWidth - columnWidth) / 2).rounded(.down))
-        let estimatedHeight: CGFloat = switch sectionKey {
-        case .peopleHeader: 108
-        case .items: 240
-        case .skeletons: 196
-        case .feedback: 220
-        case .footer: 68
-        }
-        let itemSize = NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1), heightDimension: .estimated(estimatedHeight)
-        )
-        let group = NSCollectionLayoutGroup.horizontal(
-            layoutSize: itemSize, subitems: [NSCollectionLayoutItem(layoutSize: itemSize)]
-        )
-        let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = AppSpacing.m
-        let topInset: CGFloat = isFirst ? AppSpacing.s : 0
-        let bottomInset: CGFloat = (sectionKey == .footer || nextSection == .footer) ? 0 : AppSpacing.m
-        section.contentInsets = NSDirectionalEdgeInsets(
-            top: topInset, leading: sideInset, bottom: bottomInset, trailing: sideInset
-        )
-        return section
-    }
-
-    func applySnapshot(reconfigureKeys: [DynamicsCellKey] = [], reconfigureAll: Bool = false) {
+    func applySnapshot(reconfigureKeys: [DynamicsCellKey] = []) {
         guard let dataSource else { return }
         var snapshot = NSDiffableDataSourceSnapshot<DynamicsSectionKey, DynamicsCellKey>()
         if peopleHeader != nil {
@@ -422,31 +476,40 @@ private extension DynamicsFeedCollectionViewController {
             snapshot.appendSections([.skeletons])
             snapshot.appendItems((0..<placeholderCount).map { .skeleton($0) }, toSection: .skeletons)
         }
-        if reconfigureAll {
-            snapshot.reconfigureItems(snapshot.itemIdentifiers)
-        } else if !reconfigureKeys.isEmpty {
+        if !reconfigureKeys.isEmpty {
             let valid = Set(snapshot.itemIdentifiers)
             let targets = reconfigureKeys.filter { valid.contains($0) }
             if !targets.isEmpty { snapshot.reconfigureItems(targets) }
         }
-        lastReconfiguredWidth = currentContentWidth
+        lastReconfiguredWidth = collectionView.bounds.width > 1 ? collectionView.bounds.width : currentContentWidth
         currentSections = snapshot.sectionIdentifiers
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 
-    func scheduleGeometryReconfigure() {
-        geometryTask?.cancel()
-        geometryTask = Task { @MainActor [weak self] in
-            guard let self, !Task.isCancelled else { return }
-            applySnapshot(reconfigureAll: true)
-        }
-    }
-
     func mediaRequests(for indexPath: IndexPath) -> [UIKitCoverPipeline.CoverRequest] {
         guard let cellKey = dataSource?.itemIdentifier(for: indexPath),
-              case .item(let id) = cellKey, let item = itemByID[id] else { return [] }
-        return UIKitDynamicCardMediaExtractor.coverRequests(
-            for: item, cardWidth: readableCardWidth, scale: max(1, traitCollection.displayScale)
-        )
+              case .item(let id) = cellKey,
+              let summary = summaryByID[id] else { return [] }
+        let scale = max(1, traitCollection.displayScale)
+        let colWidth = activeColumnWidth
+        var requests: [UIKitCoverPipeline.CoverRequest] = []
+        if let coverURL = summary.coverURL {
+            let frames = resolvedFrames(id: id, summary: summary, columnWidth: colWidth)
+            requests.append(UIKitCoverPipeline.request(
+                urlString: coverURL,
+                drawnBox: frames.coverFrame.size,
+                displayMode: .fill,
+                requestsServerCrop: true,
+                scale: scale
+            ))
+        }
+        if let face = summary.authorFace {
+            requests.append(UIKitCoverPipeline.avatarRequest(
+                urlString: face,
+                pointSize: DynamicsWaterfallMetrics.avatarSize,
+                scale: scale
+            ))
+        }
+        return requests
     }
 }

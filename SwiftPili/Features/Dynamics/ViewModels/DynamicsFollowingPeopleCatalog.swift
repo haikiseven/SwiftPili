@@ -70,6 +70,31 @@ final class DynamicsFollowingPeopleCatalog {
         await loadMoreRecentPeople()
     }
 
+    func refreshRecentPeople() async {
+        guard !Task.isCancelled, let accountMID = prepareAccount() else { return }
+        let token = recentAdmission.supersedeAndAdmit(kind: .refresh, cursor: "portal")
+        recentLoadingToken = token
+        isLoadingRecent = true
+        recentFailure = nil
+        var succeeded = false
+        defer {
+            recentAdmission.finish(token, succeeded: succeeded)
+            if recentLoadingToken == token {
+                recentLoadingToken = nil
+                isLoadingRecent = false
+            }
+        }
+        do {
+            let page = try await requestRecentPage(loadsPortal: true, requestedOffset: "")
+            guard isCurrentRecentRequest(token, accountMID: accountMID),
+                  !Task.isCancelled,
+                  let page else { return }
+            succeeded = publishRecentPage(page, loadsPortal: true, requestedOffset: "")
+        } catch {
+            PlayerLog.log("[DynamicsPeople] refresh recent people failed: \(error)")
+        }
+    }
+
     func loadMoreRecentPeople() async {
         guard !Task.isCancelled, let accountMID = prepareAccount() else { return }
         guard !isLoadingRecent, recentHasMore || !recentHasLoaded else { return }

@@ -20,6 +20,10 @@ struct AvatarImage: View {
         .scaledToFill()
         .frame(width: size, height: size)
         .clipShape(Circle())
+        .overlay {
+            Circle()
+                .strokeBorder(.primary.opacity(0.10), lineWidth: 0.5)
+        }
     }
 }
 
