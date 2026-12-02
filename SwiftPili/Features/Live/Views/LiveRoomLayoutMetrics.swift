@@ -67,21 +67,36 @@ extension LivePortraitSafeAreaLayout {
 
 struct LiveKeyboardFrameTracker: ViewModifier {
     @Binding var frame: CGRect?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
             .onReceive(
                 NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)
             ) { notification in
-                guard let value = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue,
-                      value.cgRectValue.width > 0, value.cgRectValue.height > 0 else {
-                    frame = nil
+                let anim = reduceMotion ? nil : KeyboardAnimation.animation(from: notification)
+                guard let value = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else {
+                    withAnimation(anim) { frame = nil }
                     return
                 }
-                frame = value.cgRectValue
+                let rect = value.cgRectValue
+                let screenBounds = AppWindowMetrics.current?.windowScene?.screen.bounds ?? .zero
+                let isOffscreen = rect.width <= 0
+                    || rect.height <= 0
+                    || (screenBounds.height > 0 && rect.minY >= screenBounds.maxY - 1)
+                let nextFrame: CGRect? = isOffscreen ? nil : rect
+                if frame != nextFrame {
+                    withAnimation(anim) {
+                        frame = nextFrame
+                    }
+                }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                frame = nil
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                if frame != nil {
+                    withAnimation(reduceMotion ? nil : KeyboardAnimation.current) {
+                        frame = nil
+                    }
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
                 frame = nil

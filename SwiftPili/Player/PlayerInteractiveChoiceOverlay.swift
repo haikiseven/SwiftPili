@@ -150,6 +150,7 @@ struct PlayerInteractiveChoiceOverlay: View {
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+            .appStandardSheetSurface()
         }
         .onChange(of: player.currentAid) { _, _ in
             showStoryTreeSheet = false

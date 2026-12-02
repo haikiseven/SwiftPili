@@ -281,8 +281,12 @@ private extension UIKitCommentFeedViewController {
         let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
         let desiredAdditional = max(0, targetInset - naturalBottom)
         guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else { return }
-        performWithoutLayoutAnimations {
+        if hasAppliedInitialSnapshot, view.window != nil {
             additionalSafeAreaInsets.bottom = desiredAdditional
+        } else {
+            performWithoutLayoutAnimations {
+                additionalSafeAreaInsets.bottom = desiredAdditional
+            }
         }
     }
 

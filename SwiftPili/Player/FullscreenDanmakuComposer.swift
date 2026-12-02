@@ -93,6 +93,7 @@ struct FullscreenDanmakuComposer: View {
 
     @FocusState private var isFocused: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let safeInsets = AppWindowMetrics.safeAreaInsets
@@ -105,6 +106,7 @@ struct FullscreenDanmakuComposer: View {
             .padding(.leading, max(0, safeInsets.left) + horizontalMargin)
             .padding(.trailing, max(0, safeInsets.right) + horizontalMargin)
             .padding(.bottom, bottomInset)
+            .animation(reduceMotion ? nil : KeyboardAnimation.current, value: bottomInset)
             .ignoresSafeArea()
     }
 

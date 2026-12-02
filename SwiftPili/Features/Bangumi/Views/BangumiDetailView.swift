@@ -667,10 +667,13 @@ struct BangumiDetailView: View {
                 }
                 .overlay(alignment: .bottom) {
                     if showsCommentInput {
-                        commentComposer(observedExpansion: Binding(
-                            get: { compactComposerPresentation.isExpanded },
-                            set: { compactComposerPresentation.isExpanded = $0 }
-                        ))
+                        commentComposer(
+                            observedExpansion: Binding(
+                                get: { compactComposerPresentation.isExpanded },
+                                set: { compactComposerPresentation.isExpanded = $0 }
+                            ),
+                            ignoresContainerBottomSafeArea: true
+                        )
                     }
                 }
             }
@@ -752,7 +755,10 @@ struct BangumiDetailView: View {
         commentsSection(isWide: isWide)
     }
 
-    private func commentComposer(observedExpansion: Binding<Bool>? = nil) -> some View {
+    private func commentComposer(
+        observedExpansion: Binding<Bool>? = nil,
+        ignoresContainerBottomSafeArea: Bool = false
+    ) -> some View {
         let context = viewModel.composerContext
         let composer = viewModel.commentComposer
         return CollapsibleComposer(
@@ -777,7 +783,8 @@ struct BangumiDetailView: View {
             onSend: { sendComment(context: context) },
             allowsCollapseAfterSend: { canCollapseAfterCommentSend },
             uploadScope: commentUploadScope(context: context),
-            observedExpansion: observedExpansion
+            observedExpansion: observedExpansion,
+            ignoresContainerBottomSafeArea: ignoresContainerBottomSafeArea
         )
     }
 
@@ -1716,6 +1723,7 @@ private struct BangumiFeedbackAndSheetsModifier: ViewModifier {
                 ) { count in
                     onBatchDownloadAdded(count)
                 }
+                .appStandardSheetSurface()
             }
     }
 }

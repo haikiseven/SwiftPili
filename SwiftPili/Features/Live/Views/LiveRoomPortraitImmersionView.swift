@@ -68,6 +68,13 @@ struct LiveRoomPortraitImmersionView: View {
                 }
 
                 Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .allowsHitTesting(isDanmakuFocused.wrappedValue)
+                    .onTapGesture {
+                        isDanmakuFocused.wrappedValue = false
+                        AppWindowMetrics.endEditingAllWindows()
+                    }
 
                 VStack(spacing: 0) {
                     if metrics.showsChatList {

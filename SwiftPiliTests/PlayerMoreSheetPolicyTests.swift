@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import SwiftPili
@@ -234,5 +235,86 @@ struct PlayerMoreSheetPolicyTests {
 
         button.refreshDeferredMenuIfIdle()
         #expect(button.menu !== idleMenu)
+    }
+
+    @Test("Standard sheet surface policy resolves uniform Light or Dark appearance from system traits or explicit app mode")
+    func standardSheetSurfaceColorSchemeResolution() {
+        #expect(
+            AppStandardSheetSurfacePolicy.resolvedColorScheme(
+                appearance: .system,
+                systemInterfaceStyle: .light
+            ) == .light
+        )
+        #expect(
+            AppStandardSheetSurfacePolicy.resolvedColorScheme(
+                appearance: .system,
+                systemInterfaceStyle: .dark
+            ) == .dark
+        )
+        #expect(
+            AppStandardSheetSurfacePolicy.resolvedColorScheme(
+                appearance: .light,
+                systemInterfaceStyle: .dark
+            ) == .light
+        )
+        #expect(
+            AppStandardSheetSurfacePolicy.resolvedColorScheme(
+                appearance: .dark,
+                systemInterfaceStyle: .light
+            ) == .dark
+        )
+    }
+
+    @Test("Bezel-aware comment composer clears Home Indicator at rest and hugs keyboard when elevated while portrait sheet stays compact")
+    @MainActor
+    func composerBezelClearanceAndPortraitCommentsDetent() {
+        #expect(PortraitFullscreenCommentsSheet.defaultCompactHeightFraction == 0.70)
+
+        let restingOnNotchedPhone = CommentComposerMorphContainer<EmptyView>.resolvedBottomPadding(
+            ignoresContainerBottomSafeArea: true,
+            physicalBottomSafeArea: 34,
+            keyboardEffectiveBottomInset: 34
+        )
+        #expect(restingOnNotchedPhone == 40)
+
+        let elevatedWithKeyboard = CommentComposerMorphContainer<EmptyView>.resolvedBottomPadding(
+            ignoresContainerBottomSafeArea: true,
+            physicalBottomSafeArea: 34,
+            keyboardEffectiveBottomInset: 336
+        )
+        #expect(elevatedWithKeyboard == IPadKeyboardComposerLayout.keyboardBottomSpacing)
+
+        let standardSafeAreaRespecting = CommentComposerMorphContainer<EmptyView>.resolvedBottomPadding(
+            ignoresContainerBottomSafeArea: false,
+            physicalBottomSafeArea: 34,
+            keyboardEffectiveBottomInset: 34
+        )
+        #expect(standardSafeAreaRespecting == IPadKeyboardComposerLayout.keyboardBottomSpacing)
+    }
+
+    @Test("KeyboardAnimation parses UIKit curve 7 notifications and falls back cleanly on zero duration")
+    @MainActor
+    func keyboardAnimationNotificationCurve7() {
+        let showNote = Notification(
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardAnimationDurationUserInfoKey: 0.25,
+                UIResponder.keyboardAnimationCurveUserInfoKey: 7,
+            ]
+        )
+        let resolved = KeyboardAnimation.animation(from: showNote)
+        #expect(resolved == KeyboardAnimation.current)
+
+        let zeroDurationNote = Notification(
+            name: UIResponder.keyboardWillHideNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardAnimationDurationUserInfoKey: 0.0,
+                UIResponder.keyboardAnimationCurveUserInfoKey: 7,
+            ]
+        )
+        let fallbackResolved = KeyboardAnimation.animation(from: zeroDurationNote)
+        #expect(fallbackResolved == KeyboardAnimation.current)
     }
 }

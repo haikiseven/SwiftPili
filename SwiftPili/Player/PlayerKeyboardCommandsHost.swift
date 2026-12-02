@@ -818,8 +818,6 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
         guard focusObserverTokens.isEmpty else { return }
         let center = NotificationCenter.default
         let recoveryNotifications: [Notification.Name] = [
-            UITextField.textDidEndEditingNotification,
-            UITextView.textDidEndEditingNotification,
             UIResponder.keyboardDidHideNotification,
             UIWindow.didBecomeKeyNotification,
             UIApplication.didBecomeActiveNotification,
@@ -1159,6 +1157,7 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
             PlayerKeyboardShortcutPolicy.resignAllTextInputResponders(in: scene)
             scheduleFocusRecovery()
         case .dismissDanmakuComposer:
+            PlayerKeyboardShortcutPolicy.resignAllTextInputResponders(in: scene)
             player.fullscreenDanmakuComposerPresented = false
             scheduleFocusRecovery()
         case .dismissDanmakuPopover:

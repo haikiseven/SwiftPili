@@ -6,7 +6,7 @@ enum KeyboardAnimation {
     private static let fallbackDuration: TimeInterval = 0.25
 
     private static var observedDuration: TimeInterval?
-    private static var observedCurve: UIView.AnimationCurve?
+    private static var observedCurveRawValue: Int?
     private static var isObserving = false
 
     static func beginObserving() {
@@ -15,6 +15,7 @@ enum KeyboardAnimation {
         for name in [
             UIResponder.keyboardWillShowNotification,
             UIResponder.keyboardWillHideNotification,
+            UIResponder.keyboardWillChangeFrameNotification,
         ] {
             NotificationCenter.default.addObserver(
                 forName: name,
@@ -30,26 +31,45 @@ enum KeyboardAnimation {
         }
     }
 
-    private static func record(duration: Double?, curveRawValue: Int?) {
+    static func record(duration: Double?, curveRawValue: Int?) {
         if let duration,
            duration.isFinite,
            duration > 0 {
             observedDuration = duration
         }
-        if let curveRawValue,
-           let curve = UIView.AnimationCurve(rawValue: curveRawValue) {
-            observedCurve = curve
+        if let curveRawValue {
+            observedCurveRawValue = curveRawValue
         }
     }
 
+    static func animation(from notification: Notification) -> Animation {
+        let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double
+        let curveRaw = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int
+        record(duration: duration, curveRawValue: curveRaw)
+        return resolveAnimation(
+            duration: (duration != nil && duration! > 0) ? duration! : (observedDuration ?? fallbackDuration),
+            curveRawValue: curveRaw ?? observedCurveRawValue
+        )
+    }
+
     static var current: Animation {
-        let duration = observedDuration ?? fallbackDuration
-        switch observedCurve {
+        resolveAnimation(
+            duration: observedDuration ?? fallbackDuration,
+            curveRawValue: observedCurveRawValue
+        )
+    }
+
+    private static func resolveAnimation(duration: TimeInterval, curveRawValue: Int?) -> Animation {
+        if curveRawValue == 7 {
+            // UIKit's native iOS keyboard cubic-bezier curve (rawValue 7)
+            return .timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)
+        }
+        switch curveRawValue.flatMap(UIView.AnimationCurve.init(rawValue:)) {
         case .easeIn: return .easeIn(duration: duration)
         case .easeInOut: return .easeInOut(duration: duration)
         case .linear: return .linear(duration: duration)
-        case .easeOut, .none: return .easeOut(duration: duration)
-        @unknown default: return .easeOut(duration: duration)
+        case .easeOut, .none: return .timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)
+        @unknown default: return .timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)
         }
     }
 

@@ -142,6 +142,7 @@ struct LiveRoomView: View {
             }
         }
         .ignoresSafeArea(.keyboard, edges: usesImmersivePortraitLayout ? .all : [])
+        .locksHostingKeyboardSafeArea(isActive: usesImmersivePortraitLayout)
         .onPreferenceChange(LivePortraitInputBarHeightKey.self) { measuredHeight in
             guard measuredHeight > 0,
                   abs(measuredHeight - portraitInputBarHeight) > 0.5
@@ -385,12 +386,12 @@ struct LiveRoomView: View {
         let playerHeight = playerInlineHeight(containerWidth: containerWidth, boxHeight: boxHeight)
         let viewportHeight = max(0, chromeBoxHeight)
         let companionViewport = max(0, viewportHeight - playerHeight)
-        let minimumChatHeight = viewModel.roomInfo != nil && !isRoomOffline
+        let minimumChatHeight: CGFloat = (viewModel.roomInfo != nil && !isRoomOffline && !isDanmakuFocused)
             ? LivePortraitOverlayMetrics.minimumInputHeight * 2 : 0
         let companionReservation = viewModel.roomInfo == nil ? 0 : chromeReservation
         let chatHeight = max(minimumChatHeight, companionViewport - companionReservation)
         let minimumCompanionHeight = companionReservation + minimumChatHeight
-        let needsOuterScroll = !isImmersive && playerHeight + minimumCompanionHeight > viewportHeight
+        let needsOuterScroll = !isImmersive && !isDanmakuFocused && (playerHeight + minimumCompanionHeight > viewportHeight)
         let liveAspectKey = (playerShapeIsCurrent ? DetailPlayerGeometry.normalizedAspect(player.videoAspectRatio) : nil)
             .map { Int(($0 * 100).rounded()) }
         let liveAspectAnimation: Animation? = (!isImmersive
@@ -402,63 +403,66 @@ struct LiveRoomView: View {
             ))
             ? motion.animation(normal: .snappy(duration: 0.22))
             : nil
-        return ScrollView(needsOuterScroll ? .vertical : []) {
-            VStack(alignment: .leading, spacing: 0) {
-                ScrollView([]) {
-                    LiveRoomInlinePlayerHost(
-                        roomID: roomID,
-                        routePosition: routePosition,
-                        viewModel: viewModel,
+        let stackContent = VStack(alignment: .leading, spacing: 0) {
+            LiveRoomInlinePlayerHost(
+                roomID: roomID,
+                routePosition: routePosition,
+                viewModel: viewModel,
+                player: player,
+                isActiveLiveRoute: isActiveLiveRoute,
+                isRoomOffline: isRoomOffline,
+                usesImmersivePortraitLayout: isImmersive,
+                width: primaryWidth,
+                height: playerHeight,
+                isImmersive: isImmersive,
+                hostChrome: hostChrome,
+                playerPageNavigation: playerPageNavigation
+            )
+            .frame(width: primaryWidth, height: playerHeight, alignment: .topLeading)
+            .overlay(alignment: .topLeading) {
+                if !player.isFullscreenPresentationActive, !isImmersive {
+                    LiveRoomInlineNavigationOverlay(
                         player: player,
+                        viewModel: viewModel,
                         isActiveLiveRoute: isActiveLiveRoute,
                         isRoomOffline: isRoomOffline,
-                        usesImmersivePortraitLayout: isImmersive,
                         width: primaryWidth,
                         height: playerHeight,
-                        isImmersive: isImmersive,
-                        hostChrome: hostChrome,
-                        playerPageNavigation: playerPageNavigation
+                        actions: playerPageNavigation
                     )
                 }
-                .scrollClipDisabled()
-                .frame(width: primaryWidth, height: playerHeight, alignment: .topLeading)
-                .overlay(alignment: .topLeading) {
-                    if !player.isFullscreenPresentationActive, !isImmersive {
-                        LiveRoomInlineNavigationOverlay(
-                            player: player,
-                            viewModel: viewModel,
-                            isActiveLiveRoute: isActiveLiveRoute,
-                            isRoomOffline: isRoomOffline,
-                            width: primaryWidth,
-                            height: playerHeight,
-                            actions: playerPageNavigation
-                        )
-                    }
-                }
+            }
 
-                ScrollView([]) {
-                    if !isImmersive {
-                        LiveRoomStandardCompanionView(
-                            roomID: roomID,
-                            viewModel: viewModel,
-                            danmakuDraft: danmakuDraft,
-                            isDanmakuFocused: $isDanmakuFocused,
-                            roomAvailability: roomAvailability,
-                            isRoomOffline: isRoomOffline,
-                            chatHeight: chatHeight
-                        )
-                        .frame(width: companionWidth)
-                    }
-                }
+            if !isImmersive {
+                LiveRoomStandardCompanionView(
+                    roomID: roomID,
+                    viewModel: viewModel,
+                    danmakuDraft: danmakuDraft,
+                    isDanmakuFocused: $isDanmakuFocused,
+                    roomAvailability: roomAvailability,
+                    isRoomOffline: isRoomOffline,
+                    chatHeight: chatHeight
+                )
                 .frame(
                     width: companionWidth,
-                    height: isImmersive ? 0 : max(companionViewport, minimumCompanionHeight),
+                    height: max(companionViewport, minimumCompanionHeight),
                     alignment: .topLeading
                 )
+                .clipped()
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+
+        return Group {
+            if needsOuterScroll {
+                ScrollView(.vertical) {
+                    stackContent
+                }
+                .scrollIndicators(.hidden)
+            } else {
+                stackContent
+            }
+        }
         .animation(liveAspectAnimation, value: liveAspectKey)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }

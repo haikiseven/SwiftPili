@@ -376,7 +376,6 @@ struct PlayerMoreControl: View {
     var portraitConfig: PlayerMorePortraitConfig? = nil
     var omitsExpandedToolbarDuplicates = false
     var triggerStyle: PlayerMoreTriggerStyle = .playerChrome
-    var preferredSheetColorScheme: ColorScheme? = nil
     var onDownload: (() -> Void)?
     var onReport: (() -> Void)?
     var onHideVideo: (() -> Void)?
@@ -471,7 +470,7 @@ struct PlayerMoreControl: View {
                                     && fullscreenHostIdentity == request.hostIdentity
                             }
                         )
-                        .preferredColorScheme(preferredSheetColorScheme)
+                        .appStandardSheetSurface()
                     }
             }
             .background {
@@ -482,14 +481,14 @@ struct PlayerMoreControl: View {
                             canEdit: { canEditEnhancement(request) },
                             onClose: { closeEnhancement(request) }
                         )
-                        .preferredColorScheme(preferredSheetColorScheme)
+                        .appStandardSheetSurface()
                     }
             }
             .background {
                 Color.clear
                     .sheet(isPresented: $subtitleSheetPresented, onDismiss: handleOwnedSubSheetDismiss) {
                         PlayerSubtitleSettingsSheet(player: player)
-                            .preferredColorScheme(preferredSheetColorScheme)
+                            .appStandardSheetSurface()
                     }
             }
             .background {
@@ -501,7 +500,7 @@ struct PlayerMoreControl: View {
                             totalDuration: request.totalDuration,
                             initialPreviewImage: request.initialPreviewImage
                         )
-                        .preferredColorScheme(preferredSheetColorScheme)
+                        .appStandardSheetSurface()
                     }
             }
     }

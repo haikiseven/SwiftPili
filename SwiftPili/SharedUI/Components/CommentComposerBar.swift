@@ -63,8 +63,8 @@ struct CommentComposerBar: View {
 
     var body: some View {
         composerShell
-            .sheet(isPresented: $showEmotePicker) { emotePicker }
-            .sheet(isPresented: $showMentionPicker) { mentionPicker }
+            .sheet(isPresented: $showEmotePicker) { emotePicker.appStandardSheetSurface() }
+            .sheet(isPresented: $showMentionPicker) { mentionPicker.appStandardSheetSurface() }
             .photosPicker(
                 isPresented: $showPhotoPicker,
                 selection: $photoSelection,

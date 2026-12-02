@@ -148,4 +148,13 @@ enum AppWindowMetrics {
     static func bottomInset(orAtLeast layoutOwned: CGFloat) -> CGFloat {
         max(safeAreaInsets.bottom, max(0, layoutOwned))
     }
+
+    static func endEditingAllWindows() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            for window in scene.windows where !window.isHidden {
+                window.endEditing(true)
+            }
+        }
+    }
 }

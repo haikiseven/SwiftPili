@@ -725,8 +725,14 @@ struct VideoDetailView: View {
             )
             .zIndex(10)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: .infinity,
+            alignment: isImmersiveStage ? .topLeading : .bottom
+        )
+        .ignoresSafeArea(.container, edges: isImmersiveStage ? .all : [])
         .ignoresSafeArea(.keyboard, edges: isImmersiveStage ? .all : (!isWideLayout ? .bottom : []))
+        .locksHostingKeyboardSafeArea(isActive: isImmersiveStage)
         .playerDetailChrome(
             isFullscreenPresentationActive: player.isFullscreenPresentationActive,
             isStatusBarHidden: player.isFullscreen || rendersFullBleedImmersiveStage,
@@ -915,7 +921,10 @@ struct VideoDetailView: View {
         content
             .modifier(VideoDetailErrorAlertObserver(model: viewModel))
             .imagePreview(item: $previewImages)
-            .sheet(item: $activeSheet, content: detailSheetView)
+            .sheet(item: $activeSheet) { item in
+                detailSheetView(item)
+                    .appStandardSheetSurface()
+            }
             .modifier(CommentSourceChange(model: viewModel) { source in
                 composer.collapseImmediatelyIfSourceCleared(source)
                 if let showThread,

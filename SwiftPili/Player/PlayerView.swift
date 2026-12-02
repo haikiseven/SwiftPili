@@ -232,7 +232,8 @@ struct PlayerView: View {
     }
 
     private var isPortraitImmersiveFullscreen: Bool {
-        (isInlinePortraitImmersive || (isFullscreenPresentation && vm.isPortraitContent && !isFullscreenLandscapePresentation))
+        (isInlinePortraitImmersive
+            || (isFullscreenPresentation && vm.isPortraitContent && !isFullscreenLandscapePresentation && vm.portraitFullscreenContext != nil))
             && vm.mode != .live
     }
 
@@ -697,7 +698,12 @@ struct PlayerView: View {
                     .interactiveDismissDisabled(surfaceOwnsTouch)
                     .background(PresentationDismissGestureGate(isHeld: surfaceOwnsTouch))
             }
-            .allowsHitTesting(!isPlaybackUnavailable && !isPlaybackEnded && !isActiveCastingForOwner)
+            .allowsHitTesting(
+                !isPlaybackUnavailable
+                    && !isPlaybackEnded
+                    && !isActiveCastingForOwner
+                    && !vm.fullscreenDanmakuComposerPresented
+            )
             .zIndex(0)
 
             if !isActiveCastingForOwner {
@@ -1156,13 +1162,13 @@ struct PlayerView: View {
         let withSheets = content
             .sheet(isPresented: sponsorBlockSheetBinding) {
                 SponsorBlockPanel(vm: vm)
-                    .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
+                    .appStandardSheetSurface()
             }
             .background {
                 Color.clear
                     .sheet(isPresented: playlistSheetBinding) {
                         PlayerPlaylistDrawerSheet(player: vm)
-                            .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
+                            .appStandardSheetSurface()
                     }
             }
             .background {
@@ -1172,7 +1178,7 @@ struct PlayerView: View {
                             presentation: isImmersiveStagePresentation ? .fullscreen : .inline,
                             onClose: { dismissDanmakuPanel() }
                         )
-                        .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
+                        .appStandardSheetSurface()
                     }
             }
             .background {
@@ -1182,14 +1188,14 @@ struct PlayerView: View {
                             player: vm,
                             onClose: { dismissSubtitlePanel() }
                         )
-                        .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
+                        .appStandardSheetSurface()
                     }
             }
             .background {
                 Color.clear
                     .sheet(isPresented: castPickerSheetBinding) {
                         PlayerCastDeviceSheet()
-                            .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
+                            .appStandardSheetSurface()
                     }
             }
         return applyPanelExclusivityListeners(to: withSheets)

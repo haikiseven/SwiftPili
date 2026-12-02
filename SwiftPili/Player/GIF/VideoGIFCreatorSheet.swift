@@ -492,6 +492,7 @@ struct VideoGIFCreatorSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        .appStandardSheetSurface()
         .onAppear { session.handleAppear() }
         .task(id: source) { await session.loadVideoSource() }
         .onDisappear { session.handleDisappear() }

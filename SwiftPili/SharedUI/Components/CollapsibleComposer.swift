@@ -17,6 +17,7 @@ final class CommentComposerFocus {
         dismissToken &+= 1
         scheduleMainRunloopTurn { [weak view = activeHostView] in
             view?.endEditing(true)
+            AppWindowMetrics.endEditingAllWindows()
         }
     }
 

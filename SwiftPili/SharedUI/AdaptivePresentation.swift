@@ -54,6 +54,7 @@ private struct AppAdaptiveSheetModifier: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         sizedContent(content)
+            .appStandardSheetSurface()
             .background {
                 if DeviceCapability.supportsPadFormSheetPresentation {
                     WindowHorizontalSizeClassProbe { sizeClass in

@@ -94,7 +94,7 @@ struct PlayerFullscreenHostContent: View {
                 ? max(geometry.safeAreaInsets.top, AppWindowMetrics.safeAreaInsets.top)
                 : max(0, geometry.safeAreaInsets.top)
             let resolvedBottomInset = isPortraitImmersive
-                ? max(geometry.safeAreaInsets.bottom, AppWindowMetrics.safeAreaInsets.bottom)
+                ? max(0, AppWindowMetrics.safeAreaInsets.bottom)
                 : (geometry.safeAreaInsets.bottom > 0
                     ? min(geometry.safeAreaInsets.bottom, AppWindowMetrics.safeAreaInsets.bottom)
                     : 0)
@@ -138,13 +138,18 @@ struct PlayerFullscreenHostContent: View {
                         isSending: fullscreenDanmakuSendInFlight,
                         keyboardFrame: fullscreenKeyboardFrame,
                         onSubmit: submitFullscreenDanmaku,
-                        onClose: clearFullscreenDanmakuComposer,
+                        onClose: {
+                            AppWindowMetrics.endEditingAllWindows()
+                            clearFullscreenDanmakuComposer()
+                        },
                         onFocusLost: fullscreenDanmakuComposerFocusLost
                     )
                 }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .ignoresSafeArea()
+        .animation(KeyboardAnimation.current, value: player.fullscreenDanmakuComposerPresented)
         .danmakuNoticeToast($fullscreenDanmakuNotice)
         .onChange(of: player.fullscreenDanmakuComposerPresented) { _, presented in
             guard presented else { return }
@@ -270,7 +275,7 @@ struct PlayerFullscreenHostContent: View {
 
     private func collapseFullscreenDanmakuComposerKeepingDraft() {
         guard !fullscreenDanmakuSendInFlight else { return }
-        AppWindowMetrics.current?.endEditing(true)
+        AppWindowMetrics.endEditingAllWindows()
         let text = fullscreenDanmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
             clearFullscreenDanmakuComposer()

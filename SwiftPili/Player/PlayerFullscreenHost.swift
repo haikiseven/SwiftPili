@@ -230,12 +230,12 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
             }
         }
         syncTransitionCoverFrame()
-        geometry.update(from: view, stageSize: stageContainerView.bounds.size)
+        geometry.update(from: content.view, stageSize: stageContainerView.bounds.size)
     }
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        geometry.update(from: view, stageSize: stageContainerView.bounds.size)
+        geometry.update(from: content.view, stageSize: stageContainerView.bounds.size)
     }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {

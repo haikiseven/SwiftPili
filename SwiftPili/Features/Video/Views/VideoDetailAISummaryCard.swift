@@ -484,6 +484,7 @@ struct VideoDetailAISummaryCard: View {
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+            .appStandardSheetSurface()
         }
     }
 

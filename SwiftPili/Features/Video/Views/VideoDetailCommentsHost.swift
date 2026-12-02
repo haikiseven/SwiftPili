@@ -593,13 +593,11 @@ struct PortraitFullscreenCommentsSheet: View {
             .environment(coordinator)
             .imagePreview(item: $previewImages)
             .accentContentBoundary()
+            .appStandardSheetSurface()
         )
         .onAppear {
             commentPresentation.isPresented = true
             triggerInitialCommentRecoveryIfNeeded()
-        }
-        .onChange(of: composer.isExpanded) { _, expanded in
-            promoteSheetToLargeIfNeeded(forComposerExpanded: expanded)
         }
         .onChange(of: model.currentCommentSource) { _, source in
             handleCommentSourceChange(source)
@@ -652,11 +650,6 @@ struct PortraitFullscreenCommentsSheet: View {
                 .presentationDragIndicator(.hidden)
                 .presentationCornerRadius(24)
         }
-    }
-
-    private func promoteSheetToLargeIfNeeded(forComposerExpanded expanded: Bool) {
-        guard expanded, !usesRegularPadFormSheet, selectedDetent != .large else { return }
-        selectedDetent = .large
     }
 
     private func triggerInitialCommentRecoveryIfNeeded() {
@@ -802,9 +795,6 @@ struct PortraitFullscreenCommentsSheet: View {
                 isStandalonePage: false,
                 onAvatarTap: { mid in
                     navigateFromSheet(to: .userSpace(mid))
-                },
-                onComposerExpansionChanged: { expanded in
-                    promoteSheetToLargeIfNeeded(forComposerExpanded: expanded)
                 }
             )
             .id(target.id)
@@ -918,7 +908,6 @@ struct PortraitFullscreenCommentsSheet: View {
             isRouteActive: isRouteActive,
             currentVideoID: { requestedVideoID },
             reply: { target in
-                promoteSheetToLargeIfNeeded(forComposerExpanded: true)
                 composer.beginReply(
                     to: target,
                     aid: model.videoInfo?.aid ?? 0,

@@ -7,6 +7,7 @@ struct ArticleReaderView: View {
     @State private var previewImages: ImagePreviewItem?
     @State private var showThread: CommentThreadTarget?
     @State private var composerState = ArticleCommentComposerState()
+    @State private var composerExpanded = false
     @State private var containerSize = WindowMetricsFallback.currentSize
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -63,17 +64,31 @@ struct ArticleReaderView: View {
             if usesSplit {
                 articleSplit(capture: capture, composerVisible: composerVisible)
             } else {
-                commentFeed(
-                    capture: capture,
-                    headerItems: articleHeaderItems(capture: capture),
-                    layout: .singleColumn(composerVisible: composerVisible)
-                )
-                .overlay(alignment: .bottom) {
+                ZStack(alignment: .bottom) {
+                    commentFeed(
+                        capture: capture,
+                        headerItems: articleHeaderItems(capture: capture),
+                        layout: .singleColumn(
+                            composerVisible: composerVisible,
+                            composerExpanded: composerExpanded
+                        )
+                    )
+
+                    if composerVisible, composerExpanded {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                composerState.commentFocus.dismiss()
+                                composerExpanded = false
+                            }
+                    }
+
                     if composerVisible {
                         ArticleCommentComposerOverlay(
                             viewModel: model,
                             cvid: requestedCvid,
-                            state: composerState
+                            state: composerState,
+                            observedExpansion: $composerExpanded
                         )
                     }
                 }
@@ -400,6 +415,7 @@ private struct ArticleCommentComposerOverlay: View {
     let viewModel: ArticleReaderViewModel
     let cvid: Int
     let state: ArticleCommentComposerState
+    var observedExpansion: Binding<Bool>?
     @AppMotion private var motion
 
     var body: some View {
@@ -423,7 +439,8 @@ private struct ArticleCommentComposerOverlay: View {
             onSend: { sendComment(from: composer) },
             allowsCollapseAfterSend: allowsCollapseAfterCommentSend,
             uploadScope: commentUploadScope(for: composer),
-            isInteractionCurrent: { composerIsCurrent(composer) }
+            isInteractionCurrent: { composerIsCurrent(composer) },
+            observedExpansion: observedExpansion
         )
     }
 
@@ -564,22 +581,22 @@ private struct ArticleFeedLayout {
     var headerSpacing: CGFloat
     var topInset: CGFloat
 
-    static func singleColumn(composerVisible: Bool) -> ArticleFeedLayout {
+    static func singleColumn(composerVisible: Bool, composerExpanded: Bool = false) -> ArticleFeedLayout {
         ArticleFeedLayout(
             maxContentWidth: ReadableWidth.feed,
             horizontalInset: AppSpacing.l,
-            bottomClearance: composerVisible ? 88 : AppSpacing.l,
+            bottomClearance: composerVisible ? (composerExpanded ? 140 : 88) : AppSpacing.l,
             ignoresBottomSafeArea: true,
             headerSpacing: 14,
             topInset: AppSpacing.m
         )
     }
 
-    static func companion(composerVisible: Bool) -> ArticleFeedLayout {
+    static func companion(composerVisible: Bool, composerExpanded: Bool = false) -> ArticleFeedLayout {
         ArticleFeedLayout(
             maxContentWidth: nil,
             horizontalInset: 20,
-            bottomClearance: composerVisible ? 96 : AppSpacing.l,
+            bottomClearance: composerVisible ? (composerExpanded ? 144 : 96) : AppSpacing.l,
             ignoresBottomSafeArea: false,
             headerSpacing: 14,
             topInset: AppSpacing.m
@@ -690,7 +707,10 @@ private extension ArticleReaderView {
                     commentFeed(
                         capture: capture,
                         headerItems: [],
-                        layout: .companion(composerVisible: composerVisible)
+                        layout: .companion(
+                            composerVisible: composerVisible,
+                            composerExpanded: composerExpanded
+                        )
                     )
                 }
                 .overlay(alignment: .bottom) {
@@ -698,7 +718,8 @@ private extension ArticleReaderView {
                         ArticleCommentComposerOverlay(
                             viewModel: model,
                             cvid: capture.requestedCvid,
-                            state: composerState
+                            state: composerState,
+                            observedExpansion: $composerExpanded
                         )
                     }
                 }

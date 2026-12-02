@@ -292,6 +292,7 @@ struct PlayerDetailChromeModifier<Backdrop: View>: ViewModifier {
                         pageNavigationActions: pageNavigationActions
                     )
                 }
+                .ignoresSafeArea(.keyboard, edges: .all)
             }
         }
         .statusBarHidden(isStatusBarHidden)
@@ -326,6 +327,10 @@ struct PlayerDetailChromeModifier<Backdrop: View>: ViewModifier {
 }
 
 extension View {
+    func locksHostingKeyboardSafeArea(isActive: Bool) -> some View {
+        ignoresSafeArea(.keyboard, edges: isActive ? .all : [])
+    }
+
     func playerDetailDeferredSize(
         isFullscreenPresentationActive: Bool,
         isActiveRoute: Bool = true,

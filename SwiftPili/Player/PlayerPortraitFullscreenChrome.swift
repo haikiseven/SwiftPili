@@ -99,7 +99,6 @@ struct PlayerPortraitFullscreenChrome: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appSceneID) private var appSceneID
-    @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
     @AppStorage(DanmakuFeatureGate.defaultsKey) private var danmakuEnabled = false
     @AppStorage(PlayerPlaybackPreferences.loadingDisplayModeKey) private var loadingDisplayModeRaw = ""
     @AppStorage("show_network_speed") private var legacyShowNetworkSpeed = false
@@ -172,10 +171,6 @@ struct PlayerPortraitFullscreenChrome: View {
 
     private var resolvedTitle: String? {
         context?.title.portraitNonEmpty ?? player.nowPlayingMeta?.title.portraitNonEmpty
-    }
-
-    private var preferredSheetColorScheme: ColorScheme? {
-        (AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme
     }
 
     private var mountsInlineDanmakuComposer: Bool {
@@ -272,6 +267,7 @@ struct PlayerPortraitFullscreenChrome: View {
                         .opacity(mountsInlineDanmakuComposer ? 0 : chromeInteractionOpacity)
                         .allowsHitTesting(!mountsInlineDanmakuComposer && !shouldFadeChromeForInteraction)
                         .animation(interactionFadeAnimation, value: shouldFadeChromeForInteraction)
+                        .animation(reduceMotion ? nil : KeyboardAnimation.current, value: mountsInlineDanmakuComposer)
                 }
             }
         }
@@ -281,6 +277,8 @@ struct PlayerPortraitFullscreenChrome: View {
         .overlay(alignment: .bottom) {
             inlineImmersiveDanmakuComposerOverlay
         }
+        .ignoresSafeArea(.all, edges: .all)
+        .animation(reduceMotion ? nil : KeyboardAnimation.current, value: mountsInlineDanmakuComposer)
         .danmakuNoticeToast($inlineDanmakuNotice)
     }
 
@@ -292,13 +290,13 @@ struct PlayerPortraitFullscreenChrome: View {
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        AppWindowMetrics.current?.endEditing(true)
+                        AppWindowMetrics.endEditingAllWindows()
                         dismissInlineImmersiveDanmakuComposer(clearDraft: false)
                     }
                     .gesture(
                         DragGesture(minimumDistance: 6)
                             .onEnded { _ in
-                                AppWindowMetrics.current?.endEditing(true)
+                                AppWindowMetrics.endEditingAllWindows()
                                 dismissInlineImmersiveDanmakuComposer(clearDraft: false)
                             }
                     )
@@ -310,12 +308,14 @@ struct PlayerPortraitFullscreenChrome: View {
                     keyboardFrame: inlineKeyboardFrame,
                     onSubmit: submitInlineImmersiveDanmaku,
                     onClose: {
-                        AppWindowMetrics.current?.endEditing(true)
+                        AppWindowMetrics.endEditingAllWindows()
                         dismissInlineImmersiveDanmakuComposer(clearDraft: true)
                     },
                     onFocusLost: inlineImmersiveDanmakuFocusLost
                 )
             }
+            .ignoresSafeArea(.all, edges: .all)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -333,12 +333,12 @@ struct PlayerPortraitFullscreenChrome: View {
             }
             .sheet(isPresented: $showPlaylistSheet) {
                 PlayerPlaylistDrawerSheet(player: player)
-                    .preferredColorScheme(preferredSheetColorScheme)
+                    .appStandardSheetSurface()
             }
             .sheet(isPresented: $showDetailsSheet) {
                 if let makeDetails = context?.makeDetailsSheetView {
                     makeDetails()
-                        .preferredColorScheme(preferredSheetColorScheme)
+                        .appStandardSheetSurface()
                 }
             }
             .sheet(isPresented: $showFavoriteSheet) {
@@ -357,7 +357,7 @@ struct PlayerPortraitFullscreenChrome: View {
                         favoriteRequestInFlight = false
                     }
                 }
-                .preferredColorScheme(preferredSheetColorScheme)
+                .appStandardSheetSurface()
             }
     }
 
@@ -366,13 +366,13 @@ struct PlayerPortraitFullscreenChrome: View {
             .sheet(isPresented: $showCommentsSheet) {
                 if let makeComments = context?.makeCommentsSheetView {
                     makeComments()
-                        .preferredColorScheme(preferredSheetColorScheme)
+                        .appStandardSheetSurface()
                 }
             }
             .sheet(isPresented: $showShareSheet) {
                 if let makeShare = context?.makeShareSheetView {
                     makeShare()
-                        .preferredColorScheme(preferredSheetColorScheme)
+                        .appStandardSheetSurface()
                 }
             }
             .modifier(LiveKeyboardFrameTracker(frame: $inlineKeyboardFrame))
@@ -603,7 +603,6 @@ struct PlayerPortraitFullscreenChrome: View {
                 onOpenDetails: canOpenDetails ? { openDetailsSheet() } : nil
             ),
             triggerStyle: .portraitFeather,
-            preferredSheetColorScheme: preferredSheetColorScheme,
             onDanmakuSettings: (hasDanmakuSupport && danmakuEnabled) ? {
                 danmakuPanelPresented = true
                 player.setDanmakuSettingsHold(true)

@@ -116,11 +116,7 @@ struct CommentComposerMorphContainer<ExpandedComposer: View>: View {
             }
             .modifier(LiveKeyboardFrameTracker(frame: $trackedKeyboardFrame))
             .animation(
-                motion.animation(
-                    normal: trackedKeyboardFrame != nil
-                        ? KeyboardAnimation.panelExpand
-                        : KeyboardAnimation.panelCollapse
-                ),
+                motion.animation(normal: KeyboardAnimation.current),
                 value: effectiveBottomPadding
             )
             .onChange(of: isExpanded) { _, expanded in

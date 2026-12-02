@@ -32,6 +32,7 @@ struct PlayerSubtitleSettingsSheet: View {
                 .presentationContentInteraction(.scrolls)
             }
         }
+        .appStandardSheetSurface()
         .accentContentBoundary()
         .onAppear {
             player.setDanmakuSettingsHold(true)
@@ -219,6 +220,7 @@ struct SubtitlePlayerSettingsPanel: View {
             actionsSection
         }
         .font(.subheadline)
+        .appStandardSheetSurface()
         .accentContentBoundary()
     }
 

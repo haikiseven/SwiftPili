@@ -644,6 +644,7 @@ private struct CommentActionDialogs: View {
                     }
                 }
                 .presentationDetents([.medium])
+                .appStandardSheetSurface()
             }
             .alert(
                 Text(verbatim: ""),
