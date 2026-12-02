@@ -289,12 +289,13 @@ private extension MomentDetailCollectionViewController {
     }
 
     func makeSectionLayout(_ key: MomentDetailSectionKey, effectiveWidth: CGFloat) -> NSCollectionLayoutSection {
-        let column = max(1, min(effectiveWidth - AppSpacing.l * 2, ReadableWidth.feed))
-        let sideInset = max(AppSpacing.l, ((effectiveWidth - column) / 2).rounded(.down))
+        let outerMargin = AppSpacing.m
+        let column = max(1, min(effectiveWidth - outerMargin * 2, ReadableWidth.feed))
+        let sideInset = max(outerMargin, ((effectiveWidth - column) / 2).rounded(.down))
         let estHeight: CGFloat = switch key {
         case .state: 180
-        case .card: 280
-        case .interactions: 120
+        case .card: 260
+        case .interactions: 110
         }
         let itemSize = NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1), heightDimension: .estimated(estHeight)
@@ -307,23 +308,24 @@ private extension MomentDetailCollectionViewController {
         switch key {
         case .state:
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: AppSpacing.l, leading: sideInset, bottom: AppSpacing.l, trailing: sideInset
+                top: AppSpacing.m, leading: sideInset, bottom: AppSpacing.l, trailing: sideInset
             )
         case .card:
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: AppSpacing.l, leading: sideInset, bottom: AppSpacing.s, trailing: sideInset
+                top: AppSpacing.s, leading: sideInset, bottom: AppSpacing.m, trailing: sideInset
             )
         case .interactions:
-            let innerInset = sideInset + AppSpacing.l
+            let cardInnerPadding: CGFloat = 14
+            let innerInset = sideInset + cardInnerPadding
             section.interGroupSpacing = 0
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: 0, leading: innerInset, bottom: AppSpacing.l + clearance, trailing: innerInset
+                top: 4, leading: innerInset, bottom: AppSpacing.l + clearance, trailing: innerInset
             )
             let background = NSCollectionLayoutDecorationItem.background(
                 elementKind: MomentDetailPanelBackgroundView.kind
             )
             background.contentInsets = NSDirectionalEdgeInsets(
-                top: 0, leading: sideInset, bottom: 0, trailing: sideInset
+                top: 0, leading: sideInset, bottom: clearance, trailing: sideInset
             )
             section.decorationItems = [background]
         }
@@ -407,7 +409,7 @@ private extension MomentDetailCollectionViewController {
         }
         guard let content else { cell.contentConfiguration = nil; return }
         let env = hostEnvironment
-        let innerWidth = max(1, readableCardWidth - AppSpacing.l * 2)
+        let innerWidth = max(1, readableCardWidth - 28)
         let liveOpenURL = OpenURLAction { [weak self] url in
             guard let self else { return .systemAction }
             self.hostEnvironment.openURL(url)
@@ -485,7 +487,7 @@ private extension MomentDetailCollectionViewController {
         let insetWidth = boundsWidth
             - collectionView.safeAreaInsets.left
             - collectionView.safeAreaInsets.right
-        return max(1, min(insetWidth - AppSpacing.l * 2, ReadableWidth.feed))
+        return max(1, min(insetWidth - AppSpacing.m * 2, ReadableWidth.feed))
     }
 
     func shouldResetCommentsToHeader(
@@ -720,8 +722,12 @@ private extension MomentDetailCollectionViewController {
         let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
         let desiredAdditional = max(0, externalBottomSafeAreaInset - naturalBottom)
         guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else { return }
-        performWithoutLayoutAnimations {
+        if hasAppliedInitialSnapshot, view.window != nil {
             additionalSafeAreaInsets.bottom = desiredAdditional
+        } else {
+            performWithoutLayoutAnimations {
+                additionalSafeAreaInsets.bottom = desiredAdditional
+            }
         }
     }
 

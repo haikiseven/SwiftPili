@@ -6,118 +6,114 @@ struct MomentForwardRow: View {
     let openProfile: (Int) -> Void
 
     private let avatarSize: CGFloat = 36
-    private let rowSpacing: CGFloat = 10
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    @ViewBuilder
     var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            stackedLayout
-        } else {
-            ViewThatFits(in: .horizontal) {
-                horizontalLayout
-                stackedLayout
-            }
-        }
-    }
-
-    private var horizontalLayout: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .top, spacing: rowSpacing) {
-                profileButton
-                    .fixedSize(horizontal: true, vertical: true)
-                Spacer(minLength: 8)
-                timestamp
-                    .fixedSize(horizontal: true, vertical: false)
-                postButton
-            }
-            forwardText
-                .padding(.leading, avatarSize + rowSpacing)
-        }
-        .padding(.vertical, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var stackedLayout: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            profileButton
-            HStack {
-                Spacer(minLength: avatarSize + rowSpacing)
-                timestamp
-                Spacer(minLength: 8)
-                postButton
-            }
-            forwardText
-                .padding(.leading, avatarSize + rowSpacing)
+        HStack(alignment: .top, spacing: 10) {
+            avatarButton
+            contentButton
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
-    private var profileButton: some View {
+    private var avatarButton: some View {
         if let mid = forward.user.numericMID, mid > 0 {
             Button {
                 openProfile(mid)
             } label: {
-                identity
+                AvatarImage(urlString: forward.user.face, size: avatarSize)
             }
             .buttonStyle(.plain)
         } else {
-            identity
+            AvatarImage(urlString: forward.user.face, size: avatarSize)
         }
     }
 
-    private var identity: some View {
-        HStack(alignment: .top, spacing: rowSpacing) {
-            AvatarImage(urlString: forward.user.face, size: avatarSize)
-            Text(forward.user.name ?? String(localized: "Unknown User"))
-                .appFont(.messageTitle)
-                .fontWeight(.medium)
-                .foregroundStyle(.primary)
-                .multilineTextAlignment(.leading)
+    private var contentButton: some View {
+        Button {
+            openPost(forward.idStr)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                headerLine
+                bodyTextLine
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .accessibilityHint(Text("Open reposted dynamic"))
+    }
+
+    private var headerLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(forward.user.name ?? String(localized: "Unknown User"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            if !forward.pubTime.isEmpty {
+                Text(verbatim: forward.pubTime)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
     }
 
     @ViewBuilder
-    private var timestamp: some View {
-        if !forward.pubTime.isEmpty {
-            Text(verbatim: forward.pubTime)
-                .appFont(.messageMeta)
+    private var bodyTextLine: some View {
+        let display = Self.formattedForwardText(
+            rawText: forward.desc.text,
+            nodes: forward.desc.richTextNodes
+        )
+        if let display {
+            Text(display)
+                .font(.subheadline)
+                .lineSpacing(2.5)
+                .lineLimit(4)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text("Repost")
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
     }
 
-    private var postButton: some View {
-        Button {
-            openPost(forward.idStr)
-        } label: {
-            Image(systemName: "arrow.up.right.square")
-                .appFont(.messageMeta)
-                .foregroundStyle(Color.primary.opacity(0.68))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+    static func formattedForwardText(
+        rawText: String?,
+        nodes: [DynamicRichContent.Node]?
+    ) -> AttributedString? {
+        if let nodes, !nodes.isEmpty {
+            var result = AttributedString()
+            for node in nodes {
+                let piece = DynamicRichContent.displayText(node)
+                guard !piece.isEmpty else { continue }
+                var attr = AttributedString(piece)
+                let isHighlight = node.type == "RICH_TEXT_NODE_TYPE_AT"
+                    || node.type == "RICH_TEXT_NODE_TYPE_TOPIC"
+                    || piece.hasPrefix("@")
+                attr.foregroundColor = isHighlight ? .biliAccent : .primary
+                result.append(attr)
+            }
+            if !result.characters.isEmpty {
+                return result
+            }
         }
-        .buttonStyle(.appControl)
-        .accessibilityLabel(Text("Open reposted dynamic"))
-    }
-
-    @ViewBuilder
-    private var forwardText: some View {
-        if DynamicRichBodyView.hasContent(
-            text: forward.desc.text, nodes: forward.desc.richTextNodes
-        ) {
-            DynamicRichBodyView(
-                text: forward.desc.text,
-                nodes: forward.desc.richTextNodes,
-                sourceID: forward.idStr,
-                font: .body,
-                lineSpacing: 3,
-                lineLimit: 3
-            )
+        guard let trimmed = rawText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
         }
+        var attr = AttributedString(trimmed)
+        attr.foregroundColor = .primary
+        return attr
     }
 }
 
@@ -143,14 +139,17 @@ struct MomentReactionRow: View {
         HStack(spacing: 10) {
             AvatarImage(urlString: reaction.face, size: 36)
             Text(reaction.name ?? String(localized: "Unknown User"))
-                .appFont(.messageTitle)
-                .fontWeight(.medium)
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
-            Spacer()
+                .lineLimit(1)
+            Spacer(minLength: 8)
             if let action = reaction.action, !action.isEmpty {
                 Text(verbatim: action)
-                    .appFont(.messageMeta)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(AppFill.inset, in: Capsule())
             }
         }
         .padding(.vertical, 2)
@@ -172,26 +171,13 @@ struct MomentInteractionSelector: View {
         if isAccessibilitySize {
             picker
                 .pickerStyle(.menu)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
         } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 16) {
-                    ForEach(MomentDetailView.InteractionSection.allCases, id: \.self) { target in
-                        tabButton(target)
-                    }
+            HStack(spacing: 18) {
+                ForEach(MomentDetailView.InteractionSection.allCases, id: \.self) { target in
+                    tabButton(target)
                 }
-                .background {
-                    Capsule()
-                        .fill(AccentStore.shared.badgeFill)
-                        .matchedGeometryEffect(id: selection.wrappedValue, in: indicator, isSource: false)
-                        .animation(
-                            motion.animation(normal: .snappy(duration: 0.2, extraBounce: 0)),
-                            value: selection.wrappedValue
-                        )
-                }
-                .padding(.horizontal, 2)
             }
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .appSelectionHaptic(userPicks: userPicks)
         }
     }
@@ -202,39 +188,40 @@ struct MomentInteractionSelector: View {
         return Button {
             guard selection.wrappedValue != target else { return }
             userPicks &+= 1
-            selection.wrappedValue = target
-        } label: {
-            VStack(spacing: 5) {
-                tabLabel(entry: entry, isSelected: true)
-                    .hidden()
-                    .overlay {
-                        tabLabel(entry: entry, isSelected: isSelected)
-                    }
-                Color.clear
-                    .frame(width: 18, height: 3)
-                    .matchedGeometryEffect(id: target, in: indicator)
+            withAnimation(motion.animation(normal: .snappy(duration: 0.22))) {
+                selection.wrappedValue = target
             }
-            .padding(.vertical, 4)
-            .frame(minHeight: 44)
+        } label: {
+            VStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Text(entry.name)
+                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                    if entry.total > 0 {
+                        Text(FormatUtils.viewCount(entry.total))
+                            .font(.caption.weight(isSelected ? .semibold : .regular))
+                            .monospacedDigit()
+                    }
+                }
+                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                .lineLimit(1)
+
+                ZStack {
+                    Capsule()
+                        .fill(Color.clear)
+                        .frame(width: 20, height: 2.5)
+                    if isSelected {
+                        Capsule()
+                            .fill(Color.biliAccent)
+                            .frame(width: 20, height: 2.5)
+                            .matchedGeometryEffect(id: "activeTab", in: indicator)
+                    }
+                }
+            }
+            .padding(.top, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private func tabLabel(entry: (name: LocalizedStringKey, total: Int), isSelected: Bool) -> some View {
-        HStack(spacing: 4) {
-            Text(entry.name)
-                .font(.callout.weight(isSelected ? .bold : .medium))
-            if entry.total > 0 {
-                Text(FormatUtils.viewCount(entry.total))
-                    .appFont(.screenStat)
-                    .fontWeight(isSelected ? .semibold : .regular)
-                    .monospacedDigit()
-            }
-        }
-        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-        .lineLimit(1)
     }
 
     private var picker: some View {
@@ -263,6 +250,8 @@ struct MomentInteractionUnavailableState: View {
             Text(message)
         } actions: {
             Button(actionTitle, action: action)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
         }
     }
 }

@@ -417,4 +417,27 @@ struct BiliLinkParsingTests {
         #expect(VideoEpisodeDrawerDisplayMode.list.next == .grid)
         #expect(VideoEpisodeDrawerDisplayMode.grid.next == .list)
     }
+
+    @MainActor
+    @Test("MomentForwardRow formattedForwardText highlights @mentions and falls back cleanly")
+    func momentForwardFormattedText() throws {
+        let nodesJSON = """
+        [
+          {"type": "RICH_TEXT_NODE_TYPE_TEXT", "text": "转发动态 "},
+          {"type": "RICH_TEXT_NODE_TYPE_AT", "text": "@测试UP主"},
+          {"type": "RICH_TEXT_NODE_TYPE_TEXT", "text": "：支持一下"}
+        ]
+        """.data(using: .utf8)!
+        let nodes = try JSONDecoder().decode([DynamicRichContent.Node].self, from: nodesJSON)
+        let formatted = MomentForwardRow.formattedForwardText(rawText: nil, nodes: nodes)
+        #expect(formatted != nil)
+        #expect(String(formatted!.characters) == "转发动态 @测试UP主：支持一下")
+
+        let plain = MomentForwardRow.formattedForwardText(rawText: "  纯文本转发  ", nodes: nil)
+        #expect(plain != nil)
+        #expect(String(plain!.characters) == "纯文本转发")
+
+        let empty = MomentForwardRow.formattedForwardText(rawText: "   ", nodes: [])
+        #expect(empty == nil)
+    }
 }

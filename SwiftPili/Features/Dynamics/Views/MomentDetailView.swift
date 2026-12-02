@@ -139,11 +139,11 @@ struct MomentDetailView: View {
                     }
                 }
             }
-            .padding(.top, 4)
-            .padding(.bottom, 2)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
 
             Divider()
-                .opacity(0.35)
+                .opacity(0.4)
                 .padding(.bottom, 10)
         }
     }
@@ -677,11 +677,17 @@ private extension MomentDetailView {
                 }
             }
         } else if viewModel.forwardsLoaded, viewModel.forwardsHaveMore {
-            Button("Load More Reposts") {
-                Task { await viewModel.loadMoreForwards() }
+            HStack {
+                Spacer()
+                Button("Load More Reposts") {
+                    Task { await viewModel.loadMoreForwards() }
+                }
+                .font(.footnote.weight(.medium))
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                Spacer()
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+            .padding(.vertical, 14)
         } else if viewModel.forwards.isEmpty, viewModel.forwardsLoaded,
                   viewModel.forwardCount > 0
                     || (viewModel.forwardReportedTotal ?? 0) > 0
@@ -740,24 +746,42 @@ private extension MomentDetailView {
                 }
             }
         } else if viewModel.reactionsNeedContinuation {
-            Button("Continue Loading") {
-                Task { await viewModel.loadMoreReactions(continuing: true) }
+            HStack {
+                Spacer()
+                Button("Continue Loading") {
+                    Task { await viewModel.loadMoreReactions(continuing: true) }
+                }
+                .font(.footnote.weight(.medium))
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                Spacer()
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+            .padding(.vertical, 14)
         } else if viewModel.reactions.isEmpty, viewModel.reactionsLoaded,
                   viewModel.reactionsHaveMore {
-            Button("Continue Loading") {
-                Task { await viewModel.loadMoreReactions() }
+            HStack {
+                Spacer()
+                Button("Continue Loading") {
+                    Task { await viewModel.loadMoreReactions() }
+                }
+                .font(.footnote.weight(.medium))
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                Spacer()
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+            .padding(.vertical, 14)
         } else if viewModel.reactions.isEmpty, viewModel.reactionsLoaded,
                   !viewModel.reactionsHaveMore, viewModel.reactionsHaveUnclassifiedActions {
             if viewModel.likeCount > 0 || (viewModel.reactionReportedTotal ?? 0) > 0 {
-                Button("Retry") { Task { await viewModel.refreshReactions() } }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 20)
+                HStack {
+                    Spacer()
+                    Button("Retry") { Task { await viewModel.refreshReactions() } }
+                        .font(.footnote.weight(.medium))
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                    Spacer()
+                }
+                .padding(.vertical, 16)
             }
         } else if viewModel.reactions.isEmpty, viewModel.reactionsLoaded,
                   !viewModel.reactionsHaveMore,
@@ -787,6 +811,7 @@ private extension MomentDetailView {
         } actions: {
             Button("Retry", action: retry)
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
                 .controlSize(.small)
         }
         .frame(maxWidth: .infinity)

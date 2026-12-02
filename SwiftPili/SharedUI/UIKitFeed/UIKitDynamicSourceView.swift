@@ -157,12 +157,13 @@ private extension UIKitDynamicSourceContentView {
             ? String(format: String(localized: "View profile: %@"), name) : nil
         let font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .semibold, traitCollection: traits)
         let accent = UIColor(AccentStore.shared.semanticAccent)
-        var config = UIButton.Configuration.plain()
-        config.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 4)
-        config.attributedTitle = AttributedString(
-            "@\(name)", attributes: AttributeContainer([.font: font, .foregroundColor: accent])
-        )
-        quotedAuthorButton.configuration = config
+        quotedAuthorButton.configuration = nil
+        quotedAuthorButton.titleLabel?.font = font
+        quotedAuthorButton.titleLabel?.numberOfLines = 1
+        quotedAuthorButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        quotedAuthorButton.setTitle("@\(name)", for: .normal)
+        quotedAuthorButton.setTitleColor(accent, for: .normal)
+        quotedAuthorButton.setTitleColor(accent.withAlphaComponent(0.75), for: .disabled)
     }
 
     // swiftlint:disable:next function_parameter_count

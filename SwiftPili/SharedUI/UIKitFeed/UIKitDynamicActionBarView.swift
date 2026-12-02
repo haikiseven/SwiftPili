@@ -3,6 +3,7 @@ import UIKit
 
 @MainActor
 final class UIKitDynamicActionBarView: UIView {
+    private let topSeparator = UIView()
     private let stack = UIStackView()
     private let repostButton = UIButton(type: .custom)
     private let commentButton = UIButton(type: .custom)
@@ -27,13 +28,23 @@ final class UIKitDynamicActionBarView: UIView {
 
     private func setup() {
         backgroundColor = .clear
+
+        topSeparator.translatesAutoresizingMaskIntoConstraints = false
+        topSeparator.backgroundColor = UIColor.separator.withAlphaComponent(0.32)
+        addSubview(topSeparator)
+
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
-        stack.spacing = 8
+        stack.spacing = 4
         stack.distribution = .fillEqually
         addSubview(stack)
+
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
+            topSeparator.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            topSeparator.leadingAnchor.constraint(equalTo: leadingAnchor),
+            topSeparator.trailingAnchor.constraint(equalTo: trailingAnchor),
+            topSeparator.heightAnchor.constraint(equalToConstant: UIKitFeedLayoutMetrics.hairlineWidth),
+            stack.topAnchor.constraint(equalTo: topSeparator.bottomAnchor, constant: 2),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -41,7 +52,7 @@ final class UIKitDynamicActionBarView: UIView {
 
         for button in [repostButton, commentButton, likeButton] {
             button.translatesAutoresizingMaskIntoConstraints = false
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
             stack.addArrangedSubview(button)
         }
         repostButton.addTarget(self, action: #selector(handleRepost), for: .touchUpInside)
@@ -52,6 +63,7 @@ final class UIKitDynamicActionBarView: UIView {
             UITraitPreferredContentSizeCategory.self,
             UITraitUserInterfaceStyle.self,
         ]) { (self: UIKitDynamicActionBarView, _) in
+            self.topSeparator.backgroundColor = UIColor.separator.withAlphaComponent(0.32)
             self.refreshAllButtons()
         }
     }
@@ -123,7 +135,7 @@ final class UIKitDynamicActionBarView: UIView {
         let state = interactionStore?.likeState(for: item) ?? fallbackLikeState
         lastRenderedLike = state
         configureButton(likeButton, appearance: .init(
-            icon: state.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
+            icon: state.liked ? "heart.fill" : "heart",
             title: String(localized: "Like"),
             count: state.count,
             isActive: state.liked,
@@ -162,25 +174,26 @@ final class UIKitDynamicActionBarView: UIView {
         let accent = UIColor(store.semanticAccent)
         let foreground: UIColor = appearance.isActive
             ? accent
-            : UIColor.label.withAlphaComponent(0.78).resolvedColor(with: traits)
-        let background: UIColor = appearance.isActive
-            ? accent.withAlphaComponent(0.14).resolvedColor(with: traits)
-            : UIColor.quaternarySystemFill.resolvedColor(with: traits)
+            : UIColor.secondaryLabel.resolvedColor(with: traits)
         let font = UIKitFeedFont.systemFont(
-            textStyle: .subheadline, weight: .medium, monospacedDigit: true, traitCollection: traits
+            textStyle: .footnote, weight: appearance.isActive ? .semibold : .medium,
+            monospacedDigit: true, traitCollection: traits
         )
 
-        var config = UIButton.Configuration.filled()
-        config.cornerStyle = .capsule
-        config.baseBackgroundColor = background
+        var config = UIButton.Configuration.plain()
         config.baseForegroundColor = foreground
-        config.background.backgroundInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
         config.image = UIImage(systemName: appearance.icon)
-        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(font: font)
+        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+            pointSize: 13.5,
+            weight: appearance.isActive ? .semibold : .medium
+        )
         config.imagePadding = 5
-        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 6, bottom: 8, trailing: 6)
         let text = appearance.count >= 1 ? FormatUtils.viewCount(appearance.count) : appearance.title
-        config.attributedTitle = AttributedString(text, attributes: AttributeContainer([.font: font]))
+        config.attributedTitle = AttributedString(
+            text,
+            attributes: AttributeContainer([.font: font, .foregroundColor: foreground])
+        )
         button.configuration = config
         button.isEnabled = appearance.isEnabled
         button.accessibilityLabel = appearance.title

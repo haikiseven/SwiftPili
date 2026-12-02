@@ -104,13 +104,12 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         rootStack.spacing = 10
         platter.addSubview(rootStack)
 
-        quoteContainer.backgroundColor = .quaternarySystemFill
-        quoteContainer.layer.cornerRadius = AppRadius.control
+        quoteContainer.backgroundColor = .tertiarySystemFill
+        quoteContainer.layer.cornerRadius = AppRadius.card
         quoteContainer.layer.cornerCurve = .continuous
+        quoteContainer.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
         quoteContainer.clipsToBounds = true
-        quoteAccentBar.translatesAutoresizingMaskIntoConstraints = false
-        quoteAccentBar.isUserInteractionEnabled = false
-        quoteContainer.addSubview(quoteAccentBar)
+        quoteAccentBar.isHidden = true
         quoteStack.translatesAutoresizingMaskIntoConstraints = false
         quoteStack.axis = .vertical
         quoteStack.alignment = .fill
@@ -130,13 +129,9 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
             rootStack.topAnchor.constraint(equalTo: platter.topAnchor, constant: 14),
             rootStack.leadingAnchor.constraint(equalTo: platter.leadingAnchor, constant: 16),
             rootStack.trailingAnchor.constraint(equalTo: platter.trailingAnchor, constant: -16),
-            rootStack.bottomAnchor.constraint(equalTo: platter.bottomAnchor, constant: -6),
-            quoteAccentBar.topAnchor.constraint(equalTo: quoteContainer.topAnchor),
-            quoteAccentBar.leadingAnchor.constraint(equalTo: quoteContainer.leadingAnchor),
-            quoteAccentBar.bottomAnchor.constraint(equalTo: quoteContainer.bottomAnchor),
-            quoteAccentBar.widthAnchor.constraint(equalToConstant: 2.5),
+            rootStack.bottomAnchor.constraint(equalTo: platter.bottomAnchor, constant: -4),
             quoteStack.topAnchor.constraint(equalTo: quoteContainer.topAnchor, constant: 12),
-            quoteStack.leadingAnchor.constraint(equalTo: quoteContainer.leadingAnchor, constant: 14),
+            quoteStack.leadingAnchor.constraint(equalTo: quoteContainer.leadingAnchor, constant: 12),
             quoteStack.trailingAnchor.constraint(equalTo: quoteContainer.trailingAnchor, constant: -12),
             quoteStack.bottomAnchor.constraint(equalTo: quoteContainer.bottomAnchor, constant: -12),
         ])
@@ -251,9 +246,15 @@ private extension UIKitDynamicCardCell {
         let key = "\(traits.userInterfaceStyle.rawValue):\(store.theme?.rawValue ?? ""):\(store.scope.rawValue)"
         guard lastPlatterStyleKey != key else { return }
         lastPlatterStyleKey = key
-        quoteAccentBar.backgroundColor = UIColor(store.semanticAccent)
-            .withAlphaComponent(0.35)
+        let isDark = traits.userInterfaceStyle == .dark
+        platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+        platter.layer.borderColor = (isDark
+            ? UIColor.white.withAlphaComponent(0.08)
+            : UIColor.black.withAlphaComponent(0.06)).cgColor
+        quoteContainer.layer.borderColor = UIColor.separator
+            .withAlphaComponent(0.28)
             .resolvedColor(with: traits)
+            .cgColor
     }
 
     func makeSourceActions(

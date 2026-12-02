@@ -398,9 +398,12 @@ enum DynamicsWaterfallMetrics {
 // MARK: - Pure UIKit 120fps Waterfall Card Cell
 
 @MainActor
-final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
+final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
+    UIContextMenuInteractionDelegate,
+    UIGestureRecognizerDelegate {
     struct Actions {
-        var onPrimaryTap: (() -> Void)?
+        var onCardTap: (() -> Void)?
+        var onDirectMediaPlay: (() -> Void)?
         var onOpenPost: (() -> Void)?
         var onOpenProfile: ((Int) -> Void)?
         var onRepost: (() -> Void)?
@@ -412,6 +415,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuIn
     private let topBadgeView = UIView()
     private let topBadgeIcon = UIImageView()
     private let topBadgeLabel = UILabel()
+    private let directPlayButton = UIButton(type: .custom)
     private let durationBadge = UIKitDurationBadge(isCapsule: false, horizontalPadding: 5, verticalPadding: 2)
 
     private let repostLabel = UILabel()
@@ -453,6 +457,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuIn
         contentView.addSubview(platter)
 
         let cardTap = UITapGestureRecognizer(target: self, action: #selector(handleCardTap))
+        cardTap.delegate = self
         platter.addGestureRecognizer(cardTap)
         platter.addInteraction(UIContextMenuInteraction(delegate: self))
 
@@ -475,6 +480,19 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuIn
         topBadgeLabel.textColor = .white
         topBadgeLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
         topBadgeView.addSubview(topBadgeLabel)
+
+        directPlayButton.backgroundColor = UIColor.black.withAlphaComponent(0.58)
+        directPlayButton.layer.cornerRadius = 14
+        directPlayButton.layer.cornerCurve = .continuous
+        directPlayButton.layer.borderWidth = 0.5
+        directPlayButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        let playSymbol = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+        directPlayButton.setImage(UIImage(systemName: "play.fill", withConfiguration: playSymbol), for: .normal)
+        directPlayButton.tintColor = .white
+        directPlayButton.isHidden = true
+        directPlayButton.accessibilityLabel = String(localized: "Play Video")
+        directPlayButton.addTarget(self, action: #selector(handleDirectPlayTap), for: .touchUpInside)
+        platter.addSubview(directPlayButton)
 
         durationBadge.isHidden = true
         platter.addSubview(durationBadge)
@@ -722,6 +740,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuIn
 
         if coverImageView.isHidden {
             topBadgeView.isHidden = true
+            directPlayButton.isHidden = true
             durationBadge.isHidden = true
             return
         }
@@ -737,21 +756,21 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuIn
         }
 
         if let badge = summary.topBadge {
-            topBadgeView.isHidden = false
             switch badge {
+            case .videoPlay:
+                topBadgeView.isHidden = true
+                directPlayButton.isHidden = actions.onDirectMediaPlay == nil
             case .photoCount(let count):
+                directPlayButton.isHidden = true
+                topBadgeView.isHidden = false
                 topBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.62)
                 topBadgeIcon.isHidden = false
                 topBadgeIcon.image = UIImage(systemName: "photo.on.rectangle")
                 topBadgeLabel.isHidden = false
                 topBadgeLabel.text = "\(count)"
-            case .videoPlay:
-                topBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.58)
-                topBadgeIcon.isHidden = false
-                topBadgeIcon.image = UIImage(systemName: "play.fill")
-                topBadgeLabel.isHidden = true
-                topBadgeLabel.text = nil
             case .label(let text, let isAccent):
+                directPlayButton.isHidden = true
+                topBadgeView.isHidden = false
                 topBadgeView.backgroundColor = isAccent
                     ? UIColor(AccentStore.shared.semanticAccent).withAlphaComponent(0.90)
                     : UIColor.black.withAlphaComponent(0.62)
@@ -761,6 +780,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuIn
             }
         } else {
             topBadgeView.isHidden = true
+            directPlayButton.isHidden = true
         }
     }
 
@@ -777,12 +797,17 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuIn
             )
         }
 
+        if !directPlayButton.isHidden {
+            directPlayButton.frame = CGRect(
+                x: coverFrame.maxX - 34,
+                y: 6,
+                width: 28,
+                height: 28
+            )
+        }
+
         if !topBadgeView.isHidden {
-            if topBadgeLabel.isHidden {
-                topBadgeView.layer.cornerRadius = 11
-                topBadgeView.frame = CGRect(x: coverFrame.maxX - 28, y: 6, width: 22, height: 22)
-                topBadgeIcon.frame = CGRect(x: 6, y: 6, width: 10, height: 10)
-            } else if topBadgeIcon.isHidden {
+            if topBadgeIcon.isHidden {
                 let textW = ceil((topBadgeLabel.text as NSString?)?.size(
                     withAttributes: [.font: topBadgeLabel.font as Any]
                 ).width ?? 18)
@@ -876,8 +901,26 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell, UIContextMenuIn
 
     // MARK: - Actions & Context Menu
 
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var view = touch.view
+        while let current = view, current !== platter {
+            if current is UIControl { return false }
+            view = current.superview
+        }
+        return true
+    }
+
     @objc private func handleCardTap() {
-        actions.onPrimaryTap?()
+        actions.onCardTap?()
+    }
+
+    @objc private func handleDirectPlayTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        actions.onDirectMediaPlay?()
     }
 
     @objc private func handleAuthorTap() {

@@ -195,7 +195,19 @@ final class MomentDetailPanelBackgroundView: UICollectionReusableView {
         backgroundColor = .secondarySystemGroupedBackground
         layer.cornerRadius = AppRadius.panel
         layer.cornerCurve = .continuous
+        layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+        applyBorderColor()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: MomentDetailPanelBackgroundView, _) in
+            self.applyBorderColor()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func applyBorderColor() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        layer.borderColor = (isDark
+            ? UIColor.white.withAlphaComponent(0.08)
+            : UIColor.black.withAlphaComponent(0.06)).cgColor
+    }
 }

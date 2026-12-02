@@ -429,25 +429,29 @@ private extension DynamicsFeedCollectionViewController {
         let openPost: (() -> Void)? = summary.postID.map { postID in
             { [weak self] in self?.actions?.onOpenPost(postID) }
         }
-        let primaryTap: () -> Void = { [weak self] in
+        let directMediaPlay: (() -> Void)? = switch summary.primaryTarget {
+        case .video(let target):
+            { [weak self] in self?.actions?.onOpenVideo(target) }
+        case .liveRoom(let roomID):
+            { [weak self] in self?.actions?.onOpenLiveRoom(roomID) }
+        case .article(let cvid):
+            { [weak self] in self?.actions?.onOpenArticle(cvid) }
+        case .post:
+            nil
+        }
+        let cardTap: () -> Void = { [weak self] in
             guard let self else { return }
-            switch summary.primaryTarget {
-            case .video(let target):
-                actions?.onOpenVideo(target)
-            case .liveRoom(let roomID):
-                actions?.onOpenLiveRoom(roomID)
-            case .article(let cvid):
-                actions?.onOpenArticle(cvid)
-            case .post:
-                if let postID = summary.postID {
-                    actions?.onOpenPost(postID)
-                } else {
-                    actions?.onComment(item)
-                }
+            if let postID = summary.postID {
+                actions?.onOpenPost(postID)
+            } else if let directMediaPlay {
+                directMediaPlay()
+            } else {
+                actions?.onComment(item)
             }
         }
         return UIKitDynamicWaterfallCardCell.Actions(
-            onPrimaryTap: primaryTap,
+            onCardTap: cardTap,
+            onDirectMediaPlay: directMediaPlay,
             onOpenPost: openPost,
             onOpenProfile: { [weak self] mid in self?.actions?.onOpenProfile(mid) },
             onRepost: { [weak self] in self?.actions?.onRepost(item) },

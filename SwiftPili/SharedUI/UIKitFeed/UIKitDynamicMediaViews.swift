@@ -240,6 +240,10 @@ private extension UIKitDynamicMediaCardView {
 
     func setupQuotedRow() {
         quotedRowView.translatesAutoresizingMaskIntoConstraints = false
+        quotedRowView.backgroundColor = .tertiarySystemFill
+        quotedRowView.layer.cornerRadius = AppRadius.control
+        quotedRowView.layer.cornerCurve = .continuous
+        quotedRowView.clipsToBounds = true
         addSubview(quotedRowView)
 
         quotedStack.translatesAutoresizingMaskIntoConstraints = false
@@ -252,9 +256,11 @@ private extension UIKitDynamicMediaCardView {
         quotedCoverContainer.layer.cornerRadius = AppRadius.thumbnail
         quotedCoverContainer.layer.cornerCurve = .continuous
         quotedCoverContainer.clipsToBounds = true
+        quotedCoverContainer.setContentHuggingPriority(.required, for: .horizontal)
+        quotedCoverContainer.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         quotedCoverBox.translatesAutoresizingMaskIntoConstraints = false
-        quotedCoverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
+        quotedCoverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: true)
         quotedCoverContainer.addSubview(quotedCoverBox)
 
         quotedTopBadge.translatesAutoresizingMaskIntoConstraints = false
@@ -263,11 +269,16 @@ private extension UIKitDynamicMediaCardView {
         quotedCoverContainer.addSubview(quotedBottomBadge)
 
         let textStack = makeTextStack(title: quotedTitleLabel, meta: quotedMetaLabel, spacing: 4)
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        quotedTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        quotedTitleLabel.lineBreakMode = .byTruncatingTail
+        quotedMetaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        quotedMetaLabel.lineBreakMode = .byTruncatingTail
         quotedStack.addArrangedSubview(quotedCoverContainer)
         quotedStack.addArrangedSubview(textStack)
 
-        let thumbW = quotedCoverContainer.widthAnchor.constraint(equalToConstant: 132)
-        let thumbH = quotedCoverContainer.heightAnchor.constraint(equalToConstant: 74)
+        let thumbW = quotedCoverContainer.widthAnchor.constraint(equalToConstant: 116)
+        let thumbH = quotedCoverContainer.heightAnchor.constraint(equalToConstant: 65)
         quotedThumbWidthConstraint = thumbW
         quotedThumbHeightConstraint = thumbH
 
@@ -276,23 +287,21 @@ private extension UIKitDynamicMediaCardView {
             quotedRowView.leadingAnchor.constraint(equalTo: leadingAnchor),
             quotedRowView.trailingAnchor.constraint(equalTo: trailingAnchor),
             quotedRowView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            quotedRowView.heightAnchor.constraint(greaterThanOrEqualToConstant: 84),
         ]
         NSLayoutConstraint.activate([
-            quotedStack.topAnchor.constraint(greaterThanOrEqualTo: quotedRowView.topAnchor, constant: 4),
-            quotedStack.bottomAnchor.constraint(lessThanOrEqualTo: quotedRowView.bottomAnchor, constant: -4),
-            quotedStack.centerYAnchor.constraint(equalTo: quotedRowView.centerYAnchor),
-            quotedStack.leadingAnchor.constraint(equalTo: quotedRowView.leadingAnchor),
-            quotedStack.trailingAnchor.constraint(equalTo: quotedRowView.trailingAnchor),
+            quotedStack.topAnchor.constraint(equalTo: quotedRowView.topAnchor, constant: 8),
+            quotedStack.bottomAnchor.constraint(equalTo: quotedRowView.bottomAnchor, constant: -8),
+            quotedStack.leadingAnchor.constraint(equalTo: quotedRowView.leadingAnchor, constant: 8),
+            quotedStack.trailingAnchor.constraint(equalTo: quotedRowView.trailingAnchor, constant: -10),
             thumbW, thumbH,
             quotedCoverBox.topAnchor.constraint(equalTo: quotedCoverContainer.topAnchor),
             quotedCoverBox.leadingAnchor.constraint(equalTo: quotedCoverContainer.leadingAnchor),
             quotedCoverBox.trailingAnchor.constraint(equalTo: quotedCoverContainer.trailingAnchor),
             quotedCoverBox.bottomAnchor.constraint(equalTo: quotedCoverContainer.bottomAnchor),
-            quotedTopBadge.topAnchor.constraint(equalTo: quotedCoverContainer.topAnchor, constant: 6),
-            quotedTopBadge.leadingAnchor.constraint(equalTo: quotedCoverContainer.leadingAnchor, constant: 6),
-            quotedBottomBadge.bottomAnchor.constraint(equalTo: quotedCoverContainer.bottomAnchor, constant: -6),
-            quotedBottomBadge.trailingAnchor.constraint(equalTo: quotedCoverContainer.trailingAnchor, constant: -6),
+            quotedTopBadge.topAnchor.constraint(equalTo: quotedCoverContainer.topAnchor, constant: 5),
+            quotedTopBadge.leadingAnchor.constraint(equalTo: quotedCoverContainer.leadingAnchor, constant: 5),
+            quotedBottomBadge.bottomAnchor.constraint(equalTo: quotedCoverContainer.bottomAnchor, constant: -5),
+            quotedBottomBadge.trailingAnchor.constraint(equalTo: quotedCoverContainer.trailingAnchor, constant: -5),
         ])
     }
 
@@ -365,9 +374,9 @@ private extension UIKitDynamicMediaCardView {
         quotedStack.axis = isA11y ? .vertical : .horizontal
         quotedStack.alignment = isA11y ? .leading : .center
 
-        let baseWidth = max(132, model.availableWidth ?? bounds.width)
-        let thumbWidth = min(132, baseWidth)
-        let thumbHeight = (thumbWidth * 76.0 / 136.0).rounded()
+        let baseWidth = max(116, model.availableWidth ?? bounds.width)
+        let thumbWidth = min(116, baseWidth)
+        let thumbHeight = (thumbWidth * 9.0 / 16.0).rounded()
         quotedThumbWidthConstraint?.constant = thumbWidth
         quotedThumbHeightConstraint?.constant = thumbHeight
 
@@ -375,13 +384,18 @@ private extension UIKitDynamicMediaCardView {
             urlString: cover,
             drawnBox: CGSize(width: thumbWidth, height: thumbHeight),
             displayMode: .fill,
+            requestsServerCrop: true,
             scale: traitCollection.displayScale
         )
         quotedCoverBox.setCover(request: request)
         configureBadges(kind: model.kind, topBadge: quotedTopBadge, bottomBadge: quotedBottomBadge)
+        var clampedModel = model
+        if clampedModel.titleLineLimit == nil, !isA11y {
+            clampedModel.titleLineLimit = 2
+        }
         configureText(
             titleLabel: quotedTitleLabel, metaLabel: quotedMetaLabel,
-            model: model, subtitle: resolvedQuotedSubtitle(for: model)
+            model: clampedModel, subtitle: resolvedQuotedSubtitle(for: model)
         )
         setNeedsLayout()
     }
