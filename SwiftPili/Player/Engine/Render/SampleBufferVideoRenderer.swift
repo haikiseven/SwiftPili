@@ -75,6 +75,7 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
     }
 
     private let postProcessor = VideoFramePostProcessor()
+    private var runwayRecovery = EnhancementRunwayRecoveryState()
     private var enhancementAttempt: EnhancementAttempt?
     private var busyWaitState: BusyWaitState?
     private var enhancementDeadlineTimer: EnhancementDeadlineTimer?
@@ -2025,6 +2026,24 @@ extension SampleBufferVideoRenderer {
                 activeOriginalDuration: admission.activeOriginalDuration
             )
         }
+        if request.hasInterpolationPlan,
+           runwayRecovery.shouldBypassFrameToRefillRunway(
+               midpointDelay: request.midpointDelay,
+               resolvedBackend: postProcessor.resolvedFrameInterpolationBackend,
+               canUpscale: request.canUpscale,
+               forceInterpolation: postProcessor.configuration.isForceInterpolationActive,
+               isWorkerBusy: postProcessor.isBusy,
+               preferredLeadSeconds: preferredPresentLeadSeconds,
+               playbackRate: playbackRate
+           ) {
+            clearBusyWaitState()
+            return try admitOriginal(
+                frame,
+                renderer: renderer,
+                playbackRate: playbackRate,
+                activeOriginalDuration: admission.activeOriginalDuration
+            )
+        }
         let hasEligibleWork = request.canUpscale || request.midpointDelay != nil
         if postProcessor.isBusy, hasEligibleWork {
             let forceFI = postProcessor.configuration.isForceInterpolationActive
@@ -2343,6 +2362,10 @@ extension SampleBufferVideoRenderer {
     }
 
     private func expireEnhancement(_ attempt: EnhancementAttempt) {
+        postProcessor.cancelInFlightJob()
+        runwayRecovery.noteDeadlineExpired(
+            forceInterpolation: postProcessor.configuration.isForceInterpolationActive
+        )
         var expired = attempt
         if case .pending = expired.midpoint {
             enhancementDiagnostics.noteInterpolationDeadline("Interpolation generation deadline")
@@ -2359,6 +2382,7 @@ extension SampleBufferVideoRenderer {
     }
 
     private func abandonEnhancementOutput() {
+        postProcessor.cancelInFlightJob()
         guard var attempt = enhancementAttempt else { return }
         attempt.midpoint = .resolved(
             admittedCount: attempt.admittedMidpointCount,
@@ -2398,6 +2422,7 @@ extension SampleBufferVideoRenderer {
             postProcessor.noteDiscontinuity()
         }
         enhancementBoundary &+= 1
+        runwayRecovery.reset()
         enhancementDiagnostics = EnhancementDiagnostics(lastReport: enhancementDiagnostics.lastReport)
         clearEnhancementAttempt()
         pendingEnhancedOutput.removeAll()

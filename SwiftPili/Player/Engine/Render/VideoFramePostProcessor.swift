@@ -15,6 +15,7 @@ private struct VideoFrameEnhancementJob: Sendable {
     let upscalingBypassReason: String?
     let superResolutionCap: Float
     let superResolutionTargetDimensions: VideoSuperResolutionDimensions?
+    let cancellationToken: VideoEnhancementJobCancellationToken
 
     var isUpscaling: Bool { configuration.superResolutionMode != .off && upscalingBypassReason == nil }
 }
@@ -28,6 +29,7 @@ private struct VideoFrameWarmJob: Sendable {
     let interpolationPreviousPTS: TimeInterval?
     let interpolationCurrentPTS: TimeInterval?
     let interpolationPlan: VideoFrameInterpolationPlan?
+    let cancellationToken: VideoEnhancementJobCancellationToken
 
     var isUpscaling: Bool {
         configuration.superResolutionMode != .off
@@ -115,6 +117,7 @@ final class VideoFramePostProcessor {
     private let workerChannel = OSAllocatedUnfairLock(initialState: WorkerChannelState())
     private var nextJobID: UInt64 = 0
     private var inFlightJobID: UInt64?
+    private var inFlightCancellation: VideoEnhancementJobCancellationToken?
     private(set) var isWarming = false
     private var warmedKey: WarmKey?
     private var idleCallback: (@MainActor () -> Void)?
@@ -223,6 +226,11 @@ final class VideoFramePostProcessor {
     }
 
     var isBusy: Bool { inFlightJobID != nil }
+    var isInFlightJobCancelled: Bool { inFlightCancellation?.isCancelled ?? false }
+
+    func cancelInFlightJob() {
+        inFlightCancellation?.cancel()
+    }
 
     /// Set by the renderer on layout / scale-mode changes.
     var displaySurface: VideoEnhancementDisplaySurface?
@@ -898,7 +906,9 @@ final class VideoFramePostProcessor {
 
         nextJobID &+= 1
         let jobID = nextJobID
+        let cancellationToken = VideoEnhancementJobCancellationToken()
         inFlightJobID = jobID
+        inFlightCancellation = cancellationToken
         isWarming = true
 
         let warmJob = VideoFrameWarmJob(
@@ -909,13 +919,14 @@ final class VideoFramePostProcessor {
             superResolutionTargetDimensions: srPlan?.targetDimensions,
             interpolationPreviousPTS: fiWarmPlan?.previousPTS,
             interpolationCurrentPTS: fiWarmPlan?.currentPTS,
-            interpolationPlan: fiWarmPlan?.plan
+            interpolationPlan: fiWarmPlan?.plan,
+            cancellationToken: cancellationToken
         )
 
         let channel = workerChannel
         let (generation, continuation) = ensureWorkerChannel()
         let isAlive: @Sendable () -> Bool = {
-            channel.withLock { $0.generation == generation }
+            !cancellationToken.isCancelled && channel.withLock { $0.generation == generation }
         }
         let complete: @Sendable (Bool) async -> Void = { [weak self] completed in
             await self?.finishPrewarm(jobID: jobID, generation: generation, key: key, completed: completed)
@@ -934,7 +945,9 @@ final class VideoFramePostProcessor {
         precondition(inFlightJobID == nil)
         nextJobID &+= 1
         let jobID = nextJobID
+        let cancellationToken = VideoEnhancementJobCancellationToken()
         inFlightJobID = jobID
+        inFlightCancellation = cancellationToken
 
         let resolvedPlan = deadlines.midpoint.flatMap { _ in
             admission.interpolationPlan
@@ -957,7 +970,8 @@ final class VideoFramePostProcessor {
             deadlines: deadlines,
             upscalingBypassReason: admission.superResolutionBypassReason,
             superResolutionCap: admission.superResolution?.scaleCap ?? 0,
-            superResolutionTargetDimensions: admission.superResolution?.targetDimensions
+            superResolutionTargetDimensions: admission.superResolution?.targetDimensions,
+            cancellationToken: cancellationToken
         )
         pendingExpectation = (
             EnhancementFrameIdentity(frame),
@@ -968,7 +982,7 @@ final class VideoFramePostProcessor {
         let channel = workerChannel
         let (generation, continuation) = ensureWorkerChannel()
         let isAlive: @Sendable () -> Bool = {
-            channel.withLock { $0.generation == generation }
+            !cancellationToken.isCancelled && channel.withLock { $0.generation == generation }
         }
         let publishMidpoints: @Sendable ([PostProcessFrameBox]) async -> Void = { [weak self] midpoints in
             await self?.deliverMidpoints(midpoints, jobID: jobID, generation: generation, onUpdate: onUpdate)
@@ -986,6 +1000,8 @@ final class VideoFramePostProcessor {
     }
 
     func flush() {
+        inFlightCancellation?.cancel()
+        inFlightCancellation = nil
         pendingExpectation = nil
         interpolationGridNextPTS = nil
         let continuation: AsyncStream<WorkerCommand>.Continuation? = workerChannel.withLock { state in
@@ -996,6 +1012,8 @@ final class VideoFramePostProcessor {
     }
 
     func tearDown() {
+        inFlightCancellation?.cancel()
+        inFlightCancellation = nil
         inFlightJobID = nil
         isWarming = false
         warmedKey = nil
@@ -1035,6 +1053,7 @@ final class VideoFramePostProcessor {
         _ = generation
         guard inFlightJobID == jobID else { return }
         inFlightJobID = nil
+        inFlightCancellation = nil
         isWarming = false
         if !completed, warmedKey == key {
             warmedKey = nil
@@ -1051,6 +1070,7 @@ final class VideoFramePostProcessor {
         let becameIdle: Bool
         if inFlightJobID == jobID {
             inFlightJobID = nil
+            inFlightCancellation = nil
             becameIdle = true
         } else {
             becameIdle = false
@@ -1067,11 +1087,14 @@ final class VideoFramePostProcessor {
 // MARK: - Single-Consumer Background Pipeline
 
 private final class VideoFramePostProcessorPipeline {
+    static let textureCacheFlushInterval = 60
+
     private let metalFXSuperRes = MetalFXSuperResolutionBackend()
     private let vtFrameInterp = VideoToolboxFrameInterpolationBackend()
     private let visionFrameInterp = VisionFrameInterpolationBackend()
     private var interpolationReference: EnhancementFrameIdentity?
     private var smoothedMs: Double = 0
+    private var jobsSinceTextureCacheFlush = 0
     private var lastSuperResolutionMode = VideoSuperResolutionMode.off
     private var lastInterpolationEnabled = false
     private var lastResolvedInterpolationBackend: VideoFrameInterpolationBackend?
@@ -1130,6 +1153,7 @@ private final class VideoFramePostProcessorPipeline {
         metalFXSuperRes.flush()
         resetInterpolation()
         smoothedMs = 0
+        jobsSinceTextureCacheFlush = 0
     }
 
     func tearDown() {
@@ -1138,6 +1162,7 @@ private final class VideoFramePostProcessorPipeline {
         visionFrameInterp.tearDown()
         interpolationReference = nil
         smoothedMs = 0
+        jobsSinceTextureCacheFlush = 0
         lastSuperResolutionMode = .off
         lastInterpolationEnabled = false
         lastResolvedInterpolationBackend = nil
@@ -1203,6 +1228,7 @@ private final class VideoFramePostProcessorPipeline {
                     superResolutionActive: job.isUpscaling,
                     forceInterpolation: job.configuration.isForceInterpolationActive,
                     playbackRate: 1.0,
+                    cancellationToken: job.cancellationToken,
                     hasTimeRemaining: isAlive
                 )
                 if isAlive() {
@@ -1214,6 +1240,7 @@ private final class VideoFramePostProcessorPipeline {
                         superResolutionActive: job.isUpscaling,
                         forceInterpolation: job.configuration.isForceInterpolationActive,
                         playbackRate: 1.0,
+                        cancellationToken: job.cancellationToken,
                         hasTimeRemaining: isAlive
                     )
                 }
@@ -1275,6 +1302,11 @@ private final class VideoFramePostProcessorPipeline {
 
         let elapsedMs = Double(start.duration(to: .now) / .microseconds(1)) / 1_000
         smoothedMs = smoothedMs > 0 ? smoothedMs * 0.8 + elapsedMs * 0.2 : elapsedMs
+        jobsSinceTextureCacheFlush += 1
+        if jobsSinceTextureCacheFlush >= Self.textureCacheFlushInterval {
+            jobsSinceTextureCacheFlush = 0
+            VideoEnhancementMetalContext.shared.flushTextureCache()
+        }
         return makeResult(job, interpolation: interpolation, original: originalOutcome)
     }
 
@@ -1308,6 +1340,7 @@ private final class VideoFramePostProcessorPipeline {
                 superResolutionActive: job.isUpscaling,
                 forceInterpolation: forceFI,
                 playbackRate: job.playbackRate,
+                cancellationToken: job.cancellationToken,
                 hasTimeRemaining: hasTimeRemaining
             ) {
             case .passthrough, .interpolated:
@@ -1329,6 +1362,7 @@ private final class VideoFramePostProcessorPipeline {
                         superResolutionActive: job.isUpscaling,
                         forceInterpolation: forceFI,
                         playbackRate: job.playbackRate,
+                        cancellationToken: job.cancellationToken,
                         hasTimeRemaining: hasTimeRemaining
                     ) {
                     case .passthrough, .interpolated:
@@ -1346,7 +1380,9 @@ private final class VideoFramePostProcessorPipeline {
             }
         }
         guard hasTimeRemaining() else {
-            stage.bypassReason = "Interpolation deadline"
+            stage.bypassReason = job.cancellationToken.isCancelled
+                ? VisionInterpolationFailure.cancelled.rawValue
+                : "Interpolation deadline"
             return stage
         }
         switch await interpolate(
@@ -1357,6 +1393,7 @@ private final class VideoFramePostProcessorPipeline {
             superResolutionActive: job.isUpscaling,
             forceInterpolation: forceFI,
             playbackRate: job.playbackRate,
+            cancellationToken: job.cancellationToken,
             hasTimeRemaining: hasTimeRemaining
         ) {
         case let .interpolated(frames):
@@ -1385,6 +1422,7 @@ private final class VideoFramePostProcessorPipeline {
                     superResolutionActive: job.isUpscaling,
                     forceInterpolation: forceFI,
                     playbackRate: job.playbackRate,
+                    cancellationToken: job.cancellationToken,
                     hasTimeRemaining: hasTimeRemaining
                 )
                 if hasTimeRemaining(),
@@ -1396,6 +1434,7 @@ private final class VideoFramePostProcessorPipeline {
                        superResolutionActive: job.isUpscaling,
                        forceInterpolation: forceFI,
                        playbackRate: job.playbackRate,
+                       cancellationToken: job.cancellationToken,
                        hasTimeRemaining: hasTimeRemaining
                    ) {
                     stage.inputFPS = plan.sourceFPS
@@ -1418,7 +1457,7 @@ private final class VideoFramePostProcessorPipeline {
     private static func preservesInterpolationReference(forBypassReason reason: String) -> Bool {
         let lower = reason.lowercased()
         return lower.contains("deadline") || lower.contains("pool") || lower.contains("busy")
-            || lower.contains("exhausted")
+            || lower.contains("exhausted") || lower.contains("cancelled")
     }
 
     private func runMetalFXStage(
@@ -1606,6 +1645,7 @@ private final class VideoFramePostProcessorPipeline {
         superResolutionActive: Bool,
         forceInterpolation: Bool,
         playbackRate: Double,
+        cancellationToken: VideoEnhancementJobCancellationToken? = nil,
         hasTimeRemaining: @Sendable () -> Bool
     ) async -> VideoInterpolationBackendOutcome {
         switch backend.resolved() {
@@ -1620,6 +1660,7 @@ private final class VideoFramePostProcessorPipeline {
                 superResolutionActive: superResolutionActive,
                 forceInterpolation: forceInterpolation,
                 playbackRate: playbackRate,
+                cancellationToken: cancellationToken,
                 hasTimeRemaining: hasTimeRemaining
             )
         case .visionOpticalFlow, .auto:
@@ -1630,6 +1671,7 @@ private final class VideoFramePostProcessorPipeline {
                 superResolutionActive: superResolutionActive,
                 forceInterpolation: forceInterpolation,
                 playbackRate: playbackRate,
+                cancellationToken: cancellationToken,
                 hasTimeRemaining: hasTimeRemaining
             )
         }

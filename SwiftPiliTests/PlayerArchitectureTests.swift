@@ -1740,7 +1740,7 @@ struct PlayerArchitectureTests {
         let srFi120 = VideoEnhancementPoolLimits.computeSizing(
             sourceFPS: 30, outputFPS: 120, maxPhasesPerPair: 3, underMemoryPressure: false
         )
-        #expect(srFi120.lead == 0.26)
+        #expect(srFi120.lead == 0.30)
         #expect(srFi120.superResolutionFrames >= Int(ceil((srFi120.lead + 0.10) * 120)) + 3)
         #expect(srFi120.interpolationFrames(phaseCount: 3) >= 3 * Int(ceil((srFi120.lead + 0.10) * 30)))
 

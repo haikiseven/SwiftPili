@@ -54,10 +54,8 @@ enum VideoEnhancementPoolLimits {
             lead = 0.16
         } else if forceFrameInterpolation {
             lead = Self.forceLead
-        } else if safeOutputFPS > 70 {
-            lead = 0.26
         } else {
-            lead = 0.30
+            lead = Self.defaultLead
         }
 
         let srFrames: Int
@@ -173,6 +171,144 @@ struct VideoEnhancementDeadlines: Sendable {
 
     func workDeadline(upscaling: Bool) -> ContinuousClock.Instant {
         upscaling ? original : midpoint ?? original
+    }
+}
+
+/// Thread-safe per-job cancellation token allowing the renderer on `@MainActor` to immediately
+/// abort an in-flight background enhancement job (including `VNRequest.cancel()`) without waiting
+/// for a stale Vision optical flow pass to finish naturally.
+final class VideoEnhancementJobCancellationToken: Sendable {
+    private struct State: Sendable {
+        var isCancelled = false
+        var handlers: [@Sendable () -> Void] = []
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var isCancelled: Bool {
+        state.withLock { $0.isCancelled }
+    }
+
+    func cancel() {
+        let handlersToInvoke: [@Sendable () -> Void] = state.withLock { current in
+            guard !current.isCancelled else { return [] }
+            current.isCancelled = true
+            let extracted = current.handlers
+            current.handlers.removeAll()
+            return extracted
+        }
+        for handler in handlersToInvoke {
+            handler()
+        }
+    }
+
+    func onCancel(_ handler: @escaping @Sendable () -> Void) {
+        let alreadyCancelled = state.withLock { current -> Bool in
+            if current.isCancelled {
+                return true
+            }
+            current.handlers.append(handler)
+            return false
+        }
+        if alreadyCancelled {
+            handler()
+        }
+    }
+}
+
+/// Breaks tail-chasing enhancement deadline spirals by briefly bypassing raw frames until
+/// presentation runway refills to a healthy margin, without requiring user pause/resume.
+struct EnhancementRunwayRecoveryState: Equatable, Sendable {
+    static let maxTargetRecoveryDelay: TimeInterval = 0.120
+    static let minTargetRecoveryDelay: TimeInterval = 0.055
+    static let maxBypassedFramesWhenIdle = 6
+
+    private(set) var isRecovering = false
+    private(set) var bypassedFramesInRecovery = 0
+
+    static func targetRecoveryDelay(
+        preferredLeadSeconds: TimeInterval,
+        playbackRate: Double
+    ) -> TimeInterval {
+        let safeRate = (playbackRate.isFinite && playbackRate > 0) ? playbackRate : 1.0
+        let safeLead = preferredLeadSeconds.isFinite ? preferredLeadSeconds : VideoEnhancementPoolLimits.defaultLead
+        let maxWallLead = max(0.08, safeLead) / max(1.0, safeRate)
+        return min(maxTargetRecoveryDelay, max(minTargetRecoveryDelay, maxWallLead * 0.55))
+    }
+
+    static func lowWaterEntryDelay(
+        preferredLeadSeconds: TimeInterval,
+        playbackRate: Double
+    ) -> TimeInterval {
+        let target = targetRecoveryDelay(
+            preferredLeadSeconds: preferredLeadSeconds,
+            playbackRate: playbackRate
+        )
+        return min(0.042, target * 0.55)
+    }
+
+    mutating func noteDeadlineExpired(forceInterpolation: Bool) {
+        guard !forceInterpolation else {
+            reset()
+            return
+        }
+        isRecovering = true
+        bypassedFramesInRecovery = 0
+    }
+
+    mutating func reset() {
+        isRecovering = false
+        bypassedFramesInRecovery = 0
+    }
+
+    mutating func shouldBypassFrameToRefillRunway(
+        midpointDelay: TimeInterval?,
+        resolvedBackend: VideoFrameInterpolationBackend,
+        canUpscale: Bool,
+        forceInterpolation: Bool,
+        isWorkerBusy: Bool,
+        preferredLeadSeconds: TimeInterval,
+        playbackRate: Double
+    ) -> Bool {
+        if forceInterpolation {
+            reset()
+            return false
+        }
+        _ = canUpscale
+        let target = Self.targetRecoveryDelay(
+            preferredLeadSeconds: preferredLeadSeconds,
+            playbackRate: playbackRate
+        )
+        let lowWater = Self.lowWaterEntryDelay(
+            preferredLeadSeconds: preferredLeadSeconds,
+            playbackRate: playbackRate
+        )
+
+        if !isRecovering {
+            if let delay = midpointDelay,
+               resolvedBackend == .visionOpticalFlow,
+               delay < lowWater {
+                isRecovering = true
+                bypassedFramesInRecovery = 0
+            }
+        }
+
+        guard isRecovering else { return false }
+
+        let delay = midpointDelay ?? 0
+        if delay >= target {
+            reset()
+            return false
+        }
+        if !isWorkerBusy,
+           bypassedFramesInRecovery >= Self.maxBypassedFramesWhenIdle,
+           delay >= 0.025 {
+            reset()
+            return false
+        }
+
+        bypassedFramesInRecovery += 1
+        return true
     }
 }
 

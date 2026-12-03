@@ -1,4 +1,6 @@
+import CoreVideo
 import Foundation
+import os
 import Testing
 @testable import SwiftPili
 
@@ -408,5 +410,293 @@ struct Track2FrameInterpolationBackendTests {
         fiOff.frameInterpolationEnabled = false
         #expect(processor.updateConfiguration(fiOff) == .fullPipelineReset)
         #expect(processor.telemetry.activeFrameInterpolationBackendLabel == nil)
+    }
+
+    @Test("VideoEnhancementJobCancellationToken handles pre-cancel, post-cancel, idempotency, and thread safety")
+    func jobCancellationTokenSemanticsAndThreadSafety() async {
+        let token = VideoEnhancementJobCancellationToken()
+        #expect(!token.isCancelled)
+
+        let preCancelCalls = OSAllocatedUnfairLock(initialState: 0)
+        token.onCancel {
+            preCancelCalls.withLock { $0 += 1 }
+        }
+        #expect(preCancelCalls.withLock { $0 } == 0)
+
+        // First cancel invokes pre-registered handler once; second cancel is idempotent.
+        token.cancel()
+        #expect(token.isCancelled)
+        #expect(preCancelCalls.withLock { $0 } == 1)
+
+        token.cancel()
+        #expect(token.isCancelled)
+        #expect(preCancelCalls.withLock { $0 } == 1)
+
+        // Post-cancel registration invokes handler immediately without needing another cancel().
+        let postCancelCalls = OSAllocatedUnfairLock(initialState: 0)
+        token.onCancel {
+            postCancelCalls.withLock { $0 += 1 }
+        }
+        #expect(postCancelCalls.withLock { $0 } == 1)
+
+        // Concurrent registration and cancellation across tasks invokes each handler exactly once.
+        let concurrentToken = VideoEnhancementJobCancellationToken()
+        let concurrentCount = OSAllocatedUnfairLock(initialState: 0)
+        let workerCount = 32
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<workerCount {
+                group.addTask {
+                    if i == workerCount / 2 {
+                        concurrentToken.cancel()
+                    }
+                    concurrentToken.onCancel {
+                        concurrentCount.withLock { $0 += 1 }
+                    }
+                }
+            }
+            group.addTask {
+                concurrentToken.cancel()
+            }
+        }
+        #expect(concurrentToken.isCancelled)
+        #expect(concurrentCount.withLock { $0 } == workerCount)
+    }
+
+    @Test("EnhancementRunwayRecoveryState breaks low-water and deadline spirals and scales across speeds/pressure")
+    func enhancementRunwayRecoveryStateLifecycle() {
+        // 1) Target & low-water delay scaling at 1x, 2x, and 0.16s memory-pressure lead.
+        let target1x = EnhancementRunwayRecoveryState.targetRecoveryDelay(
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(abs(target1x - 0.120) < 1e-9)
+        let lowWater1x = EnhancementRunwayRecoveryState.lowWaterEntryDelay(
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(abs(lowWater1x - 0.042) < 1e-9)
+
+        let target2x = EnhancementRunwayRecoveryState.targetRecoveryDelay(
+            preferredLeadSeconds: 0.30,
+            playbackRate: 2.0
+        )
+        #expect(target2x <= 0.090)
+        #expect(abs(target2x - 0.0825) < 1e-9)
+
+        let targetPressure = EnhancementRunwayRecoveryState.targetRecoveryDelay(
+            preferredLeadSeconds: 0.16,
+            playbackRate: 1.0
+        )
+        #expect(targetPressure <= 0.090)
+        #expect(abs(targetPressure - 0.088) < 1e-9)
+
+        // 2) Proactive entry for Vision Flow when midpointDelay < 42ms: bypasses 3 frames (30 -> 63 -> 96ms),
+        //    then exits IMMEDIATELY on the 4th frame (129ms >= 120ms) EVEN WHEN isWorkerBusy == true!
+        var state = EnhancementRunwayRecoveryState()
+        #expect(!state.isRecovering)
+
+        // Healthy delay does not trigger recovery.
+        let healthyBypass = state.shouldBypassFrameToRefillRunway(
+            midpointDelay: 0.080,
+            resolvedBackend: .visionOpticalFlow,
+            canUpscale: false,
+            forceInterpolation: false,
+            isWorkerBusy: false,
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(!healthyBypass)
+        #expect(!state.isRecovering)
+
+        // Non-Vision backend does not enter proactive recovery on < 42ms.
+        let vtProactiveBypass = state.shouldBypassFrameToRefillRunway(
+            midpointDelay: 0.030,
+            resolvedBackend: .videoToolbox,
+            canUpscale: false,
+            forceInterpolation: false,
+            isWorkerBusy: false,
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(!vtProactiveBypass)
+        #expect(!state.isRecovering)
+
+        // Proactive Vision Flow entry on 30ms -> bypasses 30ms, 63ms, 96ms.
+        for (index, delay) in [0.030, 0.063, 0.096].enumerated() {
+            let shouldBypass = state.shouldBypassFrameToRefillRunway(
+                midpointDelay: delay,
+                resolvedBackend: .visionOpticalFlow,
+                canUpscale: false,
+                forceInterpolation: false,
+                isWorkerBusy: true,
+                preferredLeadSeconds: 0.30,
+                playbackRate: 1.0
+            )
+            #expect(shouldBypass)
+            #expect(state.isRecovering)
+            #expect(state.bypassedFramesInRecovery == index + 1)
+        }
+
+        // 4th frame hits 129ms >= 120ms: exits recovery immediately even with isWorkerBusy == true.
+        let fourthBypass = state.shouldBypassFrameToRefillRunway(
+            midpointDelay: 0.129,
+            resolvedBackend: .visionOpticalFlow,
+            canUpscale: false,
+            forceInterpolation: false,
+            isWorkerBusy: true,
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(!fourthBypass)
+        #expect(!state.isRecovering)
+        #expect(state.bypassedFramesInRecovery == 0)
+
+        // 3) Reactive entry via noteDeadlineExpired recovers even when midpointDelay is nil initially.
+        state.noteDeadlineExpired(forceInterpolation: false)
+        #expect(state.isRecovering)
+        let nilDelayBypass = state.shouldBypassFrameToRefillRunway(
+            midpointDelay: nil,
+            resolvedBackend: .visionOpticalFlow,
+            canUpscale: true,
+            forceInterpolation: false,
+            isWorkerBusy: true,
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(nilDelayBypass)
+        #expect(state.bypassedFramesInRecovery == 1)
+        let recoveredBypass = state.shouldBypassFrameToRefillRunway(
+            midpointDelay: 0.125,
+            resolvedBackend: .visionOpticalFlow,
+            canUpscale: true,
+            forceInterpolation: false,
+            isWorkerBusy: true,
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(!recoveredBypass)
+        #expect(!state.isRecovering)
+
+        // 4) Near-EOF safety hatch exits after maxBypassedFramesWhenIdle when worker is idle and delay >= 25ms.
+        state.noteDeadlineExpired(forceInterpolation: false)
+        for step in 1...EnhancementRunwayRecoveryState.maxBypassedFramesWhenIdle {
+            let bypassed = state.shouldBypassFrameToRefillRunway(
+                midpointDelay: 0.040,
+                resolvedBackend: .visionOpticalFlow,
+                canUpscale: false,
+                forceInterpolation: false,
+                isWorkerBusy: false,
+                preferredLeadSeconds: 0.30,
+                playbackRate: 1.0
+            )
+            #expect(bypassed)
+            #expect(state.bypassedFramesInRecovery == step)
+        }
+        let exitOnHatch = state.shouldBypassFrameToRefillRunway(
+            midpointDelay: 0.040,
+            resolvedBackend: .visionOpticalFlow,
+            canUpscale: false,
+            forceInterpolation: false,
+            isWorkerBusy: false,
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(!exitOnHatch)
+        #expect(!state.isRecovering)
+        #expect(state.bypassedFramesInRecovery == 0)
+
+        // 5) Force interpolation never enters recovery and clears any active recovery state.
+        state.noteDeadlineExpired(forceInterpolation: true)
+        #expect(!state.isRecovering)
+        let forceProactiveBypass = state.shouldBypassFrameToRefillRunway(
+            midpointDelay: 0.010,
+            resolvedBackend: .visionOpticalFlow,
+            canUpscale: false,
+            forceInterpolation: true,
+            isWorkerBusy: true,
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(!forceProactiveBypass)
+        #expect(!state.isRecovering)
+
+        state.noteDeadlineExpired(forceInterpolation: false)
+        #expect(state.isRecovering)
+        let forceClearBypass = state.shouldBypassFrameToRefillRunway(
+            midpointDelay: 0.010,
+            resolvedBackend: .visionOpticalFlow,
+            canUpscale: false,
+            forceInterpolation: true,
+            isWorkerBusy: true,
+            preferredLeadSeconds: 0.30,
+            playbackRate: 1.0
+        )
+        #expect(!forceClearBypass)
+        #expect(!state.isRecovering)
+    }
+
+    @Test("VideoFramePostProcessor.cancelInFlightJob cancels an active token cleanly and resets on completion")
+    func postProcessorCancelInFlightJobCancelsTokenCleanly() async {
+        var rawBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            16,
+            16,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            nil,
+            &rawBuffer
+        )
+        guard status == kCVReturnSuccess, let pixelBuffer = rawBuffer else {
+            Issue.record("Failed to allocate test CVPixelBuffer")
+            return
+        }
+
+        let processor = VideoFramePostProcessor()
+        defer { processor.tearDown() }
+
+        // Calling cancelInFlightJob while idle is a safe no-op.
+        #expect(!processor.isBusy)
+        #expect(!processor.isInFlightJobCancelled)
+        processor.cancelInFlightJob()
+        #expect(!processor.isInFlightJobCancelled)
+
+        let prevFrame = MediaVideoFrame(pts: 1.0, duration: 1.0 / 30.0, pixelBuffer: pixelBuffer)
+        let currFrame = MediaVideoFrame(pts: 1.0 + 1.0 / 30.0, duration: 1.0 / 30.0, pixelBuffer: pixelBuffer)
+        let config = VideoEnhancementConfiguration(
+            frameInterpolationEnabled: true,
+            frameInterpolationBackend: .visionOpticalFlow,
+            interpolationRate: .fps60
+        )
+        let admission = VideoEnhancementAdmission(
+            configuration: config,
+            superResolution: nil,
+            superResolutionBypassReason: "Off",
+            interpolationPlan: VideoFrameInterpolationPlan(
+                previousPTS: prevFrame.pts,
+                currentPTS: currFrame.pts,
+                interval: 1.0 / 30.0,
+                rate: .fps60,
+                supportsArbitraryPhases: true
+            ),
+            interpolationBypassReason: nil,
+            activeOriginalDuration: 1.0 / 60.0
+        )
+        let deadlines = VideoEnhancementDeadlines(
+            original: ContinuousClock.now.advanced(by: .seconds(1)),
+            midpoint: ContinuousClock.now.advanced(by: .seconds(1))
+        )
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            processor.submit(currFrame, previous: prevFrame, admission: admission, deadlines: deadlines) { _ in }
+            #expect(processor.isBusy)
+            #expect(!processor.isInFlightJobCancelled)
+            processor.cancelInFlightJob()
+            #expect(processor.isInFlightJobCancelled)
+            processor.notifyWhenIdle {
+                continuation.resume()
+            }
+        }
+        #expect(!processor.isBusy)
+        #expect(!processor.isInFlightJobCancelled)
     }
 }

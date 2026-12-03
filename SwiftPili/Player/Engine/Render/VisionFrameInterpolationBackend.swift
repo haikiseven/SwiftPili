@@ -243,6 +243,7 @@ final class VisionFrameInterpolationBackend {
         superResolutionActive: Bool = false,
         forceInterpolation: Bool = false,
         playbackRate: Double = 1.0,
+        cancellationToken: VideoEnhancementJobCancellationToken? = nil,
         hasTimeRemaining: @Sendable () -> Bool
     ) async -> VideoInterpolationBackendOutcome {
         #if targetEnvironment(simulator)
@@ -272,7 +273,7 @@ final class VisionFrameInterpolationBackend {
         // can interpolate immediately without waiting an extra frame to rebuild reference state.
         let previous = previousFrame
         previousFrame = frame
-        guard !Task.isCancelled else {
+        guard !Task.isCancelled, cancellationToken?.isCancelled != true else {
             return .bypassed(reason: VisionInterpolationFailure.cancelled.rawValue)
         }
         guard let plan, let previous else { return .passthrough }
@@ -280,6 +281,9 @@ final class VisionFrameInterpolationBackend {
         let speed = (playbackRate.isFinite && playbackRate > 0) ? playbackRate : 1.0
         let wallFPS = plan.sourceFPS * speed
         guard hasTimeRemaining() else {
+            if Task.isCancelled || cancellationToken?.isCancelled == true {
+                return .bypassed(reason: VisionInterpolationFailure.cancelled.rawValue)
+            }
             adaptiveController.recordDeadlineMiss(
                 sourceFPS: wallFPS,
                 phaseCount: plan.phases.count,
@@ -318,6 +322,7 @@ final class VisionFrameInterpolationBackend {
                     plan: plan,
                     profile: profile,
                     resources: resources,
+                    cancellationToken: cancellationToken,
                     hasTimeRemaining: hasTimeRemaining
                 )
             } catch {
@@ -361,9 +366,19 @@ final class VisionFrameInterpolationBackend {
         return replacement
     }
 
-    private static func checkBudget(_ hasTimeRemaining: @Sendable () -> Bool) throws {
-        if Task.isCancelled { throw VisionInterpolationFailure.cancelled }
-        guard hasTimeRemaining() else { throw VisionInterpolationFailure.deadline }
+    private static func checkBudget(
+        _ hasTimeRemaining: @Sendable () -> Bool,
+        cancellationToken: VideoEnhancementJobCancellationToken? = nil
+    ) throws {
+        if Task.isCancelled || cancellationToken?.isCancelled == true {
+            throw VisionInterpolationFailure.cancelled
+        }
+        if !hasTimeRemaining() {
+            if Task.isCancelled || cancellationToken?.isCancelled == true {
+                throw VisionInterpolationFailure.cancelled
+            }
+            throw VisionInterpolationFailure.deadline
+        }
     }
 
     private func interpolate(
@@ -372,19 +387,22 @@ final class VisionFrameInterpolationBackend {
         plan: VideoFrameInterpolationPlan,
         profile: OpticalFlowQualityProfile,
         resources: VisionInterpolationMetal,
+        cancellationToken: VideoEnhancementJobCancellationToken? = nil,
         hasTimeRemaining: @Sendable () -> Bool
     ) async throws -> [CVPixelBuffer] {
-        try Self.checkBudget(hasTimeRemaining)
+        try Self.checkBudget(hasTimeRemaining, cancellationToken: cancellationToken)
         let pair = try await resources.preparePair(previous: previous, current: current, profile: profile)
         let flowBuffer = try await Self.computeVisionFlow(
             previousAnalysis: pair.previousAnalysis,
             currentAnalysis: pair.currentAnalysis,
             accuracy: profile.visionAccuracy,
+            cancellationToken: cancellationToken,
             hasTimeRemaining: hasTimeRemaining
         )
         let forwardFlow = try resources.bindFlow(flowBuffer, for: pair)
-        try Self.checkBudget(hasTimeRemaining)
+        try Self.checkBudget(hasTimeRemaining, cancellationToken: cancellationToken)
         let outputs = try await resources.synthesize(pair, forwardFlow: forwardFlow, phases: plan.phases)
+        try Self.checkBudget(hasTimeRemaining, cancellationToken: cancellationToken)
 
         // Preserve full SDR / 10-bit PQ / HLG / Dolby Vision color & mastering metadata on synthesized frames.
         let outputColorSpace: ScaledVideoOutputMetadata.OutputColorSpace =
@@ -416,9 +434,10 @@ final class VisionFrameInterpolationBackend {
         previousAnalysis: CVPixelBuffer,
         currentAnalysis: CVPixelBuffer,
         accuracy: VNGenerateOpticalFlowRequest.ComputationAccuracy,
+        cancellationToken: VideoEnhancementJobCancellationToken? = nil,
         hasTimeRemaining: @Sendable () -> Bool
     ) async throws -> CVPixelBuffer {
-        try checkBudget(hasTimeRemaining)
+        try checkBudget(hasTimeRemaining, cancellationToken: cancellationToken)
         let inputs = forwardFlowInputs(
             previousAnalysis: previousAnalysis,
             currentAnalysis: currentAnalysis
@@ -446,12 +465,16 @@ final class VisionFrameInterpolationBackend {
                     orientation: .up,
                     options: options
                 )
+                cancellationToken?.onCancel {
+                    cancellation.request.cancel()
+                }
                 do {
                     try handler.perform([request])
                 } catch {
-                    try checkBudget(hasTimeRemaining)
+                    try checkBudget(hasTimeRemaining, cancellationToken: cancellationToken)
                     throw VisionInterpolationFailure.vision
                 }
+                try checkBudget(hasTimeRemaining, cancellationToken: cancellationToken)
                 guard let buffer = request.results?.first?.pixelBuffer else {
                     throw VisionInterpolationFailure.flowLayout
                 }
