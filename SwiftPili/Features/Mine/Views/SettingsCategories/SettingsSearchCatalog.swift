@@ -267,6 +267,16 @@ private extension SettingsSearchCatalog {
             keywords: ["home", "layout", "grid", "list", "feed", "column", "首页", "排布", "布局", "网格", "列表", "双列", "单列"]
         ),
         SettingsSearchEntry(
+            id: "appearance.homeChannels",
+            category: .appearanceLayout,
+            titleKey: "Customize Home Channels",
+            chineseTitle: "自定义首页频道",
+            sectionTitleKey: "Feed & Layout",
+            sectionChineseTitle: "首页与封面布局",
+            symbol: "slider.horizontal.3",
+            keywords: ["home", "channel", "tab", "order", "hide", "ranking", "customize", "首页", "频道", "排序", "隐藏", "自定义", "排行榜"]
+        ),
+        SettingsSearchEntry(
             id: "appearance.ipadDetail",
             category: .appearanceLayout,
             titleKey: "iPad Detail Layout",
@@ -628,6 +638,26 @@ private extension SettingsSearchCatalog {
             symbol: "doc.on.clipboard",
             keywords: ["clipboard", "paste", "link", "url", "bvid", "privacy", "剪贴板", "粘贴板", "链接识别", "自动识别", "隐私"]
         ),
+        SettingsSearchEntry(
+            id: "community.pauseWatchHistory",
+            category: .communityPrivacy,
+            titleKey: "Pause Watch History",
+            chineseTitle: "无痕观看（暂停观看历史）",
+            sectionTitleKey: "Privacy & Safety",
+            sectionChineseTitle: "隐私与安全",
+            symbol: "eye.slash",
+            keywords: ["incognito", "history", "pause", "private", "shadow", "无痕", "暂停历史", "观看历史", "隐私"]
+        ),
+        SettingsSearchEntry(
+            id: "community.spotlightIndexing",
+            category: .communityPrivacy,
+            titleKey: "Spotlight Indexing",
+            chineseTitle: "聚焦搜索索引",
+            sectionTitleKey: "Privacy & Safety",
+            sectionChineseTitle: "隐私与安全",
+            symbol: "magnifyingglass.circle",
+            keywords: ["spotlight", "search", "index", "handoff", "system", "聚焦", "聚焦搜索", "系统搜索", "索引", "接力"]
+        ),
     ]
 
     static let networkStorageEntries: [SettingsSearchEntry] = [
@@ -793,6 +823,16 @@ private extension SettingsSearchCatalog {
             sectionChineseTitle: "实验与向导",
             symbol: "wand.and.stars",
             keywords: ["setup", "wizard", "onboarding", "guide", "initial", "向导", "初始设置", "引导"]
+        ),
+        SettingsSearchEntry(
+            id: "diagnostics.settingsBackup",
+            category: .diagnosticsAbout,
+            titleKey: "Settings Backup & Restore",
+            chineseTitle: "全量配置备份与恢复",
+            sectionTitleKey: "Experiments & Setup",
+            sectionChineseTitle: "实验与向导",
+            symbol: "arrow.up.arrow.down.circle",
+            keywords: ["backup", "restore", "export", "import", "json", "settings", "sideload", "备份", "恢复", "导出", "导入", "配置", "侧载", "换机"]
         ),
         SettingsSearchEntry(
             id: "diagnostics.about",

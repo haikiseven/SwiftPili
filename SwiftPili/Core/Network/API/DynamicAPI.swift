@@ -140,18 +140,134 @@ enum DynamicAPI {
         )
     }
 
-    static func createMoment(text: String) async throws(BiliError) -> CreateDynamicResult {
+    static func buildCreateMomentDynReq(
+        text: String,
+        pictures: [ComposedPicture] = []
+    ) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let contents: [[String: Any]] = trimmed.isEmpty
+            ? []
+            : [[
+                "raw_text": trimmed,
+                "type": 1,
+                "biz_id": "",
+            ]]
+        var payload: [String: Any] = [
+            "content": ["contents": contents],
+            "scene": pictures.isEmpty ? 1 : 2,
+        ]
+        if !pictures.isEmpty {
+            payload["pics"] = pictures.map { pic -> [String: Any] in
+                [
+                    "img_src": pic.imgSrc,
+                    "img_width": Int(pic.width.rounded()),
+                    "img_height": Int(pic.height.rounded()),
+                    "img_size": max(1.0, (pic.width * pic.height) / 10_000.0),
+                ]
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8) else {
+            return "{\"content\":{\"contents\":[{\"raw_text\":\"\(trimmed.jsonEscaped)\",\"type\":1,\"biz_id\":\"\"}]},\"scene\":1}"
+        }
+        return json
+    }
+
+    static func createMoment(
+        text: String,
+        pictures: [ComposedPicture] = []
+    ) async throws(BiliError) -> CreateDynamicResult {
         guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
         return try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/dynamic/feed/create/dyn",
                 method: .post,
                 params: [
-                    "dyn_req": "{\"content\":{\"contents\":[{\"raw_text\":\"\(text.jsonEscaped)\",\"type\":1,\"biz_id\":\"\"}]},\"scene\":1}",
+                    "dyn_req": buildCreateMomentDynReq(text: text, pictures: pictures),
                     "csrf": csrf,
-                ],
+                ]
             ),
             type: CreateDynamicResult.self
         )
+    }
+
+    static func deleteDynamic(dynamicId: String) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/dynamic_svr/v1/dynamic_svr/rm_dynamic",
+                method: .post,
+                params: [
+                    "dynamic_id": dynamicId,
+                    "csrf_token": csrf,
+                    "csrf": csrf,
+                ],
+                baseURL: "https://api.vc.bilibili.com"
+            ),
+            type: EmptyResult.self
+        )
+    }
+}
+
+enum MomentDraftStore {
+    private static let keyPrefix = "swiftpili_moment_draft_"
+
+    static func accountScope() -> String {
+        AuthManager.shared.dedeUserID ?? "guest"
+    }
+
+    static func load(
+        accountScope: String = accountScope(),
+        defaults: UserDefaults = .standard
+    ) -> String {
+        defaults.string(forKey: keyPrefix + accountScope) ?? ""
+    }
+
+    static func save(
+        _ text: String,
+        accountScope: String = accountScope(),
+        defaults: UserDefaults = .standard
+    ) {
+        let key = keyPrefix + accountScope
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            defaults.removeObject(forKey: key)
+        } else {
+            defaults.set(text, forKey: key)
+        }
+    }
+
+    static func clear(
+        accountScope: String = accountScope(),
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.removeObject(forKey: keyPrefix + accountScope)
+    }
+}
+
+@MainActor
+final class MomentDeletionSyncCenter {
+    static let shared = MomentDeletionSyncCenter()
+
+    private var observers: [ObjectIdentifier: (String) -> Void] = [:]
+
+    func addObserver<Owner: AnyObject>(
+        _ owner: Owner,
+        handler: @escaping @MainActor (Owner, String) -> Void
+    ) {
+        let key = ObjectIdentifier(owner)
+        observers[key] = { [weak owner] dynamicId in
+            guard let owner else { return }
+            handler(owner, dynamicId)
+        }
+    }
+
+    func removeObserver(_ owner: AnyObject) {
+        observers.removeValue(forKey: ObjectIdentifier(owner))
+    }
+
+    func publishDeleted(dynamicId: String) {
+        for handler in observers.values {
+            handler(dynamicId)
+        }
     }
 }

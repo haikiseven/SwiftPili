@@ -97,6 +97,15 @@ final class SponsorBlockManager {
 
     private init() {}
 
+    func reloadFromDefaults() {
+        isEnabled = UserDefaults.standard.object(forKey: Key.enabled) as? Bool ?? true
+        showOnProgressBar = UserDefaults.standard.object(forKey: Key.showOnBar) as? Bool ?? true
+        showSkipNotice = UserDefaults.standard.object(forKey: Key.showNotice) as? Bool ?? true
+        customServer = UserDefaults.standard.string(forKey: Key.server) ?? ""
+        minVotes = UserDefaults.standard.object(forKey: Key.minVotes) as? Int ?? -1
+        actions = Self.loadActions()
+    }
+
     // MARK: Loading
 
     func load(videoID: String, cid: Int?) async {

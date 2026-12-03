@@ -95,6 +95,54 @@ extension UserSpaceViewModel {
         await fetchVideos(mid: mid, generation: generation, replaceExisting: true)
     }
 
+    func updateVideoOrder(_ order: UserSpaceVideoOrder, mid: Int) async {
+        guard videoOrder != order else { return }
+        videoOrder = order
+        await reloadVideosWithCurrentQuery(mid: mid)
+    }
+
+    func submitVideoSearch(mid: Int) async {
+        let normalized = videoSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized != submittedVideoQuery else { return }
+        submittedVideoQuery = normalized
+        await reloadVideosWithCurrentQuery(mid: mid)
+    }
+
+    func clearVideoSearch(mid: Int) async {
+        videoSearchQuery = ""
+        guard !submittedVideoQuery.isEmpty else { return }
+        submittedVideoQuery = ""
+        await reloadVideosWithCurrentQuery(mid: mid)
+    }
+
+    func reloadVideosWithCurrentQuery(mid: Int) async {
+        let generation = loadGeneration
+        isLoadingVideos = false
+        videoPage = 1
+        videosHaveMore = true
+        videosLoadFailed = false
+        await fetchVideos(mid: mid, generation: generation, replaceExisting: true)
+    }
+
+    func loadCollectionsIfNeeded(mid: Int, force: Bool = false) async {
+        guard force || !attemptedCollections, !isLoadingCollections else { return }
+        let generation = loadGeneration
+        isLoadingCollections = true
+        defer {
+            if loadGeneration == generation {
+                isLoadingCollections = false
+                if !Task.isCancelled { attemptedCollections = true }
+            }
+        }
+        do {
+            let loaded = try await UserAPI.getUserCollections(mid: mid)
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+            userCollections = loaded
+        } catch {
+            PlayerLog.log("[UserSpace] collections failed: \(error)")
+        }
+    }
+
     func fetchVideos(mid: Int, generation: UInt64, replaceExisting: Bool) async {
         guard !isLoadingVideos, replaceExisting || videosHaveMore else { return }
         let requestedPage = replaceExisting ? 1 : videoPage
@@ -107,7 +155,12 @@ extension UserSpaceViewModel {
         }
 
         do {
-            let result = try await MessageAPI.getUserVideos(mid: mid, pn: requestedPage)
+            let result = try await MessageAPI.getUserVideos(
+                mid: mid,
+                pn: requestedPage,
+                order: videoOrder.rawValue,
+                keyword: submittedVideoQuery
+            )
             guard !Task.isCancelled, loadGeneration == generation else { return }
             let fresh = result.list?.vlist ?? []
             if replaceExisting {

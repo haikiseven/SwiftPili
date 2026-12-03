@@ -66,9 +66,13 @@ struct SearchView: View {
         }
         .onAppear {
             isScreenVisible = true
-            if viewModel.keyword.isEmpty { isSearchFocused = true } else if initialKeyword != nil {
-                if !viewModel.hasSearched { runSearch() }
+            if initialKeyword != nil, !viewModel.hasSearched {
+                runSearch()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .appKeyboardFocusSearchRequested)) { _ in
+            guard isScreenVisible else { return }
+            isSearchFocused = true
         }
         .onDisappear { isScreenVisible = false }
         .onChange(of: isSearchFocused) { _, focused in if !focused { viewModel.clearSuggestions() } }
@@ -112,7 +116,7 @@ private struct SearchIdleContentView: View {
             .measuringContentWidth(into: $contentWidth).padding(AppSpacing.l)
             .searchReadableColumn()
         }
-        .scrollDismissesKeyboard(.immediately)
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private var historySection: some View {
@@ -185,17 +189,20 @@ private struct SearchResultsContainer: View {
 
     private static let tabKeys: [SearchType: String] = [
         .all: "SearchTabAll", .video: "Videos", .bangumi: "Bangumi",
-        .liveRoom: "Live", .user: "Users", .article: "Articles",
+        .mediaFT: "Movies & TV", .liveRoom: "Live", .user: "Users", .article: "Articles",
     ]
 
     private var showsFilterBar: Bool {
-        viewModel.selectedType != .bangumi && viewModel.selectedType != .liveRoom
+        switch viewModel.selectedType {
+        case .all, .video, .user, .article: true
+        case .bangumi, .mediaFT, .liveRoom: false
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             SectionTabBar(
-                values: [SearchType.all, .video, .bangumi, .liveRoom, .user, .article],
+                values: [SearchType.all, .video, .bangumi, .mediaFT, .liveRoom, .user, .article],
                 selection: viewModel.selectedType,
                 isScrollable: true,
                 enablesSelectionHaptic: true,
@@ -346,7 +353,7 @@ private struct SearchSuggestionsOverlay: View {
             }
             .padding(.vertical, 4)
         }
-        .scrollDismissesKeyboard(.immediately)
+        .scrollDismissesKeyboard(.interactively)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).appAmbientBrowseBackground()
     }
 

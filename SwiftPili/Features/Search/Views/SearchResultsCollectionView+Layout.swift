@@ -76,8 +76,8 @@ extension SearchResultsCollectionViewController {
         UICollectionView.CellRegistration { cell, _, payload in
             cell.configure(SearchBangumiCell.Model(
                 title: payload.title, coverURL: payload.coverURL, seasonTypeName: payload.seasonTypeName,
-                score: payload.score, userCount: payload.userCount, areas: payload.areas,
-                styles: payload.styles, indexShow: payload.indexShow, desc: payload.desc
+                score: payload.score, userCount: payload.userCount, releaseYear: payload.releaseYear,
+                areas: payload.areas, styles: payload.styles, indexShow: payload.indexShow, desc: payload.desc
             ))
         }
     }
@@ -221,6 +221,7 @@ extension SearchResultsCollectionViewController {
     private func bucketTitle(for type: SearchType) -> String {
         switch type {
         case .bangumi: String(localized: "Anime")
+        case .mediaFT: String(localized: "Movies & TV")
         case .user: String(localized: "Users")
         case .liveRoom: String(localized: "Live")
         case .article: String(localized: "Articles")
@@ -313,11 +314,11 @@ extension SearchResultsCollectionViewController {
                 insets: NSDirectionalEdgeInsets(top: top, leading: hInset, bottom: bottom, trailing: hInset),
                 interGroupSpacing: UIKitFeedLayoutMetrics.gridRowSpacing
             )
-        case .bangumi, .article:
+        case .bangumi, .mediaFT, .article:
             let count = max(1, FeedColumnPolicy.columnCount(.videoRow, availableWidth: contentWidth))
             return makeLayoutSection(
                 columns: count,
-                estimatedHeight: entityType == .bangumi ? 136 : 96,
+                estimatedHeight: (entityType == .bangumi || entityType == .mediaFT) ? 136 : 96,
                 insets: NSDirectionalEdgeInsets(top: top, leading: hInset, bottom: bottom, trailing: hInset),
                 interGroupSpacing: UIKitFeedLayoutMetrics.listRowSpacing
             )
@@ -422,7 +423,7 @@ extension SearchResultsCollectionViewController {
         switch searchType {
         case .user: (0..<8).map { .skeletonUser($0) }
         case .liveRoom: (0..<max(liveColumnCount * 3, 6)).map { .skeletonLive($0) }
-        case .all, .video, .bangumi, .article: (0..<max(videoColumnCount * 4, 6)).map { .skeletonRow($0) }
+        case .all, .video, .bangumi, .mediaFT, .article: (0..<max(videoColumnCount * 4, 6)).map { .skeletonRow($0) }
         }
     }
 

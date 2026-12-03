@@ -122,6 +122,11 @@ struct LiveRoomView: View {
         )
     }
 
+    private var handoffTarget: HandoffTarget? {
+        guard isActiveLiveRoute, roomID > 0 else { return nil }
+        return .live(roomID: roomID, title: viewModel.roomInfo?.title ?? "")
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             bodyStageReader
@@ -233,6 +238,7 @@ struct LiveRoomView: View {
             isDanmakuFocused = false
             danmakuDraft.cancelSend()
         }
+        .biliHandoffActivity(handoffTarget)
     }
 
     private var bodyStageReader: some View {

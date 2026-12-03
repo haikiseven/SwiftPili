@@ -81,11 +81,18 @@ final class LiveDanmakuDraftModel {
         isSending = false
     }
 
-    func send(roomID: Int, viewModel: LiveRoomViewModel, dismissFocus: () -> Void) {
+    func send(
+        roomID: Int,
+        viewModel: LiveRoomViewModel,
+        keepFocus: Bool = true,
+        dismissFocus: () -> Void = {}
+    ) {
         let msg = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !msg.isEmpty, !isSending else { return }
         isSending = true
-        dismissFocus()
+        if !keepFocus {
+            dismissFocus()
+        }
         sendTask = Task {
             await viewModel.sendDanmaku(roomID: roomID, message: msg)
             isSending = false
@@ -146,12 +153,13 @@ struct LiveDanmakuInputBar: View {
                     }
                 }
                 .font(.callout)
+                .submitLabel(.send)
                 .focused(isFocused)
                 .onSubmit { triggerSend() }
                 .accessibilityLabel(Text("Live chat message"))
             }
-            .padding(.leading, IPadKeyboardComposerLayout.pillHorizontalPadding)
-            .padding(.vertical, IPadKeyboardComposerLayout.pillVerticalPadding)
+            .padding(.leading, UnifiedComposerMetrics.fieldHorizontalPadding)
+            .padding(.vertical, UnifiedComposerMetrics.fieldVerticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             FloatingComposerSendButton(
@@ -166,33 +174,20 @@ struct LiveDanmakuInputBar: View {
             .animation(motion.feedbackAnimation(normal: .easeInOut(duration: 0.2)), value: canSend)
             .animation(motion.feedbackAnimation(normal: .easeInOut(duration: 0.2)), value: draft.isSending)
         }
-        .frame(minHeight: IPadKeyboardComposerLayout.pillHeight)
+        .frame(minHeight: UnifiedComposerMetrics.barMinHeight)
 
         return Group {
             if isImmersive {
                 pill.liveImmersiveGlass(in: Capsule(), interactive: true)
             } else {
-                pill.background { fieldSurface }
+                pill.background {
+                    Capsule().fill(AppFill.inset)
+                }
             }
         }
     }
 
-    @ViewBuilder
-    private var fieldSurface: some View {
-        if style == .floating {
-            Color.clear.floatingGlassInputSurface(
-                in: Capsule(),
-                interactive: true,
-                reduceTransparency: reduceTransparency
-            )
-        } else {
-            Capsule().fill(AppFill.inset)
-        }
-    }
-
     private func triggerSend() {
-        draft.send(roomID: roomID, viewModel: viewModel) {
-            isFocused.wrappedValue = false
-        }
+        draft.send(roomID: roomID, viewModel: viewModel, keepFocus: true)
     }
 }

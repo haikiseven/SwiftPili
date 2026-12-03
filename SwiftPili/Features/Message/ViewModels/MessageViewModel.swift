@@ -116,6 +116,7 @@ final class MessageCenterViewModel {
             let result = try await MessageAPI.getUnreadCount()
             guard isCurrentInitialRequest(request) else { return }
             unread = result
+            MessageUnreadCenter.shared.apply(feedUnread: result, sessions: nil)
             PlayerLog.log(
                 "[MsgVM] unread: reply=\(result.reply ?? 0), at=\(result.at ?? 0), "
                     + "like=\(result.like ?? 0), sys=\(result.sysMsg ?? 0)"
@@ -133,6 +134,7 @@ final class MessageCenterViewModel {
             guard isCurrentInitialRequest(request) else { return }
             let fetchedSessions = result.sessionList ?? []
             sessions = fetchedSessions
+            MessageUnreadCenter.shared.apply(feedUnread: nil, sessions: fetchedSessions)
             sessionsLoaded = true
             isLoadingSessions = false
             if PlayerLog.isCapturing {

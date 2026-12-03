@@ -181,7 +181,7 @@ struct DynamicCommentSheet: View {
             topInset: AppSpacing.s,
             bottomClearance: composerVisible ? 96 : AppSpacing.l,
             ignoresBottomSafeArea: true,
-            keyboardDismissMode: .onDrag,
+            keyboardDismissMode: .interactive,
             thresholdOffset: 4,
             onRefresh: {
                 guard let source, source == commentSource else { return false }

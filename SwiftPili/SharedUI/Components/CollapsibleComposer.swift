@@ -15,6 +15,7 @@ final class CommentComposerFocus {
 
     func dismiss() {
         dismissToken &+= 1
+        guard AppKeyboardCommandBus.shared.isTextInputActive else { return }
         scheduleMainRunloopTurn { [weak view = activeHostView] in
             view?.endEditing(true)
             AppWindowMetrics.endEditingAllWindows()

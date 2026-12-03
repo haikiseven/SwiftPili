@@ -259,6 +259,13 @@ struct BangumiDetailView: View {
             && (isWideLayout ? stagePresentation == .stage : commentPresentation.isPresented)
     }
 
+    private var handoffTarget: HandoffTarget? {
+        guard isActiveBangumiRoute, activeSeasonId > 0 else { return nil }
+        let title = viewModel.season?.title ?? ""
+        let epId = viewModel.selectedEpisode?.id ?? viewModel.selectedEpisodeId
+        return .bangumi(seasonId: activeSeasonId, epId: epId, title: title)
+    }
+
     var body: some View {
         let inlineCornerRadius = showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
         ZStack(alignment: .bottom) {
@@ -401,6 +408,7 @@ struct BangumiDetailView: View {
         .modifier(bangumiRouteLifecycleModifier)
         .modifier(bangumiPlayerSyncModifier)
         .modifier(bangumiFeedbackAndSheetsModifier)
+        .biliHandoffActivity(handoffTarget)
     }
 
     private var bangumiRouteLifecycleModifier: some ViewModifier {
@@ -961,6 +969,7 @@ struct BangumiDetailView: View {
             }
         } trailing: {
             HStack(spacing: 8) {
+                followSeasonControl
                 shareActionButton
                 heroCommentsCapsule
             }
@@ -977,6 +986,59 @@ struct BangumiDetailView: View {
                 seasonId: activeSeasonId,
                 selectedEpisodeId: viewModel.selectedEpisodeId
             )
+    }
+
+    @ViewBuilder
+    private var followSeasonControl: some View {
+        if AuthManager.shared.isLoggedIn {
+            if viewModel.isFollowed {
+                Menu {
+                    ForEach(BangumiFollowStatus.allCases) { status in
+                        Button {
+                            Task { await viewModel.setFollowStatus(status) }
+                        } label: {
+                            Label {
+                                Text(status.label)
+                            } icon: {
+                                Image(systemName: viewModel.followStatus == status ? "checkmark" : status.systemImage)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        Task { await viewModel.unfollowCurrentSeason() }
+                    } label: {
+                        Label("Unfollow", systemImage: "heart.slash")
+                    }
+                } label: {
+                    DetailActionButtonLabel(compact: true, compactIconOnly: false) {
+                        Image(systemName: viewModel.followStatus?.systemImage ?? "heart.fill")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.biliAccent)
+                    } caption: {
+                        Text(viewModel.followStatus?.label ?? String(localized: "Followed"))
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .disabled(viewModel.isUpdatingFollow)
+                .accessibilityIdentifier("bangumi.followMenu")
+            } else {
+                Button {
+                    Task { await viewModel.followCurrentSeason() }
+                } label: {
+                    DetailActionButtonLabel(compact: true, compactIconOnly: false) {
+                        Image(systemName: "heart")
+                            .font(.subheadline.weight(.medium))
+                    } caption: {
+                        Text("Chase")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .buttonStyle(.appControl)
+                .disabled(viewModel.isUpdatingFollow)
+                .accessibilityIdentifier("bangumi.followButton")
+            }
+        }
     }
 
     @ViewBuilder
@@ -1074,7 +1136,7 @@ struct BangumiDetailView: View {
             bottomClearance: (isInlineCommentInputEligible ? 120 : 0) + (isWide ? 0 : safeAreaBottom),
             ignoresBottomSafeArea: false,
             showsScrollIndicators: false,
-            keyboardDismissMode: .onDrag,
+            keyboardDismissMode: .interactive,
             thresholdOffset: 4,
             onRefresh: {
                 guard viewModel === model,

@@ -363,6 +363,31 @@ extension MomentDetailViewModel {
         }
     }
 
+    var isOwnMoment: Bool {
+        guard AuthManager.shared.isLoggedIn,
+              let authorMid,
+              let currentMID = AuthManager.shared.dedeUserID.flatMap(Int.init) else {
+            return false
+        }
+        return authorMid == currentMID
+    }
+
+    func deleteMoment() async -> Bool {
+        guard isOwnMoment, let dynamicId = item?.idStr else { return false }
+        do {
+            try await DynamicAPI.deleteDynamic(dynamicId: dynamicId)
+            MomentDeletionSyncCenter.shared.publishDeleted(dynamicId: dynamicId)
+            AppNoticeCenter.shared.show(String(localized: "Moment deleted"), style: .success)
+            return true
+        } catch {
+            PlayerLog.log("[MomentDetailVM] delete failed: \(error)")
+            if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
+                AppNoticeCenter.shared.showError(error.localizedDescription)
+            }
+            return false
+        }
+    }
+
     func repost(content: String) async -> Bool {
         guard let dynamicId = item?.idStr else { return false }
         do {

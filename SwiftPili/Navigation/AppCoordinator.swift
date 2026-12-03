@@ -781,6 +781,20 @@ final class AppCoordinator {
     }
 
     func handle(url: URL, context: ContentLinkContext? = nil) {
+        if BiliURLParser.isSwiftPiliClipboardCommand(url) {
+            openClipboardLinkImmediately(context: context)
+            return
+        }
+        if let route = BiliURLParser.parse(url) {
+            navigate(to: route)
+            return
+        }
+        if let unwrapped = BiliURLParser.unwrappedSwiftPiliOpenURL(from: url) {
+            if BiliURLParser.handlesContent(unwrapped) {
+                _ = openContentURL(unwrapped, context: context)
+                return
+            }
+        }
         if BiliURLParser.handlesContent(url) {
             _ = openContentURL(url, context: context)
             return
@@ -789,6 +803,23 @@ final class AppCoordinator {
         guard (context ?? activeCoverLinkContext ?? rootLinkContext)?.isCurrent() != false else { return }
         if BiliLinkHostPolicy.isSupportedScheme(url.scheme) {
             UIApplication.shared.open(url)
+        }
+    }
+
+    func openClipboardLinkImmediately(context: ContentLinkContext? = nil) {
+        let content = UIPasteboard.general.hasStrings ? UIPasteboard.general.string : nil
+        guard let content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let suggestion = ClipboardLinkDetector.suggestion(for: content) else {
+            AppNoticeCenter.shared.showError(String(localized: "No Bilibili link found in clipboard"))
+            return
+        }
+        clipboardGate.noteHandled(content: suggestion.sourceContent)
+        clipboardSuggestion = nil
+        switch suggestion.action {
+        case .target(let target):
+            navigate(to: target.route)
+        case .shortLink(let url):
+            _ = openContentURL(url, context: context)
         }
     }
 
@@ -852,6 +883,9 @@ extension AppCoordinator {
                 .toolbar(.visible, for: .navigationBar)
         case .favorites:
             FavoritesView()
+                .toolbar(.visible, for: .navigationBar)
+        case .myBangumi:
+            MyBangumiView()
                 .toolbar(.visible, for: .navigationBar)
         case .history:
             FullHistoryView()

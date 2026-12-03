@@ -25,6 +25,7 @@ struct DownloadExportSheet: View {
     private var canStart: Bool {
         guard inventory != nil, !starting, !exports.hasActiveOperation,
               !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if mode == .audioOnly { return inventory?.audioCodec != nil }
         if mode == .original { return inventory?.canRemuxOriginal == true }
         return matchingRecipes.contains { $0.resolution == resolution }
     }
@@ -39,7 +40,11 @@ struct DownloadExportSheet: View {
                     } header: {
                         Text("File")
                     } footer: {
-                        Text("MP4 — Save to Photos, Files, or Share after export finishes.")
+                        Text(
+                            mode == .audioOnly
+                                ? "M4A — Save to Files or Share after extraction finishes."
+                                : "MP4 — Save to Photos, Files, or Share after export finishes."
+                        )
                     }
 
                     if loading {
@@ -157,6 +162,7 @@ struct DownloadExportSheet: View {
             Picker("Mode", selection: $mode) {
                 if inventory.canRemuxOriginal { Text("Original tracks").tag(ExportMode.original) }
                 Text("Transcode MP4").tag(ExportMode.transcode)
+                if inventory.audioCodec != nil { Text("Audio Only (M4A)").tag(ExportMode.audioOnly) }
             }
             if mode == .transcode {
                 Picker("Codec", selection: $codec) {
@@ -195,7 +201,9 @@ struct DownloadExportSheet: View {
 
     private func outputFooter(for inventory: ExportMediaInventory) -> some View {
         VStack(alignment: .leading, spacing: AppSpacing.xs) {
-            if mode == .original {
+            if mode == .audioOnly {
+                Text("Extracts the local audio track into a standalone M4A file for music, podcasts, or offline listening.")
+            } else if mode == .original {
                 Text("Preserves source video, audio and available HDR / Dolby information without re-encoding.")
             } else {
                 Text("Fits within the selected resolution without enlarging the source.")

@@ -561,6 +561,10 @@ struct PlayerView: View {
             )
         )
         return applyOrientationAndCollapseObservers(to: observed)
+            .playerKeyboardShortcuts(
+                isActive: isOwner && surfaceLease != nil && !vm.fullscreenDanmakuComposerPresented,
+                player: vm
+            )
     }
 
     private var playerStageCore: some View {

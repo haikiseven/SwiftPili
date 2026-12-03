@@ -11,6 +11,7 @@ struct SettingsAppearanceLayoutView: View {
 
     @State private var coverAspect = CoverAspect.current
     @State private var coverDisplay = CoverDisplayMode.current
+    @State private var showCustomizeChannels = false
 
     var body: some View {
         List {
@@ -26,6 +27,9 @@ struct SettingsAppearanceLayoutView: View {
         .navigationTitle(SettingsCategory.appearanceLayout.titleKey)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: reloadCoverPreferences)
+        .sheet(isPresented: $showCustomizeChannels) {
+            HomeChannelCustomizeSheet()
+        }
     }
 
     private func reloadCoverPreferences() {
@@ -90,6 +94,20 @@ private extension SettingsAppearanceLayoutView {
             } label: {
                 settingsLabel("Homepage Layout", symbol: "square.grid.2x2")
             }
+
+            Button {
+                showCustomizeChannels = true
+            } label: {
+                LabeledContent {
+                    Text(String(format: String(localized: "%lld visible"), HomeChannelPreferences.shared.visibleSections.count))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                } label: {
+                    settingsLabel("Customize Home Channels", symbol: "slider.horizontal.3")
+                        .foregroundStyle(.primary)
+                }
+            }
+            .buttonStyle(.plain)
 
             if DeviceCapability.supportsPadDetailSplit {
                 Picker(selection: $detailStartsInStage) {

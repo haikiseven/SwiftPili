@@ -174,12 +174,61 @@ enum MessageAPI {
         receiverId: Int,
         content: String
     ) async throws(BiliError) -> SendMsgResult {
-        guard let csrf = AuthManager.shared.biliJct,
-              let uid = AuthManager.shared.dedeUserID else { throw .authRequired }
         guard let payload = try? JSONSerialization.data(withJSONObject: ["content": content]),
               let payloadString = String(data: payload, encoding: .utf8) else {
             throw .apiError(code: -1, message: "content encoding failed")
         }
+        return try await sendRawIMMessage(
+            receiverId: receiverId,
+            msgType: 1,
+            payloadString: payloadString
+        )
+    }
+
+    static func sendImageMessage(
+        receiverId: Int,
+        imageUrl: String,
+        width: Int,
+        height: Int,
+        sizeKB: Double
+    ) async throws(BiliError) -> SendMsgResult {
+        let jsonObject: [String: Any] = [
+            "url": imageUrl,
+            "width": max(1, width),
+            "height": max(1, height),
+            "imageType": "jpeg",
+            "original": 1,
+            "size": max(1.0, sizeKB),
+        ]
+        guard let payload = try? JSONSerialization.data(withJSONObject: jsonObject),
+              let payloadString = String(data: payload, encoding: .utf8) else {
+            throw .apiError(code: -1, message: "image payload encoding failed")
+        }
+        return try await sendRawIMMessage(
+            receiverId: receiverId,
+            msgType: 2,
+            payloadString: payloadString
+        )
+    }
+
+    static func recallMessage(
+        receiverId: Int,
+        msgKey: Int
+    ) async throws(BiliError) -> SendMsgResult {
+        try await sendRawIMMessage(
+            receiverId: receiverId,
+            msgType: 5,
+            payloadString: String(msgKey)
+        )
+    }
+
+    private static func sendRawIMMessage(
+        receiverId: Int,
+        msgType: Int,
+        payloadString: String
+    ) async throws(BiliError) -> SendMsgResult {
+        guard let csrf = AuthManager.shared.biliJct,
+              let uid = AuthManager.shared.dedeUserID else { throw .authRequired }
         return try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/web_im/v1/web_im/send_msg",
@@ -188,7 +237,7 @@ enum MessageAPI {
                     "msg[sender_uid]": uid,
                     "msg[receiver_id]": String(receiverId),
                     "msg[receiver_type]": "1",
-                    "msg[msg_type]": "1",
+                    "msg[msg_type]": String(msgType),
                     "msg[msg_status]": "0",
                     "msg[dev_id]": deviceId,
                     "msg[timestamp]": String(Int(Date().timeIntervalSince1970)),
@@ -232,17 +281,23 @@ enum MessageAPI {
         mid: Int,
         pn: Int = 1,
         ps: Int = 30,
-        order: String = "pubdate"
+        order: String = "pubdate",
+        keyword: String = ""
     ) async throws(BiliError) -> UserVideoResult {
-        try await BiliAPIClient.shared.request(
+        var params: [String: String] = [
+            "mid": String(mid),
+            "pn": String(pn),
+            "ps": String(ps),
+            "order": order,
+        ]
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            params["keyword"] = trimmed
+        }
+        return try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/space/wbi/arc/search",
-                params: [
-                    "mid": String(mid),
-                    "pn": String(pn),
-                    "ps": String(ps),
-                    "order": order,
-                ]
+                params: params
             ),
             type: UserVideoResult.self
         )

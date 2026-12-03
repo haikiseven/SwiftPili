@@ -671,7 +671,12 @@ extension LocalContentFilterStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let backup = try decoder.decode(LocalContentFilterBackup.self, from: data)
-        return merge ? mergeBackup(backup) : replaceWithBackup(backup)
+        return applyBackup(backup, merge: merge)
+    }
+
+    @discardableResult
+    func applyBackup(_ backup: LocalContentFilterBackup, merge: Bool) -> LocalContentFilterImportSummary {
+        merge ? mergeBackup(backup) : replaceWithBackup(backup)
     }
 
     nonisolated static func validateRegex(_ pattern: String) -> String? {

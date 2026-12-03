@@ -30,6 +30,7 @@ enum Route: Hashable {
     case userSpace(Int)
     case search(SearchType, keyword: String?)
     case favorites
+    case myBangumi
     case history
     case following(mid: Int?)
     case followers(mid: Int?)
@@ -58,7 +59,7 @@ extension Route {
         case .momentDetail, .articleReader, .chat, .musicInfo:
             true
         case .videoDetail, .liveRoom, .bangumiDetail, .offlinePlayer, .offlinePager, .inAppWeb,
-             .userSpace, .search, .favorites, .favoriteDetail, .history, .following,
+             .userSpace, .search, .favorites, .myBangumi, .favoriteDetail, .history, .following,
              .followers, .watchLater, .downloads, .messages, .commentThread:
             false
         }
@@ -128,7 +129,7 @@ enum RouteColumn: Hashable, Sendable {
         case .videoDetail, .liveRoom, .bangumiDetail, .momentDetail, .commentThread,
              .articleReader, .offlinePlayer, .offlinePager, .chat, .musicInfo, .inAppWeb:
             .detail
-        case .search, .favorites, .favoriteDetail, .history, .following,
+        case .search, .favorites, .myBangumi, .favoriteDetail, .history, .following,
              .followers, .watchLater, .downloads, .messages, .userSpace:
             .content
         }
@@ -193,6 +194,10 @@ struct SidebarDestination: Hashable, Sendable, Identifiable {
         .init(
             id: "sidebar.favorites", titleKey: "Favorites", systemImage: "star.fill",
             parentTab: .mine, root: .favorites
+        ),
+        .init(
+            id: "sidebar.myBangumi", titleKey: "My Bangumi", systemImage: "tv.fill",
+            parentTab: .mine, root: .myBangumi
         ),
         .init(
             id: "sidebar.history", titleKey: "History", systemImage: "clock.arrow.circlepath",

@@ -266,6 +266,7 @@ struct RootView: View {
 
     var body: some View {
         navigationContent
+        .appGlobalKeyboardShortcuts()
         .environment(\.navigationZoomNamespace, navigationZoomNamespace)
         .onChange(of: detailPresentationInput, initial: true) { _, input in
             detailPresentation.reconcile(
@@ -294,9 +295,11 @@ struct RootView: View {
             )
         ) { _ in
             inspectClipboard()
+            Task { await MessageUnreadCenter.shared.refreshIfNeeded() }
         }
         .task {
             inspectClipboard()
+            Task { await MessageUnreadCenter.shared.refreshIfNeeded(force: true) }
             #if DEBUG
             SeekHarness.startIfRequested(coordinator: coordinator)
             #endif
@@ -307,6 +310,14 @@ struct RootView: View {
                 url: url,
                 context: coordinator.activeCoverLinkContext ?? contentLinkLifetime.capture()
             )
+        }
+        .onChange(of: AppIntentNavigationBridge.shared.revision, initial: true) { _, _ in
+            if let pendingURL = AppIntentNavigationBridge.shared.consumePendingURL() {
+                coordinator.handle(
+                    url: pendingURL,
+                    context: coordinator.activeCoverLinkContext ?? contentLinkLifetime.capture()
+                )
+            }
         }
         .environment(\.contentLinkContext, contentLinkLifetime.capture())
         .environment(\.openURL, OpenURLAction { url in

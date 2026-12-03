@@ -308,6 +308,8 @@ struct ChatMessage: Identifiable {
     let medalName: String?
     let medalLevel: Int?
     let medalColor: Int?
+    let superChatPrice: Int?
+    let superChatAccentHex: String?
 
     init(
         uid: Int = 0,
@@ -316,7 +318,9 @@ struct ChatMessage: Identifiable {
         isSystem: Bool = false,
         medalName: String? = nil,
         medalLevel: Int? = nil,
-        medalColor: Int? = nil
+        medalColor: Int? = nil,
+        superChatPrice: Int? = nil,
+        superChatAccentHex: String? = nil
     ) {
         self.id = UUID()
         self.uid = uid
@@ -326,6 +330,28 @@ struct ChatMessage: Identifiable {
         self.medalName = medalName
         self.medalLevel = medalLevel
         self.medalColor = medalColor
+        self.superChatPrice = superChatPrice
+        self.superChatAccentHex = superChatAccentHex
+    }
+}
+
+enum LiveDanmakuFilterPolicy {
+    @MainActor
+    static func shouldHideMessage(
+        uid: Int,
+        text: String,
+        danmakuPreferences: DanmakuRenderPreferences = .load(),
+        contentFilterStore: LocalContentFilterStore = .shared,
+        includeCloudBlocklist: Bool = true
+    ) -> Bool {
+        if danmakuPreferences.blocks(text) {
+            return true
+        }
+        return contentFilterStore.matchComment(
+            mid: uid,
+            content: text,
+            includeCloudBlocklist: includeCloudBlocklist
+        ) != nil
     }
 }
 
@@ -355,6 +381,8 @@ final class LiveRoomViewModel {
     var error: String?
     var currentQuality = 400
     var chatMessages: [ChatMessage] = []
+    var activeSuperChats: [LiveSuperChatEvent] = []
+    var connectionState: LiveDanmakuConnectionState = .disconnected
     var availableQualities: [LiveQuality] = []
     var popularity: Int = 0
     private(set) var broadcaster: UserInfo?
@@ -364,10 +392,14 @@ final class LiveRoomViewModel {
 
     private var danmakuClient: LiveDanmakuClient?
     private var danmakuConnectionGeneration: UInt64 = 0
+    private var superChatPruneTask: Task<Void, Never>?
+    private var hasConnectedChatOnce = false
     private(set) var playerOwnerLease: PlayerOwnerLease?
     private var committedRoomID: Int?
     @ObservationIgnored private var loadRequestSerial: UInt64 = 0
     @ObservationIgnored private var broadcasterLoadGeneration: UInt64 = 0
+    @ObservationIgnored private var activeRoomIDForStatusReload: Int?
+    @ObservationIgnored private var activeRequestAdmission: (@MainActor () -> Bool)?
 
     private static let fallbackQualities: [LiveQuality] = [
         LiveQuality(qn: 10000, label: String(localized: "Original")),
@@ -392,9 +424,12 @@ final class LiveRoomViewModel {
         defer { if loadRequestSerial == requestSerial { isLoading = false } }
 
         error = nil
+        activeRoomIDForStatusReload = roomID
+        activeRequestAdmission = requestAdmission
         let publication = RoomLoadPublication()
 
         disconnect()
+        activeSuperChats = []
         let danmakuGeneration = danmakuConnectionGeneration
 
         async let roomInfo: Void = loadRoomInfo(
@@ -510,6 +545,10 @@ final class LiveRoomViewModel {
 
     func disconnect() {
         danmakuConnectionGeneration &+= 1
+        superChatPruneTask?.cancel()
+        superChatPruneTask = nil
+        hasConnectedChatOnce = false
+        connectionState = .disconnected
         danmakuClient?.disconnect()
         danmakuClient = nil
     }
@@ -594,7 +633,7 @@ final class LiveRoomViewModel {
             guard !Task.isCancelled, generation == danmakuConnectionGeneration else {
                 return
             }
-            let host = danmuInfo.hostList?.first?.host ?? "broadcastlv.chat.bilibili.com"
+            let hosts = danmuInfo.hostList?.map(\.host).filter { !$0.isEmpty } ?? []
             let token = danmuInfo.token
 
             let client = LiveDanmakuClient(
@@ -604,14 +643,34 @@ final class LiveRoomViewModel {
                               self.danmakuConnectionGeneration == generation else {
                             return
                         }
-                        self.appendChat(ChatMessage(
-                            uid: event.uid,
-                            uname: event.uname,
-                            text: event.text,
-                            medalName: event.medalName,
-                            medalLevel: event.medalLevel,
-                            medalColor: event.medalColor
-                        ))
+                        self.handleIncomingDanmaku(event)
+                    }
+                },
+                onSuperChat: { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              self.danmakuConnectionGeneration == generation else {
+                            return
+                        }
+                        self.handleIncomingSuperChat(event)
+                    }
+                },
+                onSuperChatDelete: { [weak self] ids in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              self.danmakuConnectionGeneration == generation else {
+                            return
+                        }
+                        self.removeSuperChats(ids: ids)
+                    }
+                },
+                onRoomStatus: { [weak self] statusEvent in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              self.danmakuConnectionGeneration == generation else {
+                            return
+                        }
+                        self.handleRoomStatusPush(statusEvent, roomID: roomID)
                     }
                 },
                 onPopularity: { [weak self] pop in
@@ -622,31 +681,187 @@ final class LiveRoomViewModel {
                         }
                         self.popularity = pop
                     }
+                },
+                onConnectionStateChange: { [weak self] newState in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              self.danmakuConnectionGeneration == generation else {
+                            return
+                        }
+                        self.handleConnectionStateChange(newState)
+                    }
+                },
+                tokenRefresher: { targetRoomID in
+                    let refreshed = try await LiveAPI.getDanmuInfo(roomID: targetRoomID)
+                    let refreshedHosts = refreshed.hostList?.map(\.host).filter { !$0.isEmpty } ?? []
+                    return LiveDanmakuEndpointBundle(hosts: refreshedHosts, token: refreshed.token)
                 }
             )
-            client.connect(roomID: roomID, token: token, host: host)
+            client.connect(roomID: roomID, token: token, hosts: hosts)
             guard generation == danmakuConnectionGeneration else {
                 client.disconnect()
                 return
             }
             danmakuClient?.disconnect()
             danmakuClient = client
-
-            appendChat(ChatMessage(
-                uname: Self.systemSender,
-                text: String(localized: "Chat connected"),
-                isSystem: true
-            ))
         } catch {
             guard !Task.isCancelled, generation == danmakuConnectionGeneration else {
                 return
             }
+            connectionState = .disconnected
             PlayerLog.log("[LiveRoomVM] getDanmuInfo failed: \(error)")
             appendChat(ChatMessage(
                 uname: Self.systemSender,
                 text: String(localized: "Chat connection failed"),
                 isSystem: true
             ))
+        }
+    }
+
+    private func handleConnectionStateChange(_ newState: LiveDanmakuConnectionState) {
+        let previous = connectionState
+        connectionState = newState
+        switch newState {
+        case .connected:
+            if !hasConnectedChatOnce {
+                hasConnectedChatOnce = true
+                appendChat(ChatMessage(
+                    uname: Self.systemSender,
+                    text: String(localized: "Chat connected"),
+                    isSystem: true
+                ))
+            } else if case .reconnecting = previous {
+                appendChat(ChatMessage(
+                    uname: Self.systemSender,
+                    text: String(localized: "Chat reconnected"),
+                    isSystem: true
+                ))
+            }
+        case .reconnecting(let attempt) where attempt == 1:
+            appendChat(ChatMessage(
+                uname: Self.systemSender,
+                text: String(localized: "Chat disconnected, reconnecting..."),
+                isSystem: true
+            ))
+        case .connecting, .reconnecting, .disconnected:
+            break
+        }
+    }
+
+    func handleIncomingDanmaku(_ event: LiveDanmakuEvent) {
+        guard !LiveDanmakuFilterPolicy.shouldHideMessage(uid: event.uid, text: event.text) else {
+            return
+        }
+        appendChat(ChatMessage(
+            uid: event.uid,
+            uname: event.uname,
+            text: event.text,
+            medalName: event.medalName,
+            medalLevel: event.medalLevel,
+            medalColor: event.medalColor
+        ))
+    }
+
+    func handleIncomingSuperChat(_ event: LiveSuperChatEvent, now: Date = .now) {
+        guard !LiveDanmakuFilterPolicy.shouldHideMessage(uid: event.uid, text: event.message) else {
+            return
+        }
+        upsertSuperChat(event, now: now)
+        appendChat(ChatMessage(
+            uid: event.uid,
+            uname: event.uname,
+            text: event.message,
+            medalName: event.medalName,
+            medalLevel: event.medalLevel,
+            medalColor: event.medalColor,
+            superChatPrice: event.price,
+            superChatAccentHex: event.backgroundBottomColorHex ?? event.backgroundColorHex
+        ))
+    }
+
+    func upsertSuperChat(_ event: LiveSuperChatEvent, now: Date = .now) {
+        pruneExpiredSuperChats(at: now)
+        guard !event.isExpired(at: now) else { return }
+        if let idx = activeSuperChats.firstIndex(where: { $0.id == event.id }) {
+            activeSuperChats[idx] = event
+        } else {
+            activeSuperChats.insert(event, at: 0)
+            if activeSuperChats.count > 20 {
+                activeSuperChats.removeLast(activeSuperChats.count - 20)
+            }
+        }
+        scheduleSuperChatPruneIfNeeded(now: now)
+    }
+
+    func removeSuperChats(ids: [Int64]) {
+        guard !ids.isEmpty else { return }
+        let removed = Set(ids)
+        activeSuperChats.removeAll { removed.contains($0.id) }
+        if activeSuperChats.isEmpty {
+            superChatPruneTask?.cancel()
+            superChatPruneTask = nil
+        }
+    }
+
+    func pruneExpiredSuperChats(at date: Date = .now) {
+        activeSuperChats.removeAll { $0.isExpired(at: date) }
+        if activeSuperChats.isEmpty {
+            superChatPruneTask?.cancel()
+            superChatPruneTask = nil
+        }
+    }
+
+    private func scheduleSuperChatPruneIfNeeded(now: Date = .now) {
+        superChatPruneTask?.cancel()
+        guard let soonestExpiry = activeSuperChats.map(\.expiresAt).min() else {
+            superChatPruneTask = nil
+            return
+        }
+        let delay = max(0.5, soonestExpiry.timeIntervalSince(now) + 0.2)
+        let generation = danmakuConnectionGeneration
+        superChatPruneTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self,
+                  self.danmakuConnectionGeneration == generation else { return }
+            self.pruneExpiredSuperChats()
+            self.scheduleSuperChatPruneIfNeeded()
+        }
+    }
+
+    func handleRoomStatusPush(_ event: LiveRoomStatusPushEvent, roomID: Int) {
+        switch event {
+        case .onlineCount(let count):
+            if count > 0 {
+                popularity = count
+            }
+        case .startedLive:
+            let wasUnavailable = streamUnavailable != nil || playbackState != .live
+            playbackState = .live
+            if wasUnavailable {
+                streamUnavailable = nil
+                appendChat(ChatMessage(
+                    uname: Self.systemSender,
+                    text: String(localized: "Streamer is now live"),
+                    isSystem: true
+                ))
+                if activeRoomIDForStatusReload == roomID {
+                    let admission = activeRequestAdmission
+                    Task { [weak self] in
+                        await self?.load(roomID: roomID, requestAdmission: admission)
+                    }
+                }
+            }
+        case .preparing:
+            let wasLive = playbackState == .live || streamUnavailable == nil
+            playbackState = .offline
+            streamUnavailable = .roomOffline
+            if wasLive {
+                appendChat(ChatMessage(
+                    uname: Self.systemSender,
+                    text: String(localized: "Stream ended"),
+                    isSystem: true
+                ))
+            }
         }
     }
 

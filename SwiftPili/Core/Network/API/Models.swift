@@ -1398,6 +1398,21 @@ struct UserInfo: Decodable, Sendable {
     let cardFollowing: Int?
     let cardFollowers: Int?
     let cardLikes: Int?
+    let liveRoom: LiveRoom?
+
+    struct LiveRoom: Decodable, Sendable, Equatable {
+        let roomStatus: Int?
+        let liveStatus: Int?
+        let roomid: Int?
+        let title: String?
+        let cover: String?
+
+        var isLive: Bool { liveStatus == 1 }
+        var activeRoomId: Int? {
+            guard let roomid, roomid > 0 else { return nil }
+            return roomid
+        }
+    }
 
     struct VipInfo: Decodable, Sendable {
         let status: Int
@@ -1473,6 +1488,7 @@ struct UserInfo: Decodable, Sendable {
         case fansMedal = "fans_medal"
         case ipLocation = "ip_location"
         case topPhoto = "top_photo"
+        case liveRoom = "live_room"
     }
 
     init(from decoder: Decoder) throws {
@@ -1499,6 +1515,7 @@ struct UserInfo: Decodable, Sendable {
         cardFollowing = nil
         cardFollowers = nil
         cardLikes = nil
+        liveRoom = (try? container.decodeIfPresent(LiveRoom.self, forKey: .liveRoom)) ?? nil
     }
 
     private static func decodeBirthday(_ container: KeyedDecodingContainer<CodingKeys>) -> String? {
@@ -1602,6 +1619,7 @@ extension UserInfo {
         cardFollowing = card.friend
         cardFollowers = result.follower ?? card.fans
         cardLikes = result.likeNum
+        liveRoom = nil
     }
 }
 
@@ -1612,6 +1630,8 @@ struct HistoryResult: Decodable, Sendable {
     struct HistoryItem: Decodable, Sendable, Identifiable {
         struct HistoryEntry: Decodable, Sendable {
             let oid: Int?
+            let epid: Int?
+            let cid: Int?
             let bvid: String?
             let business: String?
         }
@@ -1625,6 +1645,7 @@ struct HistoryResult: Decodable, Sendable {
         let progress: Int
         let duration: Int
         let badge: String?
+        let uri: String?
         let history: HistoryEntry?
 
         var id: Int { kid }
@@ -1639,6 +1660,10 @@ struct HistoryResult: Decodable, Sendable {
             return value.isEmpty ? "archive" : value
         }
 
+        var kind: HistoryItemKind {
+            HistoryItemKind.from(business: historyBusiness)
+        }
+
         var isWatched: Bool {
             if progress == -1 { return true }
             guard duration > 0, progress > 0 else { return false }
@@ -1646,7 +1671,7 @@ struct HistoryResult: Decodable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case kid, title, cover, progress, duration, badge, history
+            case kid, title, cover, progress, duration, badge, uri, history
             case authorName = "author_name"
             case authorMid = "author_mid"
             case viewAt = "view_at"
@@ -4945,7 +4970,16 @@ struct PGCSeasonInfo: Decodable, Sendable {
     }
 
     struct UserStatus: Decodable, Sendable {
+        let follow: Int?
+        let followStatus: Int?
         let progress: WatchProgress?
+
+        var isFollowed: Bool { (follow ?? 0) != 0 }
+
+        enum CodingKeys: String, CodingKey {
+            case follow, progress
+            case followStatus = "follow_status"
+        }
 
         struct WatchProgress: Decodable, Sendable {
             let lastEpId: Int?
@@ -5173,23 +5207,34 @@ struct BangumiFollowResult: Decodable, Sendable {
     let list: [FollowedBangumi]?
     let total: Int?
 
-    struct FollowedBangumi: Decodable, Sendable, Identifiable {
+    struct FollowedBangumi: Decodable, Sendable, Identifiable, Equatable {
         let seasonId: Int
         let title: String?
         let cover: String?
         let newEpShow: String?
         let progressText: String?
+        let followStatus: Int?
+        let seasonTypeName: String?
+        let badge: String?
+        let isFinish: Int?
+        let totalCount: Int?
+        let lastEpId: Int?
 
         var id: Int { seasonId }
 
         enum CodingKeys: String, CodingKey {
-            case title, cover, progress
+            case title, cover, progress, badge
             case seasonId = "season_id"
             case newEp = "new_ep"
+            case followStatus = "follow_status"
+            case seasonTypeName = "season_type_name"
+            case isFinish = "is_finish"
+            case totalCount = "total_count"
         }
 
         enum NestedKeys: String, CodingKey {
             case indexShow = "index_show"
+            case lastEpId = "last_ep_id"
         }
 
         init(
@@ -5197,13 +5242,25 @@ struct BangumiFollowResult: Decodable, Sendable {
             title: String? = nil,
             cover: String? = nil,
             newEpShow: String? = nil,
-            progressText: String? = nil
+            progressText: String? = nil,
+            followStatus: Int? = nil,
+            seasonTypeName: String? = nil,
+            badge: String? = nil,
+            isFinish: Int? = nil,
+            totalCount: Int? = nil,
+            lastEpId: Int? = nil
         ) {
             self.seasonId = seasonId
             self.title = title
             self.cover = cover
             self.newEpShow = newEpShow
             self.progressText = progressText
+            self.followStatus = followStatus
+            self.seasonTypeName = seasonTypeName
+            self.badge = badge
+            self.isFinish = isFinish
+            self.totalCount = totalCount
+            self.lastEpId = lastEpId
         }
 
         init(from decoder: Decoder) throws {
@@ -5211,6 +5268,11 @@ struct BangumiFollowResult: Decodable, Sendable {
             seasonId = try container.decode(Int.self, forKey: .seasonId)
             title = try? container.decodeIfPresent(String.self, forKey: .title)
             cover = try? container.decodeIfPresent(String.self, forKey: .cover)
+            followStatus = try? container.decodeIfPresent(Int.self, forKey: .followStatus)
+            seasonTypeName = try? container.decodeIfPresent(String.self, forKey: .seasonTypeName)
+            badge = try? container.decodeIfPresent(String.self, forKey: .badge)
+            isFinish = try? container.decodeIfPresent(Int.self, forKey: .isFinish)
+            totalCount = try? container.decodeIfPresent(Int.self, forKey: .totalCount)
             if let nested = try? container.nestedContainer(keyedBy: NestedKeys.self, forKey: .newEp) {
                 newEpShow = try? nested.decodeIfPresent(String.self, forKey: .indexShow)
             } else {
@@ -5218,10 +5280,13 @@ struct BangumiFollowResult: Decodable, Sendable {
             }
             if let text = try? container.decodeIfPresent(String.self, forKey: .progress) {
                 progressText = text
+                lastEpId = nil
             } else if let nested = try? container.nestedContainer(keyedBy: NestedKeys.self, forKey: .progress) {
                 progressText = try? nested.decodeIfPresent(String.self, forKey: .indexShow)
+                lastEpId = try? nested.decodeIfPresent(Int.self, forKey: .lastEpId)
             } else {
                 progressText = nil
+                lastEpId = nil
             }
         }
     }

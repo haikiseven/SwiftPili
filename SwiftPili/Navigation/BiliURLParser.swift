@@ -17,12 +17,81 @@ enum BiliURLParser {
     }
 
     private static func parseSwiftPiliScheme(_ url: URL) -> Route? {
-        switch url.host()?.lowercased() {
+        let host = url.host()?.lowercased()
+        let parts = url.path.split(separator: "/").map(String.init)
+        let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+
+        func queryValue(_ names: String...) -> String? {
+            for name in names {
+                if let value = queryItems.first(where: { $0.name.lowercased() == name })?.value?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !value.isEmpty {
+                    return value
+                }
+            }
+            return nil
+        }
+
+        switch host {
         case "downloads", "download":
             return .downloads
+        case "watchlater", "watch-later":
+            return .watchLater
+        case "favorites", "fav":
+            return .favorites
+        case "history":
+            return .history
+        case "mybangumi", "my-bangumi", "bangumi-follow":
+            return .myBangumi
+        case "search":
+            return .search(.all, keyword: queryValue("q", "keyword", "word"))
+        case "video":
+            let raw = parts.first ?? queryValue("bvid", "aid", "id")
+            guard let id = raw.flatMap(parseVideoID) else { return nil }
+            return .videoDetail(id)
+        case "bangumi", "pgc":
+            let raw = parts.first ?? queryValue("season_id", "id")
+            guard let raw else { return nil }
+            if let sid = BiliLinkResolver.parsedPrefixedID(raw, prefix: "ss")
+                ?? (Int(raw).flatMap { $0 > 0 ? $0 : nil }) {
+                return .bangumiDetail(sid)
+            }
+            return nil
+        case "live":
+            let raw = parts.first ?? queryValue("room_id", "id")
+            guard let raw, let roomID = Int(raw), roomID > 0 else { return nil }
+            return .liveRoom(roomID)
+        case "open":
+            guard let raw = queryValue("url", "text") else { return nil }
+            if case .resolved(let target, _) = BiliLinkResolver.resolve(text: raw) {
+                return target.route
+            }
+            if let parsed = URL(string: raw), parsed.scheme?.lowercased() != "swiftpili" {
+                return parse(parsed)
+            }
+            return nil
         default:
             return nil
         }
+    }
+
+    static func unwrappedSwiftPiliOpenURL(from url: URL) -> URL? {
+        guard url.scheme?.lowercased() == "swiftpili",
+              url.host()?.lowercased() == "open" else { return nil }
+        let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        guard let raw = queryItems.first(where: {
+            let key = $0.name.lowercased()
+            return key == "url" || key == "text"
+        })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        if case .needsRedirect(let shortURL) = BiliLinkResolver.resolve(text: raw) {
+            return shortURL
+        }
+        return URL(string: raw)
+    }
+
+    static func isSwiftPiliClipboardCommand(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "swiftpili" && url.host()?.lowercased() == "clipboard"
     }
 
     static func unwrappedBrowserURL(from url: URL) -> URL? {

@@ -36,13 +36,14 @@ struct CommentComposerBar: View {
     var isInteractionCurrent: () -> Bool = { true }
 
     @FocusState private var isFieldFocused: Bool
-    @State private var focusAttemptID: UInt64 = 0
+    @State private var pendingWindowFocus = false
     @State private var lastHandledRequestToken: UInt64?
     @State private var lastHandledDismissToken: UInt64?
     @State private var isWindowAttached = false
     @State private var showEmotePicker = false
     @State private var showMentionPicker = false
     @State private var showPhotoPicker = false
+    @State private var shouldRefocusAfterAuxiliarySheet = false
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var legacyIsUploading = false
     @State private var legacyUploadError: String?
@@ -51,8 +52,13 @@ struct CommentComposerBar: View {
     @State private var editingPickerOrigin: CommentComposerUploadOwner.Context?
     @State private var emotePickerAccount: CommentEditingPickerReceipt?
     @State private var mentionPickerAccount: CommentEditingPickerReceipt?
+    @Environment(\.composerAuxiliarySheetState) private var auxiliarySheetState
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppMotion private var motion
+
+    private var isPresentingAuxiliarySheet: Bool {
+        showEmotePicker || showMentionPicker || showPhotoPicker
+    }
 
     private var isUploading: Bool { uploadScope?.owner.isUploading ?? legacyIsUploading }
 
@@ -77,9 +83,32 @@ struct CommentComposerBar: View {
             }
             .onChange(of: focus?.requestToken) { _, token in handleFocusRequestTokenChange(token) }
             .onChange(of: focus?.dismissToken) { _, token in handleFocusDismissTokenChange(token) }
-            .task(id: focusAttemptID) { await acquireLocalFocusWithRetries() }
+            .onSystemKeyboardVisibilityChange(onWillHide: {
+                let isPresentingAuxiliary = showEmotePicker || showMentionPicker || showPhotoPicker
+                guard UnifiedComposerDismissPolicy.shouldCollapseOnKeyboardHide(
+                    isExpanded: autoFocusOnAppear || isFieldFocused,
+                    isSending: isSending,
+                    isPresentingAuxiliarySheet: isPresentingAuxiliary
+                ) else { return }
+                pendingWindowFocus = false
+                if isFieldFocused { isFieldFocused = false }
+                onCollapse?()
+            })
             .onChange(of: showPhotoPicker) { if showPhotoPicker { PerfLog.firstTime("photo picker open") } }
             .onChange(of: showEmotePicker) { if showEmotePicker { PerfLog.firstTime("emote picker open") } }
+            .onChange(of: isPresentingAuxiliarySheet) { _, presenting in
+                auxiliarySheetState?.isPresented = presenting
+                if presenting {
+                    shouldRefocusAfterAuxiliarySheet = true
+                } else if shouldRefocusAfterAuxiliarySheet {
+                    shouldRefocusAfterAuxiliarySheet = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(120))
+                        guard canAcquireFocus, autoFocusOnAppear else { return }
+                        requestLocalFocus()
+                    }
+                }
+            }
             .onChange(of: photoSelection) { handlePhotoSelectionChange() }
             .onChange(of: uploadScope?.context) { _, _ in handleUploadContextChange() }
             .onChange(of: sendError) { _, message in
@@ -508,7 +537,7 @@ private extension CommentComposerBar {
     var collapseButton: some View {
         Button {
             guard isInteractionCurrent(), uploadScope?.isCurrent() ?? true else { return }
-            focusAttemptID = 0
+            pendingWindowFocus = false
             if let focus {
                 focus.dismiss()
             } else {
@@ -631,7 +660,9 @@ private extension CommentComposerBar {
     }
 
     private func handleUploadContextChange() {
-        focusAttemptID = 0
+        pendingWindowFocus = false
+        shouldRefocusAfterAuxiliarySheet = false
+        auxiliarySheetState?.isPresented = false
         showEmotePicker = false
         showMentionPicker = false
         showPhotoPicker = false
@@ -653,66 +684,35 @@ private extension CommentComposerBar {
     private func handleFocusDismissTokenChange(_ token: UInt64?) {
         guard let token, token != lastHandledDismissToken else { return }
         lastHandledDismissToken = token
-        focusAttemptID = 0
+        pendingWindowFocus = false
         isFieldFocused = false
     }
 
     private func requestLocalFocus() {
         guard canAcquireFocus else { return }
-        focusAttemptID &+= 1
-        let attempt = focusAttemptID
-        let dismissSnapshot = focus?.dismissToken
-        let scope = uploadScope
-        if isWindowAttached, !isFieldFocused { isFieldFocused = true }
-        scheduleMainRunloopTurn {
-            guard isFocusAttemptCurrent(attempt: attempt, dismissSnapshot: dismissSnapshot, scope: scope),
-                  !isFieldFocused else { return }
-            isFieldFocused = true
+        if isWindowAttached {
+            pendingWindowFocus = false
+            if !isFieldFocused { isFieldFocused = true }
+        } else {
+            pendingWindowFocus = true
         }
     }
 
     private func handleWindowAttach(_ view: UIView) {
         focus?.attachHostView(view)
         isWindowAttached = true
-        guard focusAttemptID > 0, canAcquireFocus, !isFieldFocused else { return }
-        let attempt = focusAttemptID
-        let dismissSnapshot = focus?.dismissToken
-        let scope = uploadScope
+        guard pendingWindowFocus, canAcquireFocus, !isFieldFocused else { return }
+        pendingWindowFocus = false
         scheduleMainRunloopTurn {
-            guard isFocusAttemptCurrent(attempt: attempt, dismissSnapshot: dismissSnapshot, scope: scope),
-                  !isFieldFocused else { return }
+            guard canAcquireFocus, !isFieldFocused else { return }
             isFieldFocused = true
         }
     }
 
     private func handleWindowDetach(_ view: UIView) {
         focus?.detachHostView(view)
+        pendingWindowFocus = false
         scheduleMainRunloopTurn { isWindowAttached = false }
-    }
-
-    private func acquireLocalFocusWithRetries() async {
-        let attempt = focusAttemptID
-        guard attempt > 0 else { return }
-        let dismissSnapshot = focus?.dismissToken
-        let scope = uploadScope
-        for delayMs in [24, 64, 120] {
-            guard !isFieldFocused else { return }
-            try? await Task.sleep(for: .milliseconds(delayMs))
-            guard isFocusAttemptCurrent(attempt: attempt, dismissSnapshot: dismissSnapshot, scope: scope) else {
-                return
-            }
-            if !isFieldFocused { isFieldFocused = true }
-        }
-    }
-
-    private func isFocusAttemptCurrent(
-        attempt: UInt64, dismissSnapshot: UInt64?, scope: CommentComposerUploadScope?
-    ) -> Bool {
-        !Task.isCancelled
-            && focusAttemptID == attempt
-            && canAcquireFocus
-            && (scope?.isCurrent() ?? true)
-            && focus?.dismissToken == dismissSnapshot
     }
 }
 

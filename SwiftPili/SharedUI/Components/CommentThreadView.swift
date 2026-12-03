@@ -128,7 +128,7 @@ struct CommentThreadView: View {
             topInset: AppSpacing.l,
             bottomClearance: composerVisible ? (isStandalonePage ? 88 : 112) : AppSpacing.l,
             ignoresBottomSafeArea: true,
-            keyboardDismissMode: .onDrag,
+            keyboardDismissMode: .interactive,
             thresholdOffset: 4,
             onRefresh: {
                 guard let request = thread.prepareRefresh(in: threadContext) else { return false }

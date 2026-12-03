@@ -67,18 +67,171 @@ enum PGCAPI {
         )
     }
 
-    static func getFollowedBangumi(mid: Int, type: Int = 1, pn: Int = 1, ps: Int = 30) async throws(BiliError) -> BangumiFollowResult {
-        try await BiliAPIClient.shared.request(
+    static func getFollowedBangumi(
+        mid: Int,
+        type: Int = 1,
+        followStatus: Int = 0,
+        pn: Int = 1,
+        ps: Int = 30
+    ) async throws(BiliError) -> BangumiFollowResult {
+        var params: [String: String] = [
+            "type": String(type),
+            "vmid": String(mid),
+            "pn": String(pn),
+            "ps": String(ps),
+        ]
+        if followStatus > 0 {
+            params["follow_status"] = String(followStatus)
+        }
+        return try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/space/bangumi/follow/list",
-                params: [
-                    "type": String(type),
-                    "vmid": String(mid),
-                    "pn": String(pn),
-                    "ps": String(ps),
-                ]
+                params: params
             ),
             type: BangumiFollowResult.self
         )
+    }
+
+    static func getUserStatus(seasonId: Int) async throws(BiliError) -> PGCSeasonInfo.UserStatus {
+        try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/pgc/view/web/season/user/status",
+                params: ["season_id": String(seasonId)]
+            ),
+            type: PGCSeasonInfo.UserStatus.self
+        )
+    }
+
+    static func followSeason(seasonId: Int) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/pgc/web/follow/add",
+                method: .post,
+                params: [
+                    "season_id": String(seasonId),
+                    "csrf": csrf,
+                ]
+            ),
+            type: EmptyResult.self
+        )
+    }
+
+    static func unfollowSeason(seasonId: Int) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/pgc/web/follow/del",
+                method: .post,
+                params: [
+                    "season_id": String(seasonId),
+                    "csrf": csrf,
+                ]
+            ),
+            type: EmptyResult.self
+        )
+    }
+
+    static func updateFollowStatus(
+        seasonId: Int,
+        status: BangumiFollowStatus
+    ) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/pgc/web/follow/status/update",
+                method: .post,
+                params: [
+                    "season_id": String(seasonId),
+                    "status": String(status.rawValue),
+                    "csrf": csrf,
+                ]
+            ),
+            type: EmptyResult.self
+        )
+    }
+}
+
+enum BangumiFollowStatus: Int, CaseIterable, Identifiable, Hashable, Sendable {
+    case wantToWatch = 1
+    case watching = 2
+    case watched = 3
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .wantToWatch: String(localized: "Want to Watch")
+        case .watching: String(localized: "Watching")
+        case .watched: String(localized: "Watched")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .wantToWatch: "bookmark.fill"
+        case .watching: "play.tv.fill"
+        case .watched: "checkmark.circle.fill"
+        }
+    }
+}
+
+enum BangumiFollowCategory: Int, CaseIterable, Identifiable, Hashable, Sendable {
+    case anime = 1
+    case drama = 2
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .anime: String(localized: "Anime")
+        case .drama: String(localized: "Drama & Film")
+        }
+    }
+
+    static func category(forSeasonType seasonType: Int?) -> BangumiFollowCategory {
+        // Bilibili season_type: 1 = anime, 4 = guochuang -> anime(1); 2/3/5/7 = movies/docs/drama/variety -> drama(2)
+        switch seasonType {
+        case 1, 4, nil:
+            return .anime
+        default:
+            return .drama
+        }
+    }
+}
+
+struct BangumiFollowSyncEvent: Equatable, Sendable {
+    let seasonId: Int
+    let isFollowed: Bool
+    let status: BangumiFollowStatus?
+    let category: BangumiFollowCategory
+    let summary: BangumiFollowResult.FollowedBangumi?
+}
+
+@MainActor
+final class BangumiFollowSyncCenter {
+    static let shared = BangumiFollowSyncCenter()
+
+    private var observers: [ObjectIdentifier: (BangumiFollowSyncEvent) -> Void] = [:]
+
+    func addObserver<Owner: AnyObject>(
+        _ owner: Owner,
+        handler: @escaping @MainActor (Owner, BangumiFollowSyncEvent) -> Void
+    ) {
+        let key = ObjectIdentifier(owner)
+        observers[key] = { [weak owner] event in
+            guard let owner else { return }
+            handler(owner, event)
+        }
+    }
+
+    func removeObserver(_ owner: AnyObject) {
+        observers.removeValue(forKey: ObjectIdentifier(owner))
+    }
+
+    func publish(_ event: BangumiFollowSyncEvent) {
+        for handler in observers.values {
+            handler(event)
+        }
     }
 }

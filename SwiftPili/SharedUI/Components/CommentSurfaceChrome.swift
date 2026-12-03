@@ -12,9 +12,9 @@ struct CommentHeaderCircleButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.subheadline.weight(.semibold))
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(.primary)
-                .frame(width: 36, height: 36)
+                .frame(width: 40, height: 40)
                 .background {
                     if !reduceTransparency, #available(iOS 26.0, *) {
                         Circle()
@@ -29,7 +29,7 @@ struct CommentHeaderCircleButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.appControl)
-        .contentShape(.interaction, Circle().inset(by: -4))
+        .contentShape(.interaction, Circle().inset(by: -2))
         .background(
             CommentZoomRegion(anchors: anchors, role: role)
                 .padding(-4)

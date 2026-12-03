@@ -173,13 +173,10 @@ struct LiveRoomWideDanmakuInputView: View {
     var isFocused: FocusState<Bool>.Binding
     let containerWidth: CGFloat
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
-        let isFloating = isFocused.wrappedValue
         let panelWidth = DetailSplitPolicy.companionColumnWidth(containerWidth: containerWidth)
         LiveDanmakuInputBar(
-            style: isFloating ? .floating : .standard,
+            style: .standard,
             draft: danmakuDraft,
             isFocused: isFocused,
             roomID: roomID,
@@ -193,12 +190,10 @@ struct LiveRoomWideDanmakuInputView: View {
                 )
             }
         }
-        .frame(maxWidth: isFloating ? IPadKeyboardComposerLayout.maxWidth : panelWidth)
-        .padding(.horizontal, isFloating ? AppSpacing.l : 0)
-        .padding(.trailing, isFloating ? 0 : DetailStageLayout.outerMargin)
-        .padding(.bottom, isFloating ? 6 : DetailStageLayout.outerMargin + AppSpacing.s)
-        .frame(maxWidth: .infinity, alignment: isFloating ? .center : .trailing)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isFloating)
+        .frame(width: panelWidth)
+        .padding(.trailing, DetailStageLayout.outerMargin)
+        .padding(.bottom, DetailStageLayout.outerMargin + AppSpacing.xs)
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
 

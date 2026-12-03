@@ -32,10 +32,17 @@ final class UserSpaceViewModel {
 
     var userVideos: [UserVideoResult.UserVideoItem] = []
     var totalVideoCount: Int?
+    var videoOrder: UserSpaceVideoOrder = .pubdate
+    var videoSearchQuery: String = ""
+    var submittedVideoQuery: String = ""
     var videosHaveMore = true
     var isLoadingVideos = false
     var attemptedVideos = false
     var videosLoadFailed = false
+
+    var userCollections: [UserSpaceCollection] = []
+    var isLoadingCollections = false
+    var attemptedCollections = false
 
     var userDynamics: [DynamicFeedResult.DynamicItem] = []
     var dynamicsHasMore = true
@@ -226,6 +233,12 @@ private extension UserSpaceViewModel {
         if !sameCreator {
             selectedTab = .home
             showsArticles = false
+            videoOrder = .pubdate
+            videoSearchQuery = ""
+            submittedVideoQuery = ""
+            userCollections = []
+            attemptedCollections = false
+            isLoadingCollections = false
             userInfo = nil
             relationStat = nil
             upStat = nil

@@ -37,7 +37,7 @@ struct DownloadExportSource: Hashable, Sendable {
     }
 }
 
-enum ExportMode: String, Codable, CaseIterable, Sendable { case original, transcode }
+enum ExportMode: String, Codable, CaseIterable, Sendable { case original, transcode, audioOnly }
 enum ExportVideoCodec: String, Codable, CaseIterable, Sendable { case h264, hevc }
 enum ExportResolution: String, Codable, CaseIterable, Sendable { case source, hd720, hd1080, uhd4K }
 enum ExportColorMode: String, Codable, CaseIterable, Sendable { case sourceHDR, sdr }
@@ -50,17 +50,21 @@ struct ExportOptions: Codable, Sendable, Equatable {
     var color: ExportColorMode
     var includeAudio: Bool
 
+    var fileExtension: String {
+        mode == .audioOnly ? "m4a" : "mp4"
+    }
+
     var sanitizedFilename: String {
         let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
         let component = filename.components(separatedBy: forbidden).joined(separator: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let stem = (component as NSString).deletingPathExtension
-        return String(stem.prefix(180)) + ".mp4"
+        return String(stem.prefix(180)) + ".\(fileExtension)"
     }
 
     func validate() throws {
         guard !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              sanitizedFilename != ".mp4" else { throw ExportFailure.invalidFilename }
+              sanitizedFilename != ".\(fileExtension)" else { throw ExportFailure.invalidFilename }
     }
 }
 
@@ -105,6 +109,10 @@ struct ExportArtifact: Identifiable, Sendable, Equatable {
     let filename: String
     let fileURL: URL
     let fileSizeBytes: Int64
+
+    var isAudioOnly: Bool {
+        filename.lowercased().hasSuffix(".m4a")
+    }
 }
 
 enum ExportSaveDestination: Sendable, Equatable {

@@ -92,6 +92,9 @@ final class DynamicsViewModel {
     }
     var isPeopleMode: Bool { selection.isPeopleMode }
     var selectedAuthorMID: Int? { selection.authorMID }
+    var activeFollowGroupMIDs: Set<Int>? {
+        didSet { reapplyContentFilters() }
+    }
     var errorMessage: String?
     private(set) var hasLoaded = false
 
@@ -114,6 +117,18 @@ final class DynamicsViewModel {
     init() {
         LocalContentFilterStore.shared.addObserver(self) { viewModel in
             viewModel.reapplyContentFilters()
+        }
+        MomentDeletionSyncCenter.shared.addObserver(self) { viewModel, deletedId in
+            viewModel.removeDeletedMoment(id: deletedId)
+        }
+    }
+
+    func removeDeletedMoment(id: String) {
+        rawItems.removeAll { $0.idStr == id }
+        items.removeAll { $0.idStr == id }
+        for key in Array(cachedFeeds.keys) {
+            cachedFeeds[key]?.rawItems.removeAll { $0.idStr == id }
+            cachedFeeds[key]?.items.removeAll { $0.idStr == id }
         }
     }
 
@@ -255,7 +270,7 @@ final class DynamicsViewModel {
         errorMessage = nil
         if let cached = cachedFeeds[newSelection] {
             rawItems = cached.rawItems
-            items = cached.rawItems.filter { !Self.shouldHideDynamic($0) }
+            items = filteredFeedItems(from: cached.rawItems, for: newSelection)
             offset = cached.offset
             hasMore = cached.hasMore
             hasLoaded = cached.hasLoaded
@@ -270,8 +285,11 @@ final class DynamicsViewModel {
     }
 
     func reapplyContentFilters() {
-        guard !rawItems.isEmpty else { return }
-        let filtered = rawItems.filter { !Self.shouldHideDynamic($0) }
+        guard !rawItems.isEmpty else {
+            if !items.isEmpty { items = [] }
+            return
+        }
+        let filtered = filteredFeedItems(from: rawItems, for: selection)
         guard filtered.map(Self.stableItemID) != items.map(Self.stableItemID) else { return }
         items = filtered
         if var cached = cachedFeeds[selection] {
@@ -282,7 +300,18 @@ final class DynamicsViewModel {
 
     func displayedItems(for target: DynamicFeedSelection) -> [DynamicFeedResult.DynamicItem] {
         if target == selection { return items }
-        return (cachedFeeds[target]?.rawItems ?? []).filter { !Self.shouldHideDynamic($0) }
+        return filteredFeedItems(from: cachedFeeds[target]?.rawItems ?? [], for: target)
+    }
+
+    private func filteredFeedItems(
+        from raw: [DynamicFeedResult.DynamicItem],
+        for targetSelection: DynamicFeedSelection
+    ) -> [DynamicFeedResult.DynamicItem] {
+        let contentFiltered = raw.filter { !Self.shouldHideDynamic($0) }
+        guard case .category(.all) = targetSelection, let allowedMIDs = activeFollowGroupMIDs else {
+            return contentFiltered
+        }
+        return DynamicsFollowGroupFilterPolicy.filter(items: contentFiltered, allowedMIDs: allowedMIDs)
     }
 
     func displayedHasLoaded(for target: DynamicFeedSelection) -> Bool {
@@ -340,6 +369,7 @@ final class DynamicsViewModel {
 
     func postMoment(
         text: String,
+        pictures: [ComposedPicture] = [],
         expectedSession: UUID,
         expectedIdentityRevision: UInt64
     ) async -> MomentPostOutcome {
@@ -349,9 +379,9 @@ final class DynamicsViewModel {
             return .failed(BiliError.authRequired.localizedDescription)
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !Task.isCancelled else { return .cancelled }
+        guard (!trimmed.isEmpty || !pictures.isEmpty), !Task.isCancelled else { return .cancelled }
         do {
-            _ = try await DynamicAPI.createMoment(text: trimmed)
+            _ = try await DynamicAPI.createMoment(text: trimmed, pictures: pictures)
             return .posted
         } catch {
             PlayerLog.log("[DynamicsVM] post failed: \(error)")
@@ -433,7 +463,7 @@ private extension DynamicsViewModel {
 
         if replacing {
             rawItems = FeedCollectionPolicy.replaceDeduplicated(result.items ?? [], id: Self.stableItemID)
-            items = rawItems.filter { !Self.shouldHideDynamic($0) }
+            items = filteredFeedItems(from: rawItems, for: request.selection)
             interactions.reset()
         } else {
             FeedCollectionPolicy.appendDeduplicated(
@@ -441,7 +471,7 @@ private extension DynamicsViewModel {
                 incoming: result.items ?? [],
                 id: Self.stableItemID
             )
-            items = rawItems.filter { !Self.shouldHideDynamic($0) }
+            items = filteredFeedItems(from: rawItems, for: request.selection)
         }
         offset = result.offset
         hasMore = result.hasMore ?? false

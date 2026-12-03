@@ -345,12 +345,13 @@ private struct HomeHeroFeaturedRowLayout: Layout {
 }
 
 struct HomeSectionPillBar: View {
+    var sections: [HomeSection] = HomeSection.allCases
     let selection: HomeSection
     let onSelect: (HomeSection) -> Void
 
     var body: some View {
         SectionTabBar(
-            values: Array(HomeSection.allCases),
+            values: sections,
             selection: selection,
             isScrollable: true,
             label: { Text($0.title) },

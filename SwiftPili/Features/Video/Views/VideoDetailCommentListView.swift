@@ -122,7 +122,7 @@ struct VideoDetailCommentList: View {
             bottomClearance: bottomClearance,
             ignoresBottomSafeArea: false,
             showsScrollIndicators: showsScrollIndicators,
-            keyboardDismissMode: .onDrag,
+            keyboardDismissMode: .interactive,
             thresholdOffset: 4,
             onRefresh: onRefresh,
             onScrollOffsetChange: onScrollOffsetChange,

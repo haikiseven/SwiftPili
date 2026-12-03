@@ -19,6 +19,7 @@ struct UserSpaceProfileHeader: View {
     let onToggleFollow: () -> Void
     let onUnblock: () -> Void
     var onUnblockLocally: (() -> Void)?
+    var onOpenLiveRoom: ((Int) -> Void)?
     let openFollowing: () -> Void
     let openFollowers: () -> Void
 
@@ -66,11 +67,34 @@ struct UserSpaceProfileHeader: View {
                 if isProfilePlaceholder {
                     AvatarPlaceholder(size: avatarSize)
                 } else {
-                    AvatarImage(urlString: userInfo?.face ?? "", size: avatarSize)
-                        .overlay {
-                            Circle()
-                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    let liveRoomID = (userInfo?.liveRoom?.isLive == true) ? userInfo?.liveRoom?.activeRoomId : nil
+                    Button {
+                        if let liveRoomID {
+                            onOpenLiveRoom?(liveRoomID)
                         }
+                    } label: {
+                        AvatarImage(urlString: userInfo?.face ?? "", size: avatarSize)
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(
+                                        liveRoomID != nil ? Color.biliAccent : Color.primary.opacity(0.08),
+                                        lineWidth: liveRoomID != nil ? 2.5 : 0.5
+                                    )
+                            }
+                            .overlay(alignment: .bottom) {
+                                if liveRoomID != nil {
+                                    Text("LIVE")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.biliAccent, in: Capsule())
+                                        .offset(y: 6)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(liveRoomID == nil)
                 }
             }
 
@@ -100,6 +124,25 @@ struct UserSpaceProfileHeader: View {
                         .appFont(.cardMeta)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                }
+
+                if let live = userInfo?.liveRoom, live.isLive, let roomId = live.activeRoomId {
+                    Button {
+                        onOpenLiveRoom?(roomId)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.caption2.weight(.semibold))
+                            Text(live.title?.isEmpty == false ? (live.title ?? "") : String(localized: "Live Now"))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.biliAccent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.biliAccent.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 

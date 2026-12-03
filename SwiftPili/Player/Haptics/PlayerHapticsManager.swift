@@ -338,6 +338,18 @@ final class PlayerHapticsManager {
         hardwareSupportsHaptics
     }
 
+    func reloadFromDefaults() {
+        isSyncingDefaults = true
+        defer { isSyncingDefaults = false }
+        if let interaction = UserDefaults.standard.object(forKey: Self.interactionHapticsEnabledKey) as? Bool {
+            interactionHapticsEnabled = interaction
+        }
+        if let dynamic = UserDefaults.standard.object(forKey: Self.dynamicVideoHapticsEnabledKey) as? Bool {
+            dynamicVideoHapticsEnabled = dynamic
+        }
+        refreshVideoHapticsState()
+    }
+
     private(set) var hasOfficialVibrationTrack: Bool = false
 
     @ObservationIgnored private let hardwareSupportsHaptics: Bool

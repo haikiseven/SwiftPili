@@ -8,6 +8,7 @@ struct ChatMessageRow: View {
     let face: String?
     let myUID: Int?
     var bubbleMaxWidth: CGFloat = 260
+    var onRecall: (() -> Void)?
     @State private var payload = ChatMessagePayloadCache()
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.contentLinkContext) private var linkContext
@@ -19,7 +20,8 @@ struct ChatMessageRow: View {
         talkerID: Int,
         face: String?,
         myUID: Int?,
-        bubbleMaxWidth: CGFloat = 260
+        bubbleMaxWidth: CGFloat = 260,
+        onRecall: (() -> Void)? = nil
     ) {
         self.message = message
         self.previousTimestamp = previousTimestamp
@@ -27,6 +29,7 @@ struct ChatMessageRow: View {
         self.face = face
         self.myUID = myUID
         self.bubbleMaxWidth = bubbleMaxWidth
+        self.onRecall = onRecall
     }
 
     init(
@@ -87,6 +90,22 @@ struct ChatMessageRow: View {
             }
 
             bubbleContent(content, isMine: isMine)
+                .contextMenu {
+                    if case .text(let text) = content, !text.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = text
+                        } label: {
+                            Label("Copy", systemImage: "doc.on.doc")
+                        }
+                    }
+                    if let onRecall, ChatRecallPolicy.canRecall(message: message, myUID: myUID) {
+                        Button(role: .destructive) {
+                            onRecall()
+                        } label: {
+                            Label("Recall", systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                }
 
             if !isMine { Spacer(minLength: 48) }
         }

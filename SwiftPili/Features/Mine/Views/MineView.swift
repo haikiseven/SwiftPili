@@ -3,6 +3,7 @@ import SwiftUI
 
 enum MineQuickAccessItem: String, Hashable, CaseIterable {
     case favorites
+    case myBangumi
     case history
     case watchLater
     case downloads
@@ -10,6 +11,7 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
     var icon: String {
         switch self {
         case .favorites: "star.fill"
+        case .myBangumi: "tv.fill"
         case .history: "clock.arrow.circlepath"
         case .watchLater: "clock.fill"
         case .downloads: "arrow.down.circle.fill"
@@ -19,6 +21,7 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
     var iconTint: Color {
         switch self {
         case .favorites: .orange
+        case .myBangumi: .pink
         case .history: .blue
         case .watchLater: .indigo
         case .downloads: .teal
@@ -28,6 +31,7 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
     var label: LocalizedStringKey {
         switch self {
         case .favorites: "Favorites"
+        case .myBangumi: "My Bangumi"
         case .history: "History"
         case .watchLater: "Watch Later"
         case .downloads: "Downloads"
@@ -37,6 +41,7 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
     var route: Route {
         switch self {
         case .favorites: .favorites
+        case .myBangumi: .myBangumi
         case .history: .history
         case .watchLater: .watchLater
         case .downloads: .downloads
@@ -47,7 +52,7 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
 enum MineQuickAccessPolicy {
     static func items(isLoggedIn: Bool) -> [MineQuickAccessItem] {
         if isLoggedIn {
-            return [.favorites, .history, .watchLater, .downloads]
+            return [.favorites, .myBangumi, .history, .watchLater, .downloads]
         }
         return [.downloads]
     }

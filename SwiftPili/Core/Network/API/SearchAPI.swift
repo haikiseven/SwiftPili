@@ -17,14 +17,17 @@ enum SearchAPI {
         )
     }
 
-    static func search(
+    static func searchParameters(
         keyword: String,
         type: SearchType = .video,
         page: Int = 1,
         order: String = "",
         duration: Int = 0,
-        orderSort: Int? = nil
-    ) async throws(BiliError) -> SearchResult {
+        orderSort: Int? = nil,
+        tids: Int = 0,
+        publishTime: SearchPublishTime = .all,
+        now: Date = Date()
+    ) -> [String: String] {
         let effectiveType: SearchType = type == .all ? .video : type
         var params: [String: String] = [
             "keyword": keyword,
@@ -36,6 +39,40 @@ enum SearchAPI {
         if let resolvedOrderSort = orderSort ?? (effectiveType == .user && !order.isEmpty ? 0 : nil) {
             params["order_sort"] = String(resolvedOrderSort)
         }
+        if effectiveType == .video {
+            if tids != 0 {
+                params["tids"] = String(tids)
+            }
+            if let range = publishTime.timeRange(relativeTo: now) {
+                params["pubtime_begin_s"] = String(range.begin)
+                params["pubtime_end_s"] = String(range.end)
+            }
+        }
+        return params
+    }
+
+    static func search(
+        keyword: String,
+        type: SearchType = .video,
+        page: Int = 1,
+        order: String = "",
+        duration: Int = 0,
+        orderSort: Int? = nil,
+        tids: Int = 0,
+        publishTime: SearchPublishTime = .all,
+        now: Date = Date()
+    ) async throws(BiliError) -> SearchResult {
+        let params = searchParameters(
+            keyword: keyword,
+            type: type,
+            page: page,
+            order: order,
+            duration: duration,
+            orderSort: orderSort,
+            tids: tids,
+            publishTime: publishTime,
+            now: now
+        )
         return try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/web-interface/wbi/search/type",
@@ -191,6 +228,7 @@ enum SearchType: String, CaseIterable, Sendable, Hashable {
     case all
     case video
     case bangumi = "media_bangumi"
+    case mediaFT = "media_ft"
     case liveRoom = "live_room"
     case user = "bili_user"
     case article
@@ -211,6 +249,55 @@ enum SearchDuration: Int, CaseIterable, Sendable, Hashable {
     case tenTo30 = 2
     case thirtyTo60 = 3
     case over60 = 4
+}
+
+enum SearchVideoPartition: Int, CaseIterable, Sendable, Hashable, Identifiable {
+    case all = 0
+    case anime = 1
+    case music = 3
+    case dance = 129
+    case games = 4
+    case knowledge = 36
+    case tech = 188
+    case sports = 234
+    case auto = 223
+    case life = 160
+    case food = 211
+    case animals = 217
+    case kichiku = 119
+    case fashion = 155
+    case entertainment = 5
+    case cinephile = 181
+    case documentary = 177
+    case movie = 23
+    case tvDrama = 11
+
+    var id: Int { rawValue }
+}
+
+enum SearchPublishTime: String, CaseIterable, Sendable, Hashable, Identifiable {
+    case all
+    case pastDay
+    case pastWeek
+    case pastHalfYear
+
+    var id: String { rawValue }
+
+    var lookbackDays: Int? {
+        switch self {
+        case .all: nil
+        case .pastDay: 1
+        case .pastWeek: 7
+        case .pastHalfYear: 180
+        }
+    }
+
+    func timeRange(relativeTo referenceDate: Date = Date()) -> (begin: Int, end: Int)? {
+        guard let days = lookbackDays else { return nil }
+        let end = max(0, Int(referenceDate.timeIntervalSince1970))
+        let begin = max(0, end - days * 86_400)
+        return (begin: begin, end: end)
+    }
 }
 
 enum SearchUserOrder: String, CaseIterable, Sendable, Hashable {

@@ -1289,7 +1289,7 @@ struct DownloadsView: View {
         Menu {
             actions()
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis")
                 .font(.callout)
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .foregroundStyle(.secondary)
@@ -2094,8 +2094,8 @@ private struct DownloadsToolbarModifier: ViewModifier {
         let showsMoreMenu = hasDownloads || (runningCount > 0 && resumableCount > 0)
 
         content.toolbar {
-            if isSelectionMode {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if isSelectionMode {
                     if hasSelectableVisible {
                         Button(
                             allVisibleSelected
@@ -2108,75 +2108,64 @@ private struct DownloadsToolbarModifier: ViewModifier {
                     Button("Done", action: onExitSelectionMode)
                         .fontWeight(.semibold)
                         .accessibilityIdentifier("downloads.doneSelecting")
-                }
-            } else if canPlayAll || hasDownloads || hasActiveActions {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if canPlayAll {
-                        Button(action: onPlayAll) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "play.fill")
-                                    .font(.caption.weight(.semibold))
-                                Text("Play All")
-                                    .font(.subheadline.weight(.medium))
+                } else {
+                    Button(action: onPlayAll) {
+                        Image(systemName: "play.fill")
+                    }
+                    .disabled(!canPlayAll)
+                    .accessibilityIdentifier("downloads.playAll")
+                    .accessibilityLabel(Text("Play All"))
+
+                    Button("Select") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isSelectionMode = true
+                        }
+                    }
+                    .disabled(!hasSelectableVisible)
+                    .accessibilityIdentifier("downloads.select")
+
+                    Menu {
+                        if runningCount > 0 {
+                            Button(action: pauseAllActive) {
+                                Label("Pause All", systemImage: "pause.fill")
                             }
                         }
-                        .accessibilityIdentifier("downloads.playAll")
-                    }
-                    if hasSelectableVisible {
-                        Button("Select") {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                isSelectionMode = true
+                        if resumableCount > 0 {
+                            Button(action: resumeAllActive) {
+                                Label("Resume All", systemImage: "play.fill")
                             }
                         }
-                        .accessibilityIdentifier("downloads.select")
-                    }
-                    if showsMoreMenu {
-                        Menu {
-                            if runningCount > 0 {
-                                Button(action: pauseAllActive) {
-                                    Label("Pause All", systemImage: "pause.fill")
-                                }
-                            }
-                            if resumableCount > 0 {
-                                Button(action: resumeAllActive) {
-                                    Label("Resume All", systemImage: "play.fill")
-                                }
-                            }
-                            if hasActiveActions, hasDownloads {
-                                Divider()
-                            }
-                            if hasDownloads {
-                                Menu {
-                                    ForEach(DownloadSortOption.allCases) { option in
-                                        Button {
-                                            sortOption = option
-                                        } label: {
-                                            if sortOption == option {
-                                                Label(option.label, systemImage: "checkmark")
-                                            } else {
-                                                Text(option.label)
-                                            }
+                        if hasActiveActions, hasDownloads {
+                            Divider()
+                        }
+                        if hasDownloads {
+                            Menu {
+                                ForEach(DownloadSortOption.allCases) { option in
+                                    Button {
+                                        sortOption = option
+                                    } label: {
+                                        if sortOption == option {
+                                            Label(option.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(option.label)
                                         }
                                     }
-                                } label: {
-                                    Label("Sort", systemImage: "arrow.up.arrow.down")
                                 }
-                                if brokenCount > 0 {
-                                    Divider()
-                                    Button(role: .destructive, action: onCleanMissing) {
-                                        Label("Clean Missing", systemImage: "trash")
-                                    }
+                            } label: {
+                                Label("Sort", systemImage: "arrow.up.arrow.down")
+                            }
+                            if brokenCount > 0 {
+                                Divider()
+                                Button(role: .destructive, action: onCleanMissing) {
+                                    Label("Clean Missing", systemImage: "trash")
                                 }
                             }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
                         }
-                        .accessibilityLabel(Text("Download actions"))
-                    } else if runningCount > 0 {
-                        Button("Pause All", action: pauseAllActive)
-                    } else if resumableCount > 0 {
-                        Button("Resume All", action: resumeAllActive)
+                    } label: {
+                        Image(systemName: "ellipsis")
                     }
+                    .disabled(!showsMoreMenu && !hasActiveActions)
+                    .accessibilityLabel(Text("Download actions"))
                 }
             }
         }

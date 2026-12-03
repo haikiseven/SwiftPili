@@ -444,12 +444,8 @@ private func applyCommentKeyboardSafeAreaPolicy<T: View>(
     to controller: UIHostingController<T>?
 ) {
     guard let controller else { return }
-    if ownsKeyboard {
-        if !controller.safeAreaRegions.contains(.keyboard) {
-            controller.safeAreaRegions.insert(.keyboard)
-        }
-    } else if controller.safeAreaRegions.contains(.keyboard) {
-        controller.safeAreaRegions.remove(.keyboard)
+    if !controller.safeAreaRegions.contains(.keyboard) {
+        controller.safeAreaRegions.insert(.keyboard)
     }
 }
 

@@ -49,47 +49,68 @@ struct FollowingGroupChipsBar: View {
     let selectedTag: Int?
     let labelForTag: (RelationTag) -> String
     let onSelectTag: (Int?) -> Void
+    var onRenameTag: ((RelationTag) -> Void)?
+    var onDeleteTag: ((RelationTag) -> Void)?
+
+    @State private var selectionPickCount = 0
+
+    private static let allChipID = Int.min
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: AppSpacing.s) {
-                groupChip(nil, label: String(localized: "All"), count: nil)
-                ForEach(tags) { tag in
-                    groupChip(tag.tagid, label: labelForTag(tag), count: tag.count)
-                }
+        UnifiedSingleRowFilterBar(
+            horizontalInset: AppSpacing.l,
+            scrollTargetID: selectedTag ?? Self.allChipID,
+            selectionHapticTrigger: selectionPickCount
+        ) {
+            groupChip(tag: nil, label: String(localized: "All"), count: nil)
+                .id(Self.allChipID)
+            ForEach(tags) { tag in
+                groupChip(tag: tag, label: labelForTag(tag), count: tag.count)
+                    .id(tag.tagid)
             }
-            .padding(.horizontal, AppSpacing.l)
-            .padding(.vertical, AppSpacing.s)
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
-    private func groupChip(_ tagid: Int?, label: String, count: Int?) -> some View {
+    @ViewBuilder
+    private func groupChip(tag: RelationTag?, label: String, count: Int?) -> some View {
+        let tagid = tag?.tagid
         let active = selectedTag == tagid
-        return Button {
+        let title = if let count { "\(label) \(count)" } else { label }
+        let chip = Button {
+            guard !active else { return }
+            selectionPickCount &+= 1
             onSelectTag(tagid)
         } label: {
-            HStack(spacing: 4) {
-                if tagid == -10 {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                }
-                Text(label)
-                    .font(.footnote)
-                    .fontWeight(active ? .semibold : .regular)
-                if let count {
-                    Text(verbatim: "\(count)")
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .opacity(0.7)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .appSolidChipSurface(isSelected: active)
-            .foregroundStyle(active ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.primary))
+            UnifiedFilterChipLabel(
+                title: title,
+                leadingSystemImage: tagid == -10 ? "star.fill" : nil,
+                isSelected: active
+            )
         }
         .buttonStyle(.appControl)
+        .accessibilityAddTraits(active ? .isSelected : [])
+
+        if let tag, FollowingListViewModel.isCustomGroup(tag),
+           onRenameTag != nil || onDeleteTag != nil {
+            chip.contextMenu {
+                if let onRenameTag {
+                    Button {
+                        onRenameTag(tag)
+                    } label: {
+                        Label(String(localized: "Rename Group"), systemImage: "pencil")
+                    }
+                }
+                if let onDeleteTag {
+                    Button(role: .destructive) {
+                        onDeleteTag(tag)
+                    } label: {
+                        Label(String(localized: "Delete Group"), systemImage: "trash")
+                    }
+                }
+            }
+        } else {
+            chip
+        }
     }
 }
 

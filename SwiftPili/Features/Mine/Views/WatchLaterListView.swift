@@ -126,41 +126,33 @@ struct WatchLaterListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Search Watch Later")
         .toolbar {
-            if !model.items.isEmpty {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !playableEntries.isEmpty {
-                        Button {
-                            playAll()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "play.fill")
-                                    .font(.caption.weight(.semibold))
-                                Text("Play All")
-                                    .font(.subheadline.weight(.medium))
-                            }
-                        }
-                        .disabled(model.isBusy)
-                        .accessibilityIdentifier("watchLater.playAll")
-                    }
-
-                    Menu {
-                        Button {
-                            showRemoveWatchedConfirm = true
-                        } label: {
-                            Label("Remove Watched", systemImage: "checkmark.circle")
-                        }
-                        .disabled(watchedCount == 0)
-                        Button(role: .destructive) {
-                            showClearConfirm = true
-                        } label: {
-                            Label("Clear All", systemImage: "trash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .disabled(model.isBusy)
-                    .accessibilityLabel(Text("More"))
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    playAll()
+                } label: {
+                    Image(systemName: "play.fill")
                 }
+                .disabled(model.isBusy || playableEntries.isEmpty)
+                .accessibilityIdentifier("watchLater.playAll")
+                .accessibilityLabel(Text("Play All"))
+
+                Menu {
+                    Button {
+                        showRemoveWatchedConfirm = true
+                    } label: {
+                        Label("Remove Watched", systemImage: "checkmark.circle")
+                    }
+                    .disabled(watchedCount == 0)
+                    Button(role: .destructive) {
+                        showClearConfirm = true
+                    } label: {
+                        Label("Clear All", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .disabled(model.isBusy || model.items.isEmpty)
+                .accessibilityLabel(Text("More"))
             }
         }
         .sheet(item: $favoriteTarget) { item in
@@ -434,7 +426,15 @@ private final class WatchLaterListModel {
         guard isCurrent(request) else { return }
         switch action {
         case .remove(let aid):
+            let removedItem = items.first { $0.aid == aid }
             items.removeAll { $0.aid == aid }
+            if let removedItem,
+               let identifier = SpotlightIndexManager.videoIdentifier(
+                   bvid: removedItem.bvid,
+                   aid: removedItem.aid
+               ) {
+                Task { await SpotlightIndexManager.shared.removeItem(identifier: identifier) }
+            }
             notice = ToastMessage(text: String(localized: "Removed"), style: .success)
         case .removeWatched:
             await fetchList(for: request)
@@ -443,6 +443,7 @@ private final class WatchLaterListModel {
             items = []
             hasLoaded = true
             loadError = nil
+            Task { await SpotlightIndexManager.shared.clearDomain(.watchLater) }
             notice = ToastMessage(text: String(localized: "Cleared"), style: .success)
         }
     }
@@ -460,6 +461,7 @@ private final class WatchLaterListModel {
             }
             items = list
             hasLoaded = true
+            Task { await SpotlightIndexManager.shared.indexWatchLaterItems(list, replaceDomain: true) }
         } catch {
             guard isCurrent(request), shouldPresent(error) else { return }
             loadError = error.localizedDescription

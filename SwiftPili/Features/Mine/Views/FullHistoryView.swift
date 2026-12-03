@@ -6,7 +6,9 @@ struct FullHistoryView: View {
     @State private var model = FullHistoryListModel()
     @State private var searchText = ""
     @State private var showClearConfirm = false
+    @State private var kindPickCount = 0
     @Environment(AppCoordinator.self) private var coordinator
+    private let historyPrivacy = HistoryPrivacyStore.shared
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -45,7 +47,7 @@ struct FullHistoryView: View {
                 watchProgress: watchProgress,
                 isSelectable: true,
                 isUnavailable: false,
-                statusBadge: nil,
+                statusBadge: item.badge?.isEmpty == false ? item.badge : (item.kind == .video ? nil : item.kind.label),
                 statusBadgeStyle: .neutral,
                 hasTrailingMenu: true,
                 trailingMenuAccessibilityLabel: String(localized: "More actions for \(item.title)"),
@@ -73,73 +75,91 @@ struct FullHistoryView: View {
             format: String(localized: "Loading %@"),
             String(localized: "Watch History")
         )
-        MineLibrarySectionedFeedView(
-            sections: sections,
-            placeholderCount: showsInitialPlaceholder ? 6 : 0,
-            placeholderLabel: placeholderLabel,
-            footerState: footerState,
-            onRefresh: {
-                await model.refresh()
-                return false
-            },
-            onNearEndAppear: {
-                guard trimmedQuery.isEmpty else { return }
-                Task { await model.loadMore() }
-            },
-            onFooterAction: {
-                Task { await model.retry() }
-            },
-            onSelectItem: { id in
-                guard case .int(let kid) = id,
-                      let item = model.items.first(where: { $0.id == kid }),
-                      let target = VideoRouteTarget.make(
-                          bvid: item.bvid,
-                          aid: item.kid,
-                          title: item.title,
-                          coverURL: item.cover,
-                          ownerName: item.authorName,
-                          durationSeconds: item.duration
-                      ) else { return }
-                coordinator.navigateToVideo(target)
-            },
-            makeTrailingMenu: { id, sourceView in
-                guard case .int(let kid) = id,
-                      let item = model.items.first(where: { $0.id == kid }) else {
-                    return nil
-                }
-                return makeItemMenu(for: item, sourceView: sourceView)
-            },
-            makeContextMenu: { id in
-                guard !model.isMutating,
-                      case .int(let kid) = id,
-                      let item = model.items.first(where: { $0.id == kid }) else {
-                    return nil
-                }
-                return makeItemMenu(for: item, sourceView: nil)
-            },
-            onSwipeDelete: { id in
-                guard case .int(let kid) = id,
-                      let item = model.items.first(where: { $0.id == kid }) else {
-                    return
-                }
-                model.deleteItem(item)
+        VStack(spacing: 0) {
+            historyFilterBar
+            if historyPrivacy.isPaused {
+                incognitoBanner
             }
-        )
+            MineLibrarySectionedFeedView(
+                sections: sections,
+                placeholderCount: showsInitialPlaceholder ? 6 : 0,
+                placeholderLabel: placeholderLabel,
+                footerState: footerState,
+                onRefresh: {
+                    await model.refresh()
+                    return false
+                },
+                onNearEndAppear: {
+                    guard trimmedQuery.isEmpty else { return }
+                    Task { await model.loadMore() }
+                },
+                onFooterAction: {
+                    Task { await model.retry() }
+                },
+                onSelectItem: { id in
+                    guard case .int(let kid) = id,
+                          let item = model.items.first(where: { $0.id == kid }) else { return }
+                    openHistoryItem(item)
+                },
+                makeTrailingMenu: { id, sourceView in
+                    guard case .int(let kid) = id,
+                          let item = model.items.first(where: { $0.id == kid }) else {
+                        return nil
+                    }
+                    return makeItemMenu(for: item, sourceView: sourceView)
+                },
+                makeContextMenu: { id in
+                    guard !model.isMutating,
+                          case .int(let kid) = id,
+                          let item = model.items.first(where: { $0.id == kid }) else {
+                        return nil
+                    }
+                    return makeItemMenu(for: item, sourceView: nil)
+                },
+                onSwipeDelete: { id in
+                    guard case .int(let kid) = id,
+                          let item = model.items.first(where: { $0.id == kid }) else {
+                        return
+                    }
+                    model.deleteItem(item)
+                }
+            )
+        }
         .appAmbientBrowseBackground()
         .navigationTitle("Watch History")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Search history")
         .toolbar {
-            if !model.items.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showClearConfirm = true
-                    } label: {
-                        Image(systemName: "trash")
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    Task {
+                        let next = !historyPrivacy.isPaused
+                        if await historyPrivacy.setPaused(next) {
+                            if next {
+                                Task { await SpotlightIndexManager.shared.clearDomain(.history) }
+                            }
+                            model.notice = ToastMessage(
+                                text: next
+                                    ? String(localized: "Watch history paused")
+                                    : String(localized: "Watch history resumed"),
+                                style: .success
+                            )
+                        }
                     }
-                    .disabled(model.isMutating)
-                    .accessibilityLabel(Text("Clear History"))
+                } label: {
+                    Image(systemName: historyPrivacy.isPaused ? "eye.slash.fill" : "eye.slash")
+                        .foregroundStyle(historyPrivacy.isPaused ? Color.biliAccent : Color.primary)
                 }
+                .disabled(historyPrivacy.isUpdating)
+                .accessibilityLabel(Text(historyPrivacy.isPaused ? "Resume Watch History" : "Pause Watch History"))
+
+                Button {
+                    showClearConfirm = true
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .disabled(model.isMutating || model.items.isEmpty)
+                .accessibilityLabel(Text("Clear History"))
             }
         }
         .confirmationDialog(
@@ -186,15 +206,80 @@ struct FullHistoryView: View {
             if !Task.isCancelled, model.notice?.id == noticeID { model.notice = nil }
         }
         .task {
+            async let cloudSync: () = historyPrivacy.syncFromCloud()
             if !model.hasLoaded { await model.loadMore() }
+            _ = await cloudSync
+            if historyPrivacy.isPaused {
+                await SpotlightIndexManager.shared.clearDomain(.history)
+            }
+        }
+    }
+
+    private var historyFilterBar: some View {
+        UnifiedSingleRowFilterBar(
+            scrollTargetID: AnyHashable(model.selectedKind),
+            selectionHapticTrigger: kindPickCount
+        ) {
+            ForEach(HistoryItemKind.allCases) { kind in
+                let isSelected = model.selectedKind == kind
+                Button {
+                    guard !isSelected else { return }
+                    kindPickCount &+= 1
+                    Task { await model.selectKind(kind) }
+                } label: {
+                    UnifiedFilterChipLabel(
+                        title: kind.label,
+                        isSelected: isSelected
+                    )
+                }
+                .buttonStyle(.appControl)
+                .id(AnyHashable(kind))
+            }
+        }
+    }
+
+    private var incognitoBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "eye.slash.fill")
+                .font(.caption)
+                .foregroundStyle(.biliAccent)
+            Text("Watch history is paused. New views won't be recorded.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Button("Resume") {
+                Task { _ = await historyPrivacy.setPaused(false) }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.biliAccent)
+            .disabled(historyPrivacy.isUpdating)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.biliAccent.opacity(0.10))
+    }
+
+    private func openHistoryItem(_ item: HistoryResult.HistoryItem) {
+        guard let destination = HistoryItemRouting.destination(for: item) else { return }
+        switch destination {
+        case .video(let target):
+            coordinator.navigateToVideo(target)
+        case .bangumi(let seasonId, let episodeId):
+            if let episodeId {
+                BangumiEpisodeJumpRequest.shared.request(seasonId: seasonId, episodeId: episodeId)
+            } else {
+                BangumiEpisodeJumpRequest.shared.clear()
+            }
+            coordinator.navigate(to: .bangumiDetail(seasonId))
+        case .liveRoom(let roomId):
+            coordinator.navigate(to: .liveRoom(roomId))
+        case .article(let cvid):
+            coordinator.navigate(to: .articleReader(cvid))
         }
     }
 
     private func videoURL(for item: HistoryResult.HistoryItem) -> URL? {
-        if let bvid = item.bvid {
-            return URL(string: "https://www.bilibili.com/video/\(bvid)")
-        }
-        return URL(string: "https://www.bilibili.com/video/av\(item.kid)")
+        HistoryItemRouting.shareURL(for: item)
     }
 
     private func makeItemMenu(
@@ -224,7 +309,7 @@ struct FullHistoryView: View {
             })
         }
 
-        if item.kid > 0 {
+        if item.kind == .video, item.kid > 0 {
             children.append(UIAction(
                 title: String(localized: "Watch Later"),
                 image: UIImage(systemName: "clock")
@@ -258,6 +343,7 @@ struct FullHistoryView: View {
 @Observable
 private final class FullHistoryListModel {
     private(set) var items: [HistoryResult.HistoryItem] = []
+    private(set) var selectedKind: HistoryItemKind = .all
     var isLoading: Bool { loadRequestID != nil }
     var isMutating: Bool { mutationID != nil }
     private(set) var hasLoaded = false
@@ -294,6 +380,9 @@ private final class FullHistoryListModel {
                 _ = try await UserAPI.deleteHistoryItem(kid: item.kid, business: item.historyBusiness)
                 guard !Task.isCancelled, isCurrentSource, mutationID == token else { return }
                 items.removeAll { $0.id == item.id }
+                if let identifier = SpotlightIndexManager.historyItemIdentifier(for: item) {
+                    Task { await SpotlightIndexManager.shared.removeItem(identifier: identifier) }
+                }
                 notice = ToastMessage(text: String(localized: "Removed"), style: .success)
             } catch {
                 guard !Task.isCancelled, isCurrentSource, mutationID == token,
@@ -319,6 +408,7 @@ private final class FullHistoryListModel {
                 hasMore = false
                 hasLoaded = true
                 loadError = nil
+                Task { await SpotlightIndexManager.shared.clearDomain(.history) }
                 notice = ToastMessage(text: String(localized: "History Cleared"), style: .success)
             } catch {
                 guard !Task.isCancelled, isCurrentSource, mutationID == token,
@@ -347,6 +437,17 @@ private final class FullHistoryListModel {
                 actionError = error.localizedDescription
             }
         }
+    }
+
+    func selectKind(_ kind: HistoryItemKind) async {
+        guard selectedKind != kind else { return }
+        selectedKind = kind
+        items = []
+        cursor = nil
+        hasMore = true
+        hasLoaded = false
+        loadError = nil
+        await refresh()
     }
 
     func refresh() async {
@@ -421,7 +522,11 @@ private final class FullHistoryListModel {
     ) async {
         guard isCurrent(requestID) else { return }
         do {
-            let result = try await UserAPI.getHistory(max: requestedMax, viewAt: requestedViewAt)
+            let result = try await UserAPI.getHistory(
+                max: requestedMax,
+                viewAt: requestedViewAt,
+                type: selectedKind.rawValue
+            )
             guard isCurrent(requestID) else { return }
             guard let page = result.list else {
                 throw BiliError.decodingFailed(DecodingError.dataCorrupted(.init(
@@ -440,6 +545,14 @@ private final class FullHistoryListModel {
             } == true
             loadError = nil
             lastFailureWasRefresh = false
+            let snapshot = items
+            let shouldReplaceDomain = replaces && selectedKind == .all
+            Task {
+                await SpotlightIndexManager.shared.indexHistoryItems(
+                    snapshot,
+                    replaceDomain: shouldReplaceDomain
+                )
+            }
         } catch {
             guard isCurrent(requestID), !(error is CancellationError),
                   (error as? BiliError)?.isCancellation != true else { return }

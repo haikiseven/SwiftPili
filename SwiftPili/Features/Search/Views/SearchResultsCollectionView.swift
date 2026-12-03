@@ -72,6 +72,7 @@ struct SearchResultItemData: Identifiable, Equatable, Sendable {
         let seasonTypeName: String?
         let score: Double?
         let userCount: Int?
+        var releaseYear: String? = nil
         let areas: String?
         let styles: String?
         let indexShow: String?
@@ -183,7 +184,7 @@ struct SearchResultsCollectionView: View {
             isActive: isActive,
             isTabSelected: isTabSelected,
             scrollToTopTick: scrollToTopTick,
-            keyboardDismissMode: .onDrag,
+            keyboardDismissMode: .interactive,
             makeController: { SearchResultsCollectionViewController() },
             updateController: { controller in controller.update(config) }
         )

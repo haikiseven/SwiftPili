@@ -479,6 +479,49 @@ final class SubtitleStylePreferences {
         }
     }
 
+    func reloadFromDefaults() {
+        if let rawScale = defaults.string(forKey: Keys.fontSizeScale),
+           let parsedScale = SubtitleFontSizeScale(rawValue: rawScale) {
+            fontSizeScale = parsedScale
+        }
+        if let rawStyle = defaults.string(forKey: Keys.backgroundStyle),
+           let parsedStyle = SubtitleBackgroundStyle(rawValue: rawStyle) {
+            backgroundStyle = parsedStyle
+        }
+        if defaults.object(forKey: Keys.backgroundOpacity) != nil {
+            backgroundOpacity = Self.clampOpacity(defaults.double(forKey: Keys.backgroundOpacity))
+        }
+        if defaults.object(forKey: Keys.bottomOffset) != nil {
+            bottomOffset = Self.clampBottomOffset(defaults.double(forKey: Keys.bottomOffset))
+        }
+        if let rawLocale = defaults.string(forKey: Keys.speechLocale),
+           let parsedLocale = SpeechSubtitleLocale(rawValue: rawLocale) {
+            speechLocale = parsedLocale
+        }
+        if let rawTarget = defaults.string(forKey: Keys.translationTargetLanguage),
+           let parsedTarget = SubtitleTranslationTargetLanguage(rawValue: rawTarget) {
+            translationTargetLanguage = parsedTarget
+        }
+        if defaults.object(forKey: Keys.autoEnableCloudSubtitles) != nil {
+            autoEnableCloudSubtitles = defaults.bool(forKey: Keys.autoEnableCloudSubtitles)
+        }
+        if let rawPrimary = defaults.string(forKey: Keys.preferredPrimaryLanguage),
+           let parsedPrimary = SubtitlePreferredLanguage(rawValue: rawPrimary) {
+            preferredPrimaryLanguage = parsedPrimary
+        }
+        if let rawSecondary = defaults.string(forKey: Keys.preferredSecondaryLanguage),
+           let parsedSecondary = SubtitlePreferredSecondaryLanguage(rawValue: rawSecondary) {
+            preferredSecondaryLanguage = parsedSecondary
+        }
+        if defaults.object(forKey: Keys.autoTranslateEnabled) != nil {
+            autoTranslateEnabled = defaults.bool(forKey: Keys.autoTranslateEnabled)
+        }
+        if let rawSpeechMode = defaults.string(forKey: Keys.autoSpeechMode),
+           let parsedSpeechMode = SubtitleAutoSpeechMode(rawValue: rawSpeechMode) {
+            autoSpeechMode = parsedSpeechMode
+        }
+    }
+
     func resolveInitialCloudTracks(
         from available: [PlayerV2Info.SubtitleBox.SubtitleItem]
     ) -> (primaryLan: String?, secondaryLan: String?) {

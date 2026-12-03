@@ -1,12 +1,37 @@
 import Foundation
 import Observation
 
+enum FollowingSortOrder: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case recent
+    case mostVisited
+
+    var id: String { rawValue }
+
+    var apiOrderType: String {
+        switch self {
+        case .recent: ""
+        case .mostVisited: "attention"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .recent: String(localized: "Recently Followed")
+        case .mostVisited: String(localized: "Most Visited")
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class FollowingListViewModel {
     typealias Mode = FollowingListView.Mode
     typealias FollowingItem = FollowingListView.FollowingItem
     typealias LoadFailure = FollowingFailureOverlay.Kind
+
+    static let defaultPageSize = 20
+    static let searchPageSize = 50
+    static let searchDebounceDuration: Duration = .milliseconds(350)
 
     struct FailureReceipt: Equatable {
         let id = UUID()
@@ -20,6 +45,8 @@ final class FollowingListViewModel {
         let mode: Mode
         let mid: Int
         let tag: Int?
+        let sortOrder: FollowingSortOrder
+        let remoteSearchQuery: String
         let account: String?
         let revision: UInt64
         let session: UUID
@@ -47,16 +74,23 @@ final class FollowingListViewModel {
 
     private(set) var items: [FollowingItem] = []
     private(set) var page = 1
+    private(set) var hasMore = true
     private(set) var isLoading = false
     private(set) var paginationGeneration: UInt64 = 0
     private(set) var followOperations: [Int: UUID] = [:]
     private(set) var loadFailure: FailureReceipt?
     private(set) var tags: [RelationTag] = []
     private(set) var selectedTag: Int?
+    private(set) var sortOrder: FollowingSortOrder = .recent
+    var searchQuery = ""
+    private(set) var activeRemoteSearchQuery = ""
+    private(set) var isMutatingGroup = false
+    private(set) var groupActionError: String?
 
     @ObservationIgnored private var loadAdmission = FeedLoadAdmissionGate()
     @ObservationIgnored private var loadingRequest: PageRequest?
     @ObservationIgnored private var pageWork: Task<Void, Never>?
+    @ObservationIgnored private var searchDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var authManager: AuthManager
     @ObservationIgnored private var accountManager: AccountManager
 
@@ -85,13 +119,49 @@ final class FollowingListViewModel {
         mode == .following && isOwnList && authManager.isLoggedIn
     }
 
+    var trimmedSearchQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isSearchActive: Bool {
+        !trimmedSearchQuery.isEmpty
+    }
+
+    var usesRemoteSearch: Bool {
+        supportsGroups && selectedTag == nil
+    }
+
+    var isRemoteSearchActive: Bool {
+        usesRemoteSearch && !activeRemoteSearchQuery.isEmpty
+    }
+
+    var supportsSorting: Bool {
+        supportsGroups && selectedTag == nil && !isSearchActive
+    }
+
+    var customTags: [RelationTag] {
+        Self.customGroups(from: tags)
+    }
+
+    var builtInTags: [RelationTag] {
+        tags.filter { !Self.isCustomGroup($0) }
+    }
+
+    var displayedItems: [FollowingItem] {
+        if usesRemoteSearch {
+            return items
+        }
+        return Self.filterItems(items, matching: trimmedSearchQuery)
+    }
+
     var showsInitialPlaceholder: Bool {
-        items.isEmpty && (isLoading || (page == 1 && loadFailure == nil))
+        displayedItems.isEmpty && items.isEmpty && (isLoading || (page == 1 && loadFailure == nil))
     }
 
     var rowModels: [FollowingRowData] {
-        let lastIndex = items.count - 1
-        return items.enumerated().map { index, user in
+        let visible = displayedItems
+        let lastIndex = visible.count - 1
+        return visible.enumerated().map { index, user in
             FollowingRowData(
                 mid: user.mid,
                 uname: user.uname,
@@ -106,7 +176,7 @@ final class FollowingListViewModel {
     }
 
     var footerState: MineFeedFooterState {
-        guard !items.isEmpty else { return .none }
+        guard !displayedItems.isEmpty else { return .none }
         if let receipt = loadFailure {
             let message: String
             switch receipt.failure {
@@ -129,31 +199,168 @@ final class FollowingListViewModel {
 
     private var listSource: ListSource {
         let account = authManager.dedeUserID
+        let activeTag = supportsGroups ? selectedTag : nil
+        let activeRemoteQuery = (supportsGroups && activeTag == nil) ? activeRemoteSearchQuery : ""
+        let activeSort: FollowingSortOrder = (supportsGroups && activeTag == nil && activeRemoteQuery.isEmpty)
+            ? sortOrder
+            : .recent
         return ListSource(
-            mode: mode, mid: mid ?? Int(account ?? "0") ?? 0,
-            tag: supportsGroups ? selectedTag : nil, account: account,
-            revision: accountManager.identityRevision, session: authManager.sessionGeneration,
+            mode: mode,
+            mid: mid ?? Int(account ?? "0") ?? 0,
+            tag: activeTag,
+            sortOrder: activeSort,
+            remoteSearchQuery: activeRemoteQuery,
+            account: account,
+            revision: accountManager.identityRevision,
+            session: authManager.sessionGeneration,
             ownFollowing: mode == .following && isOwnList
         )
     }
+
+    // MARK: - Pure helpers
+
+    static func isCustomGroup(tagID: Int) -> Bool {
+        tagID > 0
+    }
+
+    static func isCustomGroup(_ tag: RelationTag) -> Bool {
+        isCustomGroup(tagID: tag.tagid)
+    }
+
+    static func customGroups(from tags: [RelationTag]) -> [RelationTag] {
+        tags.filter { isCustomGroup($0) }
+    }
+
+    static func normalizedGroupName(_ rawName: String) -> String? {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func filterItems(_ items: [FollowingItem], matching query: String) -> [FollowingItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return items }
+        return items.filter { item in
+            item.uname.localizedCaseInsensitiveContains(trimmed)
+                || (item.sign?.localizedCaseInsensitiveContains(trimmed) ?? false)
+                || String(item.mid).contains(trimmed)
+        }
+    }
+
+    static func tagsAfterRenaming(_ tags: [RelationTag], tagID: Int, name: String) -> [RelationTag] {
+        guard isCustomGroup(tagID: tagID), let normalized = normalizedGroupName(name) else {
+            return tags
+        }
+        return tags.map { tag in
+            guard tag.tagid == tagID else { return tag }
+            return RelationTag(tagid: tag.tagid, name: normalized, count: tag.count)
+        }
+    }
+
+    static func tagsAfterDeleting(_ tags: [RelationTag], tagID: Int) -> [RelationTag] {
+        guard isCustomGroup(tagID: tagID) else { return tags }
+        return tags.filter { $0.tagid != tagID }
+    }
+
+    static func selectedTagAfterDeleting(_ selectedTag: Int?, deletedTagID: Int) -> Int? {
+        selectedTag == deletedTagID ? nil : selectedTag
+    }
+
+    static func resolvedHasMore(
+        listCount: Int,
+        addedAny: Bool,
+        totalItemsCount: Int,
+        reportedTotal: Int?,
+        pageSize: Int
+    ) -> Bool {
+        guard listCount > 0, addedAny else { return false }
+        if let reportedTotal {
+            return totalItemsCount < reportedTotal
+        }
+        return listCount >= pageSize
+    }
+
+    // MARK: - Loading, sorting & search
 
     func loadInitialIfNeeded() async {
         if items.isEmpty { await loadMore() }
         if supportsGroups, tags.isEmpty { await loadTags() }
     }
 
+    func selectSortOrder(_ order: FollowingSortOrder) {
+        guard sortOrder != order else { return }
+        sortOrder = order
+        if supportsGroups, selectedTag == nil, !isRemoteSearchActive {
+            reloadList()
+        }
+    }
+
     func selectTag(_ tagid: Int?) {
         guard selectedTag != tagid else { return }
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
         selectedTag = tagid
+        activeRemoteSearchQuery = (supportsGroups && tagid == nil) ? trimmedSearchQuery : ""
         reloadForSelectedTag()
+    }
+
+    func handleSearchQueryChange(_ newValue: String) {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard usesRemoteSearch else {
+            if !activeRemoteSearchQuery.isEmpty {
+                activeRemoteSearchQuery = ""
+            }
+            return
+        }
+        if trimmed.isEmpty {
+            guard !activeRemoteSearchQuery.isEmpty else { return }
+            activeRemoteSearchQuery = ""
+            reloadList()
+            return
+        }
+        guard trimmed != activeRemoteSearchQuery else { return }
+        searchDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.searchDebounceDuration)
+            guard !Task.isCancelled, let self, self.usesRemoteSearch else { return }
+            let currentTrimmed = self.trimmedSearchQuery
+            guard !currentTrimmed.isEmpty, currentTrimmed != self.activeRemoteSearchQuery else { return }
+            self.activeRemoteSearchQuery = currentTrimmed
+            self.reloadList()
+        }
+    }
+
+    func submitSearch() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+        guard usesRemoteSearch else { return }
+        let trimmed = trimmedSearchQuery
+        if trimmed != activeRemoteSearchQuery || loadFailure != nil {
+            activeRemoteSearchQuery = trimmed
+            reloadList()
+        }
+    }
+
+    func cancelPendingSearch() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+    }
+
+    func clearGroupActionError() {
+        groupActionError = nil
     }
 
     func loadTags() async {
         let source = listSource
         do {
             let result = try await UserAPI.getRelationTags()
-            guard !Task.isCancelled, listSource == source else { return }
+            guard !Task.isCancelled, isSameAccountSession(as: source) else { return }
             tags = result
+            if let currentTag = selectedTag, !result.contains(where: { $0.tagid == currentTag }) {
+                selectedTag = nil
+                activeRemoteSearchQuery = usesRemoteSearch ? trimmedSearchQuery : ""
+                reloadList()
+            }
             PlayerLog.log(
                 "[FollowGroups] \(tags.count) group(s): "
                     + "\(tags.map { "\($0.tagid)/\($0.name ?? "?")(\($0.count ?? 0))" }.joined(separator: ", "))"
@@ -164,8 +371,13 @@ final class FollowingListViewModel {
     }
 
     func reloadForSelectedTag() {
+        reloadList()
+    }
+
+    func reloadList() {
         items = []
         page = 1
+        hasMore = true
         _ = startReplacement(for: listSource)
     }
 
@@ -186,17 +398,106 @@ final class FollowingListViewModel {
         }
     }
 
-    func createGroup(name rawName: String) async {
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+    // MARK: - Group management
+
+    @discardableResult
+    func createGroup(name rawName: String) async -> Bool {
+        guard supportsGroups, !isMutatingGroup, let name = Self.normalizedGroupName(rawName) else {
+            return false
+        }
+        isMutatingGroup = true
+        groupActionError = nil
+        defer { isMutatingGroup = false }
+
+        let source = listSource
         do {
             let created = try await UserAPI.createRelationTag(name: name)
             PlayerLog.log("[FollowGroups] created group '\(name)' → tagid \(created.tagid.map(String.init) ?? "?")")
+            guard !Task.isCancelled, isSameAccountSession(as: source) else { return false }
+            if let tagID = created.tagid, !tags.contains(where: { $0.tagid == tagID }) {
+                tags.append(RelationTag(tagid: tagID, name: name, count: 0))
+            }
             await loadTags()
+            AppNoticeCenter.shared.show(String(localized: "Group created"), style: .success)
+            return true
         } catch {
             PlayerLog.log("[FollowGroups] create group failed: \(error)")
+            guard !Task.isCancelled, !error.isCancellation else { return false }
+            groupActionError = error.localizedDescription
+            return false
         }
     }
+
+    @discardableResult
+    func renameGroup(tagID: Int, name rawName: String) async -> Bool {
+        guard supportsGroups,
+              !isMutatingGroup,
+              Self.isCustomGroup(tagID: tagID),
+              let name = Self.normalizedGroupName(rawName) else {
+            return false
+        }
+        if let existing = tags.first(where: { $0.tagid == tagID }),
+           existing.name?.trimmingCharacters(in: .whitespacesAndNewlines) == name {
+            return true
+        }
+        isMutatingGroup = true
+        groupActionError = nil
+        defer { isMutatingGroup = false }
+
+        let source = listSource
+        do {
+            _ = try await UserAPI.renameRelationTag(tagID: tagID, name: name)
+            PlayerLog.log("[FollowGroups] renamed group \(tagID) → '\(name)'")
+            guard !Task.isCancelled, isSameAccountSession(as: source) else { return false }
+            tags = Self.tagsAfterRenaming(tags, tagID: tagID, name: name)
+            await loadTags()
+            AppNoticeCenter.shared.show(String(localized: "Group renamed"), style: .success)
+            return true
+        } catch {
+            PlayerLog.log("[FollowGroups] rename group \(tagID) failed: \(error)")
+            guard !Task.isCancelled, !error.isCancellation else { return false }
+            groupActionError = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func deleteGroup(tagID: Int) async -> Bool {
+        guard supportsGroups,
+              !isMutatingGroup,
+              Self.isCustomGroup(tagID: tagID) else {
+            return false
+        }
+        isMutatingGroup = true
+        groupActionError = nil
+        defer { isMutatingGroup = false }
+
+        let source = listSource
+        do {
+            _ = try await UserAPI.deleteRelationTag(tagID: tagID)
+            PlayerLog.log("[FollowGroups] deleted group \(tagID)")
+            guard !Task.isCancelled, isSameAccountSession(as: source) else { return false }
+            tags = Self.tagsAfterDeleting(tags, tagID: tagID)
+            let updatedSelection = Self.selectedTagAfterDeleting(selectedTag, deletedTagID: tagID)
+            if updatedSelection != selectedTag {
+                searchDebounceTask?.cancel()
+                searchDebounceTask = nil
+                selectedTag = updatedSelection
+                activeRemoteSearchQuery = usesRemoteSearch ? trimmedSearchQuery : ""
+                reloadList()
+            }
+            await loadTags()
+            AppNoticeCenter.shared.show(String(localized: "Group deleted"), style: .success)
+            return true
+        } catch {
+            PlayerLog.log("[FollowGroups] delete group \(tagID) failed: \(error)")
+            guard !Task.isCancelled, !error.isCancellation else { return false }
+            groupActionError = error.localizedDescription
+            return false
+        }
+    }
+
+    // MARK: - Pagination & follow actions
 
     func requestMore(retrying receipt: FailureReceipt? = nil) {
         if let receipt, receipt.replaces {
@@ -226,8 +527,19 @@ final class FollowingListViewModel {
 
     // MARK: - Private pagination & mutation helpers
 
+    private func isSameAccountSession(as source: ListSource) -> Bool {
+        let current = listSource
+        return current.mode == source.mode
+            && current.mid == source.mid
+            && current.account == source.account
+            && current.revision == source.revision
+            && current.session == source.session
+            && current.ownFollowing == source.ownFollowing
+    }
+
     private func startReplacement(for source: ListSource) -> Task<Void, Never> {
         pageWork?.cancel()
+        hasMore = true
         let token = loadAdmission.supersedeAndAdmit(kind: .refresh, cursor: "1")
         paginationGeneration = loadAdmission.generation
         let request = PageRequest(token: token, source: source, page: 1, replaces: true)
@@ -259,6 +571,8 @@ final class FollowingListViewModel {
             guard loadFailure == receipt, receipt.source == listSource,
                   receipt.page == page else { return nil }
         } else if loadFailure != nil {
+            return nil
+        } else if !hasMore, page > 1 {
             return nil
         }
         if loadingRequest != nil {
@@ -301,15 +615,48 @@ final class FollowingListViewModel {
 
         do {
             let list: [FollowingResult.FollowingItem]
-            if let tagid = request.source.tag {
-                list = try await UserAPI.getRelationTagMembers(tagid: tagid, pn: request.page)
+            let reportedTotal: Int?
+            let pageSize: Int
+
+            if !request.source.remoteSearchQuery.isEmpty {
+                pageSize = Self.searchPageSize
+                let result = try await UserAPI.searchFollowings(
+                    mid: request.source.mid,
+                    name: request.source.remoteSearchQuery,
+                    pn: request.page,
+                    ps: pageSize
+                )
+                list = result.list ?? []
+                reportedTotal = result.total
+            } else if let tagid = request.source.tag {
+                pageSize = Self.defaultPageSize
+                list = try await UserAPI.getRelationTagMembers(
+                    tagid: tagid,
+                    pn: request.page,
+                    ps: pageSize
+                )
+                reportedTotal = nil
             } else {
+                pageSize = Self.defaultPageSize
                 let result = switch request.source.mode {
-                case .following: try await UserAPI.getFollowing(mid: request.source.mid, pn: request.page)
-                case .followers: try await UserAPI.getFollowers(mid: request.source.mid, pn: request.page)
+                case .following:
+                    try await UserAPI.getFollowing(
+                        mid: request.source.mid,
+                        pn: request.page,
+                        ps: pageSize,
+                        orderType: request.source.sortOrder.apiOrderType
+                    )
+                case .followers:
+                    try await UserAPI.getFollowers(
+                        mid: request.source.mid,
+                        pn: request.page,
+                        ps: pageSize
+                    )
                 }
                 list = result.list ?? []
+                reportedTotal = result.total
             }
+
             guard !Task.isCancelled, isCurrent(request) else { return }
             let newItems = list.map { user in
                 FollowingItem(
@@ -319,11 +666,20 @@ final class FollowingListViewModel {
                         || user.attribute == 2 || user.attribute == 6
                 )
             }
+            let previousCount = items.count
             if request.replaces {
                 items = FeedCollectionPolicy.replaceDeduplicated(newItems, id: \.mid)
             } else {
                 FeedCollectionPolicy.appendDeduplicated(to: &items, incoming: newItems, id: \.mid)
             }
+            let addedAny = request.replaces ? !items.isEmpty : items.count > previousCount
+            hasMore = Self.resolvedHasMore(
+                listCount: list.count,
+                addedAny: addedAny,
+                totalItemsCount: items.count,
+                reportedTotal: reportedTotal,
+                pageSize: pageSize
+            )
             page = request.page + 1
             loadFailure = nil
             succeeded = true

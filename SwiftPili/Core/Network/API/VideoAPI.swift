@@ -271,6 +271,7 @@ enum VideoAPI {
     }
 
     static func reportHistory(aid: Int, cid: Int, progress: Int, epid: Int? = nil) async {
+        guard !HistoryPrivacyStore.isRecordingPausedLocally else { return }
         guard let csrf = AuthManager.shared.biliJct else {
             PlayerLog.log("[VideoAPI] ⚠️ history report skipped: no csrf (bili_jct) — resume positions will NOT be saved")
             return

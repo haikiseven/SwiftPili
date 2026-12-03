@@ -652,10 +652,33 @@ struct VideoDetailView: View {
         )
     }
 
+    private var handoffTarget: HandoffTarget? {
+        guard isActiveVideoRoute else { return nil }
+        let info = viewModel.matchesLoadedVideo(videoID) ? viewModel.videoInfo : nil
+        let bvid: String?
+        let aid: Int?
+        if let info {
+            bvid = info.bvid
+            aid = info.aid
+        } else {
+            switch videoID {
+            case .bvid(let value):
+                bvid = value
+                aid = nil
+            case .aid(let value):
+                bvid = nil
+                aid = value
+            }
+        }
+        let title = info?.title ?? activeTarget.preview.title
+        return .video(bvid: bvid, aid: aid, title: title)
+    }
+
     var body: some View {
         let base = applyRouteAndImmersiveObservers(to: rootStageStack)
         let observed = applyPlaybackAndQueueObservers(to: base)
         return applySheetsAndAlerts(to: observed)
+            .biliHandoffActivity(handoffTarget)
     }
 
     private var rootStageStack: some View {

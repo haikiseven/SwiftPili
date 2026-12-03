@@ -2,9 +2,9 @@ import SwiftUI
 
 struct PlayerPageNavigationButtons: View {
     static let buttonSize: CGFloat = 44
-    static let spacing: CGFloat = 2
+    static let spacing: CGFloat = 6
     static let slotWidth = 2 * buttonSize + spacing
-    static let inlineHorizontalPadding: CGFloat = 10
+    static let inlineHorizontalPadding: CGFloat = 12
     static let topPadding: CGFloat = 8
 
     let actions: PlayerPageNavigationActions
@@ -13,19 +13,23 @@ struct PlayerPageNavigationButtons: View {
         HStack(spacing: Self.spacing) {
             Button(action: actions.onBack) {
                 Image(systemName: "chevron.backward")
+                    .font(.title3)
+                    .fontWeight(.semibold)
                     .foregroundStyle(.white)
-                    .playerChromeCircle()
+                    .frame(width: Self.buttonSize, height: Self.buttonSize)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.appControl)
             .accessibilityIdentifier("player.pageBack")
             .accessibilityLabel(Text("Back"))
 
             Button(action: actions.onHome) {
                 Image(systemName: "house")
+                    .font(.title3)
+                    .fontWeight(.semibold)
                     .foregroundStyle(.white)
-                    .playerChromeCircle()
+                    .frame(width: Self.buttonSize, height: Self.buttonSize)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.appControl)
             .accessibilityIdentifier("player.pageHome")
             .accessibilityLabel(Text("Home"))
         }
@@ -90,11 +94,13 @@ struct PlayerTopControlBar: View {
                     player.requestFullscreenTransition(target: false, source: .button)
                 } label: {
                     Image(systemName: "chevron.left")
+                        .font(.title3)
+                        .fontWeight(.semibold)
                         .foregroundStyle(.white)
-                        .playerChromeCircle()
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                         .accessibilityHidden(true)
                 }
-                .buttonStyle(.appControl)
                 .accessibilityLabel(Text("Exit fullscreen"))
 
                 if barWidth == 0 || barWidth >= 400 {
@@ -149,15 +155,14 @@ struct PlayerTopControlBar: View {
                 } label: {
                     DanmakuSymbolIcon(
                         isOn: danmakuEnabled,
-                        fontSize: 13.5,
+                        fontSize: 13.0,
                         matchesSubheadlineCapsuleMetrics: true,
                         activeColor: Color.biliAccent,
                         inactiveColor: .white.opacity(0.92)
                     )
-                    .playerChromeCircle()
+                    .playerChromeCapsule(horizontal: 10, minHeight: 44)
                     .accessibilityHidden(true)
                 }
-                .buttonStyle(.appControl)
                 .danmakuToggleAccessibility(isOn: danmakuEnabled)
             }
 
@@ -382,7 +387,7 @@ struct PlayerTopControlBar: View {
         } label: {
             Image(systemName: isActive ? "tv.fill" : "airplayvideo")
                 .foregroundStyle(isActive ? Color.biliAccent : .white)
-                .playerChromeCircle()
+                .playerChromeCapsule(horizontal: 10, minHeight: 44)
                 .accessibilityHidden(true)
         }
         .accessibilityIdentifier("player.cast")

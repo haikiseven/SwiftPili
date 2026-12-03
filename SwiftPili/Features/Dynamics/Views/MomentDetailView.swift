@@ -7,6 +7,8 @@ struct MomentDetailView: View {
     @State private var viewModel = MomentDetailViewModel()
     @State private var previewImages: ImagePreviewItem?
     @State private var showRepost = false
+    @State private var showDeleteConfirm = false
+    @State private var isDeletingMoment = false
     @State private var composerState = MomentCommentComposerState()
     @State private var section: InteractionSection = .comments
     @State private var hasScrolledPastAuthor = false
@@ -16,6 +18,7 @@ struct MomentDetailView: View {
     }
 
     @Environment(AppCoordinator.self) private var coordinator
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppMotion private var motion
@@ -110,6 +113,25 @@ struct MomentDetailView: View {
                 }
             }
         }
+        .confirmationDialog(
+            "Delete this moment?",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Moment", role: .destructive) {
+                guard !isDeletingMoment else { return }
+                isDeletingMoment = true
+                Task {
+                    let deleted = await viewModel.deleteMoment()
+                    isDeletingMoment = false
+                    if deleted {
+                        dismiss()
+                    }
+                }
+            }
+        } message: {
+            Text("This action cannot be undone.")
+        }
         .imagePreview(item: $previewImages)
     }
 
@@ -171,8 +193,17 @@ struct MomentDetailView: View {
                     Label("UP Space", systemImage: "person.crop.circle")
                 }
             }
+            if viewModel.isOwnMoment {
+                Divider()
+                Button(role: .destructive) {
+                    showDeleteConfirm = true
+                } label: {
+                    Label("Delete Moment", systemImage: "trash")
+                }
+                .disabled(isDeletingMoment)
+            }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis")
         }
         .accessibilityLabel(Text("More Actions"))
     }
@@ -1193,7 +1224,7 @@ private extension MomentDetailView {
                 horizontalInset: 20,
                 topInset: AppSpacing.m,
                 bottomClearance: showsBottomBar ? 76 : AppSpacing.l,
-                keyboardDismissMode: .onDrag,
+                keyboardDismissMode: .interactive,
                 thresholdOffset: 4,
                 onRefresh: actions.onRefresh,
                 onWillDisplayItemAt: { _ in

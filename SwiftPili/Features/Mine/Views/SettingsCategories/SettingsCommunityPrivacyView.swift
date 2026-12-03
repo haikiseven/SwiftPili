@@ -105,6 +105,43 @@ private extension SettingsCommunityPrivacyView {
             Toggle(isOn: $clipboardLinkDetection) {
                 settingsLabel("Clipboard Link Detection", symbol: "doc.on.clipboard")
             }
+
+            Toggle(isOn: Binding(
+                get: { HistoryPrivacyStore.shared.isPaused },
+                set: { newValue in
+                    Task {
+                        let applied = await HistoryPrivacyStore.shared.setPaused(newValue)
+                        if applied, newValue {
+                            await SpotlightIndexManager.shared.clearDomain(.history)
+                        }
+                    }
+                }
+            )) {
+                settingsLabel("Pause Watch History", symbol: "eye.slash")
+            }
+            .disabled(HistoryPrivacyStore.shared.isUpdating)
+            .task {
+                await HistoryPrivacyStore.shared.syncFromCloud()
+            }
+
+            Toggle(isOn: Binding(
+                get: { SpotlightIndexManager.shared.isEnabled },
+                set: { SpotlightIndexManager.shared.isEnabled = $0 }
+            )) {
+                settingsLabel("Spotlight Indexing", symbol: "magnifyingglass.circle")
+            }
+
+            Button(role: .destructive) {
+                Task {
+                    await SpotlightIndexManager.shared.clearAllIndexes()
+                    AppNoticeCenter.shared.show(
+                        String(localized: "Spotlight index cleared"),
+                        style: .success
+                    )
+                }
+            } label: {
+                settingsLabel("Clear Spotlight Index", symbol: "trash")
+            }
         }
     }
 

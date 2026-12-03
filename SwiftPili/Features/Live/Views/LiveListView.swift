@@ -426,7 +426,7 @@ private struct LiveTopHeaderBar: View, Equatable {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
                 SectionTabBar(items: topTabItems, isScrollable: true, enablesSelectionHaptic: true, itemSpacing: 18)
 
                 AppTopBarCircleButton(
@@ -435,7 +435,7 @@ private struct LiveTopHeaderBar: View, Equatable {
                     action: onShowAllTags
                 )
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, AppSpacing.m)
             .padding(.vertical, 6)
 
             if let parent = activeParent, !parent.list.isEmpty {
@@ -446,63 +446,48 @@ private struct LiveTopHeaderBar: View, Equatable {
     }
 
     private func subAreaStrip(for parent: LiveParentArea) -> some View {
-        let isAccessibility = dynamicTypeSize.isAccessibilitySize
-        return ScrollView(.horizontal, showsIndicators: false) {
-            Group {
-                if isAccessibility {
-                    HStack(spacing: 6) { subAreaChips(for: parent) }
-                } else {
-                    LazyHStack(spacing: 6) { subAreaChips(for: parent) }
+        UnifiedSingleRowFilterBar(
+            horizontalInset: AppSpacing.l,
+            scrollTargetID: activeSubAreaID,
+            selectionHapticTrigger: subTagPicks
+        ) {
+            subAreaChip(
+                id: 0,
+                title: String(localized: "All"),
+                isSelected: activeSubAreaID == 0
+            ) {
+                onSelectSection(.area(parentID: parent.id, areaID: 0, name: parent.name))
+            }
+            ForEach(parent.list) { sub in
+                subAreaChip(
+                    id: sub.id,
+                    title: sub.name,
+                    isSelected: activeSubAreaID == sub.id
+                ) {
+                    onSelectSection(.area(parentID: parent.id, areaID: sub.id, name: sub.name))
                 }
             }
-            .padding(.horizontal, AppSpacing.l)
-            .padding(.bottom, 2)
-        }
-        .frame(minHeight: 46, maxHeight: isAccessibility ? nil : 46)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .appSelectionHaptic(userPicks: subTagPicks)
-    }
-
-    @ViewBuilder
-    private func subAreaChips(for parent: LiveParentArea) -> some View {
-        subAreaChip(
-            isSelected: activeSubAreaID == 0,
-            action: { onSelectSection(.area(parentID: parent.id, areaID: 0, name: parent.name)) },
-            label: { Text("All") }
-        )
-        ForEach(parent.list) { sub in
-            subAreaChip(
-                isSelected: activeSubAreaID == sub.id,
-                action: { onSelectSection(.area(parentID: parent.id, areaID: sub.id, name: sub.name)) },
-                label: { Text(sub.name) }
-            )
         }
     }
 
-    private func subAreaChip<Label: View>(
+    private func subAreaChip(
+        id: Int,
+        title: String,
         isSelected: Bool,
-        action: @escaping () -> Void,
-        @ViewBuilder label: () -> Label
+        action: @escaping () -> Void
     ) -> some View {
         Button {
             guard !isSelected else { return }
             subTagPicks &+= 1
             action()
         } label: {
-            label()
-                .font(.footnote.weight(isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? Color.biliAccent : Color.secondary)
-                .lineLimit(1)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? Color.biliAccent.opacity(0.14) : Color.clear)
-                )
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+            UnifiedFilterChipLabel(
+                title: title,
+                isSelected: isSelected
+            )
         }
         .buttonStyle(.appControl)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .id(id)
     }
 }

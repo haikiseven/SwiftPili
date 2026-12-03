@@ -58,6 +58,8 @@ extension View {
 }
 
 struct AppTopBarCircleButton: View {
+    static let visualDiameter: CGFloat = 42
+
     let systemImage: String
     let accessibilityLabel: LocalizedStringKey
     let action: () -> Void
@@ -68,9 +70,9 @@ struct AppTopBarCircleButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.subheadline.weight(.semibold))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(.primary)
-                .frame(width: 34, height: 34)
+                .frame(width: Self.visualDiameter, height: Self.visualDiameter)
                 .background {
                     if reduceTransparency {
                         Circle()
@@ -96,10 +98,10 @@ struct AppTopBarCircleButton: View {
                             )
                     }
                 }
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+                .contentShape(Circle())
         }
         .buttonStyle(.appControl)
+        .contentShape(.interaction, Circle().inset(by: -2))
         .accessibilityLabel(accessibilityLabel)
     }
 }

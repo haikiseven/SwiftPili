@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 import Photos
@@ -177,6 +178,42 @@ final class DownloadExportCoordinator {
     ) async {
         defer { release(id: id) }
         do {
+            if options.mode == .audioOnly {
+                activeJob?.state = .exporting
+                let relay = ExportProgressRelay { [weak self] fraction in
+                    guard let self, self.activeJob?.id == id,
+                          self.activeJob?.state == .exporting, !token.isCancelled else { return }
+                    self.activeJob?.progress = fraction
+                }
+                progressRelay = relay
+                defer { relay.finish(flush: false) }
+
+                try await Self.extractAudioM4A(
+                    source: source,
+                    outputURL: outputURL,
+                    cancellation: token,
+                    progress: { relay.offer($0) }
+                )
+                relay.finish(flush: !token.isCancelled)
+                try checkNotCancelled(token)
+
+                let size = (try? FileManager.default.attributesOfItem(atPath: outputURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+                guard size > 0 else {
+                    throw ExportFailure.invalidOutput
+                }
+                artifacts.append(
+                    ExportArtifact(
+                        id: id,
+                        title: source.title,
+                        filename: options.sanitizedFilename,
+                        fileURL: outputURL,
+                        fileSizeBytes: size
+                    )
+                )
+                activeJob = nil
+                return
+            }
+
             let info = try await native.probe(source: source, cancellation: token)
             try checkNotCancelled(token)
             guard options.mode != .original || info.canRemuxOriginal else {
@@ -244,6 +281,56 @@ final class DownloadExportCoordinator {
         if token.isCancelled || Task.isCancelled {
             throw ExportFailure.cancelled
         }
+    }
+
+    nonisolated private static func extractAudioM4A(
+        source: DownloadExportSource,
+        outputURL: URL,
+        cancellation: ExportCancellation,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        let inputURL = source.audioURL ?? source.videoURL
+        let asset = AVURLAsset(url: inputURL)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !audioTracks.isEmpty else {
+            throw ExportFailure.native(String(localized: "No local audio track is available."))
+        }
+
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            throw ExportFailure.native(String(localized: "Unable to initialize M4A audio exporter."))
+        }
+        session.shouldOptimizeForNetworkUse = true
+
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            try? FileManager.default.removeItem(at: outputURL)
+        }
+
+        nonisolated(unsafe) let exportSession = session
+        let monitor = Task {
+            for await state in exportSession.states(updateInterval: 0.15) {
+                if cancellation.isCancelled || Task.isCancelled {
+                    exportSession.cancelExport()
+                    break
+                }
+                if case .exporting(let currentProgress) = state {
+                    progress(min(max(currentProgress.fractionCompleted, 0), 1))
+                }
+            }
+        }
+        defer { monitor.cancel() }
+
+        do {
+            try await exportSession.export(to: outputURL, as: .m4a)
+        } catch {
+            if cancellation.isCancelled || Task.isCancelled {
+                throw ExportFailure.cancelled
+            }
+            throw ExportFailure.native(error.localizedDescription)
+        }
+        if cancellation.isCancelled || Task.isCancelled {
+            throw ExportFailure.cancelled
+        }
+        progress(1.0)
     }
 
     private func release(id: UUID) {

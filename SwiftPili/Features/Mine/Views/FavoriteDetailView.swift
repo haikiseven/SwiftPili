@@ -429,13 +429,9 @@ private struct FavoriteDetailContent: View {
                     sortMenuButton
                 }
 
-                if model.hasPlayableVideos {
-                    playAllButton
-                }
+                playAllButton
 
-                if (model.ownsFolder && !model.isSeason) || model.canUnsubscribe {
-                    folderMoreMenu
-                }
+                folderMoreMenu
             }
         }
     }
@@ -464,15 +460,11 @@ private struct FavoriteDetailContent: View {
         Button {
             playAll()
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "play.fill")
-                    .font(.caption.weight(.semibold))
-                Text("Play All")
-                    .font(.subheadline.weight(.medium))
-            }
+            Image(systemName: "play.fill")
         }
-        .disabled(model.activeActionID != nil)
+        .disabled(model.activeActionID != nil || !model.hasPlayableVideos)
         .accessibilityIdentifier("favoriteDetail.playAll")
+        .accessibilityLabel(Text("Play All"))
     }
 
     private var folderMoreMenu: some View {
@@ -516,9 +508,12 @@ private struct FavoriteDetailContent: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis")
         }
-        .disabled(model.activeActionID != nil)
+        .disabled(
+            model.activeActionID != nil
+                || !((model.ownsFolder && !model.isSeason) || model.canUnsubscribe)
+        )
         .accessibilityLabel(Text("More"))
     }
 

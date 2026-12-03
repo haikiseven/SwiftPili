@@ -273,6 +273,7 @@ struct UserSpaceView: View {
     @State private var interactions = MomentInteractionStore(logTag: "UserSpace")
     @State private var commentTarget: DynamicFeedResult.DynamicItem?
     @State private var repostTarget: DynamicFeedResult.DynamicItem?
+    @State private var showCollectionsSheet = false
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.contentLinkContext) private var contentLinkContext
     @Environment(\.openURL) private var openURL
@@ -280,6 +281,11 @@ struct UserSpaceView: View {
     private var isOwnProfile: Bool { AuthManager.shared.dedeUserID.flatMap(Int.init) == mid }
     private var showsRelationControls: Bool { AuthManager.shared.isLoggedIn && !relation.isLoading && !isOwnProfile }
     private var isLocallyBlocked: Bool { LocalContentFilterStore.shared.isUPBlockedLocally(mid) }
+
+    private var handoffTarget: HandoffTarget? {
+        guard mid > 0 else { return nil }
+        return .userSpace(mid: mid, name: viewModel.userInfo?.name ?? "")
+    }
 
     var body: some View {
         Group {
@@ -320,6 +326,23 @@ struct UserSpaceView: View {
         .sheet(item: $repostTarget) { item in
             RepostSheet(item: item) { text in await interactions.repost(item: item, content: text) }
         }
+        .sheet(isPresented: $showCollectionsSheet) {
+            UserSpaceCollectionsSheet(
+                mid: mid,
+                ownerName: viewModel.userInfo?.name ?? "",
+                collections: viewModel.userCollections,
+                isLoading: viewModel.isLoadingCollections,
+                onRefresh: { await viewModel.loadCollectionsIfNeeded(mid: mid, force: true) },
+                onOpenVideo: { target in
+                    showCollectionsSheet = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(180))
+                        coordinator.navigateToVideo(target)
+                    }
+                }
+            )
+        }
+        .biliHandoffActivity(handoffTarget)
     }
     private var headerIdentityKey: String {
         "\(mid):\(viewModel.userInfo != nil):\(showsRelationControls):\(relation.isBlocked):\(relation.isFollowing):\(isLocallyBlocked)"
@@ -420,7 +443,28 @@ private extension UserSpaceView {
             interactionStore: interactions,
             makeProfileHeader: { inset in hostedSwiftUI { profileHeaderView(horizontalInset: inset) } },
             makeSubmissionFilter: {
-                hostedSwiftUI { UserSpaceSubmissionFilter(showsArticles: Bindable(viewModel).showsArticles) }
+                hostedSwiftUI {
+                    UserSpaceSubmissionFilter(
+                        showsArticles: Bindable(viewModel).showsArticles,
+                        videoOrder: viewModel.videoOrder,
+                        searchQuery: Bindable(viewModel).videoSearchQuery,
+                        activeSubmittedQuery: viewModel.submittedVideoQuery,
+                        collectionCount: viewModel.userCollections.count,
+                        onSelectOrder: { order in
+                            Task { await viewModel.updateVideoOrder(order, mid: mid) }
+                        },
+                        onSubmitSearch: {
+                            Task { await viewModel.submitVideoSearch(mid: mid) }
+                        },
+                        onClearSearch: {
+                            Task { await viewModel.clearVideoSearch(mid: mid) }
+                        },
+                        onOpenCollections: {
+                            showCollectionsSheet = true
+                            Task { await viewModel.loadCollectionsIfNeeded(mid: mid) }
+                        }
+                    )
+                }
             },
             makeShelfHeader: { kind in hostedSwiftUI { shelfHeader(for: kind) } },
             makeFavoriteRow: { folder, width, div in
@@ -439,6 +483,7 @@ private extension UserSpaceView {
             isLocallyBlocked: !isOwnProfile && isLocallyBlocked,
             horizontalInset: horizontalInset,
             onUnblockLocally: { toggleLocalBlock(blocked: false) },
+            onOpenLiveRoom: { roomId in coordinator.navigate(to: .liveRoom(roomId)) },
             openFollowing: { coordinator.navigate(to: .following(mid: mid)) },
             openFollowers: { coordinator.navigate(to: .followers(mid: mid)) }
         )
@@ -507,6 +552,7 @@ private struct UserSpaceHostedHeaderView: View {
     let isLocallyBlocked: Bool
     let horizontalInset: CGFloat
     let onUnblockLocally: () -> Void
+    let onOpenLiveRoom: (Int) -> Void
     let openFollowing, openFollowers: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.m) {
@@ -524,6 +570,7 @@ private struct UserSpaceHostedHeaderView: View {
                 onToggleFollow: { relation.toggleFollow(mid: mid) },
                 onUnblock: { relation.setBlocked(false, mid: mid) },
                 onUnblockLocally: onUnblockLocally,
+                onOpenLiveRoom: onOpenLiveRoom,
                 openFollowing: openFollowing, openFollowers: openFollowers
             )
             UserSpaceTabSelector(

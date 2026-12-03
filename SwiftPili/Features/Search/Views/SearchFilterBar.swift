@@ -6,18 +6,54 @@ struct SearchFilterBar: View {
     let viewModel: SearchViewModel
     let onRunRequest: (SearchViewModel.PreparedRequest) -> Void
 
+    @State private var showVideoFilterSheet = false
+    @State private var selectionPicks = 0
+    @AppMotion private var motion
+
+    private var activeVideoFilterCount: Int {
+        (viewModel.duration != .all ? 1 : 0)
+            + (viewModel.publishTime != .all ? 1 : 0)
+            + (viewModel.partition != .all ? 1 : 0)
+    }
+
     var body: some View {
         filters
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .bottom) {
-                if hasFilters { Divider().opacity(0.35) }
+                if hasFilters { Divider().opacity(0.24) }
+            }
+            .appSelectionHaptic(userPicks: selectionPicks)
+            .sheet(isPresented: $showVideoFilterSheet) {
+                SearchVideoFilterSheet(
+                    duration: viewModel.duration,
+                    publishTime: viewModel.publishTime,
+                    partition: viewModel.partition,
+                    onApply: { duration, publishTime, partition in
+                        selectionPicks &+= 1
+                        if let req = viewModel.prepareFilterChange(
+                            duration: duration,
+                            partition: partition,
+                            publishTime: publishTime
+                        ) {
+                            onRunRequest(req)
+                        }
+                    },
+                    onReset: {
+                        selectionPicks &+= 1
+                        if let req = viewModel.resetVideoFilters() {
+                            onRunRequest(req)
+                        }
+                    }
+                )
+                .appStandardSheetSurface()
+                .appAdaptiveSheet(compactDetents: [.medium, .large], padSizing: .form)
             }
     }
 
     private var hasFilters: Bool {
         switch viewModel.selectedType {
         case .all, .video, .user, .article: true
-        case .bangumi, .liveRoom: false
+        case .bangumi, .mediaFT, .liveRoom: false
         }
     }
 
@@ -25,120 +61,304 @@ struct SearchFilterBar: View {
     private var filters: some View {
         switch viewModel.selectedType {
         case .all, .video:
-            HStack(spacing: 12) {
-                toggles(SearchVideoOrder.allCases, selected: viewModel.videoOrder, label: { $0.label }, onSelect: {
-                    if let req = viewModel.prepareFilterChange(videoOrder: $0) { onRunRequest(req) }
-                })
-                durationMenu
-            }
-            .padding(.horizontal, 16)
-        case .user:
-            toggles(SearchUserOrder.allCases, selected: viewModel.userOrder, label: { $0.label }, onSelect: {
-                if let req = viewModel.prepareFilterChange(userOrder: $0) { onRunRequest(req) }
-            })
-            .padding(.horizontal, 16)
-        case .article:
-            toggles(SearchArticleOrder.allCases, selected: viewModel.articleOrder, label: { $0.label }, onSelect: {
-                if let req = viewModel.prepareFilterChange(articleOrder: $0) { onRunRequest(req) }
-            })
-            .padding(.horizontal, 16)
-        case .bangumi, .liveRoom: EmptyView()
-        }
-    }
-
-    private func toggles<Option: Hashable>(
-        _ options: [Option], selected: Option,
-        label: @escaping (Option) -> LocalizedStringKey, onSelect: @escaping (Option) -> Void
-    ) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(options, id: \.self) { option in
-                    let isSelected = option == selected
-                    Button { onSelect(option) } label: {
-                        pill(isActive: isSelected) { Text(label(option)) }
+            HStack(spacing: 8) {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(SearchVideoOrder.allCases, id: \.self) { option in
+                                let isSelected = option == viewModel.videoOrder
+                                Button {
+                                    guard !isSelected else { return }
+                                    selectionPicks &+= 1
+                                    if let req = viewModel.prepareFilterChange(videoOrder: option) {
+                                        onRunRequest(req)
+                                    }
+                                } label: {
+                                    UnifiedFilterChipLabel(
+                                        title: option.localizedTitle,
+                                        isSelected: isSelected
+                                    )
+                                }
+                                .buttonStyle(.appControl)
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                .id(option)
+                            }
+                        }
+                        .padding(.leading, UnifiedFilterBarMetrics.horizontalInset)
+                        .padding(.trailing, 4)
+                        .frame(minHeight: UnifiedFilterBarMetrics.barHeight)
                     }
-                    .buttonStyle(.plain).accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .onChange(of: viewModel.videoOrder) { _, target in
+                        withAnimation(motion.animation(normal: .spring(AppTransitionMotion.contentSpring))) {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
+                    }
                 }
-            }
-        }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-    }
 
-    private var durationMenu: some View {
-        let isFiltered = viewModel.duration != .all
-        return Menu {
-            ForEach(SearchDuration.allCases, id: \.self) { option in
                 Button {
-                    if let req = viewModel.prepareFilterChange(duration: option) { onRunRequest(req) }
+                    showVideoFilterSheet = true
                 } label: {
-                    if option == viewModel.duration {
-                        Label(option.label, systemImage: "checkmark")
-                    } else {
-                        Text(option.label)
+                    UnifiedFilterChipLabel(
+                        title: String(localized: "Filters"),
+                        leadingSystemImage: "slider.horizontal.3",
+                        badgeCount: activeVideoFilterCount,
+                        isSelected: activeVideoFilterCount > 0
+                    )
+                }
+                .buttonStyle(.appControl)
+                .padding(.trailing, UnifiedFilterBarMetrics.horizontalInset)
+                .accessibilityLabel(Text("Filters"))
+            }
+            .frame(height: UnifiedFilterBarMetrics.barHeight)
+
+        case .user:
+            UnifiedSingleRowFilterBar(scrollTargetID: AnyHashable(viewModel.userOrder)) {
+                ForEach(SearchUserOrder.allCases, id: \.self) { option in
+                    let isSelected = option == viewModel.userOrder
+                    Button {
+                        guard !isSelected else { return }
+                        selectionPicks &+= 1
+                        if let req = viewModel.prepareFilterChange(userOrder: option) {
+                            onRunRequest(req)
+                        }
+                    } label: {
+                        UnifiedFilterChipLabel(
+                            title: option.localizedTitle,
+                            isSelected: isSelected
+                        )
                     }
+                    .buttonStyle(.appControl)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .id(AnyHashable(option))
                 }
             }
-        } label: {
-            pill(isActive: isFiltered) {
-                HStack(spacing: 4) {
-                    Text(viewModel.duration.label)
-                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+
+        case .article:
+            UnifiedSingleRowFilterBar(scrollTargetID: AnyHashable(viewModel.articleOrder)) {
+                ForEach(SearchArticleOrder.allCases, id: \.self) { option in
+                    let isSelected = option == viewModel.articleOrder
+                    Button {
+                        guard !isSelected else { return }
+                        selectionPicks &+= 1
+                        if let req = viewModel.prepareFilterChange(articleOrder: option) {
+                            onRunRequest(req)
+                        }
+                    } label: {
+                        UnifiedFilterChipLabel(
+                            title: option.localizedTitle,
+                            isSelected: isSelected
+                        )
+                    }
+                    .buttonStyle(.appControl)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .id(AnyHashable(option))
+                }
+            }
+
+        case .bangumi, .mediaFT, .liveRoom:
+            EmptyView()
+        }
+    }
+}
+
+private struct SearchVideoFilterSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var duration: SearchDuration
+    @State private var publishTime: SearchPublishTime
+    @State private var partition: SearchVideoPartition
+
+    let onApply: (SearchDuration, SearchPublishTime, SearchVideoPartition) -> Void
+    let onReset: () -> Void
+
+    init(
+        duration: SearchDuration,
+        publishTime: SearchPublishTime,
+        partition: SearchVideoPartition,
+        onApply: @escaping (SearchDuration, SearchPublishTime, SearchVideoPartition) -> Void,
+        onReset: @escaping () -> Void
+    ) {
+        _duration = State(initialValue: duration)
+        _publishTime = State(initialValue: publishTime)
+        _partition = State(initialValue: partition)
+        self.onApply = onApply
+        self.onReset = onReset
+    }
+
+    private var hasNonDefault: Bool {
+        duration != .all || publishTime != .all || partition != .all
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    filterSection(title: String(localized: "Filter by duration")) {
+                        FlowLayout(spacing: 8) {
+                            ForEach(SearchDuration.allCases, id: \.self) { option in
+                                Button {
+                                    duration = option
+                                } label: {
+                                    UnifiedFilterChipLabel(
+                                        title: option.localizedTitle,
+                                        isSelected: duration == option
+                                    )
+                                }
+                                .buttonStyle(.appControl)
+                            }
+                        }
+                    }
+
+                    filterSection(title: String(localized: "Filter by publish time")) {
+                        FlowLayout(spacing: 8) {
+                            ForEach(SearchPublishTime.allCases) { option in
+                                Button {
+                                    publishTime = option
+                                } label: {
+                                    UnifiedFilterChipLabel(
+                                        title: option.localizedTitle,
+                                        isSelected: publishTime == option
+                                    )
+                                }
+                                .buttonStyle(.appControl)
+                            }
+                        }
+                    }
+
+                    filterSection(title: String(localized: "Filter by partition")) {
+                        FlowLayout(spacing: 8) {
+                            ForEach(SearchVideoPartition.allCases) { option in
+                                Button {
+                                    partition = option
+                                } label: {
+                                    UnifiedFilterChipLabel(
+                                        title: option.localizedTitle,
+                                        isSelected: partition == option
+                                    )
+                                }
+                                .buttonStyle(.appControl)
+                            }
+                        }
+                    }
+                }
+                .padding(AppSpacing.l)
+            }
+            .navigationTitle("Filters")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if hasNonDefault {
+                        Button("Reset") {
+                            duration = .all
+                            publishTime = .all
+                            partition = .all
+                            onReset()
+                            dismiss()
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        onApply(duration, publishTime, partition)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
                 }
             }
         }
-        .accessibilityLabel(Text("Filter by duration"))
     }
 
-    private func pill<Content: View>(isActive: Bool, @ViewBuilder content: () -> Content) -> some View {
-        content()
-            .appFont(.libraryRowMeta).fontWeight(isActive ? .semibold : .regular)
-            .foregroundStyle(isActive ? Color.biliAccent : .secondary).lineLimit(1)
-            .padding(.vertical, 5).padding(.horizontal, 11)
-            .background(Capsule().fill(isActive ? Color.biliAccent.opacity(0.14) : Color.clear))
-            .frame(minHeight: 44).contentShape(Rectangle())
+    private func filterSection<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+            content()
+        }
     }
 }
 
 private extension SearchVideoOrder {
-    var label: LocalizedStringKey {
+    var localizedTitle: String {
         switch self {
-        case .totalrank: "SearchSortComprehensive"
-        case .click: "Most Played"
-        case .pubdate: "Newest"
-        case .danmaku: "Most Danmaku"
+        case .totalrank: String(localized: "SearchSortComprehensive")
+        case .click: String(localized: "Most Played")
+        case .pubdate: String(localized: "Newest")
+        case .danmaku: String(localized: "Most Danmaku")
         }
     }
 }
 
 private extension SearchDuration {
-    var label: LocalizedStringKey {
+    var localizedTitle: String {
         switch self {
-        case .all: "All Durations"
-        case .under10: "Under 10 min"
-        case .tenTo30: "10-30 min"
-        case .thirtyTo60: "30-60 min"
-        case .over60: "Over 60 min"
+        case .all: String(localized: "All Durations")
+        case .under10: String(localized: "Under 10 min")
+        case .tenTo30: String(localized: "10-30 min")
+        case .thirtyTo60: String(localized: "30-60 min")
+        case .over60: String(localized: "Over 60 min")
+        }
+    }
+}
+
+private extension SearchPublishTime {
+    var localizedTitle: String {
+        switch self {
+        case .all: String(localized: "All Time")
+        case .pastDay: String(localized: "Past Day")
+        case .pastWeek: String(localized: "Past Week")
+        case .pastHalfYear: String(localized: "Past 6 Months")
+        }
+    }
+}
+
+private extension SearchVideoPartition {
+    var localizedTitle: String {
+        switch self {
+        case .all: String(localized: "All Partitions")
+        case .anime: String(localized: "SearchPartitionAnime", defaultValue: "Anime")
+        case .music: String(localized: "Music")
+        case .dance: String(localized: "Dance")
+        case .games: String(localized: "Games")
+        case .knowledge: String(localized: "Knowledge")
+        case .tech: String(localized: "Tech")
+        case .sports: String(localized: "Sports")
+        case .auto: String(localized: "SearchPartitionAuto", defaultValue: "Auto")
+        case .life: String(localized: "Life")
+        case .food: String(localized: "Food")
+        case .animals: String(localized: "Animals")
+        case .kichiku: String(localized: "Kichiku")
+        case .fashion: String(localized: "Fashion")
+        case .entertainment: String(localized: "Entertainment")
+        case .cinephile: String(localized: "Cinephile")
+        case .documentary: String(localized: "Documentary")
+        case .movie: String(localized: "Movie")
+        case .tvDrama: String(localized: "TV Drama")
         }
     }
 }
 
 private extension SearchUserOrder {
-    var label: LocalizedStringKey {
+    var localizedTitle: String {
         switch self {
-        case .defaultOrder: "SearchSortDefault"
-        case .fans: "SearchSortFans"
-        case .level: "Level"
+        case .defaultOrder: String(localized: "SearchSortDefault")
+        case .fans: String(localized: "SearchSortFans")
+        case .level: String(localized: "Level")
         }
     }
 }
 
 private extension SearchArticleOrder {
-    var label: LocalizedStringKey {
+    var localizedTitle: String {
         switch self {
-        case .totalrank: "SearchSortComprehensive"
-        case .click: "Most Read"
-        case .pubdate: "Newest"
-        case .attention: "Most Liked"
+        case .totalrank: String(localized: "SearchSortComprehensive")
+        case .click: String(localized: "Most Read")
+        case .pubdate: String(localized: "Newest")
+        case .attention: String(localized: "Most Liked")
         }
     }
 }

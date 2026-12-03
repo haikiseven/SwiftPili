@@ -298,6 +298,76 @@ final class ChatViewModel {
         }
     }
 
+    func sendImage(_ imageData: Data, width: Int, height: Int) async throws {
+        guard let run = runID, isActive(run) else { throw CancellationError() }
+        let uploaded = try await UploadAPI.uploadImage(imageData, filename: "dm_\(Int(Date().timeIntervalSince1970)).jpg")
+        guard isActive(run) else { return }
+        let finalWidth = Int((uploaded.imageWidth ?? Double(width)).rounded())
+        let finalHeight = Int((uploaded.imageHeight ?? Double(height)).rounded())
+        let sizeKB = max(1.0, Double(imageData.count) / 1024.0)
+        let result = try await MessageAPI.sendImageMessage(
+            receiverId: talkerId,
+            imageUrl: uploaded.imageUrl,
+            width: finalWidth,
+            height: finalHeight,
+            sizeKB: sizeKB
+        )
+        guard isActive(run) else { return }
+        let contentObj: [String: Any] = [
+            "url": uploaded.imageUrl,
+            "width": finalWidth,
+            "height": finalHeight,
+            "imageType": "jpeg",
+            "original": 1,
+            "size": sizeKB,
+        ]
+        let json = (try? JSONSerialization.data(withJSONObject: contentObj))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? uploaded.imageUrl
+        let message = SessionMsgsResult.ChatMessage(
+            senderUid: myUID,
+            receiverId: talkerId,
+            msgType: 2,
+            content: json,
+            msgSeqno: nil,
+            timestamp: Int(Date().timeIntervalSince1970),
+            msgKey: result.msgKey ?? Int(Date().timeIntervalSince1970 * 1000),
+            msgStatus: 0
+        )
+        if !messages.contains(where: { $0.id == message.id }) {
+            let previousTimestamp = messages.last?.timestamp
+            messages.append(message)
+            displayRows.append(DisplayRow(message: message, previousTimestamp: previousTimestamp))
+            scrollTargetID = message.id
+        }
+    }
+
+    func recallMessage(_ message: SessionMsgsResult.ChatMessage) async {
+        guard let run = runID, isActive(run),
+              ChatRecallPolicy.canRecall(message: message, myUID: myUID),
+              let msgKey = message.msgKey else { return }
+        do {
+            _ = try await MessageAPI.recallMessage(receiverId: talkerId, msgKey: msgKey)
+            guard isActive(run) else { return }
+            let updated = messages.map { item -> SessionMsgsResult.ChatMessage in
+                guard item.id == message.id || item.msgKey == msgKey else { return item }
+                return SessionMsgsResult.ChatMessage(
+                    senderUid: item.senderUid,
+                    receiverId: item.receiverId,
+                    msgType: 5,
+                    content: item.content,
+                    msgSeqno: item.msgSeqno,
+                    timestamp: item.timestamp,
+                    msgKey: item.msgKey,
+                    msgStatus: 1
+                )
+            }
+            publishMessagesIfChanged(updated)
+        } catch {
+            guard isActive(run), !error.isCancellation else { return }
+            AppNoticeCenter.shared.showError(error.localizedDescription)
+        }
+    }
+
     private func publishMessagesIfChanged(_ next: [SessionMsgsResult.ChatMessage]) {
         guard !chatMessagesEqual(messages, next) else { return }
         messages = next

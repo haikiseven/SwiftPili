@@ -26,6 +26,8 @@ final class ArticleReaderViewModel {
         fileprivate let token: FeedLoadToken
     }
 
+    nonisolated static let maxCoinsPerArticle = 2
+
     var info: ArticleViewInfo?
     var blocks: [ArticleBlock] = [] {
         didSet {
@@ -41,6 +43,14 @@ final class ArticleReaderViewModel {
     var parseFailed = false
     var liked = false
     var likeCount = 0
+    var favorited = false
+    var favoriteCount = 0
+    var coinedCount = 0
+    var coinStatCount = 0
+    var isMutatingAction = false
+
+    var isCoined: Bool { coinedCount > 0 }
+    var remainingCoins: Int { max(0, Self.maxCoinsPerArticle - coinedCount) }
 
     var comments: [CommentResult.CommentItem] = [] {
         didSet { commentRowsRevision &+= 1 }
@@ -109,6 +119,12 @@ final class ArticleReaderViewModel {
             commentListReceipt = nil
             commentFeedback = CommentLoadFeedback()
             commentsClosed = false
+            liked = false
+            likeCount = 0
+            favorited = false
+            favoriteCount = 0
+            coinedCount = 0
+            coinStatCount = 0
         }
         self.cvid = cvid
         isLoading = true
@@ -119,7 +135,7 @@ final class ArticleReaderViewModel {
             }
         }
 
-        async let infoFetch = try? ArticleAPI.getViewInfo(cvid: cvid)
+        async let infoFetch = try? ArticleAPI.getViewInfoDetail(cvid: cvid)
         async let htmlFetch = try? ArticleAPI.fetchReadPageHTML(cvid: cvid)
 
         guard let html = await htmlFetch,
@@ -138,13 +154,11 @@ final class ArticleReaderViewModel {
         suppressBlocksDidSet = false
         parseFailed = blocks.isEmpty
 
-        guard let loadedInfo = await infoFetch,
+        guard let loadedDetail = await infoFetch,
               generation == loadGeneration, self.cvid == cvid, !Task.isCancelled else {
             return
         }
-        info = loadedInfo
-        liked = loadedInfo.like == 1
-        likeCount = loadedInfo.stats?.like ?? 0
+        applyViewInfoDetail(loadedDetail)
 
         let commentsSettled: Bool
         if commentListReceipt != nil || commentsClosed {
@@ -160,19 +174,116 @@ final class ArticleReaderViewModel {
         settledCVID = cvid
     }
 
+    func applyViewInfoDetail(_ detail: ArticleViewInfoDetail) {
+        info = detail.info
+        liked = detail.info.like == 1
+        likeCount = detail.info.stats?.like ?? 0
+        favorited = detail.favorited
+        favoriteCount = detail.favoriteCount
+        coinedCount = detail.coinedCount
+        coinStatCount = detail.coinCount
+    }
+
     func toggleLike() async {
+        guard cvid > 0 else { return }
+        let targetCvid = cvid
         let wasLiked = liked
         let wasCount = likeCount
         liked.toggle()
         likeCount = max(0, likeCount + (liked ? 1 : -1))
         do {
-            _ = try await ArticleAPI.setLike(cvid: cvid, like: liked)
+            _ = try await ArticleAPI.setLike(cvid: targetCvid, like: liked)
         } catch {
             PlayerLog.log("[ArticleVM] like failed: \(error)")
-            liked = wasLiked
-            likeCount = wasCount
+            if cvid == targetCvid {
+                liked = wasLiked
+                likeCount = wasCount
+            }
             if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
-                AppNoticeCenter.shared.showError(String(localized: "Like failed"))
+                if case .authRequired = error {
+                    AppNoticeCenter.shared.showError(String(localized: "Login required"))
+                } else {
+                    AppNoticeCenter.shared.showError(String(localized: "Like failed"))
+                }
+            }
+        }
+    }
+
+    func toggleFavorite() async {
+        guard cvid > 0, !isMutatingAction else { return }
+        let targetCvid = cvid
+        let wasFavorited = favorited
+        let wasCount = favoriteCount
+        let targetFavorite = !wasFavorited
+        isMutatingAction = true
+        defer { isMutatingAction = false }
+        favorited = targetFavorite
+        favoriteCount = max(0, wasCount + (targetFavorite ? 1 : -1))
+        do {
+            _ = try await ArticleAPI.setFavorite(cvid: targetCvid, favorite: targetFavorite)
+            guard cvid == targetCvid else { return }
+            AppNoticeCenter.shared.show(
+                targetFavorite
+                    ? String(localized: "Added to favorites")
+                    : String(localized: "Removed from favorites"),
+                style: .success
+            )
+        } catch {
+            PlayerLog.log("[ArticleVM] favorite failed: \(error)")
+            if cvid == targetCvid {
+                favorited = wasFavorited
+                favoriteCount = wasCount
+            }
+            if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
+                if case .authRequired = error {
+                    AppNoticeCenter.shared.showError(String(localized: "Login required"))
+                } else {
+                    AppNoticeCenter.shared.showError(String(localized: "Favorite action failed"))
+                }
+            }
+        }
+    }
+
+    func giveCoin(count: Int = 1) async {
+        guard cvid > 0, !isMutatingAction else { return }
+        let clampedCount = min(Self.maxCoinsPerArticle, max(1, count))
+        guard coinedCount + clampedCount <= Self.maxCoinsPerArticle else {
+            AppNoticeCenter.shared.show(
+                String(localized: "Already gave the maximum coins"),
+                style: .warning
+            )
+            return
+        }
+        guard let upMid = info?.mid, upMid > 0 else {
+            AppNoticeCenter.shared.showError(String(localized: "Coin failed"))
+            return
+        }
+        let targetCvid = cvid
+        isMutatingAction = true
+        defer { isMutatingAction = false }
+        do {
+            _ = try await ArticleAPI.giveCoin(cvid: targetCvid, upMid: upMid, count: clampedCount)
+            guard cvid == targetCvid else { return }
+            coinedCount = min(Self.maxCoinsPerArticle, coinedCount + clampedCount)
+            coinStatCount += clampedCount
+            AppNoticeCenter.shared.show(
+                clampedCount == 2
+                    ? String(localized: "2 coins added")
+                    : String(localized: "Coin added"),
+                style: .success
+            )
+        } catch {
+            PlayerLog.log("[ArticleVM] coin failed: \(error)")
+            if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
+                if case .authRequired = error {
+                    AppNoticeCenter.shared.showError(String(localized: "Login required"))
+                } else if case let .apiError(code, message) = error {
+                    AppNoticeCenter.shared.showError(
+                        String(localized: "Coin failed (\(code)): \(message)")
+                    )
+                } else {
+                    AppNoticeCenter.shared.showError(String(localized: "Coin failed"))
+                }
             }
         }
     }

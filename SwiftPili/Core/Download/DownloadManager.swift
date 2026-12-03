@@ -1111,6 +1111,7 @@ final class DownloadManager {
             }
             pgcEpisodeIDs.removeValue(forKey: id)
             activityState.markCompleted(id: id, finalBytes: size)
+            SpotlightIndexManager.shared.scheduleIndexDownloadedVideo(record)
             PlayerLog.log(
                 "[Download] completed id=\(id) qn=\(video.id) bytes=\(size) " +
                     "audio=\(audio != nil) verified=\(completeness.isVerified ? 1 : 0) op=\(tokenLabel)"
@@ -1460,17 +1461,21 @@ final class DownloadManager {
     @discardableResult
     func delete(_ item: DownloadedVideo) -> Bool {
         guard !DownloadExportCoordinator.shared.sourceIsLocked(downloadID: item.id) else { return false }
-        cancel(id: item.id)
+        let deletedID = item.id
+        cancel(id: deletedID)
         do {
             if FileManager.default.fileExists(atPath: item.folderURL.path) {
                 try FileManager.default.removeItem(at: item.folderURL)
             }
             context?.delete(item)
             try context?.save()
-            PlayerLog.log("[Download] deleted id=\(item.id)")
+            if let identifier = SpotlightIndexManager.downloadIdentifier(id: deletedID) {
+                Task { await SpotlightIndexManager.shared.removeItem(identifier: identifier) }
+            }
+            PlayerLog.log("[Download] deleted id=\(deletedID)")
             return true
         } catch {
-            PlayerLog.log("[Download] delete failed id=\(item.id) error=\(error.localizedDescription)")
+            PlayerLog.log("[Download] delete failed id=\(deletedID) error=\(error.localizedDescription)")
             return false
         }
     }

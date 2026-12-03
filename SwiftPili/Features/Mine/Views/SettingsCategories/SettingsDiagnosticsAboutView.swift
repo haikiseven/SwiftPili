@@ -77,6 +77,12 @@ private extension SettingsDiagnosticsAboutView {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            NavigationLink {
+                SettingsBackupView()
+            } label: {
+                settingsLabel("Settings Backup & Restore", symbol: "arrow.up.arrow.down.circle")
+            }
         }
     }
 

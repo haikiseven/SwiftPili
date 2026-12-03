@@ -1,5 +1,6 @@
 import Observation
 import SwiftUI
+import UIKit
 
 struct ArticleReaderView: View {
     let cvid: Int
@@ -8,7 +9,9 @@ struct ArticleReaderView: View {
     @State private var showThread: CommentThreadTarget?
     @State private var composerState = ArticleCommentComposerState()
     @State private var composerExpanded = false
+    @State private var showTypographyPopover = false
     @State private var containerSize = WindowMetricsFallback.currentSize
+    private let readerPreferences = ArticleReaderPreferences.shared
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -42,7 +45,20 @@ struct ArticleReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !viewModel.parseFailed {
+                    Button {
+                        showTypographyPopover.toggle()
+                    } label: {
+                        Image(systemName: "textformat.size")
+                            .foregroundStyle(.primary)
+                    }
+                    .accessibilityLabel(Text("Reader Typography"))
+                    .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
+                        ArticleTypographyPopover(preferences: readerPreferences)
+                            .presentationCompactAdaptation(.popover)
+                    }
+                }
                 ShareLink(item: articleURL) {
                     Image(systemName: "square.and.arrow.up")
                         .foregroundStyle(.primary)
@@ -50,6 +66,9 @@ struct ArticleReaderView: View {
             }
         }
         .task { await viewModel.load(cvid: cvid) }
+        .biliHandoffActivity(
+            cvid > 0 ? .article(cvid: cvid, title: viewModel.info?.title ?? "") : nil
+        )
     }
 
     // MARK: - Native reader
@@ -152,13 +171,22 @@ struct ArticleReaderView: View {
                 }
             }
         })
+        let typography = readerPreferences.snapshot
         for item in model.indexedBlocks {
             headerItems.append(UIKitCommentFeedItem(
                 id: "article-block-\(item.id)",
-                fingerprint: ArticleBlockFingerprint(block: item.block, imageIndex: item.imageIndex)
+                fingerprint: ArticleBlockFingerprint(
+                    block: item.block,
+                    imageIndex: item.imageIndex,
+                    typography: typography
+                )
             ) {
                 ArticleWidthCell { width in
-                    ArticleBlockView(block: item.block, availableWidth: width) {
+                    ArticleBlockView(
+                        block: item.block,
+                        availableWidth: width,
+                        typography: typography
+                    ) {
                         previewImages = ImagePreviewItem(urls: model.imageURLs, index: item.imageIndex ?? 0)
                     }
                 }
@@ -324,52 +352,246 @@ private struct ArticleActionRow: View {
     let viewModel: ArticleReaderViewModel
     let articleURL: URL
     @State private var likeInFlight = false
+    @State private var coinInFlight = false
+    @State private var favoriteInFlight = false
+    @State private var showCoinDialog = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button {
-                Task {
-                    likeInFlight = true
-                    await viewModel.toggleLike()
-                    likeInFlight = false
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    Task {
+                        likeInFlight = true
+                        await viewModel.toggleLike()
+                        likeInFlight = false
+                    }
+                } label: {
+                    capsuleLabel(isActive: viewModel.liked) {
+                        Image(systemName: viewModel.liked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                            .appToggleFeedback(isOn: viewModel.liked, userActionInFlight: likeInFlight)
+                        Text(FormatUtils.viewCount(viewModel.likeCount))
+                            .monospacedDigit()
+                            .appCountFeedback(value: viewModel.likeCount)
+                    }
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: viewModel.liked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                        .appToggleFeedback(isOn: viewModel.liked, userActionInFlight: likeInFlight)
-                    Text(FormatUtils.viewCount(viewModel.likeCount))
-                        .monospacedDigit()
-                        .appCountFeedback(value: viewModel.likeCount)
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(viewModel.liked ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.primary))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .background(
-                    viewModel.liked
-                        ? AnyShapeStyle(Color.biliAccent.opacity(0.14))
-                        : AnyShapeStyle(Color(.tertiarySystemFill)),
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.appControl)
+                .buttonStyle(.appControl)
+                .accessibilityLabel(Text("Like"))
 
-            ShareLink(item: articleURL) {
-                HStack(spacing: 6) {
-                    Image(systemName: "square.and.arrow.up")
-                    Text("Share")
+                Button {
+                    if viewModel.remainingCoins >= 2 {
+                        showCoinDialog = true
+                    } else {
+                        performCoin(1)
+                    }
+                } label: {
+                    capsuleLabel(isActive: viewModel.isCoined) {
+                        Image(systemName: viewModel.isCoined ? "b.circle.fill" : "b.circle")
+                            .appToggleFeedback(isOn: viewModel.isCoined, userActionInFlight: coinInFlight)
+                        if viewModel.coinStatCount > 0 {
+                            Text(FormatUtils.viewCount(viewModel.coinStatCount))
+                                .monospacedDigit()
+                                .appCountFeedback(value: viewModel.coinStatCount)
+                        } else {
+                            Text("Coin")
+                        }
+                    }
                 }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .background(Color(.tertiarySystemFill), in: Capsule())
-            }
-            .buttonStyle(.appControl)
+                .buttonStyle(.appControl)
+                .disabled(viewModel.isMutatingAction)
+                .accessibilityLabel(Text("Coin"))
+                .confirmationDialog(
+                    "Coin this article",
+                    isPresented: $showCoinDialog,
+                    titleVisibility: .visible
+                ) {
+                    Button("Give 1 Coin") { performCoin(1) }
+                    Button("Give 2 Coins") { performCoin(2) }
+                }
 
-            Spacer()
+                Button {
+                    Task {
+                        favoriteInFlight = true
+                        await viewModel.toggleFavorite()
+                        favoriteInFlight = false
+                    }
+                } label: {
+                    capsuleLabel(isActive: viewModel.favorited) {
+                        Image(systemName: viewModel.favorited ? "star.fill" : "star")
+                            .appToggleFeedback(isOn: viewModel.favorited, userActionInFlight: favoriteInFlight)
+                        if viewModel.favoriteCount > 0 {
+                            Text(FormatUtils.viewCount(viewModel.favoriteCount))
+                                .monospacedDigit()
+                                .appCountFeedback(value: viewModel.favoriteCount)
+                        } else {
+                            Text("Favorite")
+                        }
+                    }
+                }
+                .buttonStyle(.appControl)
+                .disabled(viewModel.isMutatingAction)
+                .accessibilityLabel(Text("Favorite"))
+
+                ShareLink(item: articleURL) {
+                    capsuleLabel(isActive: false) {
+                        Image(systemName: "square.and.arrow.up")
+                        Text("Share")
+                    }
+                }
+                .buttonStyle(.appControl)
+            }
+            .padding(.top, 8)
         }
-        .padding(.top, 8)
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func performCoin(_ count: Int) {
+        Task {
+            coinInFlight = true
+            await viewModel.giveCoin(count: count)
+            coinInFlight = false
+        }
+    }
+
+    private func capsuleLabel<Content: View>(
+        isActive: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(spacing: 6) {
+            content()
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(isActive ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.primary))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(
+            isActive
+                ? AnyShapeStyle(Color.biliAccent.opacity(0.14))
+                : AnyShapeStyle(Color(.tertiarySystemFill)),
+            in: Capsule()
+        )
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+private struct ArticleTypographyPopover: View {
+    @Bindable var preferences: ArticleReaderPreferences
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Reader Typography")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    preferences.reset()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.caption2.weight(.semibold))
+                        Text("Reset")
+                            .font(.caption.weight(.medium))
+                    }
+                    .foregroundStyle(preferences.isDefault ? Color.secondary.opacity(0.45) : Color.biliAccent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(AppFill.inset, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(preferences.isDefault)
+            }
+
+            HStack(spacing: 6) {
+                ForEach(ArticleTypographyPreset.allCases) { preset in
+                    let active = preferences.activePreset == preset
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        preferences.apply(preset)
+                    } label: {
+                        Text(preset.titleKey)
+                            .font(.caption.weight(active ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .foregroundStyle(active ? Color.biliAccent : .secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 7)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                active ? Color.biliAccent.opacity(0.15) : AppFill.inset,
+                                in: Capsule()
+                            )
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(
+                                        active ? Color.biliAccent.opacity(0.55) : .clear,
+                                        lineWidth: 0.8
+                                    )
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Font Size")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(verbatim: ArticleReaderPreferences.formattedFontScale(preferences.fontScale))
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                }
+                HStack(spacing: 10) {
+                    Image(systemName: "textformat.size.smaller")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Slider(
+                        value: $preferences.fontScale,
+                        in: ArticleReaderPreferences.fontScaleRange,
+                        step: 0.05
+                    )
+                    .tint(.biliAccent)
+                    .accessibilityLabel(Text("Font Size"))
+                    Image(systemName: "textformat.size.larger")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Line Spacing")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(verbatim: ArticleReaderPreferences.formattedLineSpacing(preferences.lineSpacing))
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                }
+                HStack(spacing: 10) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Slider(
+                        value: $preferences.lineSpacing,
+                        in: ArticleReaderPreferences.lineSpacingRange,
+                        step: 1.0
+                    )
+                    .tint(.biliAccent)
+                    .accessibilityLabel(Text("Line Spacing"))
+                    Image(systemName: "text.alignleft")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 280, idealWidth: 300, maxWidth: 320)
+        .accentContentBoundary()
     }
 }
 
@@ -553,6 +775,7 @@ private struct ArticleHeaderFingerprint: Hashable, Sendable {
 private struct ArticleBlockFingerprint: Hashable, Sendable {
     let block: ArticleBlock
     let imageIndex: Int?
+    let typography: ArticleTypographySnapshot
 }
 
 private struct ArticleCommentsHeaderFingerprint: Hashable, Sendable {
@@ -649,7 +872,7 @@ private extension ArticleReaderView {
             maxContentWidth: layout.maxContentWidth,
             bottomClearance: layout.bottomClearance,
             ignoresBottomSafeArea: layout.ignoresBottomSafeArea,
-            keyboardDismissMode: .onDrag,
+            keyboardDismissMode: .interactive,
             thresholdOffset: 4,
             onRefresh: {
                 guard viewModel === model, cvid == requestedCvid,
@@ -680,8 +903,13 @@ private extension ArticleReaderView {
                 ArticleReaderHeader(info: model.info, availableWidth: contentWidth) {
                     if let mid = model.info?.mid { coordinator.navigate(to: .userSpace(mid)) }
                 }
+                let typography = readerPreferences.snapshot
                 ForEach(model.indexedBlocks) { item in
-                    ArticleBlockView(block: item.block, availableWidth: contentWidth) {
+                    ArticleBlockView(
+                        block: item.block,
+                        availableWidth: contentWidth,
+                        typography: typography
+                    ) {
                         previewImages = ImagePreviewItem(urls: model.imageURLs, index: item.imageIndex ?? 0)
                     }
                 }

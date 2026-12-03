@@ -114,6 +114,22 @@ enum DanmakuAPI {
         )
     }
 
+    static func addUserFilterEndpoint(
+        type: CloudDanmakuFilterRule.RuleKind,
+        filter: String,
+        csrf: String
+    ) -> BiliEndpoint {
+        BiliEndpoint(
+            path: "/x/dm/filter/user/add",
+            method: .post,
+            params: [
+                "type": String(type.rawValue),
+                "filter": filter.trimmingCharacters(in: .whitespacesAndNewlines),
+                "csrf": csrf,
+            ]
+        )
+    }
+
     static func addUserFilter(
         type: CloudDanmakuFilterRule.RuleKind,
         filter: String
@@ -124,15 +140,29 @@ enum DanmakuAPI {
             throw .apiError(code: -400, message: "Empty filter")
         }
         _ = try await BiliAPIClient.shared.request(
-            BiliEndpoint(
-                path: "/x/dm/filter/user/add",
-                method: .post,
-                params: [
-                    "type": String(type.rawValue),
-                    "filter": trimmed,
-                    "csrf": csrf,
-                ]
-            ),
+            addUserFilterEndpoint(type: type, filter: trimmed, csrf: csrf),
+            type: EmptyResult.self
+        )
+    }
+
+    static func deleteUserFilterEndpoint(id: Int, csrf: String) -> BiliEndpoint {
+        BiliEndpoint(
+            path: "/x/dm/filter/user/del",
+            method: .post,
+            params: [
+                "ids": String(id),
+                "csrf": csrf,
+            ]
+        )
+    }
+
+    static func deleteUserFilter(id: Int) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        guard id > 0 else {
+            throw .apiError(code: -400, message: "Invalid filter ID")
+        }
+        _ = try await BiliAPIClient.shared.request(
+            deleteUserFilterEndpoint(id: id, csrf: csrf),
             type: EmptyResult.self
         )
     }

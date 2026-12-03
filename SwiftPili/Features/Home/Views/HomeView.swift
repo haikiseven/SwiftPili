@@ -29,12 +29,14 @@ enum HomeSection: String, CaseIterable {
 }
 
 struct HomeView: View {
-    @State private var selectedSection: HomeSection = .recommend
-    @State private var visitedSections: [HomeSection] = [.recommend]
-    @State private var recentSections: [HomeSection] = [.recommend]
+    @State private var selectedSection: HomeSection = HomeChannelPreferences.shared.visibleSections.first ?? .recommend
+    @State private var visitedSections: [HomeSection] = [HomeChannelPreferences.shared.visibleSections.first ?? .recommend]
+    @State private var recentSections: [HomeSection] = [HomeChannelPreferences.shared.visibleSections.first ?? .recommend]
     @State private var viewModel = HomeViewModel()
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppMotion private var motion
+    private let channelPreferences = HomeChannelPreferences.shared
 
     private static let maxVisitedSections = 3
     private var usesRegularChrome: Bool { horizontalSizeClass == .regular }
@@ -51,14 +53,15 @@ struct HomeView: View {
         .toolbar {
             if usesRegularChrome, AuthManager.shared.isLoggedIn {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
+                    HomeUnreadBellButton(style: .toolbar) {
                         coordinator.navigate(to: .messages)
-                    } label: {
-                        Image(systemName: "bell")
                     }
-                    .tint(Color.primary)
-                    .accessibilityLabel(Text("Messages"))
                 }
+            }
+        }
+        .onChange(of: channelPreferences.visibleSections) { _, visible in
+            if !visible.contains(selectedSection), let first = visible.first {
+                selectSection(first)
             }
         }
         .background {
@@ -68,29 +71,34 @@ struct HomeView: View {
 
     @ViewBuilder
     private var homeHeaderBar: some View {
-        if usesRegularChrome {
-            HomeSectionPillBar(
-                selection: selectedSection,
-                onSelect: selectSection
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, AppSpacing.l)
-            .padding(.vertical, AppSpacing.xs)
-        } else {
-            HStack(spacing: 10) {
+        let visibleSections = channelPreferences.visibleSections
+        return Group {
+            if usesRegularChrome {
                 HomeSectionPillBar(
+                    sections: visibleSections,
                     selection: selectedSection,
                     onSelect: selectSection
                 )
-                Spacer(minLength: 0)
-                if AuthManager.shared.isLoggedIn {
-                    AppTopBarCircleButton(systemImage: "bell", accessibilityLabel: "Messages") {
-                        coordinator.navigate(to: .messages)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, AppSpacing.l)
+                .padding(.vertical, AppSpacing.xs)
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    HomeSectionPillBar(
+                        sections: visibleSections,
+                        selection: selectedSection,
+                        onSelect: selectSection
+                    )
+                    Spacer(minLength: 0)
+                    if AuthManager.shared.isLoggedIn {
+                        HomeUnreadBellButton(style: .circle) {
+                            coordinator.navigate(to: .messages)
+                        }
                     }
                 }
+                .padding(.horizontal, AppSpacing.m)
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
         }
     }
 
@@ -120,13 +128,59 @@ struct HomeView: View {
                         coordinator: coordinator
                     )
                     .opacity(isSelected ? 1 : 0)
+                    .animation(motion.animation(normal: .smooth(duration: 0.18, extraBounce: 0)), value: isSelected)
                     .allowsHitTesting(isSelected)
                     .accessibilityHidden(!isSelected)
                     .zIndex(isSelected ? 1 : 0)
                 }
             }
         }
-        .transaction { $0.animation = nil }
+    }
+}
+
+private struct HomeUnreadBellButton: View {
+    enum Style {
+        case toolbar
+        case circle
+    }
+
+    let style: Style
+    let action: () -> Void
+
+    var body: some View {
+        let badge = MessageUnreadCenter.shared.badgeText
+        switch style {
+        case .toolbar:
+            Button(action: action) {
+                Image(systemName: "bell")
+                    .overlay(alignment: .topTrailing) {
+                        if let badge {
+                            badgeView(badge)
+                                .offset(x: 8, y: -6)
+                        }
+                    }
+            }
+            .tint(Color.primary)
+            .accessibilityLabel(Text("Messages"))
+        case .circle:
+            AppTopBarCircleButton(systemImage: "bell", accessibilityLabel: "Messages", action: action)
+                .overlay(alignment: .topTrailing) {
+                    if let badge {
+                        badgeView(badge)
+                            .offset(x: 2, y: -2)
+                            .allowsHitTesting(false)
+                    }
+                }
+        }
+    }
+
+    private func badgeView(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .bold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(Color.red, in: Capsule())
     }
 }
 
@@ -1150,6 +1204,8 @@ private struct RankingListView: View {
     let isSelected: Bool
 
     @State private var cache = RankingTabCache()
+    @State private var partitionPickCount = 0
+    @AppMotion private var motion
 
     var body: some View {
         let snap = isSelected ? cache.sync(from: viewModel) : cache.snapshot
@@ -1166,35 +1222,58 @@ private struct RankingListView: View {
             coverPresentation: CoverPresentationStore.shared.presentation
         )
 
-        HomeFeedSurfaceContainer(
-            feedback: snap.feedback,
-            hasContent: hasContent,
-            isSelected: isSelected,
-            title: title,
-            onRetry: { failure in Task { await viewModel.retry(failure) } },
-            content: {
-                EquatableHomeFeedHost(key: renderKey) {
-                    HomeFeedCollectionView(
-                        preconvertedSections: snap.sections,
-                        contentRevision: snap.revision,
-                        fixedLayoutMode: .list,
-                        placeholderCount: placeholderCount,
-                        placeholderLabel: String(format: String(localized: "Loading %@"), title),
-                        heroBadge: title,
-                        isActive: renderKey.isActive,
-                        isHomeTabSelected: renderKey.isHomeTabSelected,
-                        scrollToTopTick: renderKey.scrollToTopTick,
-                        onRefresh: {
-                            await viewModel.loadRanking()
-                        },
-                        onLastAppear: {},
-                        onSelectVideo: { target in
-                            coordinator.navigateToVideo(target)
-                        }
-                    )
+        VStack(spacing: 0) {
+            UnifiedSingleRowFilterBar(
+                scrollTargetID: AnyHashable(viewModel.selectedRankingPartition),
+                selectionHapticTrigger: partitionPickCount
+            ) {
+                ForEach(HomeRankingPartition.allCases) { partition in
+                    let isPicked = viewModel.selectedRankingPartition == partition
+                    Button {
+                        guard !isPicked else { return }
+                        partitionPickCount &+= 1
+                        Task { await viewModel.selectRankingPartition(partition) }
+                    } label: {
+                        UnifiedFilterChipLabel(
+                            title: partition.label,
+                            isSelected: isPicked
+                        )
+                    }
+                    .buttonStyle(.appControl)
+                    .id(AnyHashable(partition))
                 }
             }
-        )
+
+            HomeFeedSurfaceContainer(
+                feedback: snap.feedback,
+                hasContent: hasContent,
+                isSelected: isSelected,
+                title: title,
+                onRetry: { failure in Task { await viewModel.retry(failure) } },
+                content: {
+                    EquatableHomeFeedHost(key: renderKey) {
+                        HomeFeedCollectionView(
+                            preconvertedSections: snap.sections,
+                            contentRevision: snap.revision,
+                            fixedLayoutMode: .list,
+                            placeholderCount: placeholderCount,
+                            placeholderLabel: String(format: String(localized: "Loading %@"), title),
+                            heroBadge: viewModel.selectedRankingPartition.label,
+                            isActive: renderKey.isActive,
+                            isHomeTabSelected: renderKey.isHomeTabSelected,
+                            scrollToTopTick: renderKey.scrollToTopTick,
+                            onRefresh: {
+                                await viewModel.loadRanking()
+                            },
+                            onLastAppear: {},
+                            onSelectVideo: { target in
+                                coordinator.navigateToVideo(target)
+                            }
+                        )
+                    }
+                }
+            )
+        }
         .task {
             FeedPerformanceSignposts.screenAdmission(.home)
             if viewModel.rankingItems.isEmpty {
@@ -1308,6 +1387,7 @@ private struct PGCListView: View {
     @State private var cache = PGCTabCache()
     @State private var animeSubTab: AnimeSubTab = .catalog
     @State private var visitedAnimeSubTabs: [AnimeSubTab] = [.catalog]
+    @State private var filterScrollToTopTick = 0
 
     private var showsScheduleSubBar: Bool { indexType == 1 }
 
@@ -1350,12 +1430,14 @@ private struct PGCListView: View {
         }
         .task {
             FeedPerformanceSignposts.screenAdmission(.home)
+            async let conditionsLoad: Void = viewModel.loadPGCConditions(indexType: indexType)
             if canLoadFollowed, followed.isEmpty, !viewModel.feedback(for: .followed(indexType)).hasSucceeded {
                 await viewModel.loadFollowedBangumi(indexType: indexType)
             }
             if items.isEmpty, !viewModel.feedback(for: .pgc(indexType)).hasSucceeded {
                 await viewModel.loadPGC(indexType: indexType)
             }
+            await conditionsLoad
         }
     }
 
@@ -1409,53 +1491,87 @@ private struct PGCListView: View {
             : cache.snapshot
         let hasItems = !snap.items.isEmpty
         let placeholderCount = snap.pgcFeedback.showsPlaceholder(hasContent: hasItems) ? 6 : 0
+        let condition = viewModel.pgcCondition(for: indexType)
+        let filterSelection = viewModel.pgcFilterSelection(for: indexType)
         let renderKey = PGCFeedRenderKey(
             followedRevision: snap.followedRevision,
             itemsRevision: snap.itemsRevision,
             placeholderCount: placeholderCount,
             isActive: catalogActive,
             isHomeTabSelected: coordinator.selectedTab == .home,
-            scrollToTopTick: coordinator.scrollToTopTick
+            scrollToTopTick: coordinator.scrollToTopTick &+ filterScrollToTopTick
         )
 
-        return HomeFeedSurfaceContainer(
-            feedback: snap.pgcFeedback,
-            hasContent: hasItems,
-            isSelected: catalogActive,
-            title: pgcTitle,
-            secondaryFailure: snap.canLoadFollowed
-                ? snap.followedFeedback.failure.map { (title: followedTitle, failure: $0) }
-                : nil,
-            onRetry: { failure in Task { await viewModel.retry(failure) } },
-            content: {
-                EquatablePGCFeedHost(key: renderKey) {
-                    PGCFeedCollectionView(
-                        followedTitle: followedTitle,
-                        followedItems: snap.followedItems,
-                        followedRevision: snap.followedRevision,
-                        items: snap.items,
-                        itemsRevision: snap.itemsRevision,
-                        placeholderCount: placeholderCount,
-                        placeholderLabel: String(format: String(localized: "Loading %@"), pgcTitle),
-                        isActive: renderKey.isActive,
-                        isHomeTabSelected: renderKey.isHomeTabSelected,
-                        scrollToTopTick: renderKey.scrollToTopTick,
-                        onRefresh: {
-                            async let rail: Void = viewModel.loadFollowedBangumi(indexType: indexType)
-                            await viewModel.refreshPGC(indexType: indexType)
-                            await rail
-                            return true
-                        },
-                        onLastAppear: {
-                            Task { await viewModel.loadPGC(indexType: indexType) }
-                        },
-                        onSelectBangumi: { seasonID in
-                            coordinator.navigate(to: .bangumiDetail(seasonID, zoom: .none))
+        return VStack(spacing: 0) {
+            if let condition, condition.hasOptions {
+                PGCIndexFilterBar(
+                    condition: condition,
+                    selection: filterSelection,
+                    onSelectionChange: { nextSelection in
+                        guard nextSelection != filterSelection else { return }
+                        filterScrollToTopTick &+= 1
+                        Task {
+                            await viewModel.updatePGCFilterSelection(nextSelection, for: indexType)
                         }
+                    }
+                )
+            } else {
+                UnifiedSingleRowFilterBar {
+                    UnifiedFilterChipLabel(
+                        title: String(localized: "Sort"),
+                        showsChevron: true,
+                        isSelected: false
                     )
+                    .opacity(0.45)
+                    UnifiedFilterChipLabel(
+                        title: String(localized: "Filters"),
+                        leadingSystemImage: "slider.horizontal.3",
+                        isSelected: false
+                    )
+                    .opacity(0.45)
                 }
+                .allowsHitTesting(false)
             }
-        )
+            HomeFeedSurfaceContainer(
+                feedback: snap.pgcFeedback,
+                hasContent: hasItems,
+                isSelected: catalogActive,
+                title: pgcTitle,
+                secondaryFailure: snap.canLoadFollowed
+                    ? snap.followedFeedback.failure.map { (title: followedTitle, failure: $0) }
+                    : nil,
+                onRetry: { failure in Task { await viewModel.retry(failure) } },
+                content: {
+                    EquatablePGCFeedHost(key: renderKey) {
+                        PGCFeedCollectionView(
+                            followedTitle: followedTitle,
+                            followedItems: snap.followedItems,
+                            followedRevision: snap.followedRevision,
+                            items: snap.items,
+                            itemsRevision: snap.itemsRevision,
+                            placeholderCount: placeholderCount,
+                            placeholderLabel: String(format: String(localized: "Loading %@"), pgcTitle),
+                            isActive: renderKey.isActive,
+                            isHomeTabSelected: renderKey.isHomeTabSelected,
+                            scrollToTopTick: renderKey.scrollToTopTick,
+                            onRefresh: {
+                                async let rail: Void = viewModel.loadFollowedBangumi(indexType: indexType)
+                                async let conditions: Void = viewModel.loadPGCConditions(indexType: indexType)
+                                await viewModel.refreshPGC(indexType: indexType)
+                                _ = await (rail, conditions)
+                                return true
+                            },
+                            onLastAppear: {
+                                Task { await viewModel.loadPGC(indexType: indexType) }
+                            },
+                            onSelectBangumi: { seasonID in
+                                coordinator.navigate(to: .bangumiDetail(seasonID, zoom: .none))
+                            }
+                        )
+                    }
+                }
+            )
+        }
     }
 }
 

@@ -83,7 +83,10 @@ private struct ChatConversationView: View {
                                 talkerID: viewModel.talkerId,
                                 face: face,
                                 myUID: viewModel.myUID,
-                                bubbleMaxWidth: bubbleMaxWidth
+                                bubbleMaxWidth: bubbleMaxWidth,
+                                onRecall: {
+                                    Task { await viewModel.recallMessage(row.message) }
+                                }
                             )
                             .id(row.id)
                         }
@@ -122,8 +125,11 @@ private struct ChatConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ChatComposerView(sendMessage: viewModel.sendMessage)
-                .disabled(!viewModel.isAuthenticated)
+            ChatComposerView(
+                sendMessage: viewModel.sendMessage,
+                sendImage: viewModel.sendImage
+            )
+            .disabled(!viewModel.isAuthenticated)
         }
         .appAmbientBrowseBackground()
         .navigationTitle(name)

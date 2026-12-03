@@ -1,3 +1,4 @@
+import CoreSpotlight
 import SwiftUI
 import SwiftData
 
@@ -34,6 +35,9 @@ struct SwiftPiliApp: App {
             } else if let modelContainer {
                 AppSceneRootView(modelContainer: modelContainer)
             }
+        }
+        .commands {
+            AppKeyboardCommands()
         }
     }
 }
@@ -97,6 +101,15 @@ private struct AppSceneRootView: View {
             }
             .task(id: AccountManager.shared.identityRevision) {
                 await BlocklistManager.shared.loadIfNeeded()
+            }
+            .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                HandoffActivityManager.handleContinueUserActivity(activity, coordinator: coordinator)
+            }
+            .onContinueUserActivity(HandoffActivityManager.activityType) { activity in
+                HandoffActivityManager.handleContinueUserActivity(activity, coordinator: coordinator)
+            }
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                HandoffActivityManager.handleContinueUserActivity(activity, coordinator: coordinator)
             }
     }
 }

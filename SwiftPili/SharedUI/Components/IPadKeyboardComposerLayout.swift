@@ -3,20 +3,20 @@ import UIKit
 
 enum IPadKeyboardComposerLayout {
     static let maxWidth: CGFloat = 600
-    static let pillHeight: CGFloat = 46
-    static let pillHorizontalPadding: CGFloat = 16
-    static let pillVerticalPadding: CGFloat = 10
-    static let keyboardBottomSpacing: CGFloat = 10
-    static let sendButtonVisualDiameter: CGFloat = 32
-    static let hitTargetSize: CGFloat = 44
+    static let pillHeight: CGFloat = UnifiedComposerMetrics.barMinHeight
+    static let pillHorizontalPadding: CGFloat = UnifiedComposerMetrics.fieldHorizontalPadding
+    static let pillVerticalPadding: CGFloat = UnifiedComposerMetrics.fieldVerticalPadding
+    static let keyboardBottomSpacing: CGFloat = UnifiedComposerMetrics.keyboardGap
+    static let sendButtonVisualDiameter: CGFloat = UnifiedComposerMetrics.sendButtonDiameter
+    static let hitTargetSize: CGFloat = UnifiedComposerMetrics.hitTargetSize
 
+    /// Always returns `false`: composers stay natively docked inside their own column
+    /// and follow the system keyboard safe area instead of spawning a separate DockWindow.
     @MainActor static func usesDock(
         windowSize: CGSize,
         isRegularWidth: Bool = true
     ) -> Bool {
-        DeviceCapability.supportsPadKeyboardDock
-            && isRegularWidth
-            && windowSize.width > windowSize.height
+        false
     }
 }
 

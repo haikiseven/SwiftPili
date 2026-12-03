@@ -25,6 +25,8 @@ struct DynamicsView: View {
     @State private var visitedTabs: [DynamicsPrimaryTab] = [.all]
     @State private var allTabAuthorMID: Int?
     @State private var peopleCatalog = DynamicsFollowingPeopleCatalog()
+    @State private var followGroupStore = DynamicsFollowGroupStore()
+    @State private var followGroupPickCount = 0
     @State private var composeSession: MomentComposeSession?
     @State private var showFollowingPeople = false
     @State private var previewImages: ImagePreviewItem?
@@ -61,6 +63,14 @@ struct DynamicsView: View {
                 },
                 onCompose: beginComposeMoment
             )
+
+            if AuthManager.shared.isLoggedIn,
+               activePrimaryTab == .all,
+               allTabAuthorMID == nil,
+               followGroupStore.tags.contains(where: { $0.tagid != 0 })
+            {
+                followGroupFilterStrip
+            }
 
             ZStack {
                 ForEach(visitedTabs, id: \.self) { tab in
@@ -108,9 +118,10 @@ struct DynamicsView: View {
             }
         }
         .sheet(item: $composeSession) { session in
-            ComposeMomentView { text in
+            ComposeMomentView { text, pictures in
                 let outcome = await viewModel.postMoment(
                     text: text,
+                    pictures: pictures,
                     expectedSession: session.sessionGeneration,
                     expectedIdentityRevision: session.identityRevision
                 )
@@ -151,9 +162,60 @@ struct DynamicsView: View {
         }
         .task(id: AuthManager.shared.isLoggedIn) {
             if AuthManager.shared.isLoggedIn {
-                await peopleCatalog.loadRecentPeopleIfNeeded()
+                async let people: () = peopleCatalog.loadRecentPeopleIfNeeded()
+                async let groups: () = followGroupStore.loadTagsIfNeeded()
+                _ = await (people, groups)
             } else {
                 allTabAuthorMID = nil
+                followGroupStore.reset()
+                viewModel.activeFollowGroupMIDs = nil
+            }
+        }
+    }
+
+    private var followGroupFilterStrip: some View {
+        let selectedTagKey = followGroupStore.selectedTag?.tagid ?? Int.min
+        return UnifiedSingleRowFilterBar(
+            scrollTargetID: AnyHashable(selectedTagKey),
+            selectionHapticTrigger: followGroupPickCount
+        ) {
+            let isAllSelected = followGroupStore.selectedTag == nil
+            Button {
+                guard !isAllSelected else { return }
+                followGroupPickCount &+= 1
+                Task {
+                    _ = await followGroupStore.selectTag(nil)
+                    viewModel.activeFollowGroupMIDs = nil
+                }
+            } label: {
+                UnifiedFilterChipLabel(
+                    title: String(localized: "All Following"),
+                    isSelected: isAllSelected
+                )
+            }
+            .buttonStyle(.appControl)
+            .id(AnyHashable(Int.min))
+
+            ForEach(followGroupStore.tags) { tag in
+                let isSelected = followGroupStore.selectedTag?.tagid == tag.tagid
+                let isSpecial = tag.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID
+                Button {
+                    guard !isSelected else { return }
+                    followGroupPickCount &+= 1
+                    Task {
+                        let mids = await followGroupStore.selectTag(tag)
+                        viewModel.activeFollowGroupMIDs = mids
+                    }
+                } label: {
+                    UnifiedFilterChipLabel(
+                        title: isSpecial ? String(localized: "Special Follow") : (tag.name ?? ""),
+                        leadingSystemImage: isSpecial ? "star.fill" : nil,
+                        isSelected: isSelected,
+                        isLoading: followGroupStore.isLoadingMembers && isSelected
+                    )
+                }
+                .buttonStyle(.appControl)
+                .id(AnyHashable(tag.tagid))
             }
         }
     }

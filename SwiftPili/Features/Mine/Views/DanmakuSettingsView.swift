@@ -74,6 +74,42 @@ enum DanmakuSpeedPreset: CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum CloudDanmakuFilterValidationError: Error, Equatable, Sendable {
+    case empty
+    case invalidRegex(String)
+    case duplicate
+}
+
+enum CloudDanmakuFilterValidation: Sendable {
+    static func validate(
+        pattern: String,
+        kind: CloudDanmakuFilterRule.RuleKind,
+        existingRules: [CloudDanmakuFilterRule]
+    ) -> Result<String, CloudDanmakuFilterValidationError> {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failure(.empty) }
+        if kind == .regex {
+            do {
+                _ = try NSRegularExpression(pattern: trimmed)
+            } catch {
+                return .failure(.invalidRegex(error.localizedDescription))
+            }
+        }
+        let isDuplicate = existingRules.contains { existing in
+            guard existing.type == kind.rawValue else { return false }
+            let existingTrimmed = existing.filter.trimmingCharacters(in: .whitespacesAndNewlines)
+            if kind == .regex {
+                return existingTrimmed == trimmed
+            }
+            return existingTrimmed.caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        if isDuplicate {
+            return .failure(.duplicate)
+        }
+        return .success(trimmed)
+    }
+}
+
 struct DanmakuSettingsView: View {
     @AppStorage(DanmakuFeatureGate.defaultsKey) private var enabled = false
     @AppStorage(DanmakuRenderPreferences.opacityKey)
@@ -97,6 +133,16 @@ struct DanmakuSettingsView: View {
     @State private var keywords = DanmakuRenderPreferences.load().blockedKeywords
     @State private var blockedSenders = DanmakuRenderPreferences.load().blockedSenderHashes
     @State private var showClearBlockedSendersConfirm = false
+    @State private var cloudRules: [CloudDanmakuFilterRule] = []
+    @State private var isLoadingCloudRules = false
+    @State private var hasLoadedCloudRules = false
+    @State private var cloudLoadError: String?
+    @State private var deletingCloudRuleIDs: Set<Int> = []
+    @State private var showAddCloudRuleSheet = false
+
+    private var cloudLoadKey: String {
+        "\(enabled)-\(AuthManager.shared.isLoggedIn)"
+    }
 
     var body: some View {
         List {
@@ -106,15 +152,32 @@ struct DanmakuSettingsView: View {
                     appearanceSection
                     filterSection
                     blockedSendersSection
+                    cloudFiltersSection
                 }
             }
             .listRowBackground(AppFill.card)
+        }
+        .refreshable {
+            if enabled, AuthManager.shared.isLoggedIn {
+                await loadCloudFilters(force: true)
+            }
         }
         .readableFormWidth()
         .accentContentBoundary()
         .navigationTitle("Danmaku")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: reloadFilterLists)
+        .task(id: cloudLoadKey) {
+            if enabled, AuthManager.shared.isLoggedIn {
+                if !hasLoadedCloudRules {
+                    await loadCloudFilters(force: false)
+                }
+            } else if !AuthManager.shared.isLoggedIn {
+                cloudRules = []
+                hasLoadedCloudRules = false
+                cloudLoadError = nil
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .danmakuPreferencesCommit)) { _ in
             reloadFilterLists()
         }
@@ -124,6 +187,11 @@ struct DanmakuSettingsView: View {
             titleVisibility: .visible
         ) {
             Button("Clear All", role: .destructive, action: clearBlockedSenders)
+        }
+        .sheet(isPresented: $showAddCloudRuleSheet) {
+            CloudDanmakuRuleAddSheet(existingRules: cloudRules) { addedKind, addedPattern in
+                handleCloudRuleAdded(kind: addedKind, pattern: addedPattern)
+            }
         }
     }
 
@@ -287,6 +355,217 @@ struct DanmakuSettingsView: View {
         .background(AppFill.inset, in: Capsule())
     }
 
+    private var cloudFiltersSection: some View {
+        Group {
+            if !AuthManager.shared.isLoggedIn {
+                Section("Cloud Danmaku Filters") {
+                    Label {
+                        Text("Sign in to sync and manage your Bilibili cloud danmaku filters.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } icon: {
+                        SettingsIcon(symbol: "icloud")
+                    }
+                }
+            } else {
+                Section {
+                    Button {
+                        showAddCloudRuleSheet = true
+                    } label: {
+                        Label("Add Cloud Filter Rule", systemImage: "plus.circle")
+                            .foregroundStyle(Color.biliAccent)
+                    }
+
+                    if isLoadingCloudRules && !hasLoadedCloudRules {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                        .padding(.vertical, 8)
+                    } else if let cloudLoadError, cloudRules.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(verbatim: cloudLoadError)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Button("Retry") {
+                                Task { await loadCloudFilters(force: true) }
+                            }
+                            .font(.subheadline.weight(.medium))
+                        }
+                        .padding(.vertical, 4)
+                    } else if hasLoadedCloudRules && cloudRules.isEmpty {
+                        Text("No Cloud Filter Rules")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(cloudRules) { rule in
+                            cloudFilterRow(rule)
+                        }
+                        .onDelete(perform: deleteCloudRules)
+                    }
+                } header: {
+                    cloudFiltersHeader
+                }
+            }
+        }
+    }
+
+    private var cloudFiltersHeader: some View {
+        HStack {
+            Text("Cloud Danmaku Filters")
+            if !cloudRules.isEmpty {
+                Text(verbatim: "(\(cloudRules.count))")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if isLoadingCloudRules {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Button {
+                    Task { await loadCloudFilters(force: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.medium))
+                }
+                .textCase(nil)
+                .accessibilityLabel(Text("Refresh Cloud Filters"))
+            }
+        }
+    }
+
+    private func cloudFilterRow(_ rule: CloudDanmakuFilterRule) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    cloudRuleKindBadge(rule)
+                    Text(verbatim: rule.filter)
+                        .font(rule.isRegex || rule.kind == .userHash ? .body.monospaced() : .body)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                }
+                if let comment = rule.comment?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !comment.isEmpty {
+                    Text(verbatim: comment)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if deletingCloudRuleIDs.contains(rule.id) {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func cloudRuleKindBadge(_ rule: CloudDanmakuFilterRule) -> some View {
+        let spec: (LocalizedStringKey, Color) = switch rule.kind {
+        case .keyword: ("Keyword", .blue)
+        case .regex: ("Regex", .purple)
+        case .userHash: ("User", .orange)
+        case nil: ("Other", .secondary)
+        }
+        return Text(spec.0)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(spec.1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(spec.1.opacity(0.12), in: Capsule())
+    }
+
+    private func loadCloudFilters(force: Bool) async {
+        guard AuthManager.shared.isLoggedIn else { return }
+        if isLoadingCloudRules && !force { return }
+        isLoadingCloudRules = true
+        cloudLoadError = nil
+        defer { isLoadingCloudRules = false }
+        do {
+            cloudRules = try await DanmakuAPI.getUserFilters()
+            hasLoadedCloudRules = true
+        } catch {
+            if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error) {
+                cloudLoadError = error.localizedDescription
+                PlayerLog.log("[DanmakuSettings] load cloud filters failed: \(error)")
+            }
+        }
+    }
+
+    private func deleteCloudRules(at offsets: IndexSet) {
+        let targets = offsets.compactMap { index -> CloudDanmakuFilterRule? in
+            cloudRules.indices.contains(index) ? cloudRules[index] : nil
+        }.filter { $0.id > 0 && !deletingCloudRuleIDs.contains($0.id) }
+        guard !targets.isEmpty else { return }
+
+        let targetIDs = Set(targets.map(\.id))
+        let previousRules = cloudRules
+        cloudRules.removeAll { targetIDs.contains($0.id) }
+        deletingCloudRuleIDs.formUnion(targetIDs)
+
+        Task {
+            defer { deletingCloudRuleIDs.subtract(targetIDs) }
+            var failedIDs: Set<Int> = []
+            var hadNonCancellationFailure = false
+            for rule in targets {
+                do {
+                    try await DanmakuAPI.deleteUserFilter(id: rule.id)
+                } catch {
+                    failedIDs.insert(rule.id)
+                    if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error) {
+                        hadNonCancellationFailure = true
+                        PlayerLog.log("[DanmakuSettings] delete cloud filter \(rule.id) failed: \(error)")
+                    }
+                }
+            }
+
+            if failedIDs.isEmpty {
+                NotificationCenter.default.post(name: .danmakuPreferencesCommit, object: nil)
+                reloadFilterLists()
+                AppNoticeCenter.shared.show(
+                    String(localized: "Cloud filter rule deleted"),
+                    style: .success
+                )
+            } else {
+                let deletedIDs = targetIDs.subtracting(failedIDs)
+                cloudRules = previousRules.filter { !deletedIDs.contains($0.id) }
+                if !deletedIDs.isEmpty {
+                    NotificationCenter.default.post(name: .danmakuPreferencesCommit, object: nil)
+                    reloadFilterLists()
+                }
+                if hadNonCancellationFailure {
+                    AppNoticeCenter.shared.showError(
+                        String(localized: "Failed to delete cloud filter rule")
+                    )
+                }
+            }
+        }
+    }
+
+    private func handleCloudRuleAdded(
+        kind: CloudDanmakuFilterRule.RuleKind,
+        pattern: String
+    ) {
+        if kind == .keyword {
+            DanmakuRenderPreferences.addBlockedKeyword(pattern)
+            DanmakuTapCoordinator.shared.pruneMatchingKeyword(pattern)
+        } else {
+            NotificationCenter.default.post(name: .danmakuPreferencesCommit, object: nil)
+        }
+        reloadFilterLists()
+        AppNoticeCenter.shared.show(
+            String(localized: "Cloud filter rule added"),
+            style: .success
+        )
+        Task {
+            await loadCloudFilters(force: true)
+        }
+    }
+
     private func reloadFilterLists() {
         let prefs = DanmakuRenderPreferences.load()
         keywords = prefs.blockedKeywords
@@ -324,6 +603,132 @@ struct DanmakuSettingsView: View {
 
     private var fullscreenFontScale: Binding<Double> {
         danmakuFullscreenFontScale(stored: $storedFullscreenFontScale, inline: fontScale)
+    }
+}
+
+private struct CloudDanmakuRuleAddSheet: View {
+    let existingRules: [CloudDanmakuFilterRule]
+    let onAdded: (CloudDanmakuFilterRule.RuleKind, String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedKind: CloudDanmakuFilterRule.RuleKind = .keyword
+    @State private var patternDraft = ""
+    @State private var isSubmitting = false
+    @State private var submitError: String?
+
+    private var validationResult: Result<String, CloudDanmakuFilterValidationError> {
+        CloudDanmakuFilterValidation.validate(
+            pattern: patternDraft,
+            kind: selectedKind,
+            existingRules: existingRules
+        )
+    }
+
+    private var canSubmit: Bool {
+        guard !isSubmitting else { return false }
+        if case .success = validationResult { return true }
+        return false
+    }
+
+    private var inlineValidationMessage: String? {
+        guard !patternDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        switch validationResult {
+        case .success:
+            return nil
+        case .failure(.empty):
+            return nil
+        case .failure(.duplicate):
+            return String(localized: "This cloud filter rule already exists.")
+        case .failure(.invalidRegex(let reason)):
+            return String(format: String(localized: "Invalid regular expression: %@"), reason)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Rule Type") {
+                    Picker("Rule Type", selection: $selectedKind) {
+                        Text("Keyword").tag(CloudDanmakuFilterRule.RuleKind.keyword)
+                        Text("Regex").tag(CloudDanmakuFilterRule.RuleKind.regex)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                .listRowBackground(AppFill.card)
+
+                Section {
+                    TextField(
+                        selectedKind == .regex
+                            ? String(localized: "Regular expression pattern")
+                            : String(localized: "Keyword to block"),
+                        text: $patternDraft
+                    )
+                    .font(selectedKind == .regex ? .body.monospaced() : .body)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit {
+                        if canSubmit { submit() }
+                    }
+                    .onChange(of: patternDraft) { _, _ in
+                        submitError = nil
+                    }
+                    .onChange(of: selectedKind) { _, _ in
+                        submitError = nil
+                    }
+                } footer: {
+                    if let inlineValidationMessage {
+                        Text(verbatim: inlineValidationMessage)
+                            .foregroundStyle(.red)
+                    } else if let submitError {
+                        Text(verbatim: submitError)
+                            .foregroundStyle(.red)
+                    }
+                }
+                .listRowBackground(AppFill.card)
+            }
+            .navigationTitle("Add Cloud Filter Rule")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(isSubmitting)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if isSubmitting {
+                        ProgressView()
+                    } else {
+                        Button("Add", action: submit)
+                            .disabled(!canSubmit)
+                    }
+                }
+            }
+        }
+        .appStandardSheetSurface()
+        .appAdaptiveSheet(compactDetents: [.height(300), .medium], padSizing: .form)
+    }
+
+    private func submit() {
+        guard case .success(let validPattern) = validationResult, !isSubmitting else { return }
+        isSubmitting = true
+        submitError = nil
+        let targetKind = selectedKind
+        Task {
+            defer { isSubmitting = false }
+            do {
+                try await DanmakuAPI.addUserFilter(type: targetKind, filter: validPattern)
+                onAdded(targetKind, validPattern)
+                dismiss()
+            } catch {
+                if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error) {
+                    submitError = error.localizedDescription
+                    PlayerLog.log("[DanmakuSettings] add cloud filter failed: \(error)")
+                }
+            }
+        }
     }
 }
 

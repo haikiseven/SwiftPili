@@ -26,6 +26,10 @@ final class HomeViewModel {
     @ObservationIgnored
     private let fetchFollowedBangumi: @MainActor (Int, Int, Int, Int) async throws -> BangumiFollowResult
     @ObservationIgnored
+    private let fetchPGCIndexConditions: @MainActor (Int) async throws -> PGCIndexConditionResult
+    @ObservationIgnored
+    private let fetchPGCIndex: @MainActor (Int, Int, Int, String?, String?, [String: String]) async throws -> PGCIndexResult
+    @ObservationIgnored
     private let followedUserMID: @MainActor () -> Int?
     @ObservationIgnored
     private let contentFilterStore: LocalContentFilterStore
@@ -77,13 +81,29 @@ final class HomeViewModel {
         },
         contentFilterStore: LocalContentFilterStore = .shared,
         snapshotStore: HomeFeedSnapshotStore = .shared,
-        snapshotAccountScope: @escaping () -> String = { HomeFeedSnapshotStore.currentAccountScope }
+        snapshotAccountScope: @escaping () -> String = { HomeFeedSnapshotStore.currentAccountScope },
+        fetchPGCIndexConditions: @escaping @MainActor (Int) async throws -> PGCIndexConditionResult = {
+            try await HomeAPI.getPGCIndexConditions(indexType: $0)
+        },
+        fetchPGCIndex: @escaping @MainActor (Int, Int, Int, String?, String?, [String: String]) async throws -> PGCIndexResult = {
+            indexType, page, pageSize, order, sort, filters in
+            try await HomeAPI.getPGCIndex(
+                indexType: indexType,
+                page: page,
+                pageSize: pageSize,
+                order: order,
+                sort: sort,
+                filters: filters
+            )
+        }
     ) {
         self.fetchRecommendations = fetchRecommendations
         self.fetchWeeklySeriesList = fetchWeeklySeriesList
         self.fetchWeeklySeriesDetail = fetchWeeklySeriesDetail
         self.fetchMustWatchClassics = fetchMustWatchClassics
         self.fetchFollowedBangumi = fetchFollowedBangumi
+        self.fetchPGCIndexConditions = fetchPGCIndexConditions
+        self.fetchPGCIndex = fetchPGCIndex
         self.followedUserMID = followedUserMID
         self.contentFilterStore = contentFilterStore
         self.snapshotStore = snapshotStore
@@ -104,6 +124,9 @@ final class HomeViewModel {
         contentFilterStore.addObserver(self) { viewModel in
             viewModel.reapplyContentFilters()
         }
+        BangumiFollowSyncCenter.shared.addObserver(self) { viewModel, event in
+            viewModel.applyBangumiFollowSync(event)
+        }
     }
     var popularItems: [VideoCard] = [] {
         didSet { popularRevision &+= 1 }
@@ -123,12 +146,16 @@ final class HomeViewModel {
     var rankingItems: [RankingResult.RankItem] = [] {
         didSet { rankingRevision &+= 1 }
     }
+    var selectedRankingPartition: HomeRankingPartition = .all
+    @ObservationIgnored private var rankingCacheByPartition: [HomeRankingPartition: [RankingResult.RankItem]] = [:]
     var animeItems: [PGCIndexResult.PGCItem] = [] {
         didSet { animeRevision &+= 1 }
     }
     var movieItems: [PGCIndexResult.PGCItem] = [] {
         didSet { movieRevision &+= 1 }
     }
+    private(set) var pgcConditionsByType: [Int: PGCIndexConditionResult] = [:]
+    private(set) var pgcFilterSelectionsByType: [Int: PGCIndexFilterSelection] = [:]
     var followedAnime: [BangumiFollowResult.FollowedBangumi] = [] {
         didSet { followedAnimeRevision &+= 1 }
     }
@@ -178,6 +205,7 @@ final class HomeViewModel {
     @ObservationIgnored private var pendingPopularLoad = false
     @ObservationIgnored private var pgcRefreshes: [Int: FeedLoadToken] = [:]
     @ObservationIgnored private var pendingPGCLoads: Set<Int> = []
+    @ObservationIgnored private var inFlightPGCConditionTypes: Set<Int> = []
     @ObservationIgnored private var pendingWeeklyIssueRetryNumber: Int?
     @ObservationIgnored private var loadedFollowedIDTypes: Set<Int> = []
     @ObservationIgnored private var inFlightFollowedIDTypes: Set<Int> = []
@@ -612,6 +640,19 @@ final class HomeViewModel {
         }
     }
 
+    func selectRankingPartition(_ partition: HomeRankingPartition) async {
+        guard selectedRankingPartition != partition else { return }
+        selectedRankingPartition = partition
+        if let cached = rankingCacheByPartition[partition], !cached.isEmpty {
+            rawRankingItems = cached
+            rankingItems = rawRankingItems.filter { !shouldHideRankingItem($0) }
+            return
+        }
+        rawRankingItems = []
+        rankingItems = []
+        _ = await loadRanking()
+    }
+
     @discardableResult
     func loadRanking(retrying failure: HomeFeedFailure? = nil) async -> Bool {
         let key: HomeFeedKey = .ranking
@@ -640,15 +681,21 @@ final class HomeViewModel {
             )
         }
 
+        let requestedPartition = selectedRankingPartition
         do {
-            let result = try await HomeAPI.getRanking()
-            guard isCurrent(key, token: token) else {
+            let result = try await HomeAPI.getRanking(
+                rid: requestedPartition.rid,
+                type: requestedPartition.apiType
+            )
+            guard isCurrent(key, token: token), selectedRankingPartition == requestedPartition else {
                 outcome = .superseded
                 return false
             }
             let incomingRanking = result.list ?? []
             Self.recordRankingMetadata(incomingRanking)
-            rawRankingItems = FeedCollectionPolicy.replaceDeduplicated(incomingRanking, id: \.id)
+            let deduplicated = FeedCollectionPolicy.replaceDeduplicated(incomingRanking, id: \.id)
+            rankingCacheByPartition[requestedPartition] = deduplicated
+            rawRankingItems = deduplicated
             rankingItems = rawRankingItems.filter { !shouldHideRankingItem($0) }
             if wasEmpty, !rankingItems.isEmpty {
                 FeedPerformanceSignposts.firstContent(.home, generation: token.generation, count: rankingItems.count)
@@ -668,6 +715,76 @@ final class HomeViewModel {
         }
     }
 
+    func pgcCondition(for indexType: Int) -> PGCIndexConditionResult? {
+        pgcConditionsByType[indexType]
+    }
+
+    func pgcFilterSelection(for indexType: Int) -> PGCIndexFilterSelection {
+        pgcFilterSelectionsByType[indexType] ?? PGCIndexFilterSelection()
+    }
+
+    func loadPGCConditions(indexType: Int, forceRefresh: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        if !forceRefresh, pgcConditionsByType[indexType] != nil {
+            return
+        }
+        guard inFlightPGCConditionTypes.insert(indexType).inserted else { return }
+        defer { inFlightPGCConditionTypes.remove(indexType) }
+
+        do {
+            try Task.checkCancellation()
+            let condition = try await fetchPGCIndexConditions(indexType)
+            try Task.checkCancellation()
+            pgcConditionsByType[indexType] = condition
+            if let existing = pgcFilterSelectionsByType[indexType] {
+                let reconciled = existing.reconciled(with: condition)
+                if reconciled != existing {
+                    pgcFilterSelectionsByType[indexType] = reconciled
+                }
+            }
+        } catch {
+            if !(Task.isCancelled || error is CancellationError || (error as? BiliError)?.isCancellation == true) {
+                PlayerLog.log("[HomeVM] loadPGCConditions(\(indexType)) failed: \(error)")
+            }
+        }
+    }
+
+    func updatePGCFilterSelection(_ selection: PGCIndexFilterSelection, for indexType: Int) async {
+        let normalized: PGCIndexFilterSelection
+        if let condition = pgcConditionsByType[indexType] {
+            normalized = selection.reconciled(with: condition)
+        } else {
+            normalized = selection
+        }
+
+        let current = pgcFilterSelection(for: indexType)
+        if normalized == current,
+           hasContent(for: .pgc(indexType)) || feedback(for: .pgc(indexType)).hasSucceeded {
+            return
+        }
+
+        pgcFilterSelectionsByType[indexType] = normalized
+        pendingPGCLoads.remove(indexType)
+        if indexType == 1 {
+            animeItems = []
+            animePage = 1
+            noMoreAnime = false
+        } else {
+            movieItems = []
+            moviePage = 1
+            noMoreMovie = false
+        }
+        updateFeedback(for: .pgc(indexType)) {
+            $0.hasSucceeded = false
+            $0.failure = nil
+        }
+        await refreshPGC(indexType: indexType)
+    }
+
+    func resetPGCFilters(for indexType: Int) async {
+        await updatePGCFilterSelection(PGCIndexFilterSelection(), for: indexType)
+    }
+
     func loadPGC(indexType: Int, retrying failure: HomeFeedFailure? = nil) async {
         guard !Task.isCancelled else { return }
         guard pgcRefreshes[indexType] == nil else {
@@ -681,8 +798,14 @@ final class HomeViewModel {
         }
         let key: HomeFeedKey = .pgc(indexType)
         let requestedPage = indexType == 1 ? animePage : moviePage
+        let selection = pgcFilterSelection(for: indexType)
         let kind: FeedLoadKind = requestedPage == 1 ? .initial : .pagination
-        guard let token = admit(key, kind: kind, cursor: "page:\(requestedPage)", retrying: failure) else {
+        guard let token = admit(
+            key,
+            kind: kind,
+            cursor: "page:\(requestedPage)|\(selection.cacheKey)",
+            retrying: failure
+        ) else {
             recordDuplicate(for: key, kind: kind)
             return
         }
@@ -707,9 +830,21 @@ final class HomeViewModel {
             )
         }
 
+        let condition = pgcConditionsByType[indexType]
+        let resolvedOrder = selection.resolvedOrderForQuery(with: condition)
+        let resolvedSort = selection.effectiveSortForQuery
+        let activeFilters = selection.activeFilters
+
         do {
-            let result = try await HomeAPI.getPGCIndex(indexType: indexType, page: requestedPage)
-            guard isCurrent(key, token: token) else {
+            let result = try await fetchPGCIndex(
+                indexType,
+                requestedPage,
+                20,
+                resolvedOrder,
+                resolvedSort,
+                activeFilters
+            )
+            guard isCurrent(key, token: token), pgcFilterSelection(for: indexType) == selection else {
                 outcome = .superseded
                 return
             }
@@ -741,7 +876,7 @@ final class HomeViewModel {
         } catch {
             if !isCurrent(key, token: token) {
                 outcome = .superseded
-            } else if Task.isCancelled || error.isCancellation {
+            } else if Task.isCancelled || error is CancellationError || (error as? BiliError)?.isCancellation == true {
                 outcome = .cancelled
             } else {
                 publishFailure(key, token: token, error: error)
@@ -816,6 +951,37 @@ final class HomeViewModel {
                 PlayerLog.log("[HomeVM] loadFollowedBangumi(\(indexType)) failed: \(error)")
             }
         }
+    }
+
+    func applyBangumiFollowSync(_ event: BangumiFollowSyncEvent) {
+        let indexType = event.category.rawValue
+        var ids = paginatedFollowedSeasonIDsByType[indexType] ?? []
+        if event.isFollowed {
+            ids.insert(event.seasonId)
+            if let summary = event.summary {
+                if indexType == 1 {
+                    if let idx = followedAnime.firstIndex(where: { $0.seasonId == event.seasonId }) {
+                        followedAnime[idx] = summary
+                    } else {
+                        followedAnime.insert(summary, at: 0)
+                    }
+                } else {
+                    if let idx = followedShows.firstIndex(where: { $0.seasonId == event.seasonId }) {
+                        followedShows[idx] = summary
+                    } else {
+                        followedShows.insert(summary, at: 0)
+                    }
+                }
+            }
+        } else {
+            ids.remove(event.seasonId)
+            if indexType == 1 {
+                followedAnime.removeAll { $0.seasonId == event.seasonId }
+            } else {
+                followedShows.removeAll { $0.seasonId == event.seasonId }
+            }
+        }
+        paginatedFollowedSeasonIDsByType[indexType] = ids
     }
 
     func loadAllFollowedSeasonIDs(indexType: Int = 1, forceRefresh: Bool = false) async {
@@ -893,7 +1059,13 @@ final class HomeViewModel {
 
     func refreshPGC(indexType: Int, retrying failure: HomeFeedFailure? = nil) async {
         let key: HomeFeedKey = .pgc(indexType)
-        guard let token = supersedeAndAdmit(key, kind: .refresh, cursor: "page:1", retrying: failure) else { return }
+        let selection = pgcFilterSelection(for: indexType)
+        guard let token = supersedeAndAdmit(
+            key,
+            kind: .refresh,
+            cursor: "page:1|\(selection.cacheKey)",
+            retrying: failure
+        ) else { return }
         pgcRefreshes[indexType] = token
         let signpostID = FeedPerformanceSignposts.begin(
             screen: .home,
@@ -917,11 +1089,25 @@ final class HomeViewModel {
             settlePGCRefresh(indexType: indexType, token: token)
         }
 
-        let fetch = Task { try await HomeAPI.getPGCIndex(indexType: indexType, page: 1) }
+        let condition = pgcConditionsByType[indexType]
+        let resolvedOrder = selection.resolvedOrderForQuery(with: condition)
+        let resolvedSort = selection.effectiveSortForQuery
+        let activeFilters = selection.activeFilters
+        let fetcher = fetchPGCIndex
+        let fetch = Task {
+            try await fetcher(
+                indexType,
+                1,
+                20,
+                resolvedOrder,
+                resolvedSort,
+                activeFilters
+            )
+        }
         do {
             let result = try await fetch.value
             let items = result.list ?? []
-            guard isCurrent(key, token: token) else {
+            guard isCurrent(key, token: token), pgcFilterSelection(for: indexType) == selection else {
                 outcome = .superseded
                 return
             }

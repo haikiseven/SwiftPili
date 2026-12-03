@@ -92,6 +92,7 @@ struct FullscreenDanmakuComposer: View {
     static let restingExtraBottomSpacing: CGFloat = 6
 
     @FocusState private var isFocused: Bool
+    @State private var hasAcquiredFocusOnce = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -162,11 +163,32 @@ struct FullscreenDanmakuComposer: View {
                     guard !isSending else { return }
                     onSubmit()
                 }
-                .onAppear { isFocused = true }
-                .onChange(of: isFocused) { _, focused in
-                    guard !focused else { return }
-                    onFocusLost()
+                .onAppear {
+                    isFocused = true
+                    scheduleMainRunloopTurn {
+                        if !isFocused, !hasAcquiredFocusOnce, !isSending {
+                            isFocused = true
+                        }
+                    }
                 }
+                .onChange(of: isFocused) { _, focused in
+                    if focused {
+                        hasAcquiredFocusOnce = true
+                    } else if UnifiedComposerDismissPolicy.shouldTreatFocusLossAsDismiss(
+                        hasAcquiredFocusOnce: hasAcquiredFocusOnce,
+                        isSending: isSending
+                    ) {
+                        onFocusLost()
+                    }
+                }
+                .onSystemKeyboardVisibilityChange(onWillHide: {
+                    guard UnifiedComposerDismissPolicy.shouldTreatFocusLossAsDismiss(
+                        hasAcquiredFocusOnce: hasAcquiredFocusOnce,
+                        isSending: isSending
+                    ) else { return }
+                    isFocused = false
+                    onFocusLost()
+                })
 
             FloatingComposerSendButton(
                 canSend: canSend,
@@ -180,7 +202,7 @@ struct FullscreenDanmakuComposer: View {
             .padding(.trailing, 1)
             .padding(.vertical, 1)
         }
-        .frame(minHeight: IPadKeyboardComposerLayout.pillHeight)
+        .frame(minHeight: UnifiedComposerMetrics.barMinHeight)
         .floatingGlassInputSurface(
             in: Capsule(),
             interactive: true,

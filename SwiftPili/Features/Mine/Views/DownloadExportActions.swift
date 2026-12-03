@@ -252,7 +252,7 @@ extension DownloadsView {
                     Menu {
                         uploaderGroupActions(group, isExpanded: isExpanded)
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: "ellipsis")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .frame(width: 36, height: 36)
@@ -409,7 +409,7 @@ extension DownloadsView {
                 Menu {
                     completedActions(video, in: group.videos)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(width: 40, height: 40)
@@ -822,7 +822,7 @@ extension DownloadsView {
                 Menu {
                     completedActions(episode, in: group.episodes)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(width: 40, height: 40)

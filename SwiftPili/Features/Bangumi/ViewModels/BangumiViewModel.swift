@@ -132,6 +132,9 @@ final class BangumiViewModel {
     var selectedEpisodeId: Int?
     var isLoading = false
     var error: String?
+    var isFollowed = false
+    var followStatus: BangumiFollowStatus?
+    var isUpdatingFollow = false
 
     var showContinueBanner = false
     private(set) var playerLease: PlayerOwnerLease?
@@ -420,6 +423,13 @@ final class BangumiViewModel {
             season = info
             loadedSeasonId = seasonId
             fetchedSkipSegments = [:]
+            applyUserStatus(info.userStatus)
+            if AuthManager.shared.isLoggedIn, info.userStatus?.follow == nil {
+                let targetSeasonId = seasonId
+                Task { [weak self] in
+                    await self?.refreshFollowStatus(seasonId: targetSeasonId)
+                }
+            }
             let allEpisodes = info.allEpisodes
             let mainEpisodes = info.episodes ?? []
             let episodes = mainEpisodes.isEmpty ? allEpisodes : mainEpisodes
@@ -1287,5 +1297,143 @@ extension BangumiViewModel {
         commentsHaveMore = !(result.replies ?? []).isEmpty
         commentPage = request.page + 1
         commentsClosed = false
+    }
+}
+
+// MARK: - Follow / Chase Status
+
+extension BangumiViewModel {
+    func applyUserStatus(_ userStatus: PGCSeasonInfo.UserStatus?) {
+        guard let userStatus else { return }
+        if let follow = userStatus.follow {
+            isFollowed = follow != 0
+        }
+        if let rawStatus = userStatus.followStatus,
+           let parsed = BangumiFollowStatus(rawValue: rawStatus)
+        {
+            followStatus = isFollowed ? parsed : nil
+        } else if !isFollowed {
+            followStatus = nil
+        }
+    }
+
+    func refreshFollowStatus(seasonId: Int) async {
+        guard AuthManager.shared.isLoggedIn, seasonId > 0 else { return }
+        do {
+            let status = try await PGCAPI.getUserStatus(seasonId: seasonId)
+            guard self.seasonId == seasonId else { return }
+            applyUserStatus(status)
+        } catch {
+            PlayerLog.log("[BangumiVM] getUserStatus(\(seasonId)) failed: \(error)")
+        }
+    }
+
+    func followCurrentSeason() async {
+        guard AuthManager.shared.isLoggedIn else {
+            AppNoticeCenter.shared.showError(String(localized: "Please sign in first"))
+            return
+        }
+        guard seasonId > 0, !isUpdatingFollow else { return }
+        let targetSeasonId = seasonId
+        let previousFollowed = isFollowed
+        let previousStatus = followStatus
+
+        isUpdatingFollow = true
+        isFollowed = true
+        followStatus = previousStatus ?? .watching
+        defer { isUpdatingFollow = false }
+
+        do {
+            try await PGCAPI.followSeason(seasonId: targetSeasonId)
+            publishFollowSync(seasonId: targetSeasonId, followed: true, status: followStatus)
+            AppNoticeCenter.shared.show(String(localized: "Followed"), style: .success)
+        } catch {
+            isFollowed = previousFollowed
+            followStatus = previousStatus
+            PlayerLog.log("[BangumiVM] followSeason(\(targetSeasonId)) failed: \(error)")
+            AppNoticeCenter.shared.showError(error.localizedDescription)
+        }
+    }
+
+    func unfollowCurrentSeason() async {
+        guard AuthManager.shared.isLoggedIn else { return }
+        guard seasonId > 0, !isUpdatingFollow else { return }
+        let targetSeasonId = seasonId
+        let previousFollowed = isFollowed
+        let previousStatus = followStatus
+
+        isUpdatingFollow = true
+        isFollowed = false
+        followStatus = nil
+        defer { isUpdatingFollow = false }
+
+        do {
+            try await PGCAPI.unfollowSeason(seasonId: targetSeasonId)
+            publishFollowSync(seasonId: targetSeasonId, followed: false, status: nil)
+            AppNoticeCenter.shared.show(String(localized: "Unfollowed"), style: .success)
+        } catch {
+            isFollowed = previousFollowed
+            followStatus = previousStatus
+            PlayerLog.log("[BangumiVM] unfollowSeason(\(targetSeasonId)) failed: \(error)")
+            AppNoticeCenter.shared.showError(error.localizedDescription)
+        }
+    }
+
+    func setFollowStatus(_ status: BangumiFollowStatus) async {
+        guard AuthManager.shared.isLoggedIn else {
+            AppNoticeCenter.shared.showError(String(localized: "Please sign in first"))
+            return
+        }
+        guard seasonId > 0, !isUpdatingFollow else { return }
+        let targetSeasonId = seasonId
+        let previousFollowed = isFollowed
+        let previousStatus = followStatus
+
+        isUpdatingFollow = true
+        isFollowed = true
+        followStatus = status
+        defer { isUpdatingFollow = false }
+
+        do {
+            if !previousFollowed {
+                try await PGCAPI.followSeason(seasonId: targetSeasonId)
+            }
+            try await PGCAPI.updateFollowStatus(seasonId: targetSeasonId, status: status)
+            publishFollowSync(seasonId: targetSeasonId, followed: true, status: status)
+            AppNoticeCenter.shared.show(status.label, style: .success)
+        } catch {
+            isFollowed = previousFollowed
+            followStatus = previousStatus
+            PlayerLog.log("[BangumiVM] updateFollowStatus(\(targetSeasonId), \(status.rawValue)) failed: \(error)")
+            AppNoticeCenter.shared.showError(error.localizedDescription)
+        }
+    }
+
+    private func publishFollowSync(
+        seasonId: Int,
+        followed: Bool,
+        status: BangumiFollowStatus?
+    ) {
+        let category = BangumiFollowCategory.category(forSeasonType: season?.type)
+        let summary = followed
+            ? BangumiFollowResult.FollowedBangumi(
+                seasonId: seasonId,
+                title: season?.title,
+                cover: season?.cover,
+                newEpShow: season?.newEp?.desc,
+                progressText: currentEpisodeTitle,
+                followStatus: status?.rawValue,
+                lastEpId: selectedEpisodeId
+            )
+            : nil
+        BangumiFollowSyncCenter.shared.publish(
+            BangumiFollowSyncEvent(
+                seasonId: seasonId,
+                isFollowed: followed,
+                status: status,
+                category: category,
+                summary: summary
+            )
+        )
     }
 }

@@ -222,10 +222,12 @@ struct ExportProgressView: View {
 
             HStack(spacing: AppSpacing.s) {
                 Menu {
-                    Button {
-                        saveToPhotos(artifact)
-                    } label: {
-                        Label("Save to Photos", systemImage: "photo.on.rectangle")
+                    if !artifact.isAudioOnly {
+                        Button {
+                            saveToPhotos(artifact)
+                        } label: {
+                            Label("Save to Photos", systemImage: "photo.on.rectangle")
+                        }
                     }
                     Button {
                         saveToFiles(artifact)

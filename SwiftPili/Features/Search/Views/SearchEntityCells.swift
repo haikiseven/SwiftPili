@@ -9,6 +9,7 @@ final class SearchBangumiCell: UICollectionViewCell {
         let seasonTypeName: String?
         let score: Double?
         let userCount: Int?
+        var releaseYear: String? = nil
         let areas: String?
         let styles: String?
         let indexShow: String?
@@ -190,7 +191,7 @@ final class SearchBangumiCell: UICollectionViewCell {
 
         configureScore(score: model.score, userCount: model.userCount, traits: traits)
 
-        let metaParts = [model.areas, model.styles, model.indexShow]
+        let metaParts = [model.releaseYear, model.areas, model.styles, model.indexShow]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let metaText = metaParts.joined(separator: "  ")

@@ -27,13 +27,61 @@ enum UserAPI {
         return UserInfo(card: result)
     }
 
-    static func getHistory(max: Int = 0, viewAt: Int = 0, ps: Int = 20) async throws(BiliError) -> HistoryResult {
-        try await BiliAPIClient.shared.request(
+    static func getHistory(
+        max: Int = 0,
+        viewAt: Int = 0,
+        ps: Int = 20,
+        type: String = ""
+    ) async throws(BiliError) -> HistoryResult {
+        var params: [String: String] = ["max": String(max), "view_at": String(viewAt), "ps": String(ps)]
+        let trimmedType = type.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedType.isEmpty {
+            params["type"] = trimmedType
+            params["business"] = trimmedType
+        }
+        return try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/web-interface/history/cursor",
-                params: ["max": String(max), "view_at": String(viewAt), "ps": String(ps), "type": "archive"]
+                params: params
             ),
             type: HistoryResult.self
+        )
+    }
+
+    static func getHistoryPaused() async throws(BiliError) -> Bool {
+        let data = try await BiliAPIClient.shared.requestRaw(
+            BiliEndpoint(path: "/x/v2/history/shadow", signType: .none)
+        )
+        struct ShadowResponse: Decodable {
+            let code: Int
+            let message: String?
+            let data: Bool?
+        }
+        let decoded: ShadowResponse
+        do {
+            decoded = try JSONDecoder().decode(ShadowResponse.self, from: data)
+        } catch {
+            throw .decodingFailed(error)
+        }
+        guard decoded.code == 0 else {
+            throw .apiError(code: decoded.code, message: decoded.message ?? "failed")
+        }
+        return decoded.data ?? false
+    }
+
+    static func setHistoryPaused(_ paused: Bool) async throws(BiliError) {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        _ = try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/v2/history/shadow/set",
+                method: .post,
+                params: [
+                    "switch": paused ? "true" : "false",
+                    "csrf": csrf,
+                ],
+                signType: .none
+            ),
+            type: EmptyResult.self
         )
     }
 
@@ -65,11 +113,67 @@ enum UserAPI {
         try await BiliAPIClient.shared.request(BiliEndpoint(path: "/x/space/myinfo"), type: UserInfo.self)
     }
 
-    static func getFollowing(mid: Int, pn: Int = 1, ps: Int = 20) async throws(BiliError) -> FollowingResult {
+    static func followingQueryParams(
+        mid: Int,
+        pn: Int = 1,
+        ps: Int = 20,
+        orderType: String = ""
+    ) -> [String: String] {
+        var params: [String: String] = [
+            "vmid": String(mid),
+            "pn": String(pn),
+            "ps": String(ps),
+        ]
+        let trimmedOrderType = orderType.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedOrderType.isEmpty {
+            params["order_type"] = trimmedOrderType
+        }
+        return params
+    }
+
+    static func searchFollowingsQueryParams(
+        mid: Int,
+        name: String,
+        pn: Int = 1,
+        ps: Int = 50
+    ) -> [String: String] {
+        [
+            "vmid": String(mid),
+            "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+            "pn": String(pn),
+            "ps": String(ps),
+        ]
+    }
+
+    static func getFollowing(
+        mid: Int,
+        pn: Int = 1,
+        ps: Int = 20,
+        orderType: String = ""
+    ) async throws(BiliError) -> FollowingResult {
         try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/relation/followings",
-                params: ["vmid": String(mid), "pn": String(pn), "ps": String(ps)]
+                params: followingQueryParams(mid: mid, pn: pn, ps: ps, orderType: orderType)
+            ),
+            type: FollowingResult.self
+        )
+    }
+
+    static func searchFollowings(
+        mid: Int,
+        name: String,
+        pn: Int = 1,
+        ps: Int = 50
+    ) async throws(BiliError) -> FollowingResult {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            return FollowingResult(list: [], total: 0)
+        }
+        return try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/relation/followings/search",
+                params: searchFollowingsQueryParams(mid: mid, name: trimmedName, pn: pn, ps: ps)
             ),
             type: FollowingResult.self
         )
@@ -169,6 +273,46 @@ enum UserAPI {
                 params: ["tag": name, "csrf": csrf]
             ),
             type: RelationTagCreated.self
+        )
+    }
+
+    @discardableResult
+    static func renameRelationTag(tagID: Int, name: String) async throws(BiliError) -> EmptyResult {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tagID > 0, !trimmedName.isEmpty else {
+            throw .apiError(code: -1, message: String(localized: "Operation Failed"))
+        }
+        return try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/relation/tag/update",
+                method: .post,
+                params: [
+                    "tagid": String(tagID),
+                    "name": trimmedName,
+                    "csrf": csrf,
+                ]
+            ),
+            type: EmptyResult.self
+        )
+    }
+
+    @discardableResult
+    static func deleteRelationTag(tagID: Int) async throws(BiliError) -> EmptyResult {
+        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+        guard tagID > 0 else {
+            throw .apiError(code: -1, message: String(localized: "Operation Failed"))
+        }
+        return try await BiliAPIClient.shared.request(
+            BiliEndpoint(
+                path: "/x/relation/tag/del",
+                method: .post,
+                params: [
+                    "tagid": String(tagID),
+                    "csrf": csrf,
+                ]
+            ),
+            type: EmptyResult.self
         )
     }
 

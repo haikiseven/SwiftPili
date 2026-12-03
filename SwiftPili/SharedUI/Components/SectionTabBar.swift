@@ -65,10 +65,18 @@ struct SectionTabBar<ID: Hashable>: View {
     var body: some View {
         Group {
             if isScrollable {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    row
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        row
+                    }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .onChange(of: activeID) { _, targetID in
+                        guard let targetID else { return }
+                        withAnimation(motion.animation(normal: .spring(AppTransitionMotion.contentSpring))) {
+                            proxy.scrollTo(targetID, anchor: .center)
+                        }
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             } else {
                 row
             }
@@ -101,24 +109,24 @@ struct SectionTabBar<ID: Hashable>: View {
             if enablesSelectionHaptic { userPicks &+= 1 }
             item.action()
         } label: {
-            VStack(spacing: 5) {
-                item.label
-                    .font(.callout.weight(.bold))
-                    .lineLimit(1)
-                    .hidden()
-                    .overlay {
-                        item.label
-                            .font(.callout.weight(item.isSelected ? .bold : .medium))
-                            .foregroundStyle(item.isSelected ? Color.primary : Color.secondary)
-                            .lineLimit(1)
-                    }
-                Color.clear
-                    .frame(width: 18, height: 3)
-                    .matchedGeometryEffect(id: item.id, in: indicator)
-            }
-            .padding(.vertical, 4)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            item.label
+                .font(.callout.weight(.bold))
+                .lineLimit(1)
+                .hidden()
+                .overlay {
+                    item.label
+                        .font(.callout.weight(item.isSelected ? .bold : .medium))
+                        .foregroundStyle(item.isSelected ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                }
+                .frame(minHeight: AppTopBarCircleButton.visualDiameter)
+                .overlay(alignment: .bottom) {
+                    Color.clear
+                        .frame(width: 18, height: 3)
+                        .matchedGeometryEffect(id: item.id, in: indicator)
+                        .padding(.bottom, 3)
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(item.isSelected ? .isSelected : [])

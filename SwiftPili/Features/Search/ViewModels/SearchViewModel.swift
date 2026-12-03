@@ -5,7 +5,7 @@ import SwiftData
 @MainActor
 @Observable
 final class SearchViewModel {
-    fileprivate struct CacheKey: Hashable {
+    struct CacheKey: Hashable, Sendable {
         let term: String
         let type: SearchType
         let filterKey: String
@@ -13,10 +13,11 @@ final class SearchViewModel {
         init(query: SubmittedQuery) {
             term = query.term; type = query.type
             switch query.type {
-            case .all, .video: filterKey = "\(query.videoOrder.rawValue)|\(query.duration.rawValue)"
+            case .all, .video:
+                filterKey = "\(query.videoOrder.rawValue)|\(query.duration.rawValue)|\(query.partition.rawValue)|\(query.publishTime.rawValue)"
             case .user: filterKey = query.userOrder.rawValue
             case .article: filterKey = query.articleOrder.rawValue
-            case .bangumi, .liveRoom: filterKey = ""
+            case .bangumi, .mediaFT, .liveRoom: filterKey = ""
             }
         }
     }
@@ -49,8 +50,11 @@ final class SearchViewModel {
     private(set) var selectedType: SearchType
     private(set) var videoOrder: SearchVideoOrder = .totalrank
     private(set) var duration: SearchDuration = .all
+    private(set) var partition: SearchVideoPartition = .all
+    private(set) var publishTime: SearchPublishTime = .all
     private(set) var userOrder: SearchUserOrder = .defaultOrder
     private(set) var articleOrder: SearchArticleOrder = .totalrank
+    var hasActiveVideoFilters: Bool { duration != .all || partition != .all || publishTime != .all }
     private(set) var submittedQuery: SubmittedQuery? {
         didSet { syncEligibleSuggestions() }
     }
@@ -208,20 +212,29 @@ final class SearchViewModel {
 
     func prepareFilterChange(
         videoOrder: SearchVideoOrder? = nil, duration: SearchDuration? = nil,
+        partition: SearchVideoPartition? = nil, publishTime: SearchPublishTime? = nil,
         userOrder: SearchUserOrder? = nil, articleOrder: SearchArticleOrder? = nil
     ) -> PreparedRequest? {
         let nextVideo = videoOrder ?? self.videoOrder
         let nextDuration = duration ?? self.duration
+        let nextPartition = partition ?? self.partition
+        let nextPublishTime = publishTime ?? self.publishTime
         let nextUser = userOrder ?? self.userOrder
         let nextArticle = articleOrder ?? self.articleOrder
         guard nextVideo != self.videoOrder || nextDuration != self.duration
+                || nextPartition != self.partition || nextPublishTime != self.publishTime
                 || nextUser != self.userOrder || nextArticle != self.articleOrder else { return nil }
         self.videoOrder = nextVideo; self.duration = nextDuration
+        self.partition = nextPartition; self.publishTime = nextPublishTime
         self.userOrder = nextUser; self.articleOrder = nextArticle
         guard let submittedQuery else { return nil }
         let targetQuery = makeQuery(term: submittedQuery.term, type: selectedType)
         guard CacheKey(query: targetQuery) != CacheKey(query: submittedQuery) else { return nil }
         return restoreOrPrepareInitial(query: targetQuery)
+    }
+
+    func resetVideoFilters() -> PreparedRequest? {
+        prepareFilterChange(duration: .all, partition: .all, publishTime: .all)
     }
 
     func prepareLoadMore(generation: UInt64) -> PreparedRequest? {
@@ -247,7 +260,8 @@ final class SearchViewModel {
         submittedQuery = nil; keyword = ""; allBuckets = []; rawResults = []; results = []
         preparedBuckets = []; preparedItems = []; snapshotRevision &+= 1
         page = 1; reachedEnd = false; isSearching = false; selectedType = initialType
-        videoOrder = .totalrank; duration = .all; userOrder = .defaultOrder; articleOrder = .totalrank
+        videoOrder = .totalrank; duration = .all; partition = .all; publishTime = .all
+        userOrder = .defaultOrder; articleOrder = .totalrank
     }
 
     func reapplyContentFilters() {
@@ -269,19 +283,25 @@ extension SearchViewModel {
         let type: SearchType
         let videoOrder: SearchVideoOrder
         let duration: SearchDuration
+        let partition: SearchVideoPartition
+        let publishTime: SearchPublishTime
         let userOrder: SearchUserOrder
         let articleOrder: SearchArticleOrder
 
         init(
             term: String, type: SearchType,
             videoOrder: SearchVideoOrder = .totalrank, duration: SearchDuration = .all,
+            partition: SearchVideoPartition = .all, publishTime: SearchPublishTime = .all,
             userOrder: SearchUserOrder = .defaultOrder, articleOrder: SearchArticleOrder = .totalrank
         ) {
             self.term = term; self.type = type; self.videoOrder = videoOrder
-            self.duration = duration; self.userOrder = userOrder; self.articleOrder = articleOrder
+            self.duration = duration; self.partition = partition; self.publishTime = publishTime
+            self.userOrder = userOrder; self.articleOrder = articleOrder
         }
 
-        var isDefaultVideoFilter: Bool { videoOrder.isDefault && duration == .all }
+        var isDefaultVideoFilter: Bool {
+            videoOrder.isDefault && duration == .all && partition == .all && publishTime == .all
+        }
         var usesAllMixedEndpoint: Bool { type == .all && isDefaultVideoFilter }
     }
 
@@ -311,11 +331,12 @@ extension SearchViewModel {
     }
 
     enum AllBucketKind: String, Sendable, Hashable, CaseIterable {
-        case bangumi, user, liveRoom, article
+        case bangumi, mediaFT, user, liveRoom, article
 
         var targetType: SearchType {
             switch self {
             case .bangumi: .bangumi
+            case .mediaFT: .mediaFT
             case .user: .user
             case .liveRoom: .liveRoom
             case .article: .article
@@ -335,6 +356,19 @@ extension SearchViewModel {
         fileprivate init(kind: AllBucketKind, items: [PreparedResult], totalCount: Int, hasMore: Bool) {
             self.kind = kind; self.items = items; self.totalCount = totalCount; self.hasMore = hasMore
         }
+    }
+
+    private nonisolated static let releaseYearCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .gmt
+        return calendar
+    }()
+
+    nonisolated static func releaseYearString(from timestamp: Int?) -> String? {
+        guard let timestamp, timestamp > 0 else { return nil }
+        let year = releaseYearCalendar.component(.year, from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
+        guard year >= 1900 else { return nil }
+        return String(year)
     }
 
     func perform(_ request: PreparedRequest) async {
@@ -365,11 +399,12 @@ extension SearchViewModel {
                 try Task.checkCancellation()
                 publishAll(allResult, for: request)
             } else {
-                let (orderParam, durationParam) = searchParams(for: request.query)
+                let params = searchParams(for: request.query)
                 let apiType: SearchType = request.query.type == .all ? .video : request.query.type
                 let result = try await SearchAPI.search(
                     keyword: request.query.term, type: apiType, page: request.page,
-                    order: orderParam, duration: durationParam
+                    order: params.order, duration: params.duration,
+                    tids: params.tids, publishTime: params.publishTime
                 )
                 guard isCurrent(request) else { return .superseded }
                 try Task.checkCancellation()
@@ -393,7 +428,8 @@ private extension SearchViewModel {
     func makeQuery(term: String, type: SearchType) -> SubmittedQuery {
         SubmittedQuery(
             term: term, type: type, videoOrder: videoOrder,
-            duration: duration, userOrder: userOrder, articleOrder: articleOrder
+            duration: duration, partition: partition, publishTime: publishTime,
+            userOrder: userOrder, articleOrder: articleOrder
         )
     }
 
@@ -450,12 +486,28 @@ private extension SearchViewModel {
         admission.isCurrent(request.token) && submittedQuery == request.query
     }
 
-    func searchParams(for query: SubmittedQuery) -> (order: String, duration: Int) {
+    struct ResolvedSearchParams: Equatable, Sendable {
+        let order: String
+        let duration: Int
+        let tids: Int
+        let publishTime: SearchPublishTime
+    }
+
+    func searchParams(for query: SubmittedQuery) -> ResolvedSearchParams {
         switch query.type {
-        case .all, .video: (query.videoOrder.rawValue, query.duration.rawValue)
-        case .user: (query.userOrder.rawValue, 0)
-        case .article: (query.articleOrder.rawValue, 0)
-        case .bangumi, .liveRoom: ("", 0)
+        case .all, .video:
+            ResolvedSearchParams(
+                order: query.videoOrder.rawValue,
+                duration: query.duration.rawValue,
+                tids: query.partition.rawValue,
+                publishTime: query.publishTime
+            )
+        case .user:
+            ResolvedSearchParams(order: query.userOrder.rawValue, duration: 0, tids: 0, publishTime: .all)
+        case .article:
+            ResolvedSearchParams(order: query.articleOrder.rawValue, duration: 0, tids: 0, publishTime: .all)
+        case .bangumi, .mediaFT, .liveRoom:
+            ResolvedSearchParams(order: "", duration: 0, tids: 0, publishTime: .all)
         }
     }
 
@@ -504,7 +556,8 @@ private extension SearchViewModel {
         for bucket in buckets {
             switch bucket.resultType {
             case "video": videos.append(contentsOf: bucket.data.map { PreparedResult(item: $0) })
-            case "media_bangumi", "media_ft": byKind[.bangumi, default: []].append(contentsOf: bucket.data)
+            case "media_bangumi": byKind[.bangumi, default: []].append(contentsOf: bucket.data)
+            case "media_ft": byKind[.mediaFT, default: []].append(contentsOf: bucket.data)
             case "bili_user": byKind[.user, default: []].append(contentsOf: bucket.data)
             case "live_room", "live_user": byKind[.liveRoom, default: []].append(contentsOf: bucket.data)
             case "article": byKind[.article, default: []].append(contentsOf: bucket.data)
@@ -517,7 +570,7 @@ private extension SearchViewModel {
     func buildAllBuckets(
         from byKind: [AllBucketKind: [SearchResult.SearchResultItem]], tlist: [String: Int]
     ) -> [AllSearchBucket] {
-        let limits: [(AllBucketKind, Int)] = [(.bangumi, 3), (.user, 2), (.liveRoom, 3), (.article, 2)]
+        let limits: [(AllBucketKind, Int)] = [(.bangumi, 3), (.mediaFT, 3), (.user, 2), (.liveRoom, 3), (.article, 2)]
         return limits.compactMap { kind, limit in
             guard let rawItems = byKind[kind], !rawItems.isEmpty else { return nil }
             let deduped = FeedCollectionPolicy.replaceDeduplicated(rawItems.map { PreparedResult(item: $0) }, id: \.id)
@@ -530,7 +583,8 @@ private extension SearchViewModel {
 
     func tlistCount(for kind: AllBucketKind, tlist: [String: Int]) -> Int {
         switch kind {
-        case .bangumi: (tlist["media_bangumi"] ?? 0) + (tlist["media_ft"] ?? 0)
+        case .bangumi: tlist["media_bangumi"] ?? 0
+        case .mediaFT: tlist["media_ft"] ?? 0
         case .user: tlist["bili_user"] ?? 0
         case .liveRoom: max(tlist["live_room"] ?? 0, tlist["live_user"] ?? 0)
         case .article: tlist["article"] ?? 0
@@ -645,11 +699,12 @@ private extension SearchViewModel {
                 ownerMid: item.mid,
                 ownerFace: ownerFace?.isEmpty == false ? ownerFace : nil
             ))
-        case .bangumi:
+        case .bangumi, .mediaFT:
             kind = .bangumi(.init(
                 seasonID: item.seasonId, title: result.displayTitle,
                 coverURL: fixScheme(item.cover ?? item.pic), seasonTypeName: item.seasonTypeName,
                 score: item.mediaScore?.score, userCount: item.mediaScore?.userCount,
+                releaseYear: type == .mediaFT ? Self.releaseYearString(from: item.pubtime) : nil,
                 areas: item.areas, styles: item.styles, indexShow: item.indexShow, desc: result.displayDesc
             ))
         case .user:
