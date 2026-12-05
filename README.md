@@ -41,7 +41,7 @@
 
 - **纯正 iOS 原生**：Swift 6 + SwiftUI 构建，适配 iOS 26 Liquid Glass、6 色动态图标、iPad 分栏多窗口与硬件键盘快捷键。
 - **4K 满血投屏**：支持 AirPlay 与 DLNA 双模投屏（解锁 4K / 60帧 / HDR），结束投屏自动切回原耳机或扬声器。
-- **智能省流看片**：支持 AI 视频总结跳转、高能进度条、SponsorBlock 自动跳过恰饭，点击画面弹幕即可点赞、复制或屏蔽。
+- **智能省流看片**：支持 AI 视频总结跳转、高能进度条、[BilibiliSponsorBlock 空降助手](#bilibilisponsorblock-空降助手)自动跳过恰饭，点击画面弹幕即可点赞、复制或屏蔽。
 - **苹果生态特调**：支持 B 站官方震动视频与低频鼓点实时震动，内置自由选区边看边做 GIF，支持后台下载灵动岛。
 - **重度整理利器**：收藏夹支持条件切片与满 1000 条自动建私密分卷搬运；离线视频支持按 UP 主分类与锁屏列表连播。
 
@@ -97,6 +97,13 @@
     </td>
   </tr>
 </table>
+
+### BilibiliSponsorBlock 空降助手
+
+空降助手在普通视频点播中读取社区标注的恰饭、片头片尾等片段。打开「我的 → 设置 → 弹幕、字幕与空降助手 → SponsorBlock」，可按类别选择自动跳过、静音、手动跳过或关闭，也可按投票分数筛选片段。
+
+- 默认服务器为 `bsb.prts.cc`，可切换到 `bsb.mugendaimewtype.com` 或填写自定义服务器地址。原来使用 `bsbsb.top` 的设置会迁移到新的默认服务器。
+- 播放器的「SponsorBlock」面板支持标记并提交片段、投票。查询和贡献请求会发送到当前选中的服务器。
 
 ## 下载安装（IPA）
 
@@ -196,7 +203,7 @@ xcodebuild build \
 ## 致谢
 
 - [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus)
-- [BilibiliSponsorBlock](https://github.com/hanydd/BilibiliSponsorBlock)
+- [BilibiliSponsorBlock 空降助手](https://github.com/BilibiliSponsorBlock/plugin) · [服务端](https://github.com/BilibiliSponsorBlock/server)
 - [bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect)
 - [SwiftVLC](https://github.com/harflabs/SwiftVLC)
 - [Kingfisher](https://github.com/onevcat/Kingfisher)

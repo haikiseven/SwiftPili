@@ -1647,8 +1647,17 @@ struct HistoryResult: Decodable, Sendable {
         let badge: String?
         let uri: String?
         let history: HistoryEntry?
+        let covers: [String]?
+        let showTitle: String?
 
-        var id: Int { kid }
+        var id: String { "\(historyBusiness):\(kid):\(history?.epid ?? history?.cid ?? 0)" }
+
+        var coverURL: String {
+            if !cover.isEmpty { return cover }
+            return covers?.first(where: { !$0.isEmpty }) ?? ""
+        }
+
+        var attribution: String { kind == .bangumi ? showTitle ?? authorName : authorName }
 
         var bvid: String? {
             guard let value = history?.bvid, !value.isEmpty else { return nil }
@@ -1671,19 +1680,40 @@ struct HistoryResult: Decodable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case kid, title, cover, progress, duration, badge, uri, history
+            case kid, title, cover, covers, progress, duration, badge, uri, history
             case authorName = "author_name"
             case authorMid = "author_mid"
             case viewAt = "view_at"
+            case showTitle = "show_title"
+        }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            kid = try fields.decode(Int.self, forKey: .kid)
+            title = try fields.decode(String.self, forKey: .title)
+            cover = try fields.decodeIfPresent(String.self, forKey: .cover) ?? ""
+            covers = try fields.decodeIfPresent([String].self, forKey: .covers)
+            authorName = try fields.decodeIfPresent(String.self, forKey: .authorName) ?? ""
+            authorMid = try fields.decodeIfPresent(Int.self, forKey: .authorMid) ?? 0
+            viewAt = try fields.decodeIfPresent(Int.self, forKey: .viewAt) ?? 0
+            progress = try fields.decodeIfPresent(Int.self, forKey: .progress) ?? 0
+            duration = try fields.decodeIfPresent(Int.self, forKey: .duration) ?? 0
+            badge = try fields.decodeIfPresent(String.self, forKey: .badge)
+            uri = try fields.decodeIfPresent(String.self, forKey: .uri)
+            history = try fields.decodeIfPresent(HistoryEntry.self, forKey: .history)
+            showTitle = try fields.decodeIfPresent(String.self, forKey: .showTitle)
         }
     }
 
-    struct HistoryCursor: Decodable, Sendable {
+    struct HistoryCursor: Decodable, Hashable, Sendable {
+        static let initial = Self(max: 0, viewAt: 0, business: nil)
+
         let max: Int
         let viewAt: Int
+        let business: String?
 
         enum CodingKeys: String, CodingKey {
-            case max
+            case max, business
             case viewAt = "view_at"
         }
     }

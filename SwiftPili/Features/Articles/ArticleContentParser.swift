@@ -1,12 +1,53 @@
 import Foundation
 
+struct ArticlePicture: Sendable, Hashable {
+    let url: URL
+    let aspectRatio: Double?
+
+    init?(source: String?, width: Double? = nil, height: Double? = nil) {
+        guard let coordinates = source?.trimmingCharacters(in: .whitespacesAndNewlines),
+              var url = URLComponents(string: coordinates.httpsURL), url.scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty,
+              url.user == nil, url.password == nil else { return nil }
+        // Only strip recognized Bilibili raster transforms. Leave queries,
+        // signed paths and unrelated hosts byte-for-byte as URLs.
+        if Self.isBiliImageHost(host), url.percentEncodedQuery == nil,
+           let suffix = url.percentEncodedPath.range(of: Self.transformPattern, options: .regularExpression),
+           let separator = url.percentEncodedPath[suffix].firstIndex(of: "@") {
+            url.percentEncodedPath = String(url.percentEncodedPath[..<separator])
+        }
+        guard let original = url.url else { return nil }
+        self.url = original
+        if let width, let height, width.isFinite, height.isFinite, width > 0, height > 0,
+           (0.001...1000).contains(width / height) {
+            aspectRatio = width / height
+        } else {
+            aspectRatio = nil
+        }
+    }
+
+    private static let transformPattern = #"(?i)\.(?:jpe?g|png|gif|webp|avif)@"#
+        + #"(?:\d+[a-z](?:_\d+[a-z])*(?:\.(?:webp|avif|png|jpe?g))?|\.(?:webp|avif|png|jpe?g))$"#
+
+    private static func isBiliImageHost(_ host: String) -> Bool {
+        host == "hdslb.com" || host.hasSuffix(".hdslb.com")
+            || host == "biliimg.com" || host.hasSuffix(".biliimg.com")
+    }
+
+    func displayURL(pixelSize: CGSize) -> URL {
+        guard url.query == nil, !url.path.contains("@"),
+              let host = url.host, Self.isBiliImageHost(host.lowercased()) else { return url }
+        return URL(string: url.absoluteString.biliResized(toPixel: pixelSize)) ?? url
+    }
+}
+
 enum ArticleBlock: Sendable, Hashable {
     case heading(AttributedString)
     case paragraph(AttributedString)
     case quote(AttributedString)
     case listItem(AttributedString)
     case caption(AttributedString)
-    case image(URL)
+    case image(ArticlePicture)
 }
 
 struct IndexedArticleBlock: Identifiable, Sendable, Equatable {
@@ -21,21 +62,30 @@ struct ParsedArticleContent: Sendable {
     let imageURLs: [URL]
 }
 
+struct ParsedArticle: Sendable {
+    var content: ParsedArticleContent
+    var title: String?
+    var banner: ArticlePicture?
+    var author: DetailAuthor?
+    var mid: Int?
+}
+
+/// Reads just the article subtree. Opus state supplies identity and media
+/// metadata, while the rendered markup provides the authoritative reading order.
 enum ArticleContentParser {
-    private static let blockRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: "<(p|h1|h2|h3|h4|h5|h6|figure|blockquote|ul|ol)[^>]*>(.*?)</\\1>",
-        options: [.dotMatchesLineSeparators, .caseInsensitive]
+    private static let tags = try? NSRegularExpression(
+        pattern: #"<!--[\s\S]*?-->|<(/?)([a-zA-Z][a-zA-Z0-9:-]*)\b((?:"[^"]*"|'[^']*'|[^'">])*)>"#
     )
+    private static let attributes = try? NSRegularExpression(
+        pattern: #"([^\s/=>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#
+    )
+    private static let ignoredTags: Set<String> = ["script", "style", "svg", "template", "noscript"]
+    private static let containers: Set<String> = [
+        "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "figcaption", "figure", "div"
+    ]
+
     private static let anchorRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "<a\\b[^>]*?\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')[^>]*>(.*?)</a>",
-        options: [.dotMatchesLineSeparators, .caseInsensitive]
-    )
-    private static let imageSrcRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: "<img[^>]*?(?:data-src|src)=\"([^\"]+)\"",
-        options: .caseInsensitive
-    )
-    private static let listItemRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: "<li[^>]*>(.*?)</li>",
         options: [.dotMatchesLineSeparators, .caseInsensitive]
     )
     private static let lineBreakRegex: NSRegularExpression? = try? NSRegularExpression(
@@ -46,31 +96,27 @@ enum ArticleContentParser {
         pattern: "<[^>]+>"
     )
 
-    static func parse(pageHTML: String) -> [ArticleBlock] {
-        let startIndex = pageHTML.range(of: "id=\"read-article-holder\"")?.upperBound ?? pageHTML.startIndex
-        var endIndex = pageHTML.endIndex
-        for endMarker in ["id=\"read-interaction-holder\"", "class=\"read-more\"", "id=\"comment-holder\""] {
-            if let end = pageHTML.range(of: endMarker, range: startIndex..<endIndex) {
-                endIndex = end.lowerBound
-                break
-            }
+    static func parse(_ page: ArticleAPI.ReadPage, cvid: Int) -> ParsedArticle {
+        let parts = page.url.path.split(separator: "/")
+        if parts.first == "opus", parts.count == 2 {
+            guard let detail = OpusArticleState.decode(from: page.html),
+                  detail.basic.rid == String(cvid), detail.id == parts[1] else { return ParsedArticle(content: indexedContent([])) }
+            let blocks = parseBody(page.html, isOpus: true, pictures: detail.bodyPictures)
+            return ParsedArticle(
+                content: indexedContent(blocks), title: detail.title, banner: detail.banner,
+                author: detail.author, mid: detail.basic.uid.flatMap(Int.init)
+            )
         }
-
-        guard let regex = blockRegex, startIndex < endIndex else { return [] }
-        var blocks: [ArticleBlock] = []
-        let nsText = pageHTML as NSString
-        let searchRange = NSRange(startIndex..<endIndex, in: pageHTML)
-        regex.enumerateMatches(in: pageHTML, range: searchRange) { match, _, _ in
-            guard let match else { return }
-            let tag = nsText.substring(with: match.range(at: 1)).lowercased()
-            let inner = nsText.substring(with: match.range(at: 2))
-            blocks.append(contentsOf: parseBlock(tag: tag, inner: inner))
-        }
-        return blocks
+        guard parts == ["read", Substring("cv\(cvid)")]
+            || parts == ["read", "mobile", Substring(String(cvid))] else { return ParsedArticle(content: indexedContent([])) }
+        return ParsedArticle(content: parseIndexed(pageHTML: page.html))
     }
 
     static func parseIndexed(pageHTML: String) -> ParsedArticleContent {
-        let blocks = parse(pageHTML: pageHTML)
+        return indexedContent(parseBody(pageHTML, isOpus: false, pictures: [:]))
+    }
+
+    private static func indexedContent(_ blocks: [ArticleBlock]) -> ParsedArticleContent {
         let (indexed, imageURLs) = indexBlocksWithImages(blocks)
         return ParsedArticleContent(blocks: blocks, indexedBlocks: indexed, imageURLs: imageURLs)
     }
@@ -107,10 +153,10 @@ enum ArticleContentParser {
             case .caption(let text):
                 imageIndex = nil
                 baseID = "cap:\(stableHash(text))"
-            case .image(let url):
+            case .image(let picture):
                 imageIndex = imageURLs.count
-                imageURLs.append(url)
-                baseID = "img:\(url.absoluteString)"
+                imageURLs.append(picture.url)
+                baseID = "img:\(picture.url.absoluteString)"
             }
             let occurrence = counts[baseID, default: 0]
             counts[baseID] = occurrence + 1
@@ -134,57 +180,161 @@ enum ArticleContentParser {
         return hash
     }
 
-    private static func parseBlock(tag: String, inner: String) -> [ArticleBlock] {
-        var result: [ArticleBlock] = []
-        let images = extractImages(inner)
-        let text = parseRichText(inner)
-
-        switch tag {
-        case "h1", "h2", "h3", "h4", "h5", "h6":
-            if !text.characters.isEmpty { result.append(.heading(text)) }
-        case "blockquote":
-            if !text.characters.isEmpty { result.append(.quote(text)) }
-        case "ul", "ol":
-            for item in listItems(inner) where !item.characters.isEmpty {
-                result.append(.listItem(item))
-            }
-        case "figure":
-            result.append(contentsOf: images.map { .image($0) })
-            if !text.characters.isEmpty { result.append(.caption(text)) }
-            return result
-        default:
-            if !text.characters.isEmpty { result.append(.paragraph(text)) }
-        }
-        result.append(contentsOf: images.map { .image($0) })
-        return result
-    }
-
-    private static func extractImages(_ html: String) -> [URL] {
-        guard html.contains("<"), let regex = imageSrcRegex else { return [] }
-        let nsHTML = html as NSString
-        var urls: [URL] = []
-        regex.enumerateMatches(in: html, range: NSRange(location: 0, length: nsHTML.length)) { match, _, _ in
-            guard let match else { return }
-            var src = nsHTML.substring(with: match.range(at: 1))
-            if src.hasPrefix("//") { src = "https:" + src }
-            src = src.replacingOccurrences(of: "http://", with: "https://")
-            if let atIndex = src.firstIndex(of: "@") { src = String(src[..<atIndex]) }
-            if let url = URL(string: src), url.scheme == "https" {
-                urls.append(url)
+    private static func bodyRange(_ page: String, isOpus: Bool) -> NSRange? {
+        guard let tags else { return nil }
+        let text = page as NSString
+        var root: String?
+        var start = 0
+        var range: NSRange?
+        var depth = 0
+        var ignored: String?
+        tags.enumerateMatches(in: page, range: NSRange(location: 0, length: text.length)) { match, _, stop in
+            guard !Task.isCancelled else { stop.pointee = true; return }
+            guard let match, match.range(at: 2).location != NSNotFound else { return }
+            let tag = text.substring(with: match.range(at: 2)).lowercased()
+            let closing = match.range(at: 1).length > 0
+            guard isBodyToken(tag, closing: closing, ignored: &ignored) else { return }
+            if let root {
+                guard tag == root else { return }
+                depth += closing ? -1 : 1
+                if depth == 0 {
+                    range = NSRange(location: start, length: match.range.location - start)
+                    stop.pointee = true
+                }
+            } else if !closing, tag == "div" || tag == "article" || tag == "section" {
+                let fields = parseAttributes(text.substring(with: match.range(at: 3)))
+                let isBody = isOpus ? hasClass("opus-module-content", in: fields)
+                    : fields["id"] == "read-article-holder" || hasClass("article-holder", in: fields)
+                if isBody {
+                    root = tag
+                    start = NSMaxRange(match.range)
+                    depth = 1
+                }
             }
         }
-        return urls
+        return range
     }
 
-    private static func listItems(_ html: String) -> [AttributedString] {
-        guard let regex = listItemRegex else { return [] }
-        let nsHTML = html as NSString
-        var items: [AttributedString] = []
-        regex.enumerateMatches(in: html, range: NSRange(location: 0, length: nsHTML.length)) { match, _, _ in
-            guard let match else { return }
-            items.append(parseRichText(nsHTML.substring(with: match.range(at: 1))))
+    private static func isBodyToken(_ tag: String, closing: Bool, ignored: inout String?) -> Bool {
+        if let ignoredTag = ignored {
+            if closing, tag == ignoredTag { ignored = nil }
+            return false
         }
-        return items
+        if !closing, ignoredTags.contains(tag) {
+            ignored = tag
+            return false
+        }
+        return true
+    }
+
+    private static func parseBody(_ page: String, isOpus: Bool, pictures: [URL: ArticlePicture]) -> [ArticleBlock] {
+        guard let tags, let range = bodyRange(page, isOpus: isOpus) else { return [] }
+        let text = page as NSString
+        var reader = BodyReader()
+        var offset = range.location
+        tags.enumerateMatches(in: page, range: range) { match, _, stop in
+            guard !Task.isCancelled else { stop.pointee = true; return }
+            guard let match else { return }
+            if reader.ignored == nil {
+                reader.text += text.substring(with: NSRange(location: offset, length: match.range.location - offset))
+            }
+            offset = NSMaxRange(match.range)
+            guard match.range(at: 2).location != NSNotFound else { return }
+            let tag = text.substring(with: match.range(at: 2)).lowercased()
+            let closing = match.range(at: 1).length > 0
+            guard isBodyToken(tag, closing: closing, ignored: &reader.ignored) else { return }
+            if containers.contains(tag) {
+                if closing {
+                    reader.close(tag)
+                } else {
+                    reader.open(tag, fields: parseAttributes(text.substring(with: match.range(at: 3))))
+                }
+            } else if tag == "img", !closing {
+                let fields = parseAttributes(text.substring(with: match.range(at: 3)))
+                if let image = picture(fields) {
+                    reader.append(pictures[image.url]?.aspectRatio != nil ? pictures[image.url] ?? image : image)
+                }
+            } else {
+                reader.text += text.substring(with: match.range)
+            }
+        }
+        if reader.ignored == nil {
+            reader.text += text.substring(with: NSRange(location: offset, length: NSMaxRange(range) - offset))
+        }
+        reader.flush()
+        return reader.blocks
+    }
+
+    private struct Container {
+        let tag: String
+        let caption: Bool
+    }
+
+    private struct BodyReader {
+        var blocks: [ArticleBlock] = []
+        var text = ""
+        var ignored: String?
+        var stack: [Container] = []
+
+        mutating func open(_ tag: String, fields: [String: String]) {
+            flush()
+            stack.append(Container(tag: tag, caption: tag == "figcaption"
+                || hasClass("opus-pic-view__desc", in: fields)))
+        }
+
+        mutating func append(_ picture: ArticlePicture) {
+            flush()
+            blocks.append(.image(picture))
+        }
+
+        mutating func close(_ tag: String) {
+            guard let index = stack.lastIndex(where: { $0.tag == tag }) else { return }
+            flush()
+            stack.removeSubrange(index...)
+        }
+
+        mutating func flush() {
+            let value = parseRichText(text)
+            text = ""
+            guard !value.characters.isEmpty else { return }
+            if stack.contains(where: { $0.caption || $0.tag == "figure" }) {
+                blocks.append(.caption(value))
+            } else if stack.contains(where: { $0.tag == "li" }) {
+                blocks.append(.listItem(value))
+            } else if stack.contains(where: { $0.tag == "blockquote" }) {
+                blocks.append(.quote(value))
+            } else if stack.contains(where: { ["h1", "h2", "h3", "h4", "h5", "h6"].contains($0.tag) }) {
+                blocks.append(.heading(value))
+            } else {
+                blocks.append(.paragraph(value))
+            }
+        }
+    }
+
+    private static func picture(_ fields: [String: String]) -> ArticlePicture? {
+        for key in ["data-original", "data-original-src", "data-src", "src"] {
+            if let picture = ArticlePicture(
+                source: fields[key],
+                width: fields["width"].flatMap(Double.init), height: fields["height"].flatMap(Double.init)
+            ) { return picture }
+        }
+        return nil
+    }
+
+    private static func hasClass(_ name: String, in fields: [String: String]) -> Bool {
+        fields["class"]?.split(whereSeparator: \.isWhitespace).contains(Substring(name)) == true
+    }
+
+    private static func parseAttributes(_ value: String) -> [String: String] {
+        let text = value as NSString
+        var fields: [String: String] = [:]
+        attributes?.enumerateMatches(in: value, range: NSRange(location: 0, length: text.length)) { match, _, _ in
+            guard let match,
+                  let index = (2...4).first(where: { match.range(at: $0).location != NSNotFound }) else { return }
+            let key = text.substring(with: match.range(at: 1)).lowercased()
+            fields[key] = HTMLEntityDecoder.decode(text.substring(with: match.range(at: index)))
+        }
+        return fields
     }
 
     static func parseRichText(_ html: String) -> AttributedString {

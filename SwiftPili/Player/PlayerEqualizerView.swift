@@ -374,6 +374,7 @@ struct PlayerMoreControl: View {
     let fullscreenHostIdentity: UUID?
     var showsAnimeOptions = false
     var portraitConfig: PlayerMorePortraitConfig? = nil
+    var onOpenComments: (() -> Void)? = nil
     var omitsExpandedToolbarDuplicates = false
     var triggerStyle: PlayerMoreTriggerStyle = .playerChrome
     var onDownload: (() -> Void)?
@@ -424,6 +425,12 @@ struct PlayerMoreControl: View {
         PlayerMoreMenuActions(
             onSwitchToStandardView: portraitConfig?.onSwitchToStandardView,
             onOpenDetails: portraitConfig?.onOpenDetails,
+            onOpenComments: onOpenComments.map { callback in
+                {
+                    handedOffToExternalPanel = true
+                    callback()
+                }
+            },
             onCast: {
                 if let onCast {
                     onCast()
@@ -540,6 +547,7 @@ struct PlayerMoreControl: View {
             mode: player.mode,
             isPortraitFullscreen: portraitConfig != nil,
             canOpenDetails: portraitConfig?.canOpenDetails ?? false,
+            canOpenComments: onOpenComments != nil,
             canCreateGIF: VideoGIFSource.fromCurrentPlayer(player) != nil,
             hasAvailableQualities: !player.availableQualities.isEmpty,
             hasVideoChapters: !player.videoChapters.isEmpty,

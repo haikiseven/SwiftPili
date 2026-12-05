@@ -527,7 +527,6 @@
 "Auto-generated" = "自动生成";
 "Custom Server" = "自定义服务器";
 "Server" = "服务器";
-"https://bsbsb.top" = "https://bsbsb.top";
 "Segments" = "片段";
 "No segments for this video yet." = "该视频暂无标记片段。";
 "Loading…" = "加载中…";
@@ -565,7 +564,8 @@
 "Disabled" = "关闭";
 "Skip Automatically" = "自动跳过";
 "Show Skip Button" = "显示跳过按钮";
-"Set a User ID in SponsorBlock settings first." = "请先在 SponsorBlock 设置中填写用户 ID。";
+"The SponsorBlock video or server changed. Try again with the current selection." = "视频或空降助手服务器已切换，请在当前视频下重试。";
+"Enter a valid SponsorBlock server URL." = "请输入有效的空降助手服务器地址。";
 "The SponsorBlock server returned an unexpected response." = "SponsorBlock 服务器返回了异常响应。";
 "SponsorBlock server error (%lld)." = "SponsorBlock 服务器错误（%lld）。";
 "The submission was rejected." = "提交被拒绝。";

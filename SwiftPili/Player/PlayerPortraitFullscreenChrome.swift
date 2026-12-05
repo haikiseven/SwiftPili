@@ -96,6 +96,7 @@ struct PlayerPortraitFullscreenChrome: View {
     @Binding var subtitlePanelPresented: Bool
     @Binding var showSponsorBlock: Bool
     @Binding var isDraggingHairlineBar: Bool
+    var onOpenComments: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appSceneID) private var appSceneID
@@ -116,7 +117,6 @@ struct PlayerPortraitFullscreenChrome: View {
     @State private var showFavoriteSheet = false
     @State private var favoriteSheetFolders: [FavFolderListResult.FavFolder] = []
     @State private var favoriteSheetInitialSelection: Set<Int> = []
-    @State private var showCommentsSheet = false
     @State private var showShareSheet = false
     @State private var inlineDanmakuDraft = ""
     @State private var inlineDanmakuNotice: DanmakuNotice?
@@ -363,12 +363,6 @@ struct PlayerPortraitFullscreenChrome: View {
 
     private func applySecondarySheets<Content: View>(to content: Content) -> some View {
         content
-            .sheet(isPresented: $showCommentsSheet) {
-                if let makeComments = context?.makeCommentsSheetView {
-                    makeComments()
-                        .appStandardSheetSurface()
-                }
-            }
             .sheet(isPresented: $showShareSheet) {
                 if let makeShare = context?.makeShareSheetView {
                     makeShare()
@@ -425,7 +419,6 @@ struct PlayerPortraitFullscreenChrome: View {
     }
 
     private func resetVideoScopedSheets() {
-        showCommentsSheet = false
         showDetailsSheet = false
         showFavoriteSheet = false
         showShareSheet = false
@@ -602,6 +595,7 @@ struct PlayerPortraitFullscreenChrome: View {
                 onSwitchToStandardView: { collapseToStandardView() },
                 onOpenDetails: canOpenDetails ? { openDetailsSheet() } : nil
             ),
+            onOpenComments: onOpenComments,
             triggerStyle: .portraitFeather,
             onDanmakuSettings: (hasDanmakuSupport && danmakuEnabled) ? {
                 danmakuPanelPresented = true
@@ -929,10 +923,9 @@ struct PlayerPortraitFullscreenChrome: View {
                 accessibilityTitle: "Comments",
                 accessibilityValue: Text(context.replyCount, format: .number),
                 accessibilityID: "player.portrait.comments",
-                disabled: context.commentsClosed || context.makeCommentsSheetView == nil
-            ) {
-                showCommentsSheet = true
-            }
+                disabled: onOpenComments == nil,
+                action: { onOpenComments?() }
+            )
             .opacity(context.commentsClosed ? 0.45 : 1.0)
 
             railShareMenu(context: context)

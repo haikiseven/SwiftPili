@@ -2,6 +2,8 @@ import Foundation
 
 struct ArticleViewInfoDetail: Decodable, Sendable {
     let info: ArticleViewInfo
+    let coverURLs: [String]
+    let originalCoverURLs: [String]
     let favorited: Bool
     let coinedCount: Int
     let favoriteCount: Int
@@ -9,6 +11,8 @@ struct ArticleViewInfoDetail: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case favorite, coin, stats
+        case coverURLs = "image_urls"
+        case originalCoverURLs = "origin_image_urls"
     }
 
     private struct ExtraStats: Decodable, Sendable {
@@ -18,12 +22,16 @@ struct ArticleViewInfoDetail: Decodable, Sendable {
 
     init(
         info: ArticleViewInfo,
+        coverURLs: [String] = [],
+        originalCoverURLs: [String] = [],
         favorited: Bool = false,
         coinedCount: Int = 0,
         favoriteCount: Int = 0,
         coinCount: Int = 0
     ) {
         self.info = info
+        self.coverURLs = coverURLs
+        self.originalCoverURLs = originalCoverURLs
         self.favorited = favorited
         self.coinedCount = max(0, coinedCount)
         self.favoriteCount = max(0, favoriteCount)
@@ -33,6 +41,8 @@ struct ArticleViewInfoDetail: Decodable, Sendable {
     init(from decoder: any Decoder) throws {
         info = try ArticleViewInfo(from: decoder)
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        coverURLs = (try? container.decode([String].self, forKey: .coverURLs)) ?? []
+        originalCoverURLs = (try? container.decode([String].self, forKey: .originalCoverURLs)) ?? []
         if let boolFav = try? container.decodeIfPresent(Bool.self, forKey: .favorite) {
             favorited = boolFav
         } else if let intFav = try? container.decodeIfPresent(Int.self, forKey: .favorite) {
@@ -54,6 +64,15 @@ struct ArticleViewInfoDetail: Decodable, Sendable {
 }
 
 enum ArticleAPI {
+    struct ReadPage: Sendable {
+        let url: URL
+        let html: String
+    }
+
+    static func readURL(cvid: Int) -> URL? {
+        URL(string: "https://www.bilibili.com/read/cv\(cvid)")
+    }
+
     static func getViewInfo(cvid: Int) async throws(BiliError) -> ArticleViewInfo {
         try await BiliAPIClient.shared.request(
             BiliEndpoint(
@@ -64,25 +83,25 @@ enum ArticleAPI {
         )
     }
 
-    static func getViewInfoDetail(cvid: Int) async throws(BiliError) -> ArticleViewInfoDetail {
+    static func getViewInfoDetail(
+        cvid: Int, authentication: UserAPI.RelationMutationAuthentication?
+    ) async throws(BiliError) -> ArticleViewInfoDetail {
         try await BiliAPIClient.shared.request(
             BiliEndpoint(
-                path: "/x/article/viewinfo",
-                params: ["id": String(cvid)]
+                path: "/x/article/viewinfo", params: ["id": String(cvid)], headers: authentication?.headers ?? [:]
             ),
-            type: ArticleViewInfoDetail.self
+            type: ArticleViewInfoDetail.self,
+            cookiePolicy: .isolated
         )
     }
 
-    static func setLike(cvid: Int, like: Bool) async throws(BiliError) -> EmptyResult {
-        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
-        return try await BiliAPIClient.shared.request(
-            BiliEndpoint(
-                path: "/x/article/like",
-                method: .post,
-                params: ["id": String(cvid), "type": like ? "1" : "2", "csrf": csrf]
-            ),
-            type: EmptyResult.self
+    static func setLike(
+        cvid: Int, like: Bool, authentication: UserAPI.RelationMutationAuthentication
+    ) async throws(BiliError) -> EmptyResult {
+        try await BiliAPIClient.shared.request(
+            authentication.post(path: "/x/article/like", params: ["id": String(cvid), "type": like ? "1" : "2"]),
+            type: EmptyResult.self,
+            cookiePolicy: .isolated
         )
     }
 
@@ -96,12 +115,10 @@ enum ArticleAPI {
     }
 
     @discardableResult
-    static func setFavorite(cvid: Int, favorite: Bool) async throws(BiliError) -> EmptyResult {
-        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
-        return try await BiliAPIClient.shared.request(
-            favoriteEndpoint(cvid: cvid, favorite: favorite, csrf: csrf),
-            type: EmptyResult.self
-        )
+    static func setFavorite(
+        cvid: Int, favorite: Bool, authentication: UserAPI.RelationMutationAuthentication
+    ) async throws(BiliError) -> EmptyResult {
+        try await perform(favoriteEndpoint(cvid: cvid, favorite: favorite, csrf: authentication.csrf), authentication)
     }
 
     static func coinEndpoint(cvid: Int, upMid: Int, count: Int = 1, csrf: String) -> BiliEndpoint {
@@ -121,25 +138,65 @@ enum ArticleAPI {
     }
 
     @discardableResult
-    static func giveCoin(cvid: Int, upMid: Int, count: Int = 1) async throws(BiliError) -> EmptyResult {
-        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
-        return try await BiliAPIClient.shared.request(
-            coinEndpoint(cvid: cvid, upMid: upMid, count: count, csrf: csrf),
-            type: EmptyResult.self
+    static func giveCoin(
+        cvid: Int, upMid: Int, count: Int = 1, authentication: UserAPI.RelationMutationAuthentication
+    ) async throws(BiliError) -> EmptyResult {
+        try await perform(coinEndpoint(cvid: cvid, upMid: upMid, count: count, csrf: authentication.csrf), authentication)
+    }
+
+    private static func perform(
+        _ endpoint: BiliEndpoint, _ authentication: UserAPI.RelationMutationAuthentication
+    ) async throws(BiliError) -> EmptyResult {
+        try await BiliAPIClient.shared.request(
+            authentication.post(path: endpoint.path, params: endpoint.params, referer: endpoint.headers["Referer"]),
+            type: EmptyResult.self,
+            cookiePolicy: .isolated
         )
     }
 
-    static func fetchReadPageHTML(cvid: Int) async throws -> String {
-        guard let url = URL(string: "https://www.bilibili.com/read/cv\(cvid)") else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
+    private static let readSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        return URLSession(configuration: configuration, delegate: ArticleReadRedirectPolicy(), delegateQueue: nil)
+    }()
+
+    /// A column may be served directly or redirect to an Opus document with a
+    /// different ID. The parser verifies the latter against the requested cvid.
+    static func fetchReadPage(
+        cvid: Int, authentication: UserAPI.RelationMutationAuthentication?
+    ) async throws -> ReadPage {
+        guard let url = readURL(cvid: cvid) else { throw URLError(.badURL) }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(BiliAPIClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(BiliAPIClient.defaultReferer, forHTTPHeaderField: "Referer")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        for (name, value) in authentication?.headers ?? [:] {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        let (data, response) = try await readSession.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, let url = http.url,
+              ArticleReadRedirectPolicy.isReadPageURL(url) else {
             throw URLError(.badServerResponse)
         }
-        return String(decoding: data, as: UTF8.self)
+        guard let html = String(bytes: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
+        return ReadPage(url: url, html: html)
+    }
+}
+
+private final class ArticleReadRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
+    static func isReadPageURL(_ url: URL) -> Bool {
+        url.scheme == "https" && (url.port == nil || url.port == 443)
+            && (url.host == "www.bilibili.com" || url.host == "m.bilibili.com")
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let url = request.url, Self.isReadPageURL(url) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }

@@ -883,6 +883,9 @@ struct VideoDetailView: View {
             }
             .onChange(of: videoID) { _, _ in
                 userCollapsedImmersiveVideoID = nil
+                composer.cancelSend()
+                composer.collapse(motion: motion)
+                composer.clearDraft(in: viewModel)
             }
             .onChange(of: viewModel.relatedVideos.map(\.bvid)) { _, _ in
                 guard isActiveVideoRoute else { return }

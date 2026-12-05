@@ -24,6 +24,27 @@ struct CommentThreadRouteTarget: Hashable, Sendable {
     }
 }
 
+struct BangumiHistoryEpisode: Hashable, Sendable {
+    let id: Int
+    let aid: Int?
+    let cid: Int?
+    let progress: Int
+    let duration: Int
+    let account: BlocklistManager.AccountSource
+
+    func matchesMedia(id: Int, aid: Int, cid: Int) -> Bool {
+        self.id == id
+            && (self.aid.map { $0 <= 0 || $0 == aid } ?? true)
+            && (self.cid.map { $0 <= 0 || $0 == cid } ?? true)
+    }
+
+    var resumeLookup: ServerResumeLookup {
+        let (milliseconds, overflow) = progress.multipliedReportingOverflow(by: 1_000)
+        guard !overflow else { return .noHistory }
+        return .classify(lastPlayTimeMs: progress == -1 ? -1 : milliseconds, duration: TimeInterval(duration))
+    }
+}
+
 enum Route: Hashable {
     case videoDetail(VideoRouteTarget)
     case liveRoom(Int, zoom: RouteZoomSource = .none)
@@ -42,6 +63,7 @@ enum Route: Hashable {
     case chat(talkerId: Int, name: String, face: String?)
     case favoriteDetail(Int, String, isSeason: Bool = false)
     case bangumiDetail(Int, zoom: RouteZoomSource = .none)
+    case bangumiHistory(Int, episode: BangumiHistoryEpisode, zoom: RouteZoomSource = .none)
     case momentDetail(String)
     case commentThread(CommentThreadRouteTarget)
     case articleReader(Int)
@@ -58,7 +80,7 @@ extension Route {
         switch self {
         case .momentDetail, .articleReader, .chat, .musicInfo:
             true
-        case .videoDetail, .liveRoom, .bangumiDetail, .offlinePlayer, .offlinePager, .inAppWeb,
+        case .videoDetail, .liveRoom, .bangumiDetail, .bangumiHistory, .offlinePlayer, .offlinePager, .inAppWeb,
              .userSpace, .search, .favorites, .myBangumi, .favoriteDetail, .history, .following,
              .followers, .watchLater, .downloads, .messages, .commentThread:
             false
@@ -126,7 +148,7 @@ enum RouteColumn: Hashable, Sendable {
 
     static func of(_ route: Route) -> RouteColumn {
         switch route {
-        case .videoDetail, .liveRoom, .bangumiDetail, .momentDetail, .commentThread,
+        case .videoDetail, .liveRoom, .bangumiDetail, .bangumiHistory, .momentDetail, .commentThread,
              .articleReader, .offlinePlayer, .offlinePager, .chat, .musicInfo, .inAppWeb:
             .detail
         case .search, .favorites, .myBangumi, .favoriteDetail, .history, .following,

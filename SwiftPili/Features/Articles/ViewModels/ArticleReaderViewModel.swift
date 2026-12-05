@@ -4,13 +4,14 @@ import Observation
 @MainActor
 @Observable
 final class ArticleReaderViewModel {
-    struct CommentSourceReceipt: Equatable, Sendable {
+    struct SourceReceipt: Hashable, Sendable {
         fileprivate let cvid: Int
         fileprivate let revision: UInt64
+        fileprivate let account: BlocklistManager.AccountSource?
     }
 
     struct CommentListReceipt: Equatable, Sendable {
-        fileprivate let source: CommentSourceReceipt
+        fileprivate let source: SourceReceipt
         fileprivate let lineage: UUID
     }
 
@@ -20,7 +21,7 @@ final class ArticleReaderViewModel {
     }
 
     struct PreparedCommentRequest: Sendable {
-        fileprivate let source: CommentSourceReceipt
+        fileprivate let source: SourceReceipt
         fileprivate let page: Int
         fileprivate let mode: CommentRequestMode
         fileprivate let token: FeedLoadToken
@@ -29,6 +30,14 @@ final class ArticleReaderViewModel {
     nonisolated static let maxCoinsPerArticle = 2
 
     var info: ArticleViewInfo?
+    private(set) var header = ArticleReaderHeader.Content()
+
+    private var account: BlocklistManager.AccountSource?
+
+    private var mutationAuthentication: UserAPI.RelationMutationAuthentication? {
+        guard let account, BlocklistManager.AccountSource.capture() == account else { return nil }
+        return UserAPI.RelationMutationAuthentication.capture(mid: account.mid)
+    }
     var blocks: [ArticleBlock] = [] {
         didSet {
             guard !suppressBlocksDidSet else { return }
@@ -47,7 +56,15 @@ final class ArticleReaderViewModel {
     var favoriteCount = 0
     var coinedCount = 0
     var coinStatCount = 0
-    var isMutatingAction = false
+    enum Action: Hashable {
+        case like, favorite, coin
+    }
+
+    private var actionRequests: [Action: UUID] = [:]
+
+    var isMutatingAction: Bool { isPerforming(.favorite) || isPerforming(.coin) }
+
+    func isPerforming(_ action: Action) -> Bool { actionRequests[action] != nil }
 
     var isCoined: Bool { coinedCount > 0 }
     var remainingCoins: Int { max(0, Self.maxCoinsPerArticle - coinedCount) }
@@ -68,7 +85,7 @@ final class ArticleReaderViewModel {
     @ObservationIgnored private var commentAdmission = FeedLoadAdmission()
     private var commentLoadingToken: FeedLoadToken?
     private(set) var cvid = 0
-    private var commentSourceRevision: UInt64 = 0
+    private var sourceRevision: UInt64 = 0
     @ObservationIgnored private var loadingCVID: Int?
     @ObservationIgnored private var settledCVID: Int?
     @ObservationIgnored private var loadGeneration: UInt64 = 0
@@ -80,7 +97,7 @@ final class ArticleReaderViewModel {
     var commentComposerContext: CommentComposerUploadOwner.Context {
         .init(
             owner: commentComposerIdentifier,
-            sourceRevision: commentSourceRevision,
+            sourceRevision: sourceRevision,
             replacementEpoch: commentReplacementEpoch
         )
     }
@@ -95,19 +112,30 @@ final class ArticleReaderViewModel {
         commentSendError = nil
     }
 
-    func commentSource(for requestedCvid: Int) -> CommentSourceReceipt? {
-        guard requestedCvid > 0, cvid == requestedCvid else { return nil }
-        return CommentSourceReceipt(cvid: cvid, revision: commentSourceRevision)
+    func source(for requestedCvid: Int) -> SourceReceipt? {
+        guard requestedCvid > 0, cvid == requestedCvid,
+              account == BlocklistManager.AccountSource.capture() else { return nil }
+        return SourceReceipt(cvid: cvid, revision: sourceRevision, account: account)
     }
 
     func load(cvid: Int) async {
-        guard !Task.isCancelled, settledCVID != cvid, loadingCVID != cvid else { return }
+        let account = BlocklistManager.AccountSource.capture()
+        let sourceChanged = self.cvid != cvid || self.account != account
+        guard !Task.isCancelled, sourceChanged || (settledCVID != cvid && loadingCVID != cvid) else { return }
+        let authentication = account.flatMap { UserAPI.RelationMutationAuthentication.capture(mid: $0.mid) }
         loadGeneration &+= 1
         let generation = loadGeneration
         loadingCVID = cvid
         settledCVID = nil
         if self.cvid != cvid {
-            commentSourceRevision &+= 1
+            info = nil
+            header = ArticleReaderHeader.Content()
+            blocks = []
+            parseFailed = false
+        }
+        if sourceChanged {
+            self.account = account
+            sourceRevision &+= 1
             commentUpload.retire()
             commentSendError = nil
             commentAdmission.supersede()
@@ -119,6 +147,7 @@ final class ArticleReaderViewModel {
             commentListReceipt = nil
             commentFeedback = CommentLoadFeedback()
             commentsClosed = false
+            actionRequests.removeAll()
             liked = false
             likeCount = 0
             favorited = false
@@ -135,43 +164,70 @@ final class ArticleReaderViewModel {
             }
         }
 
-        async let infoFetch = try? ArticleAPI.getViewInfoDetail(cvid: cvid)
-        async let htmlFetch = try? ArticleAPI.fetchReadPageHTML(cvid: cvid)
-
-        guard let html = await htmlFetch,
-              generation == loadGeneration, self.cvid == cvid, !Task.isCancelled else {
-            parseFailed = true
-            return
+        async let infoFetch = try? ArticleAPI.getViewInfoDetail(cvid: cvid, authentication: authentication)
+        async let pageFetch = try? ArticleAPI.fetchReadPage(cvid: cvid, authentication: authentication)
+        let document: ParsedArticle?
+        if let page = await pageFetch, !Task.isCancelled {
+            let work = Task.detached(priority: .userInitiated) { ArticleContentParser.parse(page, cvid: cvid) }
+            document = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        } else {
+            document = nil
         }
-        let parsed = await Task.detached(priority: .userInitiated) {
-            ArticleContentParser.parseIndexed(pageHTML: html)
-        }.value
-        guard generation == loadGeneration, self.cvid == cvid, !Task.isCancelled else { return }
-        suppressBlocksDidSet = true
-        blocks = parsed.blocks
-        indexedBlocks = parsed.indexedBlocks
-        imageURLs = parsed.imageURLs
-        suppressBlocksDidSet = false
-        parseFailed = blocks.isEmpty
+        let loadedDetail = await infoFetch
+        guard admitsLoad(cvid: cvid, generation: generation, account: account) else { return }
+        if let loadedDetail { applyViewInfoDetail(loadedDetail) }
+        publishDocument(document, metadata: loadedDetail)
+        guard !parseFailed else { return }
 
-        guard let loadedDetail = await infoFetch,
-              generation == loadGeneration, self.cvid == cvid, !Task.isCancelled else {
-            return
-        }
-        applyViewInfoDetail(loadedDetail)
-
+        async let profile: Void = resolveMissingAuthor(cvid: cvid, generation: generation, account: account)
         let commentsSettled: Bool
         if commentListReceipt != nil || commentsClosed {
             commentsSettled = true
-        } else if let commentSource = commentSource(for: cvid),
+        } else if let commentSource = source(for: cvid),
                   let request = prepareCommentLoad(from: commentSource) {
             commentsSettled = await performCommentRequest(request)
         } else {
             commentsSettled = false
         }
-        guard generation == loadGeneration, self.cvid == cvid, !Task.isCancelled,
-              !parseFailed, commentsSettled else { return }
+        await profile
+        guard admitsLoad(cvid: cvid, generation: generation, account: account), commentsSettled else { return }
         settledCVID = cvid
+    }
+
+    private func admitsLoad(cvid: Int, generation: UInt64, account: BlocklistManager.AccountSource?) -> Bool {
+        !Task.isCancelled && self.cvid == cvid && loadGeneration == generation
+            && BlocklistManager.AccountSource.capture() == account
+    }
+
+    private func publishDocument(_ document: ParsedArticle?, metadata: ArticleViewInfoDetail?) {
+        let info = metadata?.info
+        let mid = info?.mid ?? document?.mid
+        let parsedAuthor = document?.author.flatMap { $0.mid == mid ? $0 : nil }
+        let name = parsedAuthor?.name ?? info?.authorName
+        let covers = [info?.bannerUrl].compactMap { $0 }
+            + (metadata?.coverURLs ?? []) + (metadata?.originalCoverURLs ?? [])
+        header = ArticleReaderHeader.Content(
+            title: info?.title ?? document?.title,
+            banner: document?.banner ?? covers.lazy.compactMap { ArticlePicture(source: $0) }.first,
+            author: name.map { DetailAuthor(mid: mid ?? 0, name: $0, avatarURL: parsedAuthor?.avatarURL) },
+            reads: info?.stats?.view
+        )
+        if let content = document?.content {
+            suppressBlocksDidSet = true
+            blocks = content.blocks
+            indexedBlocks = content.indexedBlocks
+            imageURLs = content.imageURLs
+            suppressBlocksDidSet = false
+        }
+        parseFailed = blocks.isEmpty
+    }
+
+    private func resolveMissingAuthor(cvid: Int, generation: UInt64, account: BlocklistManager.AccountSource?) async {
+        guard let mid = header.author?.mid ?? info?.mid, mid > 0,
+              header.author?.avatarURL?.isEmpty != false,
+              let profile = try? await UserAPI.getUserInfo(mid: mid), profile.mid == mid,
+              admitsLoad(cvid: cvid, generation: generation, account: account) else { return }
+        header.author = DetailAuthor(mid: mid, name: header.author?.name ?? profile.name, avatarURL: profile.face)
     }
 
     func applyViewInfoDetail(_ detail: ArticleViewInfoDetail) {
@@ -184,21 +240,21 @@ final class ArticleReaderViewModel {
         coinStatCount = detail.coinCount
     }
 
-    func toggleLike() async {
-        guard cvid > 0 else { return }
-        let targetCvid = cvid
+    func toggleLike(from source: SourceReceipt) async {
+        guard !isPerforming(.like), let authentication = actionAuthentication(for: source) else { return }
+        let request = beginAction(.like)
+        defer { finishAction(.like, request: request) }
         let wasLiked = liked
         let wasCount = likeCount
         liked.toggle()
         likeCount = max(0, likeCount + (liked ? 1 : -1))
         do {
-            _ = try await ArticleAPI.setLike(cvid: targetCvid, like: liked)
+            _ = try await ArticleAPI.setLike(cvid: source.cvid, like: liked, authentication: authentication)
         } catch {
+            guard ownsAction(.like, request: request, source: source) else { return }
             PlayerLog.log("[ArticleVM] like failed: \(error)")
-            if cvid == targetCvid {
-                liked = wasLiked
-                likeCount = wasCount
-            }
+            liked = wasLiked
+            likeCount = wasCount
             if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
                 if case .authRequired = error {
                     AppNoticeCenter.shared.showError(String(localized: "Login required"))
@@ -209,19 +265,20 @@ final class ArticleReaderViewModel {
         }
     }
 
-    func toggleFavorite() async {
-        guard cvid > 0, !isMutatingAction else { return }
-        let targetCvid = cvid
+    func toggleFavorite(from source: SourceReceipt) async {
+        guard !isMutatingAction, let authentication = actionAuthentication(for: source) else { return }
         let wasFavorited = favorited
         let wasCount = favoriteCount
         let targetFavorite = !wasFavorited
-        isMutatingAction = true
-        defer { isMutatingAction = false }
+        let request = beginAction(.favorite)
+        defer { finishAction(.favorite, request: request) }
         favorited = targetFavorite
         favoriteCount = max(0, wasCount + (targetFavorite ? 1 : -1))
         do {
-            _ = try await ArticleAPI.setFavorite(cvid: targetCvid, favorite: targetFavorite)
-            guard cvid == targetCvid else { return }
+            _ = try await ArticleAPI.setFavorite(
+                cvid: source.cvid, favorite: targetFavorite, authentication: authentication
+            )
+            guard !Task.isCancelled, ownsAction(.favorite, request: request, source: source) else { return }
             AppNoticeCenter.shared.show(
                 targetFavorite
                     ? String(localized: "Added to favorites")
@@ -229,11 +286,10 @@ final class ArticleReaderViewModel {
                 style: .success
             )
         } catch {
+            guard ownsAction(.favorite, request: request, source: source) else { return }
             PlayerLog.log("[ArticleVM] favorite failed: \(error)")
-            if cvid == targetCvid {
-                favorited = wasFavorited
-                favoriteCount = wasCount
-            }
+            favorited = wasFavorited
+            favoriteCount = wasCount
             if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
                 if case .authRequired = error {
                     AppNoticeCenter.shared.showError(String(localized: "Login required"))
@@ -244,8 +300,8 @@ final class ArticleReaderViewModel {
         }
     }
 
-    func giveCoin(count: Int = 1) async {
-        guard cvid > 0, !isMutatingAction else { return }
+    func giveCoin(count: Int, from source: SourceReceipt) async {
+        guard !isMutatingAction, let authentication = actionAuthentication(for: source) else { return }
         let clampedCount = min(Self.maxCoinsPerArticle, max(1, count))
         guard coinedCount + clampedCount <= Self.maxCoinsPerArticle else {
             AppNoticeCenter.shared.show(
@@ -258,14 +314,16 @@ final class ArticleReaderViewModel {
             AppNoticeCenter.shared.showError(String(localized: "Coin failed"))
             return
         }
-        let targetCvid = cvid
-        isMutatingAction = true
-        defer { isMutatingAction = false }
+        let request = beginAction(.coin)
+        defer { finishAction(.coin, request: request) }
         do {
-            _ = try await ArticleAPI.giveCoin(cvid: targetCvid, upMid: upMid, count: clampedCount)
-            guard cvid == targetCvid else { return }
+            _ = try await ArticleAPI.giveCoin(
+                cvid: source.cvid, upMid: upMid, count: clampedCount, authentication: authentication
+            )
+            guard ownsAction(.coin, request: request, source: source) else { return }
             coinedCount = min(Self.maxCoinsPerArticle, coinedCount + clampedCount)
             coinStatCount += clampedCount
+            guard !Task.isCancelled else { return }
             AppNoticeCenter.shared.show(
                 clampedCount == 2
                     ? String(localized: "2 coins added")
@@ -273,6 +331,7 @@ final class ArticleReaderViewModel {
                 style: .success
             )
         } catch {
+            guard ownsAction(.coin, request: request, source: source) else { return }
             PlayerLog.log("[ArticleVM] coin failed: \(error)")
             if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
                 if case .authRequired = error {
@@ -288,13 +347,33 @@ final class ArticleReaderViewModel {
         }
     }
 
+    private func actionAuthentication(for source: SourceReceipt) -> UserAPI.RelationMutationAuthentication? {
+        guard !Task.isCancelled, self.source(for: source.cvid) == source else { return nil }
+        return mutationAuthentication
+    }
+
+    private func beginAction(_ action: Action) -> UUID {
+        let request = UUID()
+        actionRequests[action] = request
+        return request
+    }
+
+    private func ownsAction(_ action: Action, request: UUID, source: SourceReceipt) -> Bool {
+        actionRequests[action] == request && self.source(for: source.cvid) == source
+    }
+
+    private func finishAction(_ action: Action, request: UUID) {
+        guard actionRequests[action] == request else { return }
+        actionRequests[action] = nil
+    }
+
     func prepareMoreComments(from receipt: CommentListReceipt?) -> PreparedCommentRequest? {
         guard let receipt, receipt == commentListReceipt else { return nil }
         return prepareCommentLoad(from: receipt.source)
     }
 
-    private func prepareCommentLoad(from source: CommentSourceReceipt) -> PreparedCommentRequest? {
-        guard !Task.isCancelled, commentSource(for: source.cvid) == source,
+    private func prepareCommentLoad(from source: SourceReceipt) -> PreparedCommentRequest? {
+        guard !Task.isCancelled, self.source(for: source.cvid) == source,
               hasMore, commentLoadingToken == nil else { return nil }
         let requestedPage = page
         let kind: FeedLoadKind = requestedPage == 1 ? .initial : .pagination
@@ -305,8 +384,8 @@ final class ArticleReaderViewModel {
                                       mode: .append(commentListReceipt), token: token)
     }
 
-    func prepareCommentRefresh(from source: CommentSourceReceipt) -> PreparedCommentRequest? {
-        guard !Task.isCancelled, commentSource(for: source.cvid) == source else { return nil }
+    func prepareCommentRefresh(from source: SourceReceipt) -> PreparedCommentRequest? {
+        guard !Task.isCancelled, self.source(for: source.cvid) == source else { return nil }
         let token = commentAdmission.supersedeAndAdmit(kind: .refresh, cursor: "page:1")
         commentLoadingToken = token
         commentFeedback.started()
@@ -321,8 +400,17 @@ final class ArticleReaderViewModel {
             if commentLoadingToken == request.token { commentLoadingToken = nil }
         }
         guard !Task.isCancelled, isCurrentCommentRequest(request) else { return false }
+        let authentication: CommentAPI.ListAuthentication
+        if request.source.account != nil {
+            guard let captured = mutationAuthentication else { return false }
+            authentication = .account(captured)
+        } else {
+            authentication = .anonymous
+        }
         do {
-            let result = try await CommentAPI.getComments(oid: request.source.cvid, type: 12, pn: request.page)
+            let result = try await CommentAPI.getComments(
+                oid: request.source.cvid, type: 12, pn: request.page, authentication: authentication
+            )
             guard !Task.isCancelled, isCurrentCommentRequest(request) else { return false }
             var incoming = request.page == 1 ? result.repliesWithPinned : (result.replies ?? [])
             var rows = incoming
@@ -358,7 +446,7 @@ final class ArticleReaderViewModel {
 
     private func isCurrentCommentRequest(_ request: PreparedCommentRequest) -> Bool {
         guard commentLoadingToken == request.token, commentAdmission.isCurrent(request.token),
-              commentSource(for: request.source.cvid) == request.source else { return false }
+              source(for: request.source.cvid) == request.source else { return false }
         switch request.mode {
         case .replacement:
             return true
@@ -384,10 +472,11 @@ final class ArticleReaderViewModel {
         root: Int?,
         parent: Int?,
         pictures: [ComposedPicture],
-        expectedSource: CommentSourceReceipt
+        expectedSource: SourceReceipt
     ) async -> Bool {
         guard !Task.isCancelled, !commentsClosed,
-              commentSource(for: expectedSource.cvid) == expectedSource else { return false }
+              source(for: expectedSource.cvid) == expectedSource,
+              let authentication = mutationAuthentication else { return false }
         commentSendError = nil
         do {
             let result = try await CommentAPI.postComment(
@@ -396,13 +485,14 @@ final class ArticleReaderViewModel {
                 type: 12,
                 root: root,
                 parent: parent,
-                pictures: pictures
+                pictures: pictures,
+                authentication: authentication
             )
-            guard !Task.isCancelled, commentSource(for: expectedSource.cvid) == expectedSource else { return false }
+            guard !Task.isCancelled, source(for: expectedSource.cvid) == expectedSource else { return false }
             if let request = prepareCommentRefresh(from: expectedSource) {
                 await performCommentRequest(request)
             }
-            guard !Task.isCancelled, commentSource(for: expectedSource.cvid) == expectedSource else { return false }
+            guard !Task.isCancelled, source(for: expectedSource.cvid) == expectedSource else { return false }
             if !commentsClosed, commentListReceipt?.source == expectedSource,
                let created = result.acceptedTopLevelReply(matching: result.rpid, root: root, parent: parent),
                comments.insertAcceptedTopLevelCommentIfNeeded(created) {
@@ -411,7 +501,7 @@ final class ArticleReaderViewModel {
             return true
         } catch {
             guard !Task.isCancelled, !error.isCancellation,
-                  commentSource(for: expectedSource.cvid) == expectedSource else { return false }
+                  source(for: expectedSource.cvid) == expectedSource else { return false }
             PlayerLog.log("[ArticleVM] post failed: \(error)")
             commentSendError = String(
                 format: String(localized: "Failed to post: %@"),

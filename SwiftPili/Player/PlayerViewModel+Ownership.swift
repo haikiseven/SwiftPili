@@ -15,6 +15,7 @@ extension PlayerViewModel {
         resetRecoveryBudget()
         cdnFallbackActive = false
         if ownerKey != owner {
+            SponsorBlockManager.shared.selectPlayback(nil)
             hasRenderedFirstFrame = false
             suspendDanmakuVisibleWork()
             clearFreezeFrame()
@@ -101,6 +102,7 @@ extension PlayerViewModel {
         ownerLeaseGeneration &+= 1
         routeOwnership.activeSceneID = sceneID
         let incomingOwner = PlayerOwnerLease(owner: owner, generation: ownerLeaseGeneration)
+        SponsorBlockManager.shared.selectPlayback(retainsRunningSession ? sponsorBlockPlayback : nil)
         if isMiniPlayerReturn {
             miniPlayer.markReturnHandoffAdopted(by: incomingOwner)
             if ambientOwnerLease != nil {

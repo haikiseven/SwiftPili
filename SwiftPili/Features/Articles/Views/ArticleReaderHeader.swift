@@ -1,50 +1,42 @@
 import SwiftUI
 
 struct ArticleReaderHeader: View {
-    let info: ArticleViewInfo?
+    struct Content: Hashable, Sendable {
+        var title: String?
+        var banner: ArticlePicture?
+        var author: DetailAuthor?
+        var reads: Int?
+    }
+
+    let content: Content
     var availableWidth: CGFloat?
+    let relationship: DetailAuthorRelationship.Presentation
     let onAuthor: () -> Void
+    let onFollow: () -> Void
+    let onRetry: () -> Void
 
     @ViewBuilder
     var body: some View {
-        if let banner = info?.bannerUrl, !banner.isEmpty {
-            let bannerSize: CGSize? = if let width = availableWidth, width > 1 {
-                CGSize(width: width.rounded(), height: (width / 2.5).rounded())
-            } else {
-                nil
-            }
-            Color.clear
-                .aspectRatio(2.5, contentMode: .fit)
-                .overlay {
-                    CoverImage(urlString: banner, displaySize: bannerSize)
-                }
+        if let banner = content.banner {
+            ArticleImage(picture: banner, availableWidth: availableWidth, fallbackAspect: 2.5)
                 .clipShape(RoundedRectangle(cornerRadius: AppRadius.control))
         }
-
-        if let title = info?.title, !title.isEmpty {
+        if let title = content.title, !title.isEmpty {
             Text(title)
                 .font(.title2.weight(.bold))
                 .textSelection(.enabled)
         }
-
-        HStack(spacing: 8) {
-            if let author = info?.authorName {
-                Button(action: onAuthor) {
-                    Label(author, systemImage: "person.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.biliAccent)
-                }
-                .buttonStyle(.appControl)
-            }
-            Spacer()
-            if let views = info?.stats?.view {
-                Text("\(FormatUtils.viewCount(views)) reads")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+        if let author = content.author {
+            DetailAuthorRow(
+                author: author, fillsWidth: true, relationship: relationship,
+                onProfile: onAuthor, onFollow: onFollow, onRetry: onRetry
+            )
         }
-
+        if let views = content.reads {
+            Text("\(FormatUtils.viewCount(views)) reads")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
         Divider()
     }
-
 }

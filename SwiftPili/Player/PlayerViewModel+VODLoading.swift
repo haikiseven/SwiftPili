@@ -217,7 +217,6 @@ extension PlayerViewModel {
                 onPreviousEpisode = nil
                 onNextEpisode = nil
             }
-            pgcSeasonContext = nil
             inlineCondensed = false
             portraitCondenseLocked = false
             portraitPureViewEnabled = false
@@ -226,7 +225,7 @@ extension PlayerViewModel {
             }
             sponsorSkippedUUIDs = []
             autoSkippedSegmentKeys = []
-            pendingSponsorManualSegment = nil
+            sponsorManualCandidate = nil
         }
         let fallbackContentKey = Self.vodDecodeFallbackContentKey(aid: aid, cid: cid, source: source)
         if !sameContent || session.decodeFallback.contentKey != fallbackContentKey {
@@ -286,6 +285,16 @@ extension PlayerViewModel {
         let suppliedBvid = bvid?.trimmingCharacters(in: .whitespacesAndNewlines)
         currentBvid = (suppliedBvid?.isEmpty == false ? suppliedBvid : nil) ?? retainedBvid
         currentSource = source
+        // stop() flushes the outgoing episode. Install the incoming context with its source.
+        if case .pgc = source, let queue = playbackQueue,
+           case .bangumiSeason(let seasonID) = queue.kind,
+           let item = queue.matchingItem(aid: aid, cid: cid, source: source),
+           item.aid == aid, item.cid == cid, item.source == source {
+            pgcSeasonContext = (sid: seasonID, type: item.pgcSeasonType)
+        } else if !sameContent {
+            pgcSeasonContext = nil
+        }
+        SponsorBlockManager.shared.selectPlayback(sponsorBlockPlayback)
         if playbackQueue != nil {
             syncPlaybackQueueCallbacks()
         }

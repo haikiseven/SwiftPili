@@ -542,59 +542,19 @@ struct VideoDetailOwnerRowView: View {
     @State private var followRequestInFlight = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 10) {
-                AvatarImage(urlString: info.owner.face, size: 36)
-
-                Text(info.owner.name)
-                    .appFont(.screenOwner)
-                    .fontWeight(.medium)
-                    .lineLimit(fillsWidth ? nil : 1)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                coordinator.navigate(to: .userSpace(info.owner.mid))
-            }
-
-            if fillsWidth { Spacer() }
-
-            if let following = model.isFollowingUp {
-                Button {
-                    Task {
-                        followRequestInFlight = true
-                        await model.toggleFollowUp()
-                        followRequestInFlight = false
-                    }
-                } label: {
-                    (following ? Text("Following") : Text("+ Follow"))
-                        .appFont(.controlLabel)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(following ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(
-                            following
-                                ? AnyShapeStyle(Color(.tertiarySystemFill))
-                                : AnyShapeStyle(Color.biliAccent),
-                            in: Capsule()
-                        )
-                        .appStateLabelFeedback(isOn: following, userActionInFlight: followRequestInFlight)
+        DetailAuthorRow(
+            author: DetailAuthor(mid: info.owner.mid, name: info.owner.name, avatarURL: info.owner.face),
+            fillsWidth: fillsWidth,
+            relationship: model.isFollowingUp.map { .ready(following: $0, isMutating: followRequestInFlight) } ?? .hidden,
+            onProfile: { coordinator.navigate(to: .userSpace(info.owner.mid)) },
+            onFollow: {
+                Task {
+                    followRequestInFlight = true
+                    defer { followRequestInFlight = false }
+                    await model.toggleFollowUp()
                 }
-                .buttonStyle(.appControl)
-                .disabled(followRequestInFlight)
-            } else if AuthManager.shared.isLoggedIn,
-                      info.owner.mid > 0,
-                      String(info.owner.mid) != AuthManager.shared.dedeUserID {
-                Text("+ Follow")
-                    .appFont(.controlLabel)
-                    .fontWeight(.semibold)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .hidden()
-                    .background(Color(.tertiarySystemFill).opacity(0.55), in: Capsule())
-                    .accessibilityHidden(true)
             }
-        }
+        )
     }
 }
 

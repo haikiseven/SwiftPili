@@ -169,7 +169,7 @@ struct ResumeNoticeAndSleepTimerTests {
     }
 
     @Test("SponsorBlock revertSkip rolls back stats and undo keeps skipped UUID to prevent re-skip loop")
-    func sponsorBlockUndoAndRevertSkip() {
+    func sponsorBlockUndoAndRevertSkip() async throws {
         let vm = PlayerViewModel.shared
         let manager = SponsorBlockManager.shared
         let originalOrder = vm.playbackOrder
@@ -179,7 +179,7 @@ struct ResumeNoticeAndSleepTimerTests {
         let originalCount = manager.skippedCount
         let originalSeconds = manager.skippedSeconds
         defer {
-            manager.clear()
+            manager.selectPlayback(nil)
             manager.setAction(originalAction, for: .sponsor)
             manager.showSkipNotice = originalShowNotice
             manager.isEnabled = originalEnabled
@@ -193,8 +193,23 @@ struct ResumeNoticeAndSleepTimerTests {
         manager.setAction(.skip, for: .sponsor)
         manager.restoreStatsForTesting(count: 10, seconds: 100.0)
 
+        _ = vm.claimOwnerLease(owner: "sponsorblock-undo-test")
+        vm.mode = .vod
+        vm.currentSource = .ugc
+        vm.currentBvid = "BV1sponsor001"
+        vm.currentCid = 9001
+        vm.pendingSeekTarget = nil
+        vm.lastSponsorSkipAt = 0
+        vm.sponsorSkippedUUIDs = []
+
+        let source = SponsorBlockSource(
+            playback: try #require(vm.sponsorBlockPlayback),
+            server: URL(string: "https://sponsorblock.example.invalid")!
+        )
         let segment = SponsorSegment(
             uuid: "seg-undo-test-1",
+            serverUUID: "seg-undo-test-1",
+            source: source,
             category: .sponsor,
             actionType: .skip,
             start: 30,
@@ -204,15 +219,13 @@ struct ResumeNoticeAndSleepTimerTests {
             votes: 10,
             cid: "9001"
         )
-        manager.setLoadedSegmentsForTesting(videoID: "BV1sponsor001", cid: 9001, segments: [segment])
-
-        vm.mode = .vod
-        vm.currentCid = 9001
-        vm.pendingSeekTarget = nil
-        vm.lastSponsorSkipAt = 0
-        vm.sponsorSkippedUUIDs = []
+        manager.setLoadedSegmentsForTesting(source: source, segments: [segment])
 
         vm.autoSkipSponsorIfNeeded(at: 31)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while vm.activeNoticeBanner == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(vm.sponsorSkippedUUIDs.contains(segment.uuid))
         #expect(manager.skippedCount == 11)
         #expect(abs(manager.skippedSeconds - 125.0) < 0.001)

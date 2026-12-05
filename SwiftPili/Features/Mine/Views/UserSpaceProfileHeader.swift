@@ -63,40 +63,7 @@ struct UserSpaceProfileHeader: View {
 
     private var identityRow: some View {
         HStack(alignment: .center, spacing: AppSpacing.l) {
-            Group {
-                if isProfilePlaceholder {
-                    AvatarPlaceholder(size: avatarSize)
-                } else {
-                    let liveRoomID = (userInfo?.liveRoom?.isLive == true) ? userInfo?.liveRoom?.activeRoomId : nil
-                    Button {
-                        if let liveRoomID {
-                            onOpenLiveRoom?(liveRoomID)
-                        }
-                    } label: {
-                        AvatarImage(urlString: userInfo?.face ?? "", size: avatarSize)
-                            .overlay {
-                                Circle()
-                                    .strokeBorder(
-                                        liveRoomID != nil ? Color.biliAccent : Color.primary.opacity(0.08),
-                                        lineWidth: liveRoomID != nil ? 2.5 : 0.5
-                                    )
-                            }
-                            .overlay(alignment: .bottom) {
-                                if liveRoomID != nil {
-                                    Text("LIVE")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.biliAccent, in: Capsule())
-                                        .offset(y: 6)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(liveRoomID == nil)
-                }
-            }
+            profileAvatar
 
             VStack(alignment: .leading, spacing: AppSpacing.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -152,6 +119,50 @@ struct UserSpaceProfileHeader: View {
                 followButton
             }
         }
+    }
+
+    @ViewBuilder
+    private var profileAvatar: some View {
+        if isProfilePlaceholder {
+            AvatarPlaceholder(size: avatarSize)
+        } else {
+            let liveRoom = userInfo?.liveRoom
+            let roomID = liveRoom?.isLive == true ? liveRoom?.activeRoomId : nil
+            let avatar = avatarImage(isLive: roomID != nil)
+
+            if let roomID, let onOpenLiveRoom {
+                Button {
+                    onOpenLiveRoom(roomID)
+                } label: {
+                    avatar
+                }
+                .buttonStyle(.plain)
+            } else {
+                avatar
+            }
+        }
+    }
+
+    private func avatarImage(isLive: Bool) -> some View {
+        AvatarImage(urlString: userInfo?.face, size: avatarSize)
+            .overlay {
+                Circle()
+                    .strokeBorder(
+                        isLive ? Color.biliAccent : Color.primary.opacity(0.08),
+                        lineWidth: isLive ? 2.5 : 0.5
+                    )
+            }
+            .overlay(alignment: .bottom) {
+                if isLive {
+                    Text("LIVE")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.biliAccent, in: Capsule())
+                        .offset(y: 6)
+                }
+            }
     }
 
     private var followButton: some View {

@@ -516,6 +516,8 @@ extension Route {
             .liveRoom(roomID, zoom: .none)
         case .bangumiDetail(let seasonID, _):
             .bangumiDetail(seasonID, zoom: .none)
+        case .bangumiHistory(let seasonID, let episode, _):
+            .bangumiHistory(seasonID, episode: episode)
         case .offlinePlayer(let id, _):
             .offlinePlayer(id, zoom: .none)
         case .offlinePager(let context, _):
@@ -894,6 +896,7 @@ extension PlayerViewModel {
            currentBvid == nil {
             currentBvid = bvid
         }
+        SponsorBlockManager.shared.selectPlayback(sponsorBlockPlayback)
         if let owner = currentOwnerLease {
             ambientStoryboardRequest = PlayerAmbientStoryboardLoader.Request(
                 content: .init(aid: aid, cid: cid, owner: owner),

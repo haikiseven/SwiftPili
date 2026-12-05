@@ -258,6 +258,7 @@ enum AppConfigurationBackupStore {
         "sponsorblock_enabled",
         "sponsorblock_category_actions",
         "sponsorblock_server",
+        "sponsorblock_server_choice",
         "sponsorblock_show_on_bar",
         "sponsorblock_show_notice",
         "sponsorblock_min_votes",
@@ -393,6 +394,11 @@ enum AppConfigurationBackupStore {
             for (key, value) in validPreferences {
                 defaults.set(value.foundationValue, forKey: key)
                 restoredCount += 1
+            }
+            if validPreferences["sponsorblock_server_choice"] == nil,
+               case .string(let address) = validPreferences["sponsorblock_server"] {
+                let choice = SponsorBlockServerChoice.migrate(legacyAddress: address)
+                defaults.set(choice.rawValue, forKey: "sponsorblock_server_choice")
             }
             if let localFilter = document.localContentFilter {
                 localFilterSummary = contentFilterStore.applyBackup(localFilter, merge: false)

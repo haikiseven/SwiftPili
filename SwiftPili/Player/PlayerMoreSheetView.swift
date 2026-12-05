@@ -7,6 +7,7 @@ struct PlayerMoreSheetContext: Equatable, Sendable {
     var mode: PlayerMode
     var isPortraitFullscreen: Bool = false
     var canOpenDetails: Bool = false
+    var canOpenComments: Bool = false
     var canCreateGIF: Bool = false
     var hasAvailableQualities: Bool = false
     var hasVideoChapters: Bool = false
@@ -28,6 +29,7 @@ struct PlayerMoreSheetContext: Equatable, Sendable {
 enum PlayerMorePortraitShortcut: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case switchToStandardView
     case detailsAndEpisodes
+    case comments
     case pureView
 
     var id: String { rawValue }
@@ -75,11 +77,12 @@ enum PlayerMoreSheetPolicy {
     static let playbackRates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
     static func portraitShortcuts(for context: PlayerMoreSheetContext) -> [PlayerMorePortraitShortcut] {
-        guard context.isPortraitFullscreen else { return [] }
+        guard context.isPortraitFullscreen else { return context.canOpenComments ? [.comments] : [] }
         var items: [PlayerMorePortraitShortcut] = [.switchToStandardView]
         if context.canOpenDetails {
             items.append(.detailsAndEpisodes)
         }
+        if context.canOpenComments { items.append(.comments) }
         items.append(.pureView)
         return items
     }
@@ -372,6 +375,7 @@ struct PlayerSubtitleQuickMenuItems: View {
 struct PlayerMoreMenuActions {
     var onSwitchToStandardView: (() -> Void)?
     var onOpenDetails: (() -> Void)?
+    var onOpenComments: (() -> Void)?
     var onCast: (() -> Void)?
     var onDownload: (() -> Void)?
     var onCreateGIF: (() -> Void)?
@@ -492,6 +496,14 @@ enum PlayerMoreUIMenuBuilder {
             ) { _ in
                 guard actionAdmission() else { return }
                 actions.onOpenDetails?()
+            }
+
+        case .comments:
+            return UIAction(
+                title: String(localized: "Comments"), image: UIImage(systemName: "text.bubble")
+            ) { _ in
+                guard actionAdmission() else { return }
+                actions.onOpenComments?()
             }
 
         case .pureView:

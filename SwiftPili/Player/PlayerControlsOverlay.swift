@@ -41,6 +41,7 @@ struct PlayerControlsOverlay: View {
     @Binding var subtitlePanelPresented: Bool
     @Binding var showSponsorBlock: Bool
     @Binding var playlistPanelPresented: Bool
+    var onOpenComments: (() -> Void)? = nil
     var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
     var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
 
@@ -60,6 +61,7 @@ struct PlayerControlsOverlay: View {
                     subtitlePanelPresented: $subtitlePanelPresented,
                     showSponsorBlock: $showSponsorBlock,
                     playlistPanelPresented: $playlistPanelPresented,
+                    onOpenComments: onOpenComments,
                     onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
                     onOpenEqualizerDrawer: onOpenEqualizerDrawer
                 )

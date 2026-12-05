@@ -1,12 +1,29 @@
 import Foundation
 
 enum CommentAPI {
+    enum ListAuthentication: Sendable {
+        case shared
+        case anonymous
+        case account(UserAPI.RelationMutationAuthentication)
+
+        var headers: [String: String] {
+            if case .account(let authentication) = self { return authentication.headers }
+            return [:]
+        }
+
+        var cookiePolicy: BiliAPIClient.CookiePolicy {
+            if case .shared = self { return .shared }
+            return .isolated
+        }
+    }
+
     static func getComments(
         oid: Int,
         type: Int = 1,
         sort: Int = 0,
         pn: Int = 1,
-        ps: Int = 20
+        ps: Int = 20,
+        authentication: ListAuthentication = .shared
     ) async throws(BiliError) -> CommentResult {
         try await BiliAPIClient.shared.request(
             BiliEndpoint(
@@ -18,9 +35,10 @@ enum CommentAPI {
                     "pn": String(pn),
                     "ps": String(ps),
                 ],
-
+                headers: authentication.headers
             ),
-            type: CommentResult.self
+            type: CommentResult.self,
+            cookiePolicy: authentication.cookiePolicy
         )
     }
 
@@ -53,15 +71,18 @@ enum CommentAPI {
         type: Int = 1,
         root: Int? = nil,
         parent: Int? = nil,
-        pictures: [ComposedPicture] = []
+        pictures: [ComposedPicture] = [],
+        authentication: UserAPI.RelationMutationAuthentication? = nil
     ) async throws(BiliError) -> PostCommentResult {
-        guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
         var params: [String: String] = [
             "oid": String(oid),
             "type": String(type),
             "message": message,
-            "csrf": csrf,
         ]
+        if authentication == nil {
+            guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+            params["csrf"] = csrf
+        }
         if let root { params["root"] = String(root) }
         if let parent { params["parent"] = String(parent) }
         if !pictures.isEmpty,
@@ -71,12 +92,21 @@ enum CommentAPI {
             params["pictures"] = json
         }
 
+        let path = "/x/v2/reply/add"
+        if let authentication {
+            return try await BiliAPIClient.shared.request(
+                authentication.post(path: path, params: params),
+                type: PostCommentResult.self,
+                cookiePolicy: .isolated
+            )
+        }
         return try await BiliAPIClient.shared.request(
-            BiliEndpoint(path: "/x/v2/reply/add", method: .post, params: params),
+            BiliEndpoint(path: path, method: .post, params: params),
             type: PostCommentResult.self
         )
     }
 
+    /// Like / unlike a comment (/x/v2/reply/action).
     static func likeComment(
         oid: Int,
         type: Int,

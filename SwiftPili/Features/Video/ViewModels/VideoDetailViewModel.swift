@@ -395,7 +395,6 @@ final class VideoDetailViewModel {
                         cover: info.pic
                     )
                     installNextPartHandler()
-                    Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: targetCid) }
                     let tagReq = prepareTags(aid: info.aid, cid: targetCid, retainsDisplay: true) { [weak self] in
                         self?.videoInfo?.aid == info.aid && self?.currentCid == targetCid
                     }
@@ -599,7 +598,6 @@ final class VideoDetailViewModel {
                 hasLoadedRelated: cachedHasRelated
             )
 
-            Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: initialCid) }
             let tagRequest = prepareTags(
                 aid: info.aid,
                 cid: initialCid,
@@ -722,7 +720,6 @@ final class VideoDetailViewModel {
                         self.onlineCount = nil
                         PlayerViewModel.shared.clearPlayerInfoHandoff(matching: lease)
                         let switchedCid = effectiveCid
-                        Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: switchedCid) }
                         let crossPartTagRequest = prepareTags(aid: info.aid, cid: switchedCid) { [weak self] in
                             guard let self else { return false }
                             return self.ownsCurrentLoad(request, lease: lease)
@@ -745,7 +742,6 @@ final class VideoDetailViewModel {
                         self.onlineCount = nil
                         PlayerViewModel.shared.clearPlayerInfoHandoff(matching: lease)
                         let switchedCid = effectiveCid
-                        Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: switchedCid) }
                         let branchTagRequest = prepareTags(aid: info.aid, cid: switchedCid) { [weak self] in
                             guard let self else { return false }
                             return self.ownsCurrentLoad(request, lease: lease)
@@ -1026,7 +1022,6 @@ final class VideoDetailViewModel {
         currentCid = cid
         onlineCount = nil
         installNextPartHandler()
-        Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: cid) }
         let tagRequest = prepareTags(aid: info.aid, cid: cid, retainsDisplay: true) { [weak self] in
             self?.videoInfo?.aid == info.aid && self?.currentCid == cid
         }
@@ -1080,7 +1075,6 @@ final class VideoDetailViewModel {
         defer { settlePartSwitch(request) }
         currentCid = page.cid
         onlineCount = nil
-        Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: page.cid) }
         let tagRequest = prepareTags(aid: info.aid, cid: page.cid, retainsDisplay: true) { [weak self] in
             self?.ownsPartSwitch(request, lease: lease) == true
         }
@@ -1176,7 +1170,6 @@ final class VideoDetailViewModel {
         defer { settlePartSwitch(request) }
         currentCid = cid
         onlineCount = nil
-        Task { await SponsorBlockManager.shared.load(videoID: info.bvid, cid: cid) }
         let tagRequest = prepareTags(aid: info.aid, cid: cid, retainsDisplay: true) { [weak self] in
             self?.ownsPartSwitch(request, lease: lease) == true
         }

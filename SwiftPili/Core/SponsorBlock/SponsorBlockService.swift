@@ -1,136 +1,82 @@
 import CryptoKit
 import Foundation
 
+/// BilibiliSponsorBlock transport. Each operation receives its destination
+/// from the manager. A lookup sends only the first four SHA-256 hex digits
+/// of the BVID. Video and part filtering happen on the device.
 actor SponsorBlockService {
     static let shared = SponsorBlockService()
 
+    private static let userAgent = "SwiftPili/SponsorBlock"
     private let session: URLSession
     private let decoder = JSONDecoder()
 
     private init() {
-        let config = URLSessionConfiguration.default
-        config.httpAdditionalHeaders = [
-            "Origin": "chrome-extension://eaoelafamejbnggahofapllmfhlhajdd",
-            "x-ext-version": "0.5.0",
-            "User-Agent": "SwiftPili/SponsorBlock",
-        ]
+        let config = URLSessionConfiguration.ephemeral
+        config.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 15
-        session = URLSession(configuration: config)
-    }
-
-    // MARK: Server
-
-    private func root(_ server: String) -> String {
-        let trimmed = server.trimmingCharacters(in: .whitespacesAndNewlines)
-        var base = trimmed.isEmpty ? "https://bsbsb.top" : trimmed
-        if !base.hasPrefix("http") { base = "https://\(base)" }
-        while base.hasSuffix("/") { base.removeLast() }
-        return base
-    }
-
-    private func jsonArray(_ items: [String]) -> String {
-        guard let data = try? JSONEncoder().encode(items),
-              let string = String(data: data, encoding: .utf8) else { return "[]" }
-        return string
+        config.timeoutIntervalForRequest = BiliAPIRetryPolicy.perAttemptInactivityTimeout
+        session = URLSession(configuration: config, delegate: SponsorBlockRedirectPolicy(), delegateQueue: nil)
     }
 
     // MARK: Fetch
 
-    func fetchSegments(
-        videoID: String,
-        cid: Int?,
-        categories: [SponsorCategory],
-        server: String
-    ) async throws -> [SponsorSegment] {
-        guard !categories.isEmpty else { return [] }
-
-        let digest = SHA256.hash(data: Data(videoID.utf8))
-        let hashHex = digest.map { String(format: "%02x", $0) }.joined()
-        let prefix = String(hashHex.prefix(4))
-
-        var comps = URLComponents(string: "\(root(server))/api/skipSegments/\(prefix)")
-        comps?.queryItems = [
-            URLQueryItem(name: "categories", value: jsonArray(categories.map(\.apiValue))),
-            URLQueryItem(name: "actionTypes", value: jsonArray(["skip", "mute", "poi"])),
-        ]
-        guard let url = comps?.url else { throw SponsorBlockError.badResponse }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-
-        var data = Data()
-        var response: URLResponse?
-        for attempt in 1 ... 3 {
-            do {
-                (data, response) = try await session.data(for: request)
-                break
-            } catch {
-                let code = (error as? URLError)?.code
-                let transient: Set<URLError.Code> = [
-                    .timedOut, .networkConnectionLost, .cannotConnectToHost,
-                    .dnsLookupFailed, .cannotFindHost, .notConnectedToInternet,
-                ]
-                if let code, transient.contains(code), attempt < 3 {
-                    try? await Task.sleep(for: .milliseconds(400 * attempt))
-                    continue
-                }
-                throw error
-            }
-        }
-        guard let http = response as? HTTPURLResponse else { throw SponsorBlockError.badResponse }
+    func fetchSegments(source: SponsorBlockSource, categories: [SponsorCategory]) async throws -> [SponsorSegment] {
+        let hash = SHA256.hash(data: Data(source.videoID.utf8))
+        let prefix = hash.prefix(2).map { String(format: "%02x", $0) }.joined()
+        // Older custom servers may default to skip-only. Request the actions
+        // this player supports and apply category preferences to the result.
+        let request = try makeRequest(
+            server: source.server, path: "api/skipSegments/\(prefix)", method: "GET",
+            query: ["actionTypes": #"["skip","mute","poi"]"#]
+        )
+        let (data, http) = try await fetchData(for: request)
         if http.statusCode == 404 { return [] }
         guard (200 ... 299).contains(http.statusCode) else { throw SponsorBlockError.http(http.statusCode) }
 
         let videos = try decoder.decode([HashedVideo].self, from: data)
         let allowed = Set(categories)
-        let raw = videos.first(where: { $0.videoID == videoID })?.segments ?? []
-        return raw
-            .compactMap { $0.toSegment() }
-            .filter { allowed.contains($0.category) }
-            .filter { seg in
-                guard let cid, let segCID = seg.cid, !segCID.isEmpty else { return true }
-                return segCID == String(cid)
-            }
+        return videos.first(where: { $0.videoID == source.videoID })?.segments
+            .compactMap { $0.raw?.toSegment(source: source) }
+            .filter { allowed.contains($0.category) } ?? []
     }
 
-    // MARK: Submit
-
-    func submit(
-        videoID: String,
-        cid: Int?,
-        userID: String,
-        duration: Double,
-        start: Double,
-        end: Double,
-        category: SponsorCategory,
-        actionType: SponsorActionType,
-        server: String
-    ) async throws {
-        guard let url = URL(string: "\(root(server))/api/skipSegments") else {
-            throw SponsorBlockError.badResponse
+    private func fetchData(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        var attempt = 1
+        while true {
+            do {
+                return try await response(for: request)
+            } catch {
+                try Task.checkCancellation()
+                let deviceOffline = (error as? URLError)?.code == .notConnectedToInternet
+                let hasAttemptsLeft = attempt < BiliAPIRetryPolicy.maxAttempts(for: .get)
+                guard BiliAPIRetryPolicy.shouldRetry(method: .get, attempt: attempt, error: error)
+                    || (deviceOffline && hasAttemptsLeft) else { throw error }
+                try await Task.sleep(for: .milliseconds(400 * attempt))
+                attempt += 1
+            }
         }
-        var body: [String: Any] = [
-            "videoID": videoID,
-            "userID": userID,
-            "userAgent": "SwiftPili/SponsorBlock",
-            "videoDuration": duration,
-            "segments": [[
-                "segment": [start, end],
-                "category": category.apiValue,
-                "actionType": actionType.rawValue,
-            ]],
-        ]
-        if let cid { body["cid"] = String(cid) }
+    }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
+    // MARK: Writes
+
+    func submit(_ submission: SponsorBlockSubmission, source: SponsorBlockSource, userID: String) async throws {
+        var request = try makeRequest(server: source.server, path: "api/skipSegments", method: "POST")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw SponsorBlockError.badResponse }
+        request.httpBody = try JSONEncoder().encode(SubmissionBody(
+            videoID: source.videoID,
+            cid: String(source.cid),
+            userID: userID,
+            userAgent: Self.userAgent,
+            videoDuration: submission.videoDuration,
+            segments: [.init(
+                segment: [submission.start, submission.end],
+                category: submission.category.apiValue,
+                actionType: submission.actionType.rawValue
+            )]
+        ))
+        let (data, http) = try await response(for: request)
         switch http.statusCode {
         case 200 ... 299: return
         case 409: throw SponsorBlockError.duplicate
@@ -140,42 +86,108 @@ actor SponsorBlockService {
         }
     }
 
-    // MARK: Vote
-
-    func vote(uuid: String, userID: String, type: Int, server: String) async throws {
-        var comps = URLComponents(string: "\(root(server))/api/voteOnSponsorTime")
-        comps?.queryItems = [
-            URLQueryItem(name: "UUID", value: uuid),
-            URLQueryItem(name: "userID", value: userID),
-            URLQueryItem(name: "type", value: String(type)),
-        ]
-        guard let url = comps?.url else { throw SponsorBlockError.badResponse }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw SponsorBlockError.badResponse }
-        guard (200 ... 299).contains(http.statusCode) else {
-            throw SponsorBlockError.rejected(String(data: data, encoding: .utf8) ?? "")
+    /// Upstream uses 0 for downvote, 1 for upvote and 20 to retract.
+    func vote(segment: SponsorSegment, userID: String, type: Int) async throws {
+        let request = try makeRequest(
+            server: segment.source.server, path: "api/voteOnSponsorTime", method: "POST",
+            query: ["UUID": segment.serverUUID, "userID": userID, "type": String(type)]
+        )
+        let (data, http) = try await response(for: request)
+        switch http.statusCode {
+        case 200 ... 299: return
+        case 429: throw SponsorBlockError.rateLimited
+        case 400, 403: throw SponsorBlockError.rejected(String(data: data, encoding: .utf8) ?? "")
+        default: throw SponsorBlockError.http(http.statusCode)
         }
     }
 
-    // MARK: Viewed
+    /// View count reporting is best effort and never blocks playback.
+    func reportViewed(segment: SponsorSegment) async {
+        do {
+            let request = try makeRequest(
+                server: segment.source.server, path: "api/viewedVideoSponsorTime", method: "POST",
+                query: ["UUID": segment.serverUUID]
+            )
+            let (_, http) = try await response(for: request)
+            guard (200 ... 299).contains(http.statusCode) else { throw SponsorBlockError.http(http.statusCode) }
+        } catch {
+            guard !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error) else { return }
+            PlayerLog.log("[SponsorBlock] view report failed: \((error as NSError).code)")
+        }
+    }
 
-    func reportViewed(uuid: String, server: String) async {
-        var comps = URLComponents(string: "\(root(server))/api/viewedVideoSponsorTime")
-        comps?.queryItems = [URLQueryItem(name: "UUID", value: uuid)]
-        guard let url = comps?.url else { return }
+    private func makeRequest(
+        server: URL, path: String, method: String, query: [String: String] = [:]
+    ) throws -> URLRequest {
+        guard var components = URLComponents(url: server, resolvingAgainstBaseURL: false) else {
+            throw SponsorBlockError.invalidServer
+        }
+        components.percentEncodedPath += "/\(path)"
+        if !query.isEmpty {
+            components.percentEncodedQuery = BiliQueryEncoding.encode(query)
+        }
+        guard let url = components.url else { throw SponsorBlockError.invalidServer }
         var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        _ = try? await session.data(for: request)
+        request.httpMethod = method
+        return request
+    }
+
+    private func response(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw SponsorBlockError.badResponse }
+        return (data, http)
     }
 }
 
-// MARK: - Wire decoding
+/// Keep reads on the selected origin and never replay a contribution to a redirect target.
+private final class SponsorBlockRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard task.originalRequest?.httpMethod == "GET", request.httpMethod == "GET",
+              let source = task.originalRequest?.url, let target = request.url,
+              source.scheme == target.scheme, source.host == target.host,
+              effectivePort(of: source) == effectivePort(of: target) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
+    private func effectivePort(of url: URL) -> Int { url.port ?? (url.scheme == "https" ? 443 : 80) }
+}
+
+// MARK: - Wire models
+
+private struct SubmissionBody: Encodable {
+    struct Segment: Encodable {
+        let segment: [Double]
+        let category: String
+        let actionType: String
+    }
+
+    let videoID: String
+    let cid: String?
+    let userID: String
+    let userAgent: String
+    let videoDuration: Double
+    let segments: [Segment]
+}
 
 private struct HashedVideo: Decodable {
     let videoID: String
-    let segments: [RawSegment]
+    let segments: [SegmentEntry]
+}
+
+/// A malformed segment must not discard its valid neighbors in a hash bucket.
+private struct SegmentEntry: Decodable {
+    let raw: RawSegment?
+
+    init(from decoder: Decoder) throws {
+        raw = try? RawSegment(from: decoder)
+    }
 }
 
 private struct RawSegment: Decodable {
@@ -183,24 +195,52 @@ private struct RawSegment: Decodable {
     let category: String
     let actionType: String?
     let segment: [Double]
-    let locked: Int?
+    let locked: Bool
     let votes: Int?
     let videoDuration: Double?
     let cid: String?
 
-    func toSegment() -> SponsorSegment? {
-        guard let category = SponsorCategory(rawValue: category),
-              segment.count == 2 else { return nil }
-        let action = SponsorActionType(apiValue: actionType ?? "skip")
-        guard action != .full, action != .chapter else { return nil }
+    private enum CodingKeys: String, CodingKey {
+        case UUID, category, actionType, segment, locked, votes, videoDuration, cid
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        UUID = try values.decode(String.self, forKey: .UUID)
+        category = try values.decode(String.self, forKey: .category)
+        actionType = try values.decodeIfPresent(String.self, forKey: .actionType)
+        segment = try values.decode([Double].self, forKey: .segment)
+        votes = try values.decodeIfPresent(Int.self, forKey: .votes)
+        videoDuration = try values.decodeIfPresent(Double.self, forKey: .videoDuration)
+        if let flag = try? values.decode(Bool.self, forKey: .locked) {
+            locked = flag
+        } else {
+            locked = (try values.decodeIfPresent(Int.self, forKey: .locked)) == 1
+        }
+        if let number = try? values.decode(Int.self, forKey: .cid) {
+            cid = String(number)
+        } else {
+            cid = try values.decodeIfPresent(String.self, forKey: .cid)
+        }
+    }
+
+    func toSegment(source: SponsorBlockSource) -> SponsorSegment? {
+        guard !UUID.isEmpty, let category = SponsorCategory(rawValue: category),
+              let action = SponsorActionType(rawValue: actionType ?? "skip"),
+              action != .full, action != .chapter,
+              segment.count == 2, segment[0] >= 0, segment[1] >= segment[0],
+              Int(exactly: segment[1].rounded(.towardZero)) != nil else { return nil }
+        if let cid, !cid.isEmpty, cid != String(source.cid) { return nil }
         return SponsorSegment(
-            uuid: UUID,
+            uuid: "\(source.id.uuidString):\(UUID)",
+            serverUUID: UUID,
+            source: source,
             category: category,
             actionType: action,
             start: segment[0],
             end: segment[1],
             videoDuration: videoDuration ?? 0,
-            locked: (locked ?? 0) == 1,
+            locked: locked,
             votes: votes ?? 0,
             cid: cid
         )

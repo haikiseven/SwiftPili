@@ -8,6 +8,14 @@ final class BiliAPIClient: Sendable {
         + "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     static let defaultReferer = "https://www.bilibili.com"
 
+    enum CookiePolicy: Sendable {
+        case shared
+        /// Keep the explicit account cookies and the app's device cookies.
+        /// Ignore all other shared cookies and all response cookies.
+        case isolated
+    }
+
+    private let isolatedSession: URLSession
     private let session: URLSession
 
     private init() {
@@ -24,6 +32,13 @@ final class BiliAPIClient: Sendable {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = BiliAPIRetryPolicy.perAttemptInactivityTimeout
         self.session = URLSession(configuration: config)
+
+        // URLSession copies its configuration. Only isolated requests use manual cookies.
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        isolatedSession = URLSession(configuration: config, delegate: NoAPIRedirects(), delegateQueue: nil)
     }
 
     fileprivate struct RequestResult: Sendable {
@@ -40,7 +55,8 @@ final class BiliAPIClient: Sendable {
 
     func request<T: Decodable>(
         _ endpoint: BiliEndpoint,
-        type: T.Type = T.self
+        type: T.Type = T.self,
+        cookiePolicy: CookiePolicy = .shared
     ) async throws(BiliError) -> T {
         var didRefreshWBI = false
 
@@ -48,7 +64,8 @@ final class BiliAPIClient: Sendable {
             PlayerLog.log("[API] \(endpoint.method.rawValue) \(endpoint.path)")
             let result = try await performRequest(
                 endpoint,
-                allowHTTP412WBIRefresh: !didRefreshWBI
+                allowHTTP412WBIRefresh: !didRefreshWBI,
+                cookiePolicy: cookiePolicy
             )
             didRefreshWBI = didRefreshWBI || result.didRefreshWBI
 
@@ -123,9 +140,14 @@ final class BiliAPIClient: Sendable {
 
     private func performRequest(
         _ endpoint: BiliEndpoint,
-        allowHTTP412WBIRefresh: Bool
+        allowHTTP412WBIRefresh: Bool,
+        cookiePolicy: CookiePolicy = .shared
     ) async throws(BiliError) -> RequestResult {
         let maxAttempts = BiliAPIRetryPolicy.maxAttempts(for: endpoint.method)
+        let requestSession: URLSession = switch cookiePolicy {
+        case .shared: session
+        case .isolated: isolatedSession
+        }
         var cachedRequest: URLRequest?
         var didRefreshWBI = false
 
@@ -143,12 +165,20 @@ final class BiliAPIClient: Sendable {
                 ) else {
                     continue
                 }
-                cachedRequest = built
-                urlRequest = built
+                switch cookiePolicy {
+                case .shared:
+                    urlRequest = built
+                case .isolated:
+                    guard let url = built.url, url.scheme == "https", url.host == "api.bilibili.com",
+                          url.port == nil || url.port == 443 else { throw .network(URLError(.badURL)) }
+                    urlRequest = Self.isolatingCookies(in: built, for: url)
+                }
+                cachedRequest = urlRequest
             }
 
             guard let (data, httpResponse) = try await executeAttemptOrRetry(
                 urlRequest,
+                session: requestSession,
                 endpoint: endpoint,
                 attempt: attempt,
                 maxAttempts: maxAttempts
@@ -180,6 +210,21 @@ final class BiliAPIClient: Sendable {
             }
         }
         throw .network(URLError(.unknown))
+    }
+
+    private static let deviceCookieNames: Set<String> = ["buvid3", "buvid4", "b_nut"]
+
+    private static func isolatingCookies(in original: URLRequest, for url: URL) -> URLRequest {
+        var request = original
+        request.httpShouldHandleCookies = false
+        let deviceCookies = HTTPCookieStorage.shared.cookies(for: url)?.filter {
+            deviceCookieNames.contains($0.name)
+        } ?? []
+        let deviceHeader = HTTPCookie.requestHeaderFields(with: deviceCookies)["Cookie"]
+        let fields = [request.value(forHTTPHeaderField: "Cookie"), deviceHeader].compactMap { $0 }
+            .filter { !$0.isEmpty }
+        request.setValue(fields.isEmpty ? nil : fields.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+        return request
     }
 }
 
@@ -247,6 +292,7 @@ private extension BiliAPIClient {
 
     func executeAttemptOrRetry(
         _ request: URLRequest,
+        session: URLSession,
         endpoint: BiliEndpoint,
         attempt: Int,
         maxAttempts: Int
@@ -334,5 +380,15 @@ private extension BiliAPIClient {
         } catch {
             throw .network(URLError(.cancelled))
         }
+    }
+}
+
+/// Keep manual cookies and POST bodies on their original request target.
+private final class NoAPIRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }

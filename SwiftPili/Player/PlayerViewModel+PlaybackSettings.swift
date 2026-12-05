@@ -155,6 +155,18 @@ extension PlayerViewModel {
         }
     }
 
+    var sponsorBlockPlayback: SponsorBlockSource.Playback? {
+        guard mode == .vod, currentSource == .ugc, let owner = currentOwnerLease,
+              let currentBvid, let currentCid else { return nil }
+        return .init(owner: owner, videoID: currentBvid, cid: currentCid)
+    }
+
+    var sponsorBlockSource: SponsorBlockSource? {
+        guard let selection = SponsorBlockManager.shared.contributionSource,
+              selection.playback == sponsorBlockPlayback else { return nil }
+        return selection
+    }
+
     private func setSponsorAudioMuted(_ muted: Bool) {
         setMute(.sponsorSegment, muted)
     }
@@ -162,20 +174,18 @@ extension PlayerViewModel {
     func autoSkipSponsorIfNeeded(at time: TimeInterval) {
         guard mode.usesOnlineVODServices, pendingSeekTarget == nil else { return }
         let manager = SponsorBlockManager.shared
-        guard manager.isEnabled else {
-            if pendingSponsorManualSegment != nil { pendingSponsorManualSegment = nil }
-            if sponsorMutedUUID != nil { sponsorMutedUUID = nil; setSponsorAudioMuted(false) }
-            return
-        }
-        guard manager.loadedCID == currentCid else {
-            if pendingSponsorManualSegment != nil { pendingSponsorManualSegment = nil }
-            if sponsorMutedUUID != nil { sponsorMutedUUID = nil; setSponsorAudioMuted(false) }
+        guard sponsorBlockSource != nil else {
+            if sponsorManualCandidate != nil { sponsorManualCandidate = nil }
+            if sponsorMutedUUID != nil {
+                sponsorMutedUUID = nil
+                setSponsorAudioMuted(false)
+            }
             return
         }
 
         let manual = manager.manualSegment(at: time)
-        if manual?.uuid != pendingSponsorManualSegment?.uuid {
-            pendingSponsorManualSegment = manual
+        if manual != sponsorManualCandidate {
+            sponsorManualCandidate = manual
         }
 
         if let muteSeg = manager.muteSegment(at: time) {
@@ -199,31 +209,35 @@ extension PlayerViewModel {
         guard CACurrentMediaTime() - lastSponsorSkipAt > 1.0 else { return }
         guard let seg = manager.autoSkipSegment(at: time, excluding: sponsorSkippedUUIDs) else { return }
         lastSponsorSkipAt = CACurrentMediaTime()
-        let originTime = max(0, seg.start)
-        let segDuration = seg.duration
         let skipLoadGen = loadGeneration
-        sponsorSkippedUUIDs.insert(seg.uuid)
-        manager.recordSkip(seconds: segDuration, uuid: seg.uuid)
-        PlayerLog.log("[SponsorBlock] auto-skip \(seg.category.apiValue) (\(Int(seg.start))s → \(Int(seg.end))s)")
-        if manager.showSkipNotice {
-            showInteractiveNotice(
-                text: String(format: String(localized: "Skipped %@"), seg.category.displayName),
-                actionTitle: String(localized: "Undo"),
-                duration: 5.0
-            ) { [weak self] in
-                guard let self, self.loadGeneration == skipLoadGen else { return }
-                SponsorBlockManager.shared.revertSkip(seconds: segDuration)
-                self.seek(to: originTime)
-            }
-        }
         Task { @MainActor [weak self] in
-            self?.seek(to: seg.end)
+            guard let self, self.loadGeneration == skipLoadGen, self.pendingSeekTarget == nil,
+                  self.sponsorBlockSource == seg.source else { return }
+            self.sponsorSkippedUUIDs.insert(seg.uuid)
+            manager.recordSkip(seconds: seg.duration, uuid: seg.uuid)
+            PlayerLog.log(
+                "[SponsorBlock] auto-skip \(seg.category.apiValue) (\(Int(seg.start))s → \(Int(seg.end))s)"
+            )
+            if manager.showSkipNotice {
+                self.showInteractiveNotice(
+                    text: String(format: String(localized: "Skipped %@"), seg.category.displayName),
+                    actionTitle: String(localized: "Undo"),
+                    duration: 5.0
+                ) { [weak self] in
+                    guard let self, self.loadGeneration == skipLoadGen,
+                          self.sponsorBlockSource == seg.source else { return }
+                    manager.revertSkip(seconds: seg.duration)
+                    self.seek(to: seg.start)
+                }
+            }
+            self.seek(to: seg.end)
         }
     }
 
     func skipSponsorSegment(_ seg: SponsorSegment) {
+        guard sponsorBlockSource == seg.source else { return }
         sponsorSkippedUUIDs.insert(seg.uuid)
-        pendingSponsorManualSegment = nil
+        sponsorManualCandidate = nil
         SponsorBlockManager.shared.recordSkip(seconds: seg.duration, uuid: seg.uuid)
         seek(to: seg.end)
     }

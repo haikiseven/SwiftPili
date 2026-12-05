@@ -138,7 +138,7 @@ struct MineView: View {
             Button("Logout", role: .destructive) {
                 authManager.logout()
                 viewModel.userInfo = nil
-                viewModel.history = []
+                viewModel.clearHistory()
             }
         }
         .alert(

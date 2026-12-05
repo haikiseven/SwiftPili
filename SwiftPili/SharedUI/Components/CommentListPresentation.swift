@@ -6,6 +6,7 @@ struct CommentLoadFeedbackView: View {
     let isLoading: Bool
     let isEmpty: Bool
     var hasMore = false
+    var showsMoreButton = false
     let retry: () -> Void
 
     private var hasVisibleContent: Bool {
@@ -39,6 +40,12 @@ struct CommentLoadFeedbackView: View {
                         .padding(.vertical, 12)
                 } else if isEmpty {
                     Button("Load comments", action: retry)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .padding(.vertical, 12)
+                } else if showsMoreButton {
+                    Button("More", action: retry)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .frame(maxWidth: .infinity, minHeight: 56)

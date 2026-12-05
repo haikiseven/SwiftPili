@@ -527,7 +527,6 @@
 "Auto-generated" = "Auto-generated";
 "Custom Server" = "Custom Server";
 "Server" = "Server";
-"https://bsbsb.top" = "https://bsbsb.top";
 "Segments" = "Segments";
 "No segments for this video yet." = "No segments for this video yet.";
 "Loading…" = "Loading…";
@@ -565,7 +564,8 @@
 "Disabled" = "Disabled";
 "Skip Automatically" = "Skip Automatically";
 "Show Skip Button" = "Show Skip Button";
-"Set a User ID in SponsorBlock settings first." = "Set a User ID in SponsorBlock settings first.";
+"The SponsorBlock video or server changed. Try again with the current selection." = "The SponsorBlock video or server changed. Try again with the current selection.";
+"Enter a valid SponsorBlock server URL." = "Enter a valid SponsorBlock server URL.";
 "The SponsorBlock server returned an unexpected response." = "The SponsorBlock server returned an unexpected response.";
 "SponsorBlock server error (%lld)." = "SponsorBlock server error (%lld).";
 "The submission was rejected." = "The submission was rejected.";

@@ -227,13 +227,15 @@ struct VideoDetailCommentList: View {
             feedback: model.commentFeedback,
             isLoading: isLoading,
             isEmpty: model.comments.isEmpty,
-            hasMore: hasMore
+            hasMore: hasMore,
+            showsMoreButton: hasMore && receipt != nil
         ) {
-            guard actions.currentVideoID() == requestedID,
+            guard actions.isRouteActive(), actions.currentVideoID() == requestedID,
                   model.hasCommentSource(for: requestedID),
                   model.currentCommentSource == source else { return }
-            let request = model.commentFeedback.failure == .pagination
-                ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: source)
+            let appends = model.commentFeedback.failure == .pagination
+                || (model.commentFeedback.failure == nil && receipt != nil && hasMore)
+            let request = appends ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: source)
             if let request { Task { await model.performCommentRequest(request) } }
         }
         let fingerprint = VideoCommentFooterFingerprint.feedback(

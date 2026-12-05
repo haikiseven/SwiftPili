@@ -58,7 +58,7 @@ enum SwiftPiliProjectLinks {
             id: "sponsorblock",
             name: "BilibiliSponsorBlock",
             roleKey: "Community ad / intro skip database",
-            url: URL(string: "https://github.com/hanydd/BilibiliSponsorBlock")!
+            url: URL(string: "https://github.com/BilibiliSponsorBlock/plugin")!
         ),
         OpenSourceCreditItem(
             id: "bilibili-api-collect",

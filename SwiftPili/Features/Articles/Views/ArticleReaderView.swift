@@ -5,10 +5,9 @@ import UIKit
 struct ArticleReaderView: View {
     let cvid: Int
     @State private var viewModel = ArticleReaderViewModel()
+    @State private var authorRelationship = DetailAuthorRelationship()
     @State private var previewImages: ImagePreviewItem?
-    @State private var showThread: CommentThreadTarget?
-    @State private var composerState = ArticleCommentComposerState()
-    @State private var composerExpanded = false
+    @State private var comments = ArticleCommentPresentation()
     @State private var showTypographyPopover = false
     @State private var containerSize = WindowMetricsFallback.currentSize
     private let readerPreferences = ArticleReaderPreferences.shared
@@ -25,7 +24,11 @@ struct ArticleReaderView: View {
     private struct ArticleSourceCapture {
         let model: ArticleReaderViewModel
         let requestedCvid: Int
-        let source: ArticleReaderViewModel.CommentSourceReceipt?
+        let source: ArticleReaderViewModel.SourceReceipt?
+    }
+
+    private var authorScope: DetailAuthorRelationship.Scope? {
+        DetailAuthorRelationship.Scope(content: .article(cvid), mid: viewModel.header.author?.mid)
     }
 
     private var articleURL: URL {
@@ -33,6 +36,7 @@ struct ArticleReaderView: View {
     }
 
     var body: some View {
+        let account = BlocklistManager.AccountSource.capture()
         Group {
             if viewModel.parseFailed, !viewModel.isLoading {
                 webFallback
@@ -41,7 +45,7 @@ struct ArticleReaderView: View {
             }
         }
         .appAmbientBrowseBackground()
-        .navigationTitle(viewModel.info?.title ?? String(localized: "Article"))
+        .navigationTitle(viewModel.header.title ?? String(localized: "Article"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
@@ -65,9 +69,15 @@ struct ArticleReaderView: View {
                 }
             }
         }
-        .task { await viewModel.load(cvid: cvid) }
+        .onChange(of: account) {
+            guard !comments.isCurrentAccount else { return }
+            comments.commentFocus.dismiss()
+            comments = ArticleCommentPresentation()
+        }
+        .task(id: account) { await viewModel.load(cvid: cvid) }
+        .task(id: authorScope) { await refreshAuthorRelationship(authorScope) }
         .biliHandoffActivity(
-            cvid > 0 ? .article(cvid: cvid, title: viewModel.info?.title ?? "") : nil
+            cvid > 0 ? .article(cvid: cvid, title: viewModel.header.title ?? "") : nil
         )
     }
 
@@ -77,8 +87,9 @@ struct ArticleReaderView: View {
         let capture = sourceCapture
         let model = capture.model
         let requestedCvid = capture.requestedCvid
-        let showsComments = !model.blocks.isEmpty && !model.commentsClosed
-        let composerVisible = AuthManager.shared.isLoggedIn && showsComments
+        let comments = comments
+        let composerVisible = comments.isCurrentAccount && capture.source != nil
+            && AuthManager.shared.isLoggedIn && !model.blocks.isEmpty && !model.commentsClosed
         return Group {
             if usesSplit {
                 articleSplit(capture: capture, composerVisible: composerVisible)
@@ -89,16 +100,16 @@ struct ArticleReaderView: View {
                         headerItems: articleHeaderItems(capture: capture),
                         layout: .singleColumn(
                             composerVisible: composerVisible,
-                            composerExpanded: composerExpanded
+                            composerExpanded: comments.isExpanded
                         )
                     )
 
-                    if composerVisible, composerExpanded {
+                    if composerVisible, comments.isExpanded {
                         Color.clear
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                composerState.commentFocus.dismiss()
-                                composerExpanded = false
+                                comments.commentFocus.dismiss()
+                                comments.isExpanded = false
                             }
                     }
 
@@ -106,8 +117,7 @@ struct ArticleReaderView: View {
                         ArticleCommentComposerOverlay(
                             viewModel: model,
                             cvid: requestedCvid,
-                            state: composerState,
-                            observedExpansion: $composerExpanded
+                            state: comments
                         )
                     }
                 }
@@ -119,13 +129,15 @@ struct ArticleReaderView: View {
         .contentLinks(presentsFeedback: false, handlesURLs: true, isCurrent: {
             viewModel === model && cvid == requestedCvid
         })
-        .sheet(item: $showThread) { root in
-            threadSheet(for: root)
+        .sheet(item: comments.threadBinding) { root in
+            if comments.isCurrentAccount {
+                threadSheet(for: root, comments: comments)
+            }
         }
         .imagePreview(item: $previewImages)
     }
 
-    private func threadSheet(for root: CommentThreadTarget) -> some View {
+    private func threadSheet(for root: CommentThreadTarget, comments: ArticleCommentPresentation) -> some View {
         NavigationStack {
             CommentThreadView(
                 oid: root.oid,
@@ -134,7 +146,8 @@ struct ArticleReaderView: View {
                 type: root.type,
                 upMid: viewModel.info?.mid,
                 onAvatarTap: { mid in
-                    showThread = nil
+                    guard comments.isCurrentAccount else { return }
+                    comments.thread = nil
                     coordinator.navigate(to: .userSpace(mid))
                 }
             )
@@ -142,7 +155,7 @@ struct ArticleReaderView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        showThread = nil
+                        comments.thread = nil
                     } label: {
                         Image(systemName: "xmark")
                     }
@@ -152,23 +165,37 @@ struct ArticleReaderView: View {
             }
         }
         .appAdaptiveSheet(padSizing: .page)
-        .dismissingSheetOnBiliLink(coordinator: coordinator) { showThread = nil }
+        .dismissingSheetOnBiliLink(coordinator: coordinator) { comments.thread = nil }
+    }
+
+    private func refreshAuthorRelationship(_ scope: DetailAuthorRelationship.Scope?) async {
+        await authorRelationship.load(scope, isCurrent: { authorScope == scope })
+    }
+
+    private func articleHeader(availableWidth: CGFloat?) -> ArticleReaderHeader {
+        let scope = authorScope
+        let content = viewModel.header
+        return ArticleReaderHeader(
+            content: content,
+            availableWidth: availableWidth,
+            relationship: authorRelationship.presentation(for: scope),
+            onAuthor: {
+                if let author = content.author { coordinator.navigate(to: .userSpace(author.mid)) }
+            },
+            onFollow: { authorRelationship.toggle(scope, isCurrent: { authorScope == scope }) },
+            onRetry: { Task { await refreshAuthorRelationship(scope) } }
+        )
     }
 
     private func articleHeaderItems(capture: ArticleSourceCapture) -> [UIKitCommentFeedItem] {
         let model = capture.model
         var headerItems: [UIKitCommentFeedItem] = []
         let headerFP = ArticleHeaderFingerprint(
-            title: model.info?.title,
-            bannerURL: model.info?.bannerUrl,
-            authorName: model.info?.authorName,
-            views: model.info?.stats?.view
+            content: model.header, relationship: authorRelationship.presentation(for: authorScope)
         )
         headerItems.append(UIKitCommentFeedItem(id: "article-header", fingerprint: headerFP) {
             ArticleWidthCell { width in
-                ArticleReaderHeader(info: model.info, availableWidth: width) {
-                    if let mid = model.info?.mid { coordinator.navigate(to: .userSpace(mid)) }
-                }
+                articleHeader(availableWidth: width)
             }
         })
         let typography = readerPreferences.snapshot
@@ -199,8 +226,8 @@ struct ArticleReaderView: View {
             })
         }
         if !model.blocks.isEmpty {
-            headerItems.append(UIKitCommentFeedItem(id: "article-actions", fingerprint: 0) {
-                ArticleActionRow(viewModel: model, articleURL: articleURL)
+            headerItems.append(UIKitCommentFeedItem(id: "article-actions", fingerprint: capture.source) {
+                articleActions(for: capture)
             })
             let commentsHeaderFP = ArticleCommentsHeaderFingerprint(
                 commentTotal: model.commentTotal
@@ -264,7 +291,7 @@ private extension ArticleReaderView {
         return ArticleSourceCapture(
             model: model,
             requestedCvid: requestedCvid,
-            source: model.commentSource(for: requestedCvid)
+            source: model.source(for: requestedCvid)
         )
     }
 
@@ -272,7 +299,7 @@ private extension ArticleReaderView {
         guard let source = capture.source else { return false }
         return viewModel === capture.model
             && cvid == capture.requestedCvid
-            && capture.model.commentSource(for: capture.requestedCvid) == source
+            && capture.model.source(for: capture.requestedCvid) == source
     }
 
     private func commentRow(_ comment: CommentResult.CommentItem, capture: ArticleSourceCapture) -> some View {
@@ -283,7 +310,7 @@ private extension ArticleReaderView {
             upMid: model.info?.mid,
             onReply: { target in
                 guard sourceIsCurrent(capture) else { return }
-                composerState.beginReply(target, model: model, requestedCvid: requestedCvid)
+                comments.beginReply(target, model: model, requestedCvid: requestedCvid)
             },
             onViewThread: { root in
                 openCommentThread(root, capture: capture)
@@ -321,12 +348,12 @@ private extension ArticleReaderView {
         _ root: CommentResult.CommentItem, highlightRpid: Int? = nil,
         capture: ArticleSourceCapture
     ) {
-        guard sourceIsCurrent(capture) else { return }
+        guard sourceIsCurrent(capture), comments.isCurrentAccount else { return }
         let target = CommentThreadTarget(
             oid: capture.requestedCvid, type: 12, root: root, highlightRpid: highlightRpid
         )
         coordinator.contentLinks.cancel()
-        showThread = target
+        comments.thread = target
     }
 
     private func commentFeedback(
@@ -339,7 +366,7 @@ private extension ArticleReaderView {
             feedback: model.commentFeedback, isLoading: model.isLoadingComments,
             isEmpty: model.comments.isEmpty, retry: {
                 guard viewModel === model, cvid == requestedCvid,
-                      let source, model.commentSource(for: requestedCvid) == source else { return }
+                      let source, model.source(for: requestedCvid) == source else { return }
                 let request = model.commentFeedback.failure == .pagination
                     ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: source)
                 if let request { Task { await model.performCommentRequest(request) } }
@@ -351,30 +378,26 @@ private extension ArticleReaderView {
 private struct ArticleActionRow: View {
     let viewModel: ArticleReaderViewModel
     let articleURL: URL
-    @State private var likeInFlight = false
-    @State private var coinInFlight = false
-    @State private var favoriteInFlight = false
+    let source: ArticleReaderViewModel.SourceReceipt?
     @State private var showCoinDialog = false
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Button {
-                    Task {
-                        likeInFlight = true
-                        await viewModel.toggleLike()
-                        likeInFlight = false
-                    }
+                    guard let source else { return }
+                    Task { await viewModel.toggleLike(from: source) }
                 } label: {
                     capsuleLabel(isActive: viewModel.liked) {
                         Image(systemName: viewModel.liked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                            .appToggleFeedback(isOn: viewModel.liked, userActionInFlight: likeInFlight)
+                            .appToggleFeedback(isOn: viewModel.liked, userActionInFlight: viewModel.isPerforming(.like))
                         Text(FormatUtils.viewCount(viewModel.likeCount))
                             .monospacedDigit()
                             .appCountFeedback(value: viewModel.likeCount)
                     }
                 }
                 .buttonStyle(.appControl)
+                .disabled(viewModel.isPerforming(.like))
                 .accessibilityLabel(Text("Like"))
 
                 Button {
@@ -386,7 +409,7 @@ private struct ArticleActionRow: View {
                 } label: {
                     capsuleLabel(isActive: viewModel.isCoined) {
                         Image(systemName: viewModel.isCoined ? "b.circle.fill" : "b.circle")
-                            .appToggleFeedback(isOn: viewModel.isCoined, userActionInFlight: coinInFlight)
+                            .appToggleFeedback(isOn: viewModel.isCoined, userActionInFlight: viewModel.isPerforming(.coin))
                         if viewModel.coinStatCount > 0 {
                             Text(FormatUtils.viewCount(viewModel.coinStatCount))
                                 .monospacedDigit()
@@ -409,15 +432,12 @@ private struct ArticleActionRow: View {
                 }
 
                 Button {
-                    Task {
-                        favoriteInFlight = true
-                        await viewModel.toggleFavorite()
-                        favoriteInFlight = false
-                    }
+                    guard let source else { return }
+                    Task { await viewModel.toggleFavorite(from: source) }
                 } label: {
                     capsuleLabel(isActive: viewModel.favorited) {
                         Image(systemName: viewModel.favorited ? "star.fill" : "star")
-                            .appToggleFeedback(isOn: viewModel.favorited, userActionInFlight: favoriteInFlight)
+                            .appToggleFeedback(isOn: viewModel.favorited, userActionInFlight: viewModel.isPerforming(.favorite))
                         if viewModel.favoriteCount > 0 {
                             Text(FormatUtils.viewCount(viewModel.favoriteCount))
                                 .monospacedDigit()
@@ -445,11 +465,8 @@ private struct ArticleActionRow: View {
     }
 
     private func performCoin(_ count: Int) {
-        Task {
-            coinInFlight = true
-            await viewModel.giveCoin(count: count)
-            coinInFlight = false
-        }
+        guard let source else { return }
+        Task { await viewModel.giveCoin(count: count, from: source) }
     }
 
     private func capsuleLabel<Content: View>(
@@ -597,12 +614,21 @@ private struct ArticleTypographyPopover: View {
 
 @MainActor
 @Observable
-private final class ArticleCommentComposerState {
+private final class ArticleCommentPresentation {
     struct Capture {
         let model: ArticleReaderViewModel
         let requestedCvid: Int
-        let source: ArticleReaderViewModel.CommentSourceReceipt?
+        let source: ArticleReaderViewModel.SourceReceipt?
         let context: CommentComposerUploadOwner.Context
+    }
+
+    private let account = BlocklistManager.AccountSource.capture()
+    var isCurrentAccount: Bool { account == BlocklistManager.AccountSource.capture() }
+
+    var isExpanded = false
+    var thread: CommentThreadTarget?
+    var threadBinding: Binding<CommentThreadTarget?> {
+        Binding(get: { self.isCurrentAccount ? self.thread : nil }, set: { self.thread = $0 })
     }
 
     var commentText = ""
@@ -622,7 +648,7 @@ private final class ArticleCommentComposerState {
         model: ArticleReaderViewModel,
         requestedCvid: Int
     ) {
-        guard model.commentSource(for: requestedCvid) != nil else { return }
+        guard isCurrentAccount, model.source(for: requestedCvid) != nil else { return }
         acceptedCommentClear = nil
         if replyTarget?.rpid != target.rpid {
             commentSubmission.draftDidChange()
@@ -636,12 +662,12 @@ private final class ArticleCommentComposerState {
 private struct ArticleCommentComposerOverlay: View {
     let viewModel: ArticleReaderViewModel
     let cvid: Int
-    let state: ArticleCommentComposerState
-    var observedExpansion: Binding<Bool>?
+    let state: ArticleCommentPresentation
     @AppMotion private var motion
 
     var body: some View {
         let composer = currentCapture
+        @Bindable var state = state
         CollapsibleComposer(
             text: commentTextBinding(for: composer),
             pictures: commentPicturesBinding(for: composer),
@@ -662,28 +688,28 @@ private struct ArticleCommentComposerOverlay: View {
             allowsCollapseAfterSend: allowsCollapseAfterCommentSend,
             uploadScope: commentUploadScope(for: composer),
             isInteractionCurrent: { composerIsCurrent(composer) },
-            observedExpansion: observedExpansion
+            observedExpansion: $state.isExpanded
         )
     }
 
-    private var currentCapture: ArticleCommentComposerState.Capture {
-        ArticleCommentComposerState.Capture(
+    private var currentCapture: ArticleCommentPresentation.Capture {
+        ArticleCommentPresentation.Capture(
             model: viewModel,
             requestedCvid: cvid,
-            source: viewModel.commentSource(for: cvid),
+            source: viewModel.source(for: cvid),
             context: viewModel.commentComposerContext
         )
     }
 
-    private func composerIsCurrent(_ captured: ArticleCommentComposerState.Capture) -> Bool {
-        guard let source = captured.source else { return false }
+    private func composerIsCurrent(_ captured: ArticleCommentPresentation.Capture) -> Bool {
+        guard state.isCurrentAccount, let source = captured.source else { return false }
         return viewModel === captured.model && cvid == captured.requestedCvid
-            && captured.model.commentSource(for: captured.requestedCvid) == source
+            && captured.model.source(for: captured.requestedCvid) == source
             && captured.model.commentComposerContext == captured.context
     }
 
     private func commentUploadScope(
-        for captured: ArticleCommentComposerState.Capture
+        for captured: ArticleCommentPresentation.Capture
     ) -> CommentComposerUploadScope {
         CommentComposerUploadScope(
             owner: captured.model.commentUpload,
@@ -696,7 +722,7 @@ private struct ArticleCommentComposerOverlay: View {
         )
     }
 
-    private func commentTextBinding(for captured: ArticleCommentComposerState.Capture) -> Binding<String> {
+    private func commentTextBinding(for captured: ArticleCommentPresentation.Capture) -> Binding<String> {
         Binding(get: { state.commentText }, set: { text in
             guard composerIsCurrent(captured) else { return }
             captured.model.clearCommentSendError()
@@ -706,7 +732,7 @@ private struct ArticleCommentComposerOverlay: View {
     }
 
     private func commentPicturesBinding(
-        for captured: ArticleCommentComposerState.Capture
+        for captured: ArticleCommentPresentation.Capture
     ) -> Binding<[ComposedPicture]> {
         Binding(get: { state.commentPictures }, set: { pictures in
             guard composerIsCurrent(captured), pictures != state.commentPictures else { return }
@@ -718,7 +744,7 @@ private struct ArticleCommentComposerOverlay: View {
 
     private func setCommentReplyTarget(
         _ target: CommentResult.CommentItem?,
-        for captured: ArticleCommentComposerState.Capture
+        for captured: ArticleCommentPresentation.Capture
     ) {
         guard composerIsCurrent(captured) else { return }
         state.acceptedCommentClear = nil
@@ -734,7 +760,7 @@ private struct ArticleCommentComposerOverlay: View {
         return composerIsCurrent(accepted)
     }
 
-    private func sendComment(from captured: ArticleCommentComposerState.Capture) {
+    private func sendComment(from captured: ArticleCommentPresentation.Capture) {
         guard !Task.isCancelled, composerIsCurrent(captured),
               !captured.model.commentUpload.isUploading, let source = captured.source else { return }
         let msg = state.commentText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -768,8 +794,8 @@ private struct ArticleCommentComposerOverlay: View {
 }
 
 private struct ArticleHeaderFingerprint: Hashable, Sendable {
-    let title, bannerURL, authorName: String?
-    let views: Int?
+    let content: ArticleReaderHeader.Content
+    let relationship: DetailAuthorRelationship.Presentation
 }
 
 private struct ArticleBlockFingerprint: Hashable, Sendable {
@@ -876,18 +902,23 @@ private extension ArticleReaderView {
             thresholdOffset: 4,
             onRefresh: {
                 guard viewModel === model, cvid == requestedCvid,
-                      let currentSource = model.commentSource(for: requestedCvid),
+                      let currentSource = model.source(for: requestedCvid),
                       let request = model.prepareCommentRefresh(from: currentSource) else { return false }
                 await model.performCommentRequest(request)
                 return false
             },
             onWillDisplayItemAt: { _ in
                 guard viewModel === model, cvid == requestedCvid, let source,
-                      model.commentSource(for: requestedCvid) == source,
+                      model.source(for: requestedCvid) == source,
                       let request = model.prepareMoreComments(from: receipt) else { return }
                 Task { await model.performCommentRequest(request) }
             }
         )
+    }
+
+    private func articleActions(for capture: ArticleSourceCapture) -> some View {
+        ArticleActionRow(viewModel: capture.model, articleURL: articleURL, source: capture.source)
+            .id(capture.source)
     }
 
     private func articleSplit(capture: ArticleSourceCapture, composerVisible: Bool) -> some View {
@@ -900,9 +931,7 @@ private extension ArticleReaderView {
             showsCompanion: showsCompanion
         ) {
             VStack(alignment: .leading, spacing: AppSpacing.l) {
-                ArticleReaderHeader(info: model.info, availableWidth: contentWidth) {
-                    if let mid = model.info?.mid { coordinator.navigate(to: .userSpace(mid)) }
-                }
+                articleHeader(availableWidth: contentWidth)
                 let typography = readerPreferences.snapshot
                 ForEach(model.indexedBlocks) { item in
                     ArticleBlockView(
@@ -918,7 +947,7 @@ private extension ArticleReaderView {
                         .padding(.vertical, 60)
                 }
                 if !model.blocks.isEmpty {
-                    ArticleActionRow(viewModel: model, articleURL: articleURL)
+                    articleActions(for: capture)
                 }
             }
         } companion: {
@@ -937,7 +966,7 @@ private extension ArticleReaderView {
                         headerItems: [],
                         layout: .companion(
                             composerVisible: composerVisible,
-                            composerExpanded: composerExpanded
+                            composerExpanded: comments.isExpanded
                         )
                     )
                 }
@@ -946,8 +975,7 @@ private extension ArticleReaderView {
                         ArticleCommentComposerOverlay(
                             viewModel: model,
                             cvid: capture.requestedCvid,
-                            state: composerState,
-                            observedExpansion: $composerExpanded
+                            state: comments
                         )
                     }
                 }

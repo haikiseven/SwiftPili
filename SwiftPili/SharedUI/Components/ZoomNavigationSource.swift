@@ -222,8 +222,8 @@ extension Route {
     var zoomSourceID: UUID? {
         switch self {
         case .videoDetail(let target): target.zoomSourceID
-        case .liveRoom(_, let zoom), .bangumiDetail(_, let zoom), .offlinePlayer(_, let zoom),
-             .offlinePager(_, let zoom): zoom.id
+        case .liveRoom(_, let zoom), .bangumiDetail(_, let zoom), .bangumiHistory(_, _, let zoom),
+             .offlinePlayer(_, let zoom), .offlinePager(_, let zoom): zoom.id
         default: nil
         }
     }

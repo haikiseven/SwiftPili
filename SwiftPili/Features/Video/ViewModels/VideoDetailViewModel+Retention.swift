@@ -212,7 +212,7 @@ extension VideoDetailViewModel {
             cover: info.pic
         )
         installNextPartHandler()
-        restoreRetainedSideWork(request, info: info)
+        restoreRetainedSideWork(request)
         PlayerLog.log("[VideoDetailVM] retained page resumed aid=\(data.aid) cid=\(data.cid) owner=\(owner)")
         succeeded = true
         return true
@@ -227,7 +227,7 @@ extension VideoDetailViewModel {
         }
     }
 
-    private func restoreRetainedSideWork(_ request: RetainedPlaybackRequest, info: VideoInfo) {
+    private func restoreRetainedSideWork(_ request: RetainedPlaybackRequest) {
         let data = request.data
         if currentTagSource == nil {
             let tags = prepareTags(aid: data.aid, cid: data.cid) { [weak self] in
@@ -246,13 +246,6 @@ extension VideoDetailViewModel {
                     aid: data.aid, request: data.dataRequest, lease: request.lease,
                     accountSession: data.accountSession
                 )
-            }
-        }
-        let sponsorBlock = SponsorBlockManager.shared
-        if sponsorBlock.loadedVideoID != info.bvid || sponsorBlock.loadedCID != data.cid {
-            Task { [weak self] in
-                guard self?.ownsRetainedPlayback(request) == true else { return }
-                await sponsorBlock.load(videoID: info.bvid, cid: data.cid)
             }
         }
         if !commentsClosed, !commentsReadyForNavigation, !isLoadingComments,

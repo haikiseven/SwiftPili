@@ -515,12 +515,17 @@ extension VideoDetailView {
     func makePortraitFullscreenCommentsSheet() -> PortraitFullscreenCommentsSheet {
         let model = viewModel
         let requestedID = videoID
+        let lease = model.playerLease
         let coordinator = coordinator
         return PortraitFullscreenCommentsSheet(
             model: model,
             requestedVideoID: requestedID,
             coordinator: coordinator,
-            isRouteActive: { isActiveVideoRoute },
+            isRouteActive: {
+                isActiveVideoRoute && videoID == requestedID && model.playerLease == lease
+                    && lease.map { player.isCurrentOwner($0) } == true
+            },
+            composer: composer,
             onNavigateRoute: { route in
                 if player.isFullscreen { player.exitFullscreen() }
                 coordinator.navigate(to: route)
@@ -550,6 +555,7 @@ struct PortraitFullscreenCommentsSheet: View {
     let requestedVideoID: VideoID
     let coordinator: AppCoordinator
     let isRouteActive: @MainActor () -> Bool
+    let composer: VideoCommentComposerState
     let onNavigateRoute: @MainActor (Route) -> Void
     let onCommentPosted: @MainActor () -> Void
     var onCommentCountChanged: (@MainActor () -> Void)? = nil
@@ -557,7 +563,6 @@ struct PortraitFullscreenCommentsSheet: View {
 
     @State private var commentPresentation = CommentZoomPresentation()
     @State private var replyPresentation = CommentZoomPresentation()
-    @State private var composer = VideoCommentComposerState()
     @State private var showThread: CommentThreadTarget?
     @State private var commentTargetRpid: Int?
     @State private var highlightedCommentRpid: Int?
@@ -610,7 +615,13 @@ struct PortraitFullscreenCommentsSheet: View {
         }
         .onDisappear {
             commentPresentation.isPresented = false
-            composer.collapse(motion: motion)
+            commentLinkLifetime.invalidate()
+            replyPresentation.cancelPendingAction()
+            replyPresentation.isPresented = false
+            if isRouteActive() {
+                if let showThread { finishCommentThreadDismissal(showThread.id) }
+                composer.collapse(motion: motion)
+            }
         }
     }
 
@@ -653,7 +664,7 @@ struct PortraitFullscreenCommentsSheet: View {
     }
 
     private func triggerInitialCommentRecoveryIfNeeded() {
-        guard model.videoInfo != nil,
+        guard isRouteActive(), model.videoInfo != nil,
               !model.commentsClosed,
               model.comments.isEmpty,
               !model.isLoadingComments,
@@ -729,7 +740,7 @@ struct PortraitFullscreenCommentsSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if model.videoInfo != nil && !model.commentsClosed {
                     CommentSortBar(selection: model.commentSort) { sort in
-                        guard model.hasCommentSource(for: requestedVideoID),
+                        guard isRouteActive(), model.hasCommentSource(for: requestedVideoID),
                               model.currentCommentSource == source,
                               let request = model.prepareCommentSort(sort, from: source) else { return }
                         Task { await model.performCommentRequest(request) }
@@ -844,7 +855,7 @@ struct PortraitFullscreenCommentsSheet: View {
             },
             unavailableFingerprint: unavailableFingerprint,
             onRefresh: {
-                guard model.hasCommentSource(for: requestedVideoID),
+                guard isRouteActive(), model.hasCommentSource(for: requestedVideoID),
                       let request = model.prepareCommentRefresh(from: source) else { return false }
                 await model.performCommentRequest(request)
                 return false
@@ -883,7 +894,7 @@ struct PortraitFullscreenCommentsSheet: View {
                     showsCommentInput: { presented in
                         presented && showThread == nil && isComposerEligible
                     },
-                    isModelCurrent: { model.hasCommentSource(for: requestedVideoID) },
+                    isModelCurrent: { isRouteActive() && model.hasCommentSource(for: requestedVideoID) },
                     onRevealPostedComment: { postedRpid, target, postedModel, sourceIsCurrent in
                         guard sourceIsCurrent(),
                               let source = postedModel.currentCommentSource else { return }
@@ -928,7 +939,7 @@ struct PortraitFullscreenCommentsSheet: View {
     }
 
     private func openCommentThread(_ target: CommentThreadTarget) {
-        guard let source = model.currentCommentSource,
+        guard isRouteActive(), let source = model.currentCommentSource,
               source.aid == target.oid, target.type == 1 else { return }
         replyPresentation.cancelPendingAction()
         commentLinkLifetime.invalidate()
@@ -971,6 +982,7 @@ struct PortraitFullscreenCommentsSheet: View {
     }
 
     private func navigateFromSheet(to route: Route) {
+        guard isRouteActive() else { return }
         composer.collapse(motion: motion)
         AppWindowMetrics.current?.endEditing(true)
         dismiss()

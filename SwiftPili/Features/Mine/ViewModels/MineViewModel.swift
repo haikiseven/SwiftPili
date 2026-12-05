@@ -6,7 +6,11 @@ import Observation
 final class MineViewModel {
     var userInfo: UserInfo?
     var userStat: UserStatResult?
-    var history: [HistoryResult.HistoryItem] = []
+    var history: [HistoryResult.HistoryItem] {
+        historyAccount == BlocklistManager.AccountSource.capture() ? recentHistory : []
+    }
+    private var recentHistory: [HistoryResult.HistoryItem] = []
+    private(set) var historyAccount: BlocklistManager.AccountSource?
     var favorites: [FavoriteFolderResult.FavoriteFolder] = []
     var isLoading = false
 
@@ -62,11 +66,18 @@ final class MineViewModel {
         }
     }
 
+    func clearHistory() {
+        recentHistory = []
+        historyAccount = nil
+    }
+
     func loadHistory() async {
-        guard authManager.isLoggedIn else { return }
+        guard let account = BlocklistManager.AccountSource.capture() else { return }
         do {
             let result = try await UserAPI.getHistory()
-            history = result.list ?? []
+            guard !Task.isCancelled, account == BlocklistManager.AccountSource.capture() else { return }
+            recentHistory = result.list ?? []
+            historyAccount = account
         } catch {
             guard !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation else { return }
             PlayerLog.log("[MineVM] load history failed: \(error)")

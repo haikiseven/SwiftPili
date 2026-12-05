@@ -9,7 +9,7 @@ enum PlayerScreenRoute: Equatable {
     init?(route: Route?) {
         switch route {
         case .videoDetail(let target): self = .video(target.videoID)
-        case .bangumiDetail(let id, _): self = .bangumi(id)
+        case .bangumiDetail(let id, _), .bangumiHistory(let id, _, _): self = .bangumi(id)
         case .liveRoom(let id, _): self = .live(id)
         case .offlinePlayer(let id, _): self = .offline(.single(id))
         case .offlinePager(let context, _): self = .offline(context)

@@ -1,11 +1,11 @@
 import Foundation
 
 enum PGCAPI {
-    static func getSeason(seasonId: Int) async throws(BiliError) -> PGCSeasonInfo {
-        try await BiliAPIClient.shared.request(
+    static func getSeason(seasonId: Int, episodeId: Int? = nil) async throws(BiliError) -> PGCSeasonInfo {
+        let params = episodeId.map { ["ep_id": String($0)] } ?? ["season_id": String(seasonId)]
+        return try await BiliAPIClient.shared.request(
             BiliEndpoint(
-                path: "/pgc/view/web/season",
-                params: ["season_id": String(seasonId)]
+                path: "/pgc/view/web/season", params: params, signType: .none
             ),
             type: PGCSeasonInfo.self
         )

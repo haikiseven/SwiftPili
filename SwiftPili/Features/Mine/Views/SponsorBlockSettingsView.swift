@@ -192,27 +192,47 @@ struct SponsorBlockSettingsView: View {
 
     private var serverSection: some View {
         Section {
-            HStack {
+            Picker(selection: $manager.serverChoice) {
+                ForEach(SponsorBlockServerChoice.allCases) { choice in
+                    if let hostname = choice.hostname {
+                        Text(verbatim: hostname).tag(choice)
+                    } else {
+                        Text("Custom").tag(choice)
+                    }
+                }
+            } label: {
                 Label {
                     Text("Server")
                 } icon: {
                     SettingsIcon(symbol: "server.rack")
                 }
-                Spacer()
-                TextField("https://bsbsb.top", text: $serverDraft)
-                    .multilineTextAlignment(.trailing)
+            }
+            .pickerStyle(.menu)
+
+            if manager.serverChoice == .custom {
+                TextField("Custom Server", text: $serverDraft)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-                    .foregroundStyle(.secondary)
+                    .submitLabel(.done)
                     .onSubmit { commitServer() }
+                if !serverDraft.isEmpty, SponsorBlockServerChoice.endpoint(for: serverDraft) == nil {
+                    Text("Enter a valid SponsorBlock server URL.")
+                        .foregroundStyle(.secondary)
+                }
+                Button("Save", action: commitServer)
+                    .disabled(!canSaveServer)
             }
-        } header: {
-            Text("Custom Server")
         }
     }
 
+    private var canSaveServer: Bool {
+        SponsorBlockServerChoice.endpoint(for: serverDraft) != nil
+            && serverDraft.trimmingCharacters(in: .whitespacesAndNewlines) != manager.customServer
+    }
+
     private func commitServer() {
+        guard canSaveServer else { return }
         let trimmed = serverDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         manager.customServer = trimmed
         serverDraft = trimmed

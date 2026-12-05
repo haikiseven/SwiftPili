@@ -650,38 +650,19 @@ struct PlayerInlineAmbientSeekStrip: View {
 @MainActor
 private enum SeekStripSponsorBuilder {
     struct CacheKey: Equatable {
-        let usesOnlineVOD: Bool
-        let enabled: Bool
-        let showOnProgressBar: Bool
         let duration: TimeInterval
-        let segmentIDs: [String]
+        let segments: [SponsorSegment]
     }
 
     static func cacheKey(for player: PlayerViewModel) -> CacheKey {
         let manager = SponsorBlockManager.shared
-        let usesOnlineVOD = player.mode.usesOnlineVODServices
-        guard usesOnlineVOD, manager.isEnabled, manager.showOnProgressBar, player.duration > 0 else {
-            return CacheKey(
-                usesOnlineVOD: usesOnlineVOD,
-                enabled: manager.isEnabled,
-                showOnProgressBar: manager.showOnProgressBar,
-                duration: player.duration,
-                segmentIDs: []
-            )
-        }
-        return CacheKey(
-            usesOnlineVOD: true,
-            enabled: true,
-            showOnProgressBar: true,
-            duration: player.duration,
-            segmentIDs: manager.segments.map(\.uuid)
-        )
+        let canDraw = player.sponsorBlockSource != nil && manager.showOnProgressBar && player.duration > 0
+        return CacheKey(duration: player.duration, segments: canDraw ? manager.segments : [])
     }
 
     static func segments(for player: PlayerViewModel) -> [SeekBarSegment] {
-        guard player.mode.usesOnlineVODServices, player.duration > 0 else { return [] }
+        guard player.sponsorBlockSource != nil, player.duration > 0 else { return [] }
         let manager = SponsorBlockManager.shared
-        guard manager.isEnabled else { return [] }
         let sourceBands = manager.barSegments
         let sourcePOIs = manager.poiMarkers
         guard !sourceBands.isEmpty || !sourcePOIs.isEmpty else { return [] }

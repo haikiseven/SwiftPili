@@ -38,11 +38,27 @@ enum HistoryItemRouting {
         case article(Int)
     }
 
+    static func coverSources(for item: HistoryResult.HistoryItem) -> VideoCoverSources {
+        item.kind == .video ? VideoCoverSources(widescreen: item.coverURL) : .singleUnclassified(item.coverURL)
+    }
+
+    private static func articleID(for item: HistoryResult.HistoryItem) -> Int? {
+        item.historyBusiness == "article-list" ? item.history?.cid : (item.history?.oid ?? item.kid)
+    }
+
+    private static func bangumiSeasonID(for item: HistoryResult.HistoryItem) -> Int? {
+        if let uri = item.uri, let url = URL(string: uri),
+           case .bangumiDetail(let seasonID, _) = BiliURLParser.parse(url), seasonID > 0 {
+            return seasonID
+        }
+        // PGC rows store the season in kid and the episode's archive in history.oid.
+        return item.kid > 0 ? item.kid : nil
+    }
+
     static func destination(for item: HistoryResult.HistoryItem) -> Destination? {
         switch item.kind {
         case .bangumi:
-            let seasonId = item.history?.oid ?? item.kid
-            guard seasonId > 0 else { return nil }
+            guard let seasonId = bangumiSeasonID(for: item) else { return nil }
             let episodeId = item.history?.epid.flatMap { $0 > 0 ? $0 : nil }
             return .bangumi(seasonId: seasonId, episodeId: episodeId)
 
@@ -52,8 +68,7 @@ enum HistoryItemRouting {
             return .liveRoom(roomId)
 
         case .article:
-            let cvid = item.history?.oid ?? item.kid
-            guard cvid > 0 else { return nil }
+            guard let cvid = articleID(for: item), cvid > 0 else { return nil }
             return .article(cvid)
 
         case .all, .video:
@@ -61,11 +76,41 @@ enum HistoryItemRouting {
                 bvid: item.bvid,
                 aid: item.history?.oid ?? item.kid,
                 title: item.title,
-                coverURL: item.cover,
+                coverURL: item.coverURL,
                 ownerName: item.authorName,
                 durationSeconds: item.duration
             ) else { return nil }
             return .video(target)
+        }
+    }
+
+    @MainActor
+    static func open(
+        _ item: HistoryResult.HistoryItem,
+        in coordinator: AppCoordinator,
+        account: BlocklistManager.AccountSource?,
+        zoom: RouteZoomSource = .none
+    ) {
+        guard let account, account == BlocklistManager.AccountSource.capture(),
+              let destination = destination(for: item) else { return }
+        switch destination {
+        case .video(let target):
+            coordinator.navigateToVideo(zoom.id.map(target.opening(from:)) ?? target)
+        case .bangumi(let seasonId, let episodeId):
+            if let episodeId {
+                let episode = BangumiHistoryEpisode(
+                    id: episodeId, aid: item.history?.oid, cid: item.history?.cid,
+                    progress: item.progress, duration: item.duration, account: account
+                )
+                coordinator.navigate(to: .bangumiHistory(seasonId, episode: episode, zoom: zoom))
+            } else {
+                _ = BangumiEpisodeJumpRequest.shared.consumePreferredEpisodeId(forSeasonId: seasonId)
+                coordinator.navigate(to: .bangumiDetail(seasonId, zoom: zoom))
+            }
+        case .liveRoom(let roomId):
+            coordinator.navigate(to: .liveRoom(roomId, zoom: zoom))
+        case .article(let cvid):
+            coordinator.navigate(to: .articleReader(cvid))
         }
     }
 
@@ -75,14 +120,14 @@ enum HistoryItemRouting {
             if let epid = item.history?.epid, epid > 0 {
                 return URL(string: "https://www.bilibili.com/bangumi/play/ep\(epid)")
             }
-            let sid = item.history?.oid ?? item.kid
-            return sid > 0 ? URL(string: "https://www.bilibili.com/bangumi/play/ss\(sid)") : nil
+            guard let sid = bangumiSeasonID(for: item) else { return nil }
+            return URL(string: "https://www.bilibili.com/bangumi/play/ss\(sid)")
         case .live:
             let roomId = item.history?.oid ?? item.kid
             return roomId > 0 ? URL(string: "https://live.bilibili.com/\(roomId)") : nil
         case .article:
-            let cvid = item.history?.oid ?? item.kid
-            return cvid > 0 ? URL(string: "https://www.bilibili.com/read/cv\(cvid)") : nil
+            guard let cvid = articleID(for: item), cvid > 0 else { return nil }
+            return URL(string: "https://www.bilibili.com/read/cv\(cvid)")
         case .all, .video:
             if let bvid = item.bvid {
                 return URL(string: "https://www.bilibili.com/video/\(bvid)")

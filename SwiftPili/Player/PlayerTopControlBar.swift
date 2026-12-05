@@ -49,6 +49,7 @@ struct PlayerTopControlBar: View {
     @Binding var subtitlePanelPresented: Bool
     @Binding var showSponsorBlock: Bool
     @Binding var playlistPanelPresented: Bool
+    var onOpenComments: (() -> Void)? = nil
     var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
     var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
     @AppStorage(DanmakuFeatureGate.defaultsKey) private var danmakuEnabled = false
@@ -244,6 +245,7 @@ struct PlayerTopControlBar: View {
                 player: player, screenLease: screenLease,
                 presentationReceipt: presentationReceipt, fullscreenHostIdentity: fullscreenHostIdentity,
                 showsAnimeOptions: showsAnimeOptions,
+                onOpenComments: onOpenComments,
                 omitsExpandedToolbarDuplicates: player.isFullscreen && !isNarrowFullscreenBar,
                 onDownload: pageNavigationActions?.onDownload,
                 onReport: pageNavigationActions?.onReport,

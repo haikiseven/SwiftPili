@@ -62,9 +62,9 @@ struct ArticleBlockView: View {
                 .font(scaledFont(baseSize: style.captionPointSize, textStyle: .caption1))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .center)
-        case .image(let url):
+        case .image(let picture):
             Button(action: openImage) {
-                ArticleImage(url: url, availableWidth: availableWidth)
+                ArticleImage(picture: picture, availableWidth: availableWidth)
                     .clipShape(RoundedRectangle(cornerRadius: AppRadius.control))
             }
             .buttonStyle(.plain)

@@ -362,12 +362,6 @@ extension PlayerViewModel {
         syncPlaybackQueueCallbacks()
         setAmbientCoverURL(item.coverURL, ownerLease: ownerLease)
 
-        if case .bangumiSeason(let seasonId) = nextQueue.kind {
-            pgcSeasonContext = (sid: seasonId, type: item.pgcSeasonType)
-        } else {
-            pgcSeasonContext = nil
-        }
-
         if !item.opEdSegments.isEmpty {
             skipSegments = item.skipSegmentTuples
         } else {
@@ -518,10 +512,6 @@ extension PlayerViewModel {
                   self.autonomousQueueAdvanceGeneration == advanceGeneration,
                   self.isCurrentOwner(ownerLease) else { return }
 
-            if case .bangumiSeason(let seasonId) = nextQueue.kind {
-                self.pgcSeasonContext = (sid: seasonId, type: item.pgcSeasonType)
-            }
-
             self.syncPlaybackQueueCallbacks()
             guard self.error == nil,
                   self.unavailability == nil,
@@ -537,12 +527,6 @@ extension PlayerViewModel {
                 if !clips.isEmpty {
                     self.skipSegments = clips
                 }
-            }
-
-            if case .ugc = item.source, let bvid = item.bvid, !bvid.isEmpty {
-                Task { await SponsorBlockManager.shared.load(videoID: bvid, cid: item.cid) }
-            } else {
-                SponsorBlockManager.shared.clear()
             }
 
             self.setNowPlaying(

@@ -32,8 +32,7 @@ struct CommentNavigationRequest: Hashable, Sendable {
 
 enum BangumiRouteSurfacePolicy {
     static func isActive(seasonID: Int, topRoute: Route?) -> Bool {
-        guard case .bangumiDetail(let topSeasonID, _) = topRoute else { return false }
-        return topSeasonID == seasonID
+        PlayerScreenRoute(route: topRoute) == .bangumi(seasonID)
     }
 }
 
@@ -693,7 +692,11 @@ final class AppCoordinator {
             }
         }
 
-        navigate(to: session.originRoute.withoutZoom)
+        if case .bangumiHistory(let seasonID, _, _) = session.originRoute {
+            navigate(to: .bangumiDetail(seasonID))
+        } else {
+            navigate(to: session.originRoute.withoutZoom)
+        }
     }
 
     private func append(_ route: Route) {
@@ -919,6 +922,9 @@ extension AppCoordinator {
                 .toolbar(.visible, for: .navigationBar)
         case .bangumiDetail(let seasonId, let zoom):
             BangumiDetailView(seasonId: seasonId, routePosition: routePosition)
+                .zoomDestination(zoom)
+        case .bangumiHistory(let seasonId, let episode, let zoom):
+            BangumiDetailView(seasonId: seasonId, routePosition: routePosition, historyEpisode: episode)
                 .zoomDestination(zoom)
         case .momentDetail(let dynamicId):
             MomentDetailView(dynamicId: dynamicId)

@@ -3,6 +3,7 @@ import SwiftUI
 private struct BangumiActivationTaskID: Hashable {
     let isActive: Bool
     let seasonId: Int
+    let historyEpisode: BangumiHistoryEpisode?
 }
 
 private struct BangumiErrorAlert {
@@ -14,11 +15,15 @@ struct BangumiDetailView: View {
     @AppMotion private var motion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let seasonId: Int
+    let historyEpisode: BangumiHistoryEpisode?
     @State private var activeSeasonId: Int
     @State private var routePosition: PlayerRoutePosition?
 
-    init(seasonId: Int, routePosition: PlayerRoutePosition? = nil) {
+    init(
+        seasonId: Int, routePosition: PlayerRoutePosition? = nil, historyEpisode: BangumiHistoryEpisode? = nil
+    ) {
         self.seasonId = seasonId
+        self.historyEpisode = historyEpisode
         _activeSeasonId = State(initialValue: seasonId)
         _routePosition = State(initialValue: routePosition)
     }
@@ -165,7 +170,15 @@ struct BangumiDetailView: View {
     private func activateIfNeeded() async {
         guard isActiveBangumiRoute else { return }
         player.endForeignOwnerForRouteActivation(incomingOwner: pgcOwner)
-        await viewModel.load(seasonId: activeSeasonId)
+        await loadActiveSeason()
+    }
+
+    private func loadActiveSeason() async {
+        await viewModel.load(seasonId: activeSeasonId, historyEpisode: activeHistoryEpisode)
+    }
+
+    private var activeHistoryEpisode: BangumiHistoryEpisode? {
+        activeSeasonId == seasonId ? historyEpisode : nil
     }
 
     private func switchToSeason(_ targetSeasonId: Int) {
@@ -416,7 +429,8 @@ struct BangumiDetailView: View {
             isActive: isActiveBangumiRoute,
             activationID: BangumiActivationTaskID(
                 isActive: isActiveBangumiRoute,
-                seasonId: activeSeasonId
+                seasonId: activeSeasonId,
+                historyEpisode: activeHistoryEpisode
             ),
             onDepart: {
                 if activeSeasonId != seasonId {
@@ -555,7 +569,7 @@ struct BangumiDetailView: View {
                 Text(error)
             } actions: {
                 Button("Retry") {
-                    Task { await viewModel.load(seasonId: activeSeasonId) }
+                    Task { await loadActiveSeason() }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.biliAccent)

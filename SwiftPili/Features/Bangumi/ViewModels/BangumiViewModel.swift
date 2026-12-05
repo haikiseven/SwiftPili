@@ -145,6 +145,7 @@ final class BangumiViewModel {
 
     private var seasonId = 0
     private var loadedSeasonId: Int?
+    private var acceptedHistoryEpisode: BangumiHistoryEpisode?
     private var episodePlaybackRequestSerial: UInt64 = 0
     private var fetchedSkipSegments: [Int: [PlaybackSkipSegment]] = [:]
 
@@ -318,11 +319,20 @@ final class BangumiViewModel {
         return episodes.first(where: { $0.aid == pending.aid && $0.cid == pending.cid })
     }
 
-    func load(seasonId: Int) async {
+    func load(seasonId: Int, historyEpisode: BangumiHistoryEpisode? = nil) async {
         guard !Task.isCancelled else { return }
         let owner = PlayerViewModel.pgcOwner(seasonId)
-        let pendingJumpEpisodeId = BangumiEpisodeJumpRequest.shared.peekPreferredEpisodeId(forSeasonId: seasonId)
-        if isLiveReactivation(seasonId: seasonId, owner: owner) {
+        let initialHistoryEpisode = historyEpisode == acceptedHistoryEpisode ? nil : historyEpisode
+        let scheduleJump = BangumiEpisodeJumpRequest.shared
+        let pendingJumpEpisodeId: Int?
+        if historyEpisode != nil {
+            // History carries its own episode intent. Retire any older jump for this season before awaiting.
+            if initialHistoryEpisode != nil { _ = scheduleJump.consumePreferredEpisodeId(forSeasonId: seasonId) }
+            pendingJumpEpisodeId = nil
+        } else {
+            pendingJumpEpisodeId = scheduleJump.peekPreferredEpisodeId(forSeasonId: seasonId)
+        }
+        if initialHistoryEpisode == nil, isLiveReactivation(seasonId: seasonId, owner: owner) {
             let jumpDecision = BangumiCachedJumpDecision.evaluate(
                 pendingJumpEpisodeId: pendingJumpEpisodeId,
                 selectedEpisodeId: selectedEpisodeId,
@@ -353,7 +363,8 @@ final class BangumiViewModel {
                 return
             }
         }
-        if loadedSeasonId == seasonId,
+        if initialHistoryEpisode == nil,
+           loadedSeasonId == seasonId,
            let cachedSeason = season,
            error == nil,
            let lease = playerLease,
@@ -409,17 +420,35 @@ final class BangumiViewModel {
         episodePlaybackRequestSerial &+= 1
         self.seasonId = seasonId
         let departures = routeDepartures
+        let metadataAccount = BlocklistManager.AccountSource.capture()
         isLoading = true
         error = nil
         let traceToken = StartupTrace.begin("pgc-detail")
         startupTraceToken = traceToken
         let lease = PlayerViewModel.shared.claimOwnerLease(owner: owner)
         playerLease = lease
-        defer { isLoading = false }
+        defer {
+            if playerLease == lease, routeDepartures == departures { isLoading = false }
+        }
 
         do {
-            let info = try await PGCAPI.getSeason(seasonId: seasonId)
-            guard admitsLoad(departures: departures, lease: lease) else { return }
+            let requestedEpisodeId = initialHistoryEpisode?.id ?? pendingJumpEpisodeId
+            let info = try await PGCAPI.getSeason(seasonId: seasonId, episodeId: requestedEpisodeId)
+            guard !Task.isCancelled, admitsLoad(departures: departures, lease: lease) else { return }
+            let historySelection: (hint: BangumiHistoryEpisode, episode: PGCSeasonInfo.Episode)?
+            if let history = initialHistoryEpisode {
+                guard info.seasonId == seasonId,
+                      let episode = info.episode(withId: history.id),
+                      let aid = episode.aid, aid > 0, let cid = episode.cid, cid > 0 else {
+                    error = String(localized: "Episode unavailable")
+                    PlayerViewModel.shared.endOwnerPlayback(lease: lease)
+                    StartupTrace.abort("history-episode-unavailable", token: traceToken)
+                    return
+                }
+                historySelection = (history, episode)
+            } else {
+                historySelection = nil
+            }
             season = info
             loadedSeasonId = seasonId
             fetchedSkipSegments = [:]
@@ -429,6 +458,31 @@ final class BangumiViewModel {
                 Task { [weak self] in
                     await self?.refreshFollowStatus(seasonId: targetSeasonId)
                 }
+            }
+            let cloudProgress = metadataAccount == BlocklistManager.AccountSource.capture()
+                ? info.userStatus?.progress : nil
+            if let historySelection {
+                let seasonResume = cloudProgress?.lastEpId == historySelection.episode.id
+                    ? cloudProgress?.lastTime.map(TimeInterval.init) : nil
+                await play(
+                    episode: historySelection.episode,
+                    cloudFallbackSeconds: seasonResume,
+                    historyEpisode: historySelection.hint
+                )
+                return
+            }
+            if let preferredEpisodeId = pendingJumpEpisodeId {
+                _ = BangumiEpisodeJumpRequest.shared.consumePreferredEpisodeId(forSeasonId: seasonId)
+                guard let episode = info.episode(withId: preferredEpisodeId) else {
+                    error = String(localized: "Episode unavailable")
+                    PlayerViewModel.shared.endOwnerPlayback(lease: lease)
+                    StartupTrace.abort("requested-episode-unavailable", token: traceToken)
+                    return
+                }
+                let seasonResume = cloudProgress?.lastEpId == episode.id
+                    ? cloudProgress?.lastTime.map(TimeInterval.init) : nil
+                await play(episode: episode, cloudFallbackSeconds: seasonResume)
+                return
             }
             let allEpisodes = info.allEpisodes
             let mainEpisodes = info.episodes ?? []
@@ -440,16 +494,6 @@ final class BangumiViewModel {
                 error = String(localized: "This season has no playable episodes.")
                 PlayerViewModel.shared.endOwnerPlayback(lease: lease)
                 StartupTrace.abort("no-playable-episode", token: traceToken)
-                return
-            }
-
-            if let preferredEpisodeId = BangumiEpisodeJumpRequest.shared.consumePreferredEpisodeId(forSeasonId: seasonId),
-               let targetEpisode = info.episode(withId: preferredEpisodeId) {
-                PlayerLog.log(
-                    "[BangumiVM] schedule jump matched \(targetEpisode.indexLabel) " +
-                    "(epId=\(targetEpisode.id))"
-                )
-                await play(episode: targetEpisode)
                 return
             }
 
@@ -466,10 +510,15 @@ final class BangumiViewModel {
                 return
             }
 
-            let cloudSeconds = info.userStatus?.progress?.lastTime.map(TimeInterval.init)
+            if historyEpisode != nil, let selectedEpisode {
+                await play(episode: selectedEpisode)
+                return
+            }
+
+            let cloudSeconds = cloudProgress?.lastTime.map(TimeInterval.init)
             let laterMatch: PGCSeasonInfo.Episode? = {
                 guard PlayerViewModel.resumePlayback,
-                      let lastEpId = info.userStatus?.progress?.lastEpId,
+                      let lastEpId = cloudProgress?.lastEpId,
                       let match = info.episode(withId: lastEpId),
                       match.aid != nil, match.cid != nil,
                       match.id != initialEpisode.id
@@ -488,7 +537,7 @@ final class BangumiViewModel {
                     departures: departures,
                     lease: lease
                 )
-            } else if let progress = info.userStatus?.progress, progress.lastEpId == initialEpisode.id {
+            } else if let progress = cloudProgress, progress.lastEpId == initialEpisode.id {
                 PlayerLog.log("[BangumiVM] cloud progress on first episode — resuming in place at \(progress.lastTime ?? 0)s")
                 await play(episode: initialEpisode, cloudFallbackSeconds: cloudSeconds)
             } else {
@@ -496,7 +545,7 @@ final class BangumiViewModel {
                 await play(episode: initialEpisode)
             }
         } catch {
-            guard admitsLoad(departures: departures, lease: lease) else {
+            guard !Task.isCancelled, admitsLoad(departures: departures, lease: lease) else {
                 StartupTrace.abort("stale-page-request", token: traceToken)
                 PlayerLog.log("[BangumiVM] load ended quietly — route departed or lease replaced")
                 return
@@ -616,11 +665,15 @@ final class BangumiViewModel {
         commentFeedback = CommentLoadFeedback()
     }
 
-    func play(episode: PGCSeasonInfo.Episode, cloudFallbackSeconds: TimeInterval? = nil) async {
+    func play(
+        episode: PGCSeasonInfo.Episode,
+        cloudFallbackSeconds: TimeInterval? = nil,
+        historyEpisode: BangumiHistoryEpisode? = nil
+    ) async {
         guard !Task.isCancelled else { return }
         let departures = routeDepartures
         dismissContinueBanner()
-        guard let aid = episode.aid, let cid = episode.cid else {
+        guard let aid = episode.aid, aid > 0, let cid = episode.cid, cid > 0 else {
             PlayerLog.log("[BangumiVM] episode \(episode.id) has no aid/cid (badge=\(episode.badge ?? "-"))")
             if let lease = playerLease,
                PlayerViewModel.shared.isCurrentOwner(lease),
@@ -658,7 +711,6 @@ final class BangumiViewModel {
 
         loadInitialComments(from: commentSource)
 
-        PlayerViewModel.shared.pgcSeasonContext = (sid: seasonId, type: season?.type)
         PlayerViewModel.shared.setAmbientCoverURL(
             episode.cover ?? season?.cover,
             ownerLease: lease
@@ -681,38 +733,38 @@ final class BangumiViewModel {
             )
             resumeAt = nil
         } else {
-            let resumeLookup = await PlayerViewModel.serverResumePoint(
+            let account = BlocklistManager.AccountSource.capture()
+            let history = historyEpisode.flatMap {
+                $0.account == account && $0.matchesMedia(id: episode.id, aid: aid, cid: cid) ? $0 : nil
+            }
+            let resumeMetadata = await PlayerViewModel.serverResumeMetadata(
                 aid: aid,
                 cid: cid,
+                duration: TimeInterval(history?.duration ?? 0),
                 ownerLease: lease
             )
-            guard admitsEpisodePlayback(
+            guard !Task.isCancelled, admitsEpisodePlayback(
                 requestSerial: requestSerial,
                 departures: departures,
                 lease: lease
             ) else { return }
-            guard case .load(let resolvedResumeAt) = resumeLookup.loadDecision(
-                cloudFallbackSeconds: cloudFallbackSeconds
-            ) else {
+            let decision = episodeResumeDecision(
+                resumeMetadata, cid: cid, lease: lease, account: account,
+                history: history, cloudSeconds: cloudFallbackSeconds
+            )
+            guard case .load(let resolvedResumeAt) = decision else {
                 if let token = startupTraceToken {
                     StartupTrace.abort("resume-lookup-cancelled", token: token)
                 }
                 PlayerLog.log("[BangumiVM] episode load aborted — resume lookup cancelled aid=\(aid) cid=\(cid)")
                 return
             }
-            guard !Task.isCancelled else { return }
-            if resumeLookup == .noHistory, let fallback = resolvedResumeAt {
-                PlayerLog.log("[BangumiVM] using season-progress last_time as resume point: \(Int(fallback))s")
-            }
             resumeAt = resolvedResumeAt
         }
 
-        SponsorBlockManager.shared.clear()
-
-        PlayerViewModel.shared.setAmbientCoverURL(
-            episode.cover ?? season?.cover,
-            ownerLease: lease
-        )
+        // Commit the opening episode once this request can enter the player.
+        // A cancelled metadata or resume request leaves the history choice available for retry.
+        if let historyEpisode { acceptedHistoryEpisode = historyEpisode }
 
         await PlayerViewModel.shared.loadVOD(
             aid: aid, cid: cid, bvid: episode.bvid, source: .pgc(epId: episode.id), resumeAt: resumeAt,
@@ -734,7 +786,6 @@ final class BangumiViewModel {
             lease: lease
         ) else { return }
 
-        PlayerViewModel.shared.pgcSeasonContext = (sid: seasonId, type: season?.type)
         installBangumiPlaybackQueue(currentEpisodeId: episode.id)
         applyNowPlaying(for: episode)
         syncMiniPlayerSessionIfActive(for: episode, lease: lease)
@@ -775,6 +826,34 @@ final class BangumiViewModel {
                 PlayerLog.log("[BangumiVM] ep\(episode.id): no OP/ED marks from season API (skip=\(episode.skip == nil ? "absent" : "present-but-empty")), v1 clip_info, or v2 business info — nothing to auto-skip")
             }
         }
+    }
+
+    private func episodeResumeDecision(
+        _ metadata: ServerResumeMetadata,
+        cid: Int,
+        lease: PlayerOwnerLease,
+        account: BlocklistManager.AccountSource?,
+        history: BangumiHistoryEpisode?,
+        cloudSeconds: TimeInterval?
+    ) -> ServerResumeLookup.LoadDecision {
+        guard metadata.lookup != .cancelled else { return .abort }
+        guard account == BlocklistManager.AccountSource.capture() else {
+            PlayerViewModel.shared.clearPlayerInfoHandoff(matching: lease)
+            return .load(resumeAt: nil)
+        }
+        guard PlayerViewModel.resumePlayback else { return .load(resumeAt: nil) }
+        let lookup: ServerResumeLookup
+        if let lastCid = metadata.lastPlayCid, lastCid > 0, lastCid != cid {
+            lookup = .noHistory
+        } else {
+            lookup = metadata.lookup
+        }
+        guard lookup == .noHistory else { return lookup.loadDecision() }
+        if let history {
+            let historyLookup = history.resumeLookup
+            if historyLookup != .noHistory { return historyLookup.loadDecision() }
+        }
+        return lookup.loadDecision(cloudFallbackSeconds: cloudSeconds)
     }
 
     private func applyNowPlaying(for episode: PGCSeasonInfo.Episode) {

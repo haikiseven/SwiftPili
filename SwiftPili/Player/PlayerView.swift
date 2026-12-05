@@ -190,6 +190,7 @@ struct PlayerView: View {
     private static let keyboardHUDNotification = Notification.Name("SwiftPili.PlayerKeyboardHUD")
 
     @State private var showSponsorBlock = false
+    @State private var showCommentsSheet = false
     @State private var keyboardVolumeHUDVisible = false
     @State private var keyboardBannerHUD: KeyboardBannerHUD?
     @State private var keyboardHUDDismissTask: Task<Void, Never>?
@@ -235,6 +236,20 @@ struct PlayerView: View {
         (isInlinePortraitImmersive
             || (isFullscreenPresentation && vm.isPortraitContent && !isFullscreenLandscapePresentation && vm.portraitFullscreenContext != nil))
             && vm.mode != .live
+    }
+
+    private var portraitCommentContext: PlayerPortraitFullscreenContext? {
+        guard isOwner,
+              isInlinePortraitImmersive || (surfaceRole == .fullscreen && vm.isFullscreen && vm.isPortraitContent),
+              let context = vm.portraitFullscreenContext, context.ownerLease == screenLease,
+              !context.commentsClosed, context.makeCommentsSheetView != nil else { return nil }
+        return context
+    }
+
+    private func openPortraitComments() {
+        guard portraitCommentContext != nil else { return }
+        showCommentsSheet = true
+        dismissAllSidePanels()
     }
 
     private var usesLandscapeDanmakuDrawer: Bool {
@@ -286,6 +301,7 @@ struct PlayerView: View {
             || subtitlePanelPresented
             || playlistPanelPresented
             || showSponsorBlock
+            || showCommentsSheet
             || landscapeEnhancementPresentation != nil
             || landscapeEqualizerPresentation != nil
     }
@@ -715,86 +731,8 @@ struct PlayerView: View {
                     .zIndex(1)
             }
 
-            ZStack {
-                if !isActiveCastingForOwner {
-                    if isPortraitImmersiveFullscreen {
-                        let showsPortraitChrome = !isFullscreenTransitioning
-                            && (isInlinePortraitImmersive || vm.isFullscreen)
-                        if isInlinePortraitImmersive || surfaceRole == .inline || vm.isFullscreen {
-                            PlayerPortraitFullscreenChrome(
-                                player: vm,
-                                owner: owner,
-                                isCurrentOwner: isOwner,
-                                screenLease: screenLease,
-                                presentationReceipt: presentationReceipt,
-                                fullscreenHostIdentity: fullscreenHostIdentity,
-                                gestureDisplay: gestureDisplay,
-                                chromeInsets: chromeInsets,
-                                isScrubbingOrFastForwarding: swipeSeekActive
-                                    || isSeeking
-                                    || surfaceHoldEngaged
-                                    || isDraggingHairlineBar,
-                                isPlaybackUnavailable: isPlaybackUnavailable,
-                                isPlaybackEnded: isPlaybackEnded,
-                                doubleTapLikePulse: doubleTapLikePulse,
-                                danmakuPanelPresented: $danmakuPanelPresented,
-                                subtitlePanelPresented: $subtitlePanelPresented,
-                                showSponsorBlock: $showSponsorBlock,
-                                isDraggingHairlineBar: $isDraggingHairlineBar
-                            )
-                            .opacity(showsPortraitChrome ? 1 : 0)
-                            .allowsHitTesting(showsPortraitChrome)
-                            .animation(controlAnimation, value: isFullscreenTransitioning)
-                            .transition(.opacity)
-                        }
-                    } else {
-                        let showsControlsOverlay = (vm.showControls || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded)
-                            && !isFullscreenTransitioning
-                            && (surfaceRole == .inline || vm.isFullscreen)
-                        if surfaceRole == .inline || vm.isFullscreen {
-                            PlayerControlsOverlay(
-                                player: vm,
-                                owner: owner,
-                                isCurrentOwner: isOwner,
-                                screenLease: screenLease,
-                                presentationReceipt: presentationReceipt,
-                                fullscreenHostIdentity: fullscreenHostIdentity,
-                                gestureDisplay: gestureDisplay,
-                                liveQualityControl: liveQualityControl,
-                                pageNavigationActions: pageNavigationActions,
-                                showsAnimeOptions: showsAnimeOptions,
-                                chromeInsets: chromeInsets,
-                                transportPlacement: transportPlacement,
-                                suppressTransportRow: isPlaybackUnavailable,
-                                containerHeight: resolvedContainerHeight,
-                                suppressScrubPreview: swipeSeekActive,
-                                controlAnimation: controlAnimation,
-                                danmakuPanelPresented: $danmakuPanelPresented,
-                                subtitlePanelPresented: $subtitlePanelPresented,
-                                showSponsorBlock: $showSponsorBlock,
-                                playlistPanelPresented: $playlistPanelPresented,
-                                onOpenVideoEnhancementDrawer: usesLandscapeDanmakuDrawer ? { request in
-                                    withAnimation(controlAnimation) {
-                                        landscapeEnhancementPresentation = request
-                                    }
-                                } : nil,
-                                onOpenEqualizerDrawer: usesLandscapeDanmakuDrawer ? { request in
-                                    withAnimation(controlAnimation) {
-                                        landscapeEqualizerPresentation = request
-                                    }
-                                } : nil
-                            )
-                            .opacity(showsControlsOverlay ? 1 : 0)
-                            .allowsHitTesting(showsControlsOverlay)
-                            .animation(controlAnimation, value: isFullscreenTransitioning)
-                            .animation(controlAnimation, value: showsControlsOverlay)
-                            .transition(.opacity)
-                        }
-                    }
-                }
-            }
-            .animation(controlAnimation, value: isPortraitImmersiveFullscreen)
-            .zIndex(2)
+            playbackControls(isFullscreenTransitioning: isFullscreenTransitioning)
+                .zIndex(2)
 
             if isActiveCastingForOwner {
                 PlayerCastingStageOverlay(
@@ -843,6 +781,91 @@ struct PlayerView: View {
                 style: .continuous
             )
         )
+    }
+
+    private func playbackControls(isFullscreenTransitioning: Bool) -> some View {
+        let openComments: (() -> Void)? = portraitCommentContext == nil ? nil : { openPortraitComments() }
+        return ZStack {
+            if !isActiveCastingForOwner {
+                if isPortraitImmersiveFullscreen {
+                    let showsPortraitChrome = !isFullscreenTransitioning
+                        && (isInlinePortraitImmersive || vm.isFullscreen)
+                    if isInlinePortraitImmersive || surfaceRole == .inline || vm.isFullscreen {
+                        PlayerPortraitFullscreenChrome(
+                            player: vm,
+                            owner: owner,
+                            isCurrentOwner: isOwner,
+                            screenLease: screenLease,
+                            presentationReceipt: presentationReceipt,
+                            fullscreenHostIdentity: fullscreenHostIdentity,
+                            gestureDisplay: gestureDisplay,
+                            chromeInsets: chromeInsets,
+                            isScrubbingOrFastForwarding: swipeSeekActive
+                                || isSeeking
+                                || surfaceHoldEngaged
+                                || isDraggingHairlineBar,
+                            isPlaybackUnavailable: isPlaybackUnavailable,
+                            isPlaybackEnded: isPlaybackEnded,
+                            doubleTapLikePulse: doubleTapLikePulse,
+                            danmakuPanelPresented: $danmakuPanelPresented,
+                            subtitlePanelPresented: $subtitlePanelPresented,
+                            showSponsorBlock: $showSponsorBlock,
+                            isDraggingHairlineBar: $isDraggingHairlineBar,
+                            onOpenComments: openComments
+                        )
+                        .opacity(showsPortraitChrome ? 1 : 0)
+                        .allowsHitTesting(showsPortraitChrome)
+                        .animation(controlAnimation, value: isFullscreenTransitioning)
+                        .transition(.opacity)
+                    }
+                } else {
+                    let showsControlsOverlay = (vm.showControls || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded)
+                        && !isFullscreenTransitioning
+                        && (surfaceRole == .inline || vm.isFullscreen)
+                    if surfaceRole == .inline || vm.isFullscreen {
+                        PlayerControlsOverlay(
+                            player: vm,
+                            owner: owner,
+                            isCurrentOwner: isOwner,
+                            screenLease: screenLease,
+                            presentationReceipt: presentationReceipt,
+                            fullscreenHostIdentity: fullscreenHostIdentity,
+                            gestureDisplay: gestureDisplay,
+                            liveQualityControl: liveQualityControl,
+                            pageNavigationActions: pageNavigationActions,
+                            showsAnimeOptions: showsAnimeOptions,
+                            chromeInsets: chromeInsets,
+                            transportPlacement: transportPlacement,
+                            suppressTransportRow: isPlaybackUnavailable,
+                            containerHeight: resolvedContainerHeight,
+                            suppressScrubPreview: swipeSeekActive,
+                            controlAnimation: controlAnimation,
+                            danmakuPanelPresented: $danmakuPanelPresented,
+                            subtitlePanelPresented: $subtitlePanelPresented,
+                            showSponsorBlock: $showSponsorBlock,
+                            playlistPanelPresented: $playlistPanelPresented,
+                            onOpenComments: openComments,
+                            onOpenVideoEnhancementDrawer: usesLandscapeDanmakuDrawer ? { request in
+                                withAnimation(controlAnimation) {
+                                    landscapeEnhancementPresentation = request
+                                }
+                            } : nil,
+                            onOpenEqualizerDrawer: usesLandscapeDanmakuDrawer ? { request in
+                                withAnimation(controlAnimation) {
+                                    landscapeEqualizerPresentation = request
+                                }
+                            } : nil
+                        )
+                        .opacity(showsControlsOverlay ? 1 : 0)
+                        .allowsHitTesting(showsControlsOverlay)
+                        .animation(controlAnimation, value: isFullscreenTransitioning)
+                        .animation(controlAnimation, value: showsControlsOverlay)
+                        .transition(.opacity)
+                    }
+                }
+            }
+        }
+        .animation(controlAnimation, value: isPortraitImmersiveFullscreen)
     }
 
     @ViewBuilder
@@ -1202,7 +1225,19 @@ struct PlayerView: View {
                             .appStandardSheetSurface()
                     }
             }
-        return applyPanelExclusivityListeners(to: withSheets)
+        let withComments = withSheets
+            .background {
+                Color.clear.sheet(isPresented: $showCommentsSheet, onDismiss: syncSettingsHoldIfOwner) {
+                    if let makeComments = portraitCommentContext?.makeCommentsSheetView {
+                        makeComments()
+                            .appStandardSheetSurface()
+                    }
+                }
+            }
+            .onChange(of: portraitCommentContext?.aid) { _, _ in
+                showCommentsSheet = false
+            }
+        return applyPanelExclusivityListeners(to: withComments)
     }
 
     private func applyPanelExclusivityListeners<Content: View>(to content: Content) -> some View {

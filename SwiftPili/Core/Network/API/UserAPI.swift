@@ -28,21 +28,25 @@ enum UserAPI {
     }
 
     static func getHistory(
-        max: Int = 0,
-        viewAt: Int = 0,
+        cursor: HistoryResult.HistoryCursor = .initial,
         ps: Int = 20,
-        type: String = ""
+        kind: HistoryItemKind = .all
     ) async throws(BiliError) -> HistoryResult {
-        var params: [String: String] = ["max": String(max), "view_at": String(viewAt), "ps": String(ps)]
-        let trimmedType = type.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedType.isEmpty {
-            params["type"] = trimmedType
-            params["business"] = trimmedType
+        let feed: String = switch kind {
+        case .all, .bangumi: "all"
+        case .video, .live, .article: kind.rawValue
+        }
+        var params = [
+            "max": String(cursor.max), "view_at": String(cursor.viewAt), "ps": String(ps), "type": feed,
+        ]
+        if let business = cursor.business, !business.isEmpty {
+            params["business"] = business
         }
         return try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/web-interface/history/cursor",
-                params: params
+                params: params,
+                signType: .none
             ),
             type: HistoryResult.self
         )
@@ -1062,14 +1066,15 @@ enum UserAPI {
         )
     }
 
-    static func getRelation(mid: Int) async throws(BiliError) -> RelationResult {
+    static func getRelation(
+        mid: Int, authentication: RelationMutationAuthentication? = nil
+    ) async throws(BiliError) -> RelationResult {
         try await BiliAPIClient.shared.request(
             BiliEndpoint(
-                path: "/x/relation",
-                params: ["fid": String(mid)],
-
+                path: "/x/relation", params: ["fid": String(mid)], headers: authentication?.headers ?? [:]
             ),
-            type: RelationResult.self
+            type: RelationResult.self,
+            cookiePolicy: authentication == nil ? .shared : .isolated
         )
     }
 }

@@ -5,6 +5,7 @@ struct MineHistorySection: View {
     @Environment(AppCoordinator.self) private var coordinator
 
     var body: some View {
+        let account = viewModel.historyAccount
         Section {
             if viewModel.history.isEmpty {
                 HStack(spacing: 8) {
@@ -18,10 +19,9 @@ struct MineHistorySection: View {
                 .padding(.vertical, 6)
             } else {
                 ForEach(viewModel.history.prefix(3)) { item in
-                    VideoNavigationButton(target: VideoRouteTarget.make(
-                        bvid: item.bvid, aid: item.kid, title: item.title, coverURL: item.cover,
-                        ownerName: item.authorName, durationSeconds: item.duration
-                    )) {
+                    ZoomSourceButton(id: item.id, isEnabled: HistoryItemRouting.destination(for: item) != nil) { zoom in
+                        HistoryItemRouting.open(item, in: coordinator, account: account, zoom: zoom)
+                    } label: {
                         historyRow(item)
                             .contentShape(Rectangle())
                     }
@@ -60,7 +60,7 @@ struct MineHistorySection: View {
         }
         return HStack(alignment: .top, spacing: RowGeometry.coverToTextSpacing) {
             ZStack(alignment: .bottomTrailing) {
-                VideoCoverImage(sources: VideoCoverSources(widescreen: item.cover), width: Self.coverWidth)
+                VideoCoverImage(sources: HistoryItemRouting.coverSources(for: item), width: Self.coverWidth)
                     .videoCoverFrame(cornerRadius: AppRadius.thumbnail)
 
                 if let progressFraction {
@@ -97,11 +97,11 @@ struct MineHistorySection: View {
                 Spacer(minLength: 0)
 
                 HStack(spacing: 8) {
-                    if !item.authorName.isEmpty {
-                        Text(item.authorName)
+                    if !item.attribution.isEmpty {
+                        Text(item.attribution)
                             .lineLimit(1)
                     }
-                    if !item.authorName.isEmpty, item.viewAt > 0 {
+                    if !item.attribution.isEmpty, item.viewAt > 0 {
                         Spacer(minLength: 8)
                     }
                     if item.viewAt > 0 {

@@ -1610,7 +1610,11 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     @ObservationIgnored var sponsorSkippedUUIDs: Set<String> = []
     @ObservationIgnored var lastSponsorSkipAt: CFTimeInterval = 0
 
-    var pendingSponsorManualSegment: SponsorSegment?
+    var sponsorManualCandidate: SponsorSegment?
+    var pendingSponsorManualSegment: SponsorSegment? {
+        guard let candidate = sponsorManualCandidate, candidate.source == sponsorBlockSource else { return nil }
+        return candidate
+    }
 
     var sponsorMutedUUID: String?
 
@@ -1905,6 +1909,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
             mediaResetRecovery.invalidate()
         }
         let stoppingOwner = currentOwnerLease
+        if reason != .internalReload { SponsorBlockManager.shared.selectPlayback(nil) }
         resetMultiConnectionDisplay()
         loadGeneration += 1
         ambientStoryboardRequest = nil
@@ -2026,7 +2031,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         pendingHistoryResumeNotice = nil
         pendingPartLocationNotice = nil
         dismissNoticeBanner()
-        pendingSponsorManualSegment = nil
+        sponsorManualCandidate = nil
         sponsorMutedUUID = nil
         if reason == .ownerExit {
             releaseAllMute()

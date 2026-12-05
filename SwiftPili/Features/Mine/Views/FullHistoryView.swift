@@ -24,7 +24,7 @@ struct FullHistoryView: View {
     }
 
     private var showsInitialPlaceholder: Bool {
-        model.items.isEmpty && (model.isLoading || (!model.hasLoaded && model.loadError == nil))
+        model.items.isEmpty && !model.hasLoaded && (model.isLoading || model.loadError == nil)
     }
 
     private var sections: [MineLibraryRowSection] {
@@ -38,12 +38,12 @@ struct FullHistoryView: View {
                 nil
             }
             return MineLibraryCardItem(
-                id: .int(item.id),
+                id: .string(item.id),
                 title: item.title,
-                sources: VideoCoverSources(widescreen: item.cover),
+                sources: HistoryItemRouting.coverSources(for: item),
                 duration: item.duration,
-                subtitle: item.authorName,
-                footer: .text(FormatUtils.timeAgo(from: item.viewAt)),
+                subtitle: item.attribution,
+                footer: item.viewAt > 0 ? .text(FormatUtils.timeAgo(from: item.viewAt)) : .none,
                 watchProgress: watchProgress,
                 isSelectable: true,
                 isUnavailable: false,
@@ -97,28 +97,28 @@ struct FullHistoryView: View {
                     Task { await model.retry() }
                 },
                 onSelectItem: { id in
-                    guard case .int(let kid) = id,
-                          let item = model.items.first(where: { $0.id == kid }) else { return }
-                    openHistoryItem(item)
+                    guard case .string(let key) = id,
+                          let item = model.items.first(where: { $0.id == key }) else { return }
+                    HistoryItemRouting.open(item, in: coordinator, account: model.account)
                 },
                 makeTrailingMenu: { id, sourceView in
-                    guard case .int(let kid) = id,
-                          let item = model.items.first(where: { $0.id == kid }) else {
+                    guard case .string(let key) = id,
+                          let item = model.items.first(where: { $0.id == key }) else {
                         return nil
                     }
                     return makeItemMenu(for: item, sourceView: sourceView)
                 },
                 makeContextMenu: { id in
                     guard !model.isMutating,
-                          case .int(let kid) = id,
-                          let item = model.items.first(where: { $0.id == kid }) else {
+                          case .string(let key) = id,
+                          let item = model.items.first(where: { $0.id == key }) else {
                         return nil
                     }
                     return makeItemMenu(for: item, sourceView: nil)
                 },
                 onSwipeDelete: { id in
-                    guard case .int(let kid) = id,
-                          let item = model.items.first(where: { $0.id == kid }) else {
+                    guard case .string(let key) = id,
+                          let item = model.items.first(where: { $0.id == key }) else {
                         return
                     }
                     model.deleteItem(item)
@@ -188,6 +188,14 @@ struct FullHistoryView: View {
                     MessageLoadFailureView(message: error) {
                         Task { await model.retry() }
                     }
+                } else if model.isLoading {
+                    ProgressView()
+                } else if model.hasMore {
+                    Button("Continue Loading") {
+                        Task { await model.loadMore() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
                 } else {
                     ContentUnavailableView("No Watch History", systemImage: "clock.arrow.circlepath")
                 }
@@ -257,25 +265,6 @@ struct FullHistoryView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color.biliAccent.opacity(0.10))
-    }
-
-    private func openHistoryItem(_ item: HistoryResult.HistoryItem) {
-        guard let destination = HistoryItemRouting.destination(for: item) else { return }
-        switch destination {
-        case .video(let target):
-            coordinator.navigateToVideo(target)
-        case .bangumi(let seasonId, let episodeId):
-            if let episodeId {
-                BangumiEpisodeJumpRequest.shared.request(seasonId: seasonId, episodeId: episodeId)
-            } else {
-                BangumiEpisodeJumpRequest.shared.clear()
-            }
-            coordinator.navigate(to: .bangumiDetail(seasonId))
-        case .liveRoom(let roomId):
-            coordinator.navigate(to: .liveRoom(roomId))
-        case .article(let cvid):
-            coordinator.navigate(to: .articleReader(cvid))
-        }
     }
 
     private func videoURL(for item: HistoryResult.HistoryItem) -> URL? {
@@ -351,20 +340,16 @@ private final class FullHistoryListModel {
     private(set) var actionError: String?
     var notice: ToastMessage?
     private var cursor: HistoryResult.HistoryCursor?
+    private var seenCursors: Set<HistoryResult.HistoryCursor> = []
     private(set) var hasMore = true
     private var lastFailureWasRefresh = false
     private var loadRequestID: UUID?
     private var mutationID: UUID?
     @ObservationIgnored private var loadWork: Task<Void, Never>?
-    private let accountRevision = AccountManager.shared.identityRevision
-    private let accountID = AccountManager.shared.activeMid
-    private let sessionGeneration = AuthManager.shared.sessionGeneration
+    let account = BlocklistManager.AccountSource.capture()
 
     private var isCurrentSource: Bool {
-        AccountManager.shared.identityRevision == accountRevision
-            && AccountManager.shared.activeMid == accountID
-            && AuthManager.shared.dedeUserID == accountID
-            && AuthManager.shared.sessionGeneration == sessionGeneration
+        account != nil && account == BlocklistManager.AccountSource.capture()
     }
 
     func clearActionError() { actionError = nil }
@@ -459,7 +444,7 @@ private final class FullHistoryListModel {
         loadRequestID = requestID
         loadError = nil
         lastFailureWasRefresh = false
-        let work = Task { await fetchPage(requestID, max: 0, viewAt: 0, replaces: true) }
+        let work = Task { await fetchPage(requestID, cursor: .initial, replaces: true) }
         loadWork = work
         defer {
             if loadRequestID == requestID {
@@ -492,13 +477,12 @@ private final class FullHistoryListModel {
         guard loadRequestID == nil || loadWork?.isCancelled == true else { return }
         loadWork?.cancel()
         let requestID = UUID()
-        let requestedMax = cursor?.max ?? 0
-        let requestedViewAt = cursor?.viewAt ?? 0
+        let requestedCursor = cursor ?? .initial
         loadRequestID = requestID
         loadError = nil
         lastFailureWasRefresh = false
         let work = Task {
-            await fetchPage(requestID, max: requestedMax, viewAt: requestedViewAt, replaces: false)
+            await fetchPage(requestID, cursor: requestedCursor, replaces: false)
         }
         loadWork = work
         defer {
@@ -516,33 +500,30 @@ private final class FullHistoryListModel {
 
     private func fetchPage(
         _ requestID: UUID,
-        max requestedMax: Int,
-        viewAt requestedViewAt: Int,
+        cursor requestedCursor: HistoryResult.HistoryCursor,
         replaces: Bool
     ) async {
         guard isCurrent(requestID) else { return }
         do {
-            let result = try await UserAPI.getHistory(
-                max: requestedMax,
-                viewAt: requestedViewAt,
-                type: selectedKind.rawValue
-            )
+            let kind = selectedKind
+            let result = try await UserAPI.getHistory(cursor: requestedCursor, kind: kind)
             guard isCurrent(requestID) else { return }
-            guard let page = result.list else {
+            guard let rawPage = result.list else {
                 throw BiliError.decodingFailed(DecodingError.dataCorrupted(.init(
                     codingPath: [], debugDescription: "Missing history list"
                 )))
             }
+            let page = rawPage.filter { kind == .all || $0.kind == kind }
             if replaces {
+                seenCursors.removeAll()
                 items = FeedCollectionPolicy.replaceDeduplicated(page, id: \.id)
             } else {
                 FeedCollectionPolicy.appendDeduplicated(to: &items, incoming: page, id: \.id)
             }
+            seenCursors.insert(requestedCursor)
             cursor = result.cursor
             hasLoaded = true
-            hasMore = !page.isEmpty && result.cursor.map {
-                $0.max != requestedMax || $0.viewAt != requestedViewAt
-            } == true
+            hasMore = !rawPage.isEmpty && result.cursor.map { !seenCursors.contains($0) } == true
             loadError = nil
             lastFailureWasRefresh = false
             let snapshot = items
