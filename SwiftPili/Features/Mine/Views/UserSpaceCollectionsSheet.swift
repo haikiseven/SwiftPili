@@ -1,4 +1,3 @@
-import Kingfisher
 import Observation
 import SwiftUI
 
@@ -286,9 +285,12 @@ struct UserSpaceCollectionsSheet: View {
                             } label: {
                                 collectionRow(collection)
                             }
-                            .listRowBackground(AppFill.card)
+                            .listRowBackground(Color.clear)
                         }
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .background(Color(.systemBackground))
                     .refreshable {
                         await onRefresh()
                     }
@@ -309,10 +311,13 @@ struct UserSpaceCollectionsSheet: View {
     private func collectionRow(_ collection: UserSpaceCollection) -> some View {
         HStack(spacing: 12) {
             Group {
-                if let cover = collection.cover, !cover.isEmpty, let url = URL(string: cover.httpsURL) {
-                    KFImage(url)
-                        .resizable()
-                        .scaledToFill()
+                if let cover = collection.cover, !cover.isEmpty {
+                    CoverImage(
+                        urlString: cover.httpsURL,
+                        displaySize: CGSize(width: 96, height: 60),
+                        contentMode: .fill,
+                        requestsServerCrop: true
+                    )
                 } else {
                     ZStack {
                         Color.secondary.opacity(0.15)
@@ -394,7 +399,7 @@ private struct UserSpaceCollectionDetailView: View {
                             archiveRow(item)
                         }
                         .buttonStyle(.appControl)
-                        .listRowBackground(AppFill.card)
+                        .listRowBackground(Color.clear)
                         .task {
                             if item.id == archives.last?.id, hasMore, !isLoading {
                                 await loadPage(reset: false)
@@ -411,6 +416,9 @@ private struct UserSpaceCollectionDetailView: View {
                         .listRowBackground(Color.clear)
                     }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(Color(.systemBackground))
             }
         }
         .navigationTitle(collection.name)
@@ -434,10 +442,13 @@ private struct UserSpaceCollectionDetailView: View {
     private func archiveRow(_ item: UserSpaceCollectionArchive) -> some View {
         HStack(spacing: 12) {
             Group {
-                if let pic = item.pic, let url = URL(string: pic.httpsURL) {
-                    KFImage(url)
-                        .resizable()
-                        .scaledToFill()
+                if let pic = item.pic, !pic.isEmpty {
+                    CoverImage(
+                        urlString: pic.httpsURL,
+                        displaySize: CGSize(width: 108, height: 64),
+                        contentMode: .fill,
+                        requestsServerCrop: true
+                    )
                 } else {
                     Color.secondary.opacity(0.15)
                 }

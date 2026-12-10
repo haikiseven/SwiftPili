@@ -85,7 +85,6 @@ struct CommentCheckView: View {
                 }
             }
         }
-        .listRowBackground(AppFill.card)
         .readableFormWidth()
         .accentContentBoundary()
         .navigationTitle("Comment Check")

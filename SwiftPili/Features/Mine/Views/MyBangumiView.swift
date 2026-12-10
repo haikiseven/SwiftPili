@@ -1,4 +1,3 @@
-import Kingfisher
 import Observation
 import SwiftUI
 
@@ -211,7 +210,6 @@ struct MyBangumiView: View {
     @State private var viewModel = MyBangumiViewModel()
     @State private var statusPickCount = 0
     @Environment(AppCoordinator.self) private var coordinator
-    @AppMotion private var motion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -286,7 +284,7 @@ struct MyBangumiView: View {
         } else if viewModel.items.isEmpty {
             ContentUnavailableView(
                 "No Followed Titles",
-                systemImage: "tv.slash",
+                systemImage: "play.square.stack",
                 description: Text("Titles you chase will appear here.")
             )
         } else {
@@ -307,8 +305,6 @@ struct MyBangumiView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
             }
-            .opacity(viewModel.isLoading ? 0.55 : 1.0)
-            .animation(motion.animation(normal: .spring(AppTransitionMotion.contentSpring)), value: viewModel.isLoading)
             .overlay {
                 if viewModel.isLoading {
                     ProgressView()
@@ -403,15 +399,18 @@ struct MyBangumiView: View {
             .accessibilityLabel(Text("Follow Status"))
         }
         .padding(12)
-        .background(AppFill.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func coverView(_ item: BangumiFollowResult.FollowedBangumi) -> some View {
         Group {
-            if let cover = item.cover, let url = URL(string: cover.httpsURL) {
-                KFImage(url)
-                    .resizable()
-                    .scaledToFill()
+            if let cover = item.cover, !cover.isEmpty {
+                CoverImage(
+                    urlString: cover.httpsURL,
+                    displaySize: CGSize(width: 78, height: 104),
+                    contentMode: .fill,
+                    requestsServerCrop: true
+                )
             } else {
                 Rectangle()
                     .fill(Color.secondary.opacity(0.18))

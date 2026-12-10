@@ -69,10 +69,21 @@ final class FollowingListViewModel {
         let generation: UInt64
     }
 
+    private struct DisplayedItemsCacheKey: Equatable {
+        let itemsRevision: UInt64
+        let usesRemoteSearch: Bool
+        let searchQuery: String
+        let selectedTagID: Int?
+    }
+
     let mode: Mode
     let mid: Int?
 
-    private(set) var items: [FollowingItem] = []
+    private(set) var items: [FollowingItem] = [] {
+        didSet { itemsRevision &+= 1 }
+    }
+    @ObservationIgnored private var itemsRevision: UInt64 = 0
+    @ObservationIgnored private var displayedItemsCache: (key: DisplayedItemsCacheKey, items: [FollowingItem])?
     private(set) var page = 1
     private(set) var hasMore = true
     private(set) var isLoading = false
@@ -148,10 +159,25 @@ final class FollowingListViewModel {
     }
 
     var displayedItems: [FollowingItem] {
-        if usesRemoteSearch {
-            return items
+        let currentItems = items
+        let remote = usesRemoteSearch
+        let query = searchQuery
+        let tagID = selectedTag
+        if remote {
+            return currentItems
         }
-        return Self.filterItems(items, matching: trimmedSearchQuery)
+        let key = DisplayedItemsCacheKey(
+            itemsRevision: itemsRevision,
+            usesRemoteSearch: remote,
+            searchQuery: query,
+            selectedTagID: tagID
+        )
+        if let cached = displayedItemsCache, cached.key == key {
+            return cached.items
+        }
+        let filtered = Self.filterItems(currentItems, matching: query)
+        displayedItemsCache = (key, filtered)
+        return filtered
     }
 
     var showsInitialPlaceholder: Bool {

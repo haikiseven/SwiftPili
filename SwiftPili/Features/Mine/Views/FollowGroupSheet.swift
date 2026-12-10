@@ -35,8 +35,7 @@ struct FollowGroupSheet: View {
                 }
                 .disabled(!editor.canEdit)
             }
-            .listRowBackground(AppFill.card)
-            .readableFormWidth(.ambientBrowse)
+            .readableFormWidth(.grouped)
             .navigationTitle(Text("Set Group"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -96,7 +96,6 @@ struct ColorSettingsView: View {
                 .padding(.vertical, AppSpacing.s)
             }
         }
-        .listRowBackground(AppFill.card)
         .readableFormWidth()
         .accentContentBoundary()
         .navigationTitle("Color")

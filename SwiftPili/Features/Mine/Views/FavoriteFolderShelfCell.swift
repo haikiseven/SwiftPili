@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -59,6 +58,22 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         case seeMore
     }
 
+    private enum ShelfItemIdentity: Equatable {
+        case skeleton(Int)
+        case media(resourceKey: String, title: String, cover: String?, duration: Int?, playCount: Int?)
+        case seeMore
+    }
+
+    private struct ShelfRenderKey: Equatable {
+        let itemIDs: [ShelfItemIdentity]
+        let cardWidth: Int
+        let cardHeight: Int
+        let shelfHeight: Int
+        let margin: Int
+        let coverPresentation: CoverPresentation
+        let sizeCategory: UIContentSizeCategory
+    }
+
     private static let compactStatusHeight: CGFloat = 44
 
     private let headerButton = UIButton(type: .custom)
@@ -86,6 +101,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
     private lazy var shelfCollectionView: UICollectionView = {
         let view = UICollectionView(frame: .zero, collectionViewLayout: shelfLayout)
         view.backgroundColor = .clear
+        view.scrollsToTop = false
         view.showsHorizontalScrollIndicator = false
         view.alwaysBounceHorizontal = true
         view.clipsToBounds = true
@@ -105,6 +121,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
     private var cardWidth: CGFloat = 128
     private var cardHeight: CGFloat = 80
     private var coverPresentation = CoverPresentationStore.shared.presentation
+    private var lastShelfRenderKey: ShelfRenderKey?
     private var onOpenFolder: (() -> Void)?
     private var onSelectVideo: ((VideoRouteTarget) -> Void)?
     private var onRetryPreview: (() -> Void)?
@@ -355,6 +372,33 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         configureHeaderLabels(row: row, traits: traits)
         configureShelfItems(row: row, traits: traits)
 
+        let nextRenderKey = ShelfRenderKey(
+            itemIDs: shelfItems.map { item in
+                switch item {
+                case .skeleton(let index):
+                    return .skeleton(index)
+                case .media(let media):
+                    return .media(
+                        resourceKey: media.resourceKey,
+                        title: media.title,
+                        cover: media.cover,
+                        duration: media.duration,
+                        playCount: media.cntInfo?.play
+                    )
+                case .seeMore:
+                    return .seeMore
+                }
+            },
+            cardWidth: Int((cardWidth * 2).rounded()),
+            cardHeight: Int((cardHeight * 2).rounded()),
+            shelfHeight: Int(((shelfHeightConstraint?.constant ?? 0) * 2).rounded()),
+            margin: Int((margin * 2).rounded()),
+            coverPresentation: coverPresentation,
+            sizeCategory: traits.preferredContentSizeCategory
+        )
+        guard lastShelfRenderKey != nextRenderKey else { return }
+        lastShelfRenderKey = nextRenderKey
+
         prefetchCoordinator.cancelAll()
         shelfLayout.invalidateLayout()
         shelfCollectionView.reloadData()
@@ -478,6 +522,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         onRetryPreview = nil
         headerButton.alpha = 1.0
         shelfItems = []
+        lastShelfRenderKey = nil
         shelfCollectionView.setContentOffset(.zero, animated: false)
     }
 }

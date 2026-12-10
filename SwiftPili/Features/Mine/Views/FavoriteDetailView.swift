@@ -872,7 +872,7 @@ private struct FavoriteDestinationSheet: View {
     var body: some View {
         NavigationStack {
             folderList
-                .readableFormWidth(.ambientBrowse)
+                .readableFormWidth(.grouped)
                 .navigationTitle(request.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { sheetToolbar }

@@ -77,7 +77,6 @@ struct CommentAIFilterAllowlistView: View {
                 }
             }
         }
-        .listRowBackground(AppFill.card)
         .readableFormWidth()
         .accentContentBoundary()
         .navigationTitle("Author Whitelist")

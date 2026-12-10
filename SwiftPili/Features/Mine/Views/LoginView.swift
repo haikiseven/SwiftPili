@@ -60,6 +60,8 @@ private struct QRLoginContent: View {
                         .interpolation(.none)
                         .resizable()
                         .frame(width: 200, height: 200)
+                        .padding(14)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
 
             case .scanning:
@@ -151,6 +153,7 @@ private struct CookieImportView: View {
                     TextEditor(text: $cookieString)
                         .frame(minHeight: 100)
                 }
+                .listRowBackground(AppFill.card)
 
                 Section {
                     Button("Import") {
@@ -158,11 +161,16 @@ private struct CookieImportView: View {
                     }
                     .disabled(cookieString.isEmpty)
                 }
+                .listRowBackground(AppFill.card)
             }
-            .listRowBackground(AppFill.card)
-            .readableFormWidth(.ambientBrowse)
+            .readableFormWidth(.grouped)
             .navigationTitle("Cookie Import")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
         }
     }
 

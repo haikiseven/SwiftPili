@@ -171,15 +171,25 @@ final class MineFeedFooterView: UICollectionReusableView {
             messageLabel.text = message
             messageLabel.font = UIKitFeedFont.systemFont(textStyle: .caption, traitCollection: traitCollection)
             actionButton.isHidden = false
-            var config = UIButton.Configuration.borderedProminent()
-            config.title = retryTitle
+            var config = UIButton.Configuration.filled()
+            config.cornerStyle = .capsule
+            config.baseBackgroundColor = .biliAccent
+            config.baseForegroundColor = .white
+            config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
+            let retryFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+            config.attributedTitle = AttributedString(retryTitle, attributes: AttributeContainer([.font: retryFont]))
             actionButton.configuration = config
         case .more(let title):
             spinner.stopAnimating()
             messageLabel.isHidden = true
             actionButton.isHidden = false
-            var config = UIButton.Configuration.plain()
-            config.title = title
+            var config = UIButton.Configuration.gray()
+            config.cornerStyle = .capsule
+            config.baseBackgroundColor = .tertiarySystemFill
+            config.baseForegroundColor = .secondaryLabel
+            config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
+            let moreFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .medium)
+            config.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: moreFont]))
             actionButton.configuration = config
         }
     }

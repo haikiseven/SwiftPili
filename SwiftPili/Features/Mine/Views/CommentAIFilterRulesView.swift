@@ -42,7 +42,6 @@ struct CommentAIFilterRulesView: View {
                 }
             }
         }
-        .listRowBackground(AppFill.card)
         .readableFormWidth()
         .accentContentBoundary()
         .navigationTitle("Detection Rules")

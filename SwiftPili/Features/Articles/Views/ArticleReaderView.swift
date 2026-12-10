@@ -63,10 +63,6 @@ struct ArticleReaderView: View {
                             .presentationCompactAdaptation(.popover)
                     }
                 }
-                ShareLink(item: articleURL) {
-                    Image(systemName: "square.and.arrow.up")
-                        .foregroundStyle(.primary)
-                }
             }
         }
         .onChange(of: account) {
@@ -232,12 +228,17 @@ struct ArticleReaderView: View {
             let commentsHeaderFP = ArticleCommentsHeaderFingerprint(
                 commentTotal: model.commentTotal
             )
-            headerItems.append(UIKitCommentFeedItem(id: "article-comments-header", fingerprint: commentsHeaderFP) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Divider()
-                    commentHeader(for: capture)
-                }
-            })
+            headerItems.append(UIKitCommentFeedItem(id: "article-comments-header", fingerprint: commentsHeaderFP, nativeView: {
+                let separator = UIView()
+                separator.backgroundColor = .separator
+                separator.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+                let heading = CommentSectionHeading.makeView(total: commentsHeaderFP.commentTotal)
+                heading.addArrangedSubview(UIView())
+                let stack = UIStackView(arrangedSubviews: [separator, heading])
+                stack.axis = .vertical
+                stack.spacing = 14
+                return stack
+            }))
         }
         return headerItems
     }
@@ -263,16 +264,15 @@ struct ArticleReaderView: View {
         )
     }
 
-    @ViewBuilder
     private func articleFooterView(
         for state: ArticleFooterFingerprint,
         capture: ArticleSourceCapture,
         receipt: ArticleReaderViewModel.CommentListReceipt?
-    ) -> some View {
+    ) -> UIView {
         if state.commentsClosed {
-            ContentUnavailableView("Comments are turned off", systemImage: "exclamationmark.bubble")
+            CommentLoadFeedbackView.closed()
         } else {
-            commentFeedback(for: capture, receipt: receipt)
+            commentFeedback(for: capture, receipt: receipt).makeView()
         }
     }
 
@@ -302,7 +302,7 @@ private extension ArticleReaderView {
             && capture.model.source(for: capture.requestedCvid) == source
     }
 
-    private func commentRow(_ comment: CommentResult.CommentItem, capture: ArticleSourceCapture) -> some View {
+    private func commentRow(_ comment: CommentResult.CommentItem, capture: ArticleSourceCapture) -> CommentRowView {
         let model = capture.model
         let requestedCvid = capture.requestedCvid
         return CommentRowView(
@@ -329,21 +329,6 @@ private extension ArticleReaderView {
         )
     }
 
-    private func commentHeader(for capture: ArticleSourceCapture) -> some View {
-        let model = capture.model
-        return HStack(spacing: AppSpacing.s) {
-            Text("Comments")
-                .appFont(.sectionTitle)
-                .foregroundStyle(.primary)
-            if model.commentTotal > 0 {
-                Text(FormatUtils.viewCount(model.commentTotal))
-                    .appFont(.controlLabel, monospacedDigit: true)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: AppSpacing.s)
-        }
-    }
-
     private func openCommentThread(
         _ root: CommentResult.CommentItem, highlightRpid: Int? = nil,
         capture: ArticleSourceCapture
@@ -358,7 +343,7 @@ private extension ArticleReaderView {
 
     private func commentFeedback(
         for capture: ArticleSourceCapture, receipt: ArticleReaderViewModel.CommentListReceipt?
-    ) -> some View {
+    ) -> CommentLoadFeedbackView {
         let model = capture.model
         let requestedCvid = capture.requestedCvid
         let source = capture.source
@@ -366,9 +351,10 @@ private extension ArticleReaderView {
             feedback: model.commentFeedback, isLoading: model.isLoadingComments,
             isEmpty: model.comments.isEmpty, retry: {
                 guard viewModel === model, cvid == requestedCvid,
-                      let source, model.source(for: requestedCvid) == source else { return }
+                      let activeSource = source ?? model.source(for: requestedCvid),
+                      model.source(for: requestedCvid) == activeSource else { return }
                 let request = model.commentFeedback.failure == .pagination
-                    ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: source)
+                    ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: activeSource)
                 if let request { Task { await model.performCommentRequest(request) } }
             }
         )
@@ -483,7 +469,7 @@ private struct ArticleActionRow: View {
         .background(
             isActive
                 ? AnyShapeStyle(Color.biliAccent.opacity(0.14))
-                : AnyShapeStyle(Color(.tertiarySystemFill)),
+                : AnyShapeStyle(AppFill.inset),
             in: Capsule()
         )
         .fixedSize(horizontal: true, vertical: false)
@@ -864,7 +850,10 @@ private extension ArticleReaderView {
         let source = capture.source
         let requestedCvid = capture.requestedCvid
         let showsComments = !model.blocks.isEmpty && !model.commentsClosed
-        let showsInitialSkeletons = showsComments && model.isLoadingComments && model.comments.isEmpty
+        let showsInitialSkeletons = showsComments
+            && model.comments.isEmpty
+            && (model.isLoadingComments
+                || (!model.commentFeedback.hasLoaded && model.commentFeedback.failure == nil && model.isLoading))
         let visibleComments = CommentAIFilterEngine.shared.visibleComments(
             from: model.comments,
             upMid: model.info?.mid
@@ -873,20 +862,22 @@ private extension ArticleReaderView {
             ? visibleComments.map { comment in
                 UIKitCommentFeedItem(
                     comment: comment,
-                    extraFingerprint: AnyHashableSendable(model.info?.mid)
-                ) {
-                    commentRow(comment, capture: capture)
-                }
+                    extraFingerprint: AnyHashableSendable(model.info?.mid),
+                    nativeRow: { commentRow(comment, capture: capture) }
+                )
             }
             : []
         let footerState = articleFooterState(model: model, showsInitialSkeletons: showsInitialSkeletons)
-        let footerView = footerState.map {
-            AnyView(articleFooterView(for: $0, capture: capture, receipt: receipt))
+        let footerView: (@MainActor () -> UIView)?
+        if let state = footerState {
+            footerView = { articleFooterView(for: state, capture: capture, receipt: receipt) }
+        } else {
+            footerView = nil
         }
         return UIKitCommentFeedCollectionView(
             headerItems: headerItems,
             items: commentItems,
-            footerContent: footerView,
+            nativeFooter: footerView,
             footerFingerprint: footerState.map(AnyHashableSendable.init),
             skeletonCount: showsInitialSkeletons ? 6 : 0,
             showsItemDividers: true,
@@ -914,6 +905,7 @@ private extension ArticleReaderView {
                 Task { await model.performCommentRequest(request) }
             }
         )
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     private func articleActions(for capture: ArticleSourceCapture) -> some View {
@@ -954,7 +946,8 @@ private extension ArticleReaderView {
             if showsCompanion {
                 VStack(spacing: 0) {
                     VStack(spacing: 0) {
-                        commentHeader(for: capture)
+                        CommentSectionHeading(total: model.commentTotal)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 20)
                             .padding(.top, AppSpacing.l)
                             .padding(.bottom, AppSpacing.m)
@@ -969,6 +962,16 @@ private extension ArticleReaderView {
                             composerExpanded: comments.isExpanded
                         )
                     )
+                }
+                .overlay {
+                    if composerVisible, comments.isExpanded {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                comments.commentFocus.dismiss()
+                                comments.isExpanded = false
+                            }
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     if composerVisible {

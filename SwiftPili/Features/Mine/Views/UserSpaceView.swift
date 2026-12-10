@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum UserSpaceSectionKey: Hashable, Sendable {
-    case profileHeader, submissionFilter
+    case profileHeader, submissionFilter, dynamicFilter
     case shelfHeader(UserSpaceShelfKind)
     case shelfVideos, shelfMoments, shelfFavorites
     case videoGrid, posterGrid, list, footer
@@ -12,7 +12,7 @@ enum UserSpaceShelfKind: Hashable, Sendable { case submissions, moments, favorit
 
 enum UserSpaceCellKey: Hashable, Sendable {
     enum SkeletonKind: Hashable, Sendable { case video, poster, row, dynamic }
-    case profileHeader, submissionFilter
+    case profileHeader, submissionFilter, dynamicFilter
     case shelfHeader(UserSpaceShelfKind)
     case video(String), dynamic(String)
     case bangumi(Int)
@@ -23,7 +23,7 @@ enum UserSpaceCellKey: Hashable, Sendable {
 }
 
 enum UserSpaceFeedbackKind: Hashable, Sendable {
-    case homeFailed, homeEmpty, dynamicsFailed, dynamicsEmpty
+    case homeFailed, homeEmpty, dynamicsFailed, dynamicsEmpty, dynamicsFilterEmpty
     case videosFailed, videosEmpty, articlesFailed, articlesEmpty
     case coinsEmpty, likesEmpty, favoritesFailed, favoritesEmpty, bangumiEmpty
 }
@@ -40,6 +40,9 @@ struct UserSpaceFeedActions {
     let onPreviewImages: (ImagePreviewItem) -> Void
     let onCommentDynamic: (DynamicFeedResult.DynamicItem) -> Void
     let onRepostDynamic: (DynamicFeedResult.DynamicItem) -> Void
+    let onSelectDynamicFilter: (UserSpaceDynamicFilter) -> Void
+    let onDeleteDynamic: (DynamicFeedResult.DynamicItem) -> Void
+    let isOwnProfile: Bool
     let interactionStore: MomentInteractionStore
     let makeProfileHeader: (CGFloat) -> AnyView
     let makeSubmissionFilter: () -> AnyView
@@ -52,6 +55,7 @@ struct UserSpaceFeedTrigger: Equatable {
     let headerIdentityKey: String
     let selectedTab: UserSpaceTab
     let showsArticles: Bool
+    let dynamicFilter: UserSpaceDynamicFilter
     let videoRevision, articleRevision, coinRevision, likeRevision: UInt64
     let bangumiRevision, favoriteRevision, dynamicRevision: UInt64
     let loadingMask: Int
@@ -62,6 +66,7 @@ struct UserSpaceFeedTrigger: Equatable {
         self.headerIdentityKey = headerIdentityKey
         selectedTab = viewModel.selectedTab
         showsArticles = viewModel.showsArticles
+        dynamicFilter = viewModel.dynamicFilter
         videoRevision = viewModel.videoRevision
         articleRevision = viewModel.articleRevision
         coinRevision = viewModel.coinRevision
@@ -97,8 +102,12 @@ struct UserSpaceFeedTrigger: Equatable {
         viewModel: UserSpaceViewModel, videoCols: Int, posterCols: Int
     ) -> [(UserSpaceSectionKey, [UserSpaceCellKey])] {
         if viewModel.selectedTab == .home { return buildHomeSections(viewModel: viewModel, videoCols: videoCols) }
-        var result: [(UserSpaceSectionKey, [UserSpaceCellKey])] =
-            viewModel.selectedTab == .video ? [(.submissionFilter, [.submissionFilter])] : []
+        var result: [(UserSpaceSectionKey, [UserSpaceCellKey])] = []
+        if viewModel.selectedTab == .video {
+            result.append((.submissionFilter, [.submissionFilter]))
+        } else if viewModel.selectedTab == .dynamic, !viewModel.userDynamics.isEmpty {
+            result.append((.dynamicFilter, [.dynamicFilter]))
+        }
         let spec = currentTabSpec(viewModel: viewModel, videoCols: videoCols, posterCols: posterCols)
         if !spec.keys.isEmpty {
             result.append((spec.section, spec.keys))
@@ -123,7 +132,7 @@ struct UserSpaceFeedTrigger: Equatable {
         }
         if !viewModel.userDynamics.isEmpty {
             list.append((.shelfHeader(.moments), [.shelfHeader(.moments)]))
-            let items = viewModel.userDynamics.prefix(2)
+            let items = viewModel.userDynamics.prefix(4)
                 .map { UserSpaceCellKey.dynamic(DynamicsViewModel.stableItemID($0)) }
             list.append((.shelfMoments, items))
         }
@@ -155,11 +164,13 @@ struct UserSpaceFeedTrigger: Equatable {
         let videoSk = (0..<max(6, videoCols * 2)).map { UserSpaceCellKey.skeleton(.video, $0) }
         switch viewModel.selectedTab {
         case .dynamic:
+            let filtered = viewModel.filteredDynamics
+            let isFilteredEmpty = viewModel.dynamicFilter != .all && filtered.isEmpty && !viewModel.userDynamics.isEmpty
             return TabSpec(
-                section: .list, keys: viewModel.userDynamics.map { .dynamic(DynamicsViewModel.stableItemID($0)) },
-                skeletonKeys: (0..<3).map { .skeleton(.dynamic, $0) }, isLoading: viewModel.isLoadingDynamics,
+                section: .list, keys: filtered.map { .dynamic(DynamicsViewModel.stableItemID($0)) },
+                skeletonKeys: (0..<6).map { .skeleton(.dynamic, $0) }, isLoading: viewModel.isLoadingDynamics,
                 attempted: viewModel.attemptedDynamics, failed: viewModel.dynamicsLoadFailed, allowsSpinner: true,
-                failedKind: .dynamicsFailed, emptyKind: .dynamicsEmpty
+                failedKind: .dynamicsFailed, emptyKind: isFilteredEmpty ? .dynamicsFilterEmpty : .dynamicsEmpty
             )
         case .video where viewModel.showsArticles:
             return TabSpec(
@@ -273,6 +284,7 @@ struct UserSpaceView: View {
     @State private var interactions = MomentInteractionStore(logTag: "UserSpace")
     @State private var commentTarget: DynamicFeedResult.DynamicItem?
     @State private var repostTarget: DynamicFeedResult.DynamicItem?
+    @State private var deleteDynamicTarget: DynamicFeedResult.DynamicItem?
     @State private var showCollectionsSheet = false
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.contentLinkContext) private var contentLinkContext
@@ -309,6 +321,22 @@ struct UserSpaceView: View {
                 .disabled(BlocklistManager.shared.isMutating(mid: mid))
         } message: {
             Text("Adding to your Bilibili account blacklist unfollows them on Bilibili and filters their content across the app.")
+        }
+        .confirmationDialog(
+            "Delete this moment?",
+            isPresented: Binding(
+                get: { deleteDynamicTarget != nil },
+                set: { if !$0 { deleteDynamicTarget = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                guard let target = deleteDynamicTarget else { return }
+                deleteDynamicTarget = nil
+                Task { await viewModel.deleteDynamic(target) }
+            }
+        } message: {
+            Text("Deleted moments cannot be recovered.")
         }
         .task(id: UserSpaceViewModel.LoadIdentity.capture(mid: mid)) {
             await viewModel.loadIfNeeded(identity: .capture(mid: mid))
@@ -440,6 +468,17 @@ private extension UserSpaceView {
             onPreviewImages: { previewImages = $0 },
             onCommentDynamic: { openComment(for: $0) },
             onRepostDynamic: { repostTarget = $0 },
+            onSelectDynamicFilter: { filter in
+                viewModel.dynamicFilter = filter
+                if filter != .all,
+                   viewModel.filteredDynamics.count < 3,
+                   viewModel.dynamicsHasMore,
+                   !viewModel.isLoadingDynamics {
+                    Task { await viewModel.loadMoreDynamics(mid: mid) }
+                }
+            },
+            onDeleteDynamic: { deleteDynamicTarget = $0 },
+            isOwnProfile: isOwnProfile,
             interactionStore: interactions,
             makeProfileHeader: { inset in hostedSwiftUI { profileHeaderView(horizontalInset: inset) } },
             makeSubmissionFilter: {
@@ -593,6 +632,25 @@ private struct UserSpaceFeedbackView: View {
         case .videosFailed: failure { await viewModel.loadMoreVideos(mid: mid) }
         case .articlesFailed: failure { await viewModel.loadMoreArticles(mid: mid) }
         case .favoritesFailed: failure { await viewModel.retryFavorites(mid: mid) }
+        case .dynamicsFilterEmpty:
+            ContentUnavailableView {
+                Label("No Matching Moments", systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text("None of the loaded moments match the selected filter.")
+            } actions: {
+                if viewModel.dynamicsHasMore {
+                    Button("Load More") {
+                        Task { await viewModel.loadMoreDynamics(mid: mid) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.biliAccent)
+                }
+                Button("Show All") {
+                    viewModel.dynamicFilter = .all
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(.top, AppSpacing.xl)
         default: ContentUnavailableView(emptySpec.0, systemImage: emptySpec.1).padding(.top, AppSpacing.xl)
         }
     }
@@ -604,7 +662,7 @@ private struct UserSpaceFeedbackView: View {
         case .likesEmpty: ("No liked videos yet", "play.rectangle")
         case .articlesEmpty: ("No Articles", "doc.richtext")
         case .favoritesEmpty: ("No Favorites", "star.slash")
-        case .bangumiEmpty: ("No Anime Updates", "sparkles.tv")
+        case .bangumiEmpty: ("No Anime Updates", "play.square.stack")
         default: ("No Videos", "play.rectangle")
         }
     }

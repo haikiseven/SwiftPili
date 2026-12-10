@@ -339,8 +339,7 @@ private struct ManageFollowGroupsSheet: View {
                     }
                 }
             }
-            .listRowBackground(AppFill.card)
-            .readableFormWidth(.ambientBrowse)
+            .readableFormWidth(.grouped)
             .navigationTitle(Text("Manage Groups"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -75,7 +75,6 @@ struct SMSLoginView: View {
                 }
             }
         }
-        .listRowBackground(AppFill.card)
         .scrollContentBackground(.hidden)
         .navigationTitle("SMS Login")
         .navigationBarTitleDisplayMode(.inline)

@@ -112,7 +112,7 @@ struct FavoriteSmartBatchSheet: View {
 
     private func applyFormChrome<Content: View>(to content: Content) -> some View {
         content
-            .readableFormWidth(.ambientBrowse)
+            .readableFormWidth(.grouped)
             .navigationTitle("Smart Batch Organize")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { sheetToolbar }

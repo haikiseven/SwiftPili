@@ -218,7 +218,7 @@ struct SidebarDestination: Hashable, Sendable, Identifiable {
             parentTab: .mine, root: .favorites
         ),
         .init(
-            id: "sidebar.myBangumi", titleKey: "My Bangumi", systemImage: "tv.fill",
+            id: "sidebar.myBangumi", titleKey: "My Bangumi", systemImage: "play.square.stack.fill",
             parentTab: .mine, root: .myBangumi
         ),
         .init(

@@ -11,7 +11,7 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
     var icon: String {
         switch self {
         case .favorites: "star.fill"
-        case .myBangumi: "tv.fill"
+        case .myBangumi: "play.square.stack.fill"
         case .history: "clock.arrow.circlepath"
         case .watchLater: "clock.fill"
         case .downloads: "arrow.down.circle.fill"
@@ -104,8 +104,8 @@ struct MineView: View {
         .navigationTitle("Mine")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if isLoggedIn, viewModel.userInfo != nil {
+            if isLoggedIn, viewModel.userInfo != nil {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showEditProfile = true
                     } label: {
@@ -113,12 +113,6 @@ struct MineView: View {
                     }
                     .accessibilityLabel(Text("Edit Profile"))
                 }
-                NavigationLink {
-                    SettingsView()
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-                .accessibilityLabel(Text("Settings"))
             }
         }
         .task {
@@ -335,8 +329,7 @@ private struct EditProfileSheet: View {
                     }
                 }
             }
-            .listRowBackground(AppFill.card)
-            .readableFormWidth(.ambientBrowse)
+            .readableFormWidth(.grouped)
             .navigationTitle(Text("Edit Profile"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

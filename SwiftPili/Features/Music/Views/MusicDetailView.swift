@@ -72,9 +72,11 @@ private struct MusicDetailContent: View {
                     artistsSection(detail)
                     metadataCardSection(detail)
                     if !model.recommendedVideos.isEmpty {
-                        recommendedVideosHeader
-                        ForEach(model.recommendedVideos) { item in
-                            recommendedVideoRow(item)
+                        VStack(alignment: .leading, spacing: 12) {
+                            recommendedVideosHeader
+                            ForEach(model.recommendedVideos) { item in
+                                recommendedVideoRow(item)
+                            }
                         }
                     }
                 } else if model.isLoading || !model.hasAttemptedLoad {
@@ -89,7 +91,7 @@ private struct MusicDetailContent: View {
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
         }
-        .background(Color(.systemGroupedBackground))
+        .background(Color(.systemBackground))
         .navigationTitle("Music")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarItems }
@@ -126,7 +128,9 @@ private struct MusicDetailContent: View {
                     Label("Open Official Page", systemImage: "globe")
                 }
             } label: {
-                Image(systemName: "ellipsis")
+                Label("More", systemImage: "ellipsis")
+                    .labelStyle(.iconOnly)
+                    .font(.body.weight(.medium))
             }
             .accessibilityLabel(Text("More"))
         }
@@ -159,7 +163,7 @@ private struct MusicDetailContent: View {
             }
         } else {
             ZStack {
-                shape.fill(AppFill.card)
+                shape.fill(Color(.secondarySystemBackground))
                 Image(systemName: "music.note")
                     .font(.system(size: 38, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -253,6 +257,8 @@ private struct MusicDetailContent: View {
         } label: {
             Label("Watch MV", systemImage: "play.fill")
                 .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 5)
         }
@@ -266,6 +272,8 @@ private struct MusicDetailContent: View {
         } label: {
             Label("Search in App", systemImage: "magnifyingglass")
                 .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 5)
         }
@@ -279,11 +287,14 @@ private struct MusicDetailContent: View {
         } label: {
             Label("Search in App", systemImage: "magnifyingglass")
                 .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 5)
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
+        .layoutPriority(1)
     }
 
     private var copyMenuButton: some View {
@@ -295,11 +306,14 @@ private struct MusicDetailContent: View {
                 systemImage: showCopiedFeedback ? "checkmark" : "doc.on.doc"
             )
             .font(.subheadline.weight(.medium))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 4)
             .padding(.vertical, 5)
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
+        .layoutPriority(1)
     }
 
     @ViewBuilder
@@ -481,23 +495,27 @@ private struct MusicDetailContent: View {
     // MARK: - Lazily Loaded In-App Videos Using This Music
 
     private var recommendedVideosHeader: some View {
-        HStack {
+        HStack(alignment: .center, spacing: 8) {
             sectionHeader("Videos Using This Music")
-            Spacer()
+                .lineLimit(1)
+            Spacer(minLength: 8)
             Button {
                 navigateToRoute(.search(.all, keyword: resolvedSearchKeyword))
             } label: {
                 HStack(spacing: 3) {
                     Text("Search More Videos")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
                 }
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Color.biliAccent)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .layoutPriority(1)
         }
-        .padding(.bottom, -10)
     }
 
     @ViewBuilder
@@ -516,8 +534,7 @@ private struct MusicDetailContent: View {
                     sources: VideoCoverSources(widescreen: item.coverURL),
                     duration: item.duration ?? 0,
                     ownerName: item.cleanOwnerName,
-                    viewCount: item.play ?? 0,
-                    explicitColumnWidth: 360
+                    viewCount: item.play ?? 0
                 )
             }
             .buttonStyle(.plain)
@@ -563,7 +580,7 @@ private struct MusicDetailContent: View {
     private var cardSurface: some View {
         let shape = RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
         return shape
-            .fill(AppFill.card)
+            .fill(Color(.secondarySystemBackground))
             .overlay {
                 shape.strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
             }

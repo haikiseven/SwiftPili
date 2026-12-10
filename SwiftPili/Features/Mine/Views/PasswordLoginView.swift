@@ -36,7 +36,6 @@ struct PasswordLoginView: View {
                 }
             }
         }
-        .listRowBackground(AppFill.card)
         .scrollContentBackground(.hidden)
         .navigationTitle("Password Login")
         .navigationBarTitleDisplayMode(.inline)

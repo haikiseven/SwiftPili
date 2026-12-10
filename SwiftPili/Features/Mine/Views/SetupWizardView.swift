@@ -95,7 +95,7 @@ struct SetupWizardView: View {
                 }
                 bottomBar.padding(.horizontal, 20).padding(.vertical, 14)
             }
-            .appAmbientBrowseBackground()
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("Setup Wizard")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -1,6 +1,46 @@
 import Foundation
 import Observation
-import SwiftUI
+import UIKit
+
+enum UserSpaceDynamicFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case all
+    case video
+    case photos
+    case repost
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: String(localized: "All")
+        case .video: String(localized: "Videos")
+        case .photos: String(localized: "Photos")
+        case .repost: String(localized: "Repost")
+        }
+    }
+
+    func matches(_ item: DynamicFeedResult.DynamicItem) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .repost:
+            return item.orig != nil
+        case .video:
+            guard item.orig == nil, let major = item.modules?.moduleDynamic?.major else { return false }
+            return major.archive != nil || major.ugcSeason != nil || major.pgc != nil
+        case .photos:
+            guard item.orig == nil else { return false }
+            let major = item.modules?.moduleDynamic?.major
+            if major?.draw?.items?.isEmpty == false || major?.opus?.pics?.isEmpty == false {
+                return true
+            }
+            if major?.archive != nil || major?.ugcSeason != nil || major?.pgc != nil || major?.liveRcmd != nil {
+                return false
+            }
+            return true
+        }
+    }
+}
 
 @MainActor
 @Observable
@@ -45,10 +85,16 @@ final class UserSpaceViewModel {
     var attemptedCollections = false
 
     var userDynamics: [DynamicFeedResult.DynamicItem] = []
+    var dynamicFilter: UserSpaceDynamicFilter = .all
     var dynamicsHasMore = true
     var isLoadingDynamics = false
     var attemptedDynamics = false
     var dynamicsLoadFailed = false
+
+    var filteredDynamics: [DynamicFeedResult.DynamicItem] {
+        guard dynamicFilter != .all else { return userDynamics }
+        return userDynamics.filter { dynamicFilter.matches($0) }
+    }
 
     var userFavorites: [FavoriteFolderResult.FavoriteFolder] = []
     @ObservationIgnored private(set) var favoriteFolderPreviews: [Int: [FavoriteContentResult.FavoriteMedia]] = [:]
@@ -88,6 +134,34 @@ final class UserSpaceViewModel {
     @ObservationIgnored private var settledIdentity: LoadIdentity?
     @ObservationIgnored private var loadingIdentity: LoadIdentity?
     @ObservationIgnored var loadGeneration: UInt64 = 0
+
+    init() {
+        MomentDeletionSyncCenter.shared.addObserver(self) { viewModel, deletedId in
+            viewModel.removeDeletedDynamic(id: deletedId)
+        }
+    }
+
+    func removeDeletedDynamic(id: String) {
+        let before = userDynamics.count
+        userDynamics.removeAll { $0.idStr == id }
+        if userDynamics.count != before {
+            bumpDynamicRevision()
+        }
+    }
+
+    func deleteDynamic(_ item: DynamicFeedResult.DynamicItem) async -> Bool {
+        guard let dynamicId = item.idStr, !dynamicId.isEmpty else { return false }
+        do {
+            try await DynamicAPI.deleteDynamic(dynamicId: dynamicId)
+            removeDeletedDynamic(id: dynamicId)
+            MomentDeletionSyncCenter.shared.publishDeleted(dynamicId: dynamicId)
+            AppNoticeCenter.shared.show(String(localized: "Moment deleted"), style: .success)
+            return true
+        } catch {
+            AppNoticeCenter.shared.showError(error.localizedDescription)
+            return false
+        }
+    }
 
     var headerLoadFailed: Bool {
         userInfo == nil && userInfoLoadFailed
@@ -261,6 +335,7 @@ private extension UserSpaceViewModel {
         videosLoadFailed = false
 
         userDynamics = []
+        dynamicFilter = .all
         dynamicOffset = ""
         dynamicsHasMore = true
         isLoadingDynamics = false

@@ -99,7 +99,7 @@ struct FavoriteFolderEditorSheet: View {
                 }
             }
         }
-        .readableFormWidth(.ambientBrowse)
+        .readableFormWidth(.grouped)
         .navigationTitle(navigationTitleKey)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { editorToolbar }
@@ -220,7 +220,7 @@ struct ManageFavoriteFoldersView: View {
                 pendingDelete = folder
             }
         )
-        .readableFormWidth(.ambientBrowse)
+        .readableFormWidth(.grouped)
         .navigationTitle("Manage Folders")
         .navigationBarTitleDisplayMode(.inline)
         .overlay {

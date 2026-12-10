@@ -521,7 +521,7 @@ private struct WatchLaterFavoritePickerSheet: View {
                 .disabled(isSaving)
                 .listRowBackground(AppFill.card)
             }
-            .readableFormWidth(.ambientBrowse)
+            .readableFormWidth(.grouped)
             .navigationTitle("Add to Favorites")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

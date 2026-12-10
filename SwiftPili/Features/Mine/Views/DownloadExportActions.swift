@@ -728,7 +728,7 @@ extension DownloadsView {
             )
 
             HStack(spacing: 3) {
-                Image(systemName: group.isBangumiSeason ? "tv.fill" : "rectangle.stack.fill")
+                Image(systemName: group.isBangumiSeason ? "play.square.stack.fill" : "rectangle.stack.fill")
                     .font(.system(size: 9, weight: .semibold))
                     .accessibilityHidden(true)
                 Text(verbatim: "\(group.episodes.count)")

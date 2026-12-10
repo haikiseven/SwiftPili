@@ -65,10 +65,6 @@ struct UserSpaceSubmissionFilter: View {
                 .background {
                     Capsule()
                         .fill(Color.biliAccent.opacity(0.14))
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(Color.biliAccent.opacity(0.24), lineWidth: AppStroke.hairlineWidth)
-                        )
                         .matchedGeometryEffect(id: showsArticles, in: indicator, isSource: false)
                         .animation(motion.animation(normal: .snappy(duration: 0.2, extraBounce: 0)), value: showsArticles)
                 }
@@ -127,13 +123,13 @@ struct UserSpaceSubmissionFilter: View {
                             }
                         } label: {
                             Image(systemName: showsSearchField ? "xmark" : "magnifyingglass")
-                                .font(.caption.weight(.semibold))
+                                .font(.footnote.weight(.medium))
                                 .foregroundStyle(showsSearchField ? AnyShapeStyle(AccentStore.shared.semanticAccent) : AnyShapeStyle(Color.secondary))
                                 .frame(width: 30, height: 30)
                                 .background(
                                     showsSearchField
                                         ? AnyShapeStyle(AccentStore.shared.semanticAccent.opacity(0.14))
-                                        : AnyShapeStyle(AppFill.inset),
+                                        : AnyShapeStyle(Color.clear),
                                     in: Circle()
                                 )
                         }

@@ -463,7 +463,22 @@ private extension MineLibraryRowFeedController {
             MineLibraryCardItem
         > { [weak self] cell, _, item in
             guard let self else { return }
-            let menu = item.hasTrailingMenu ? makeTrailingMenu?(item.id, cell) : nil
+            let menu: UIMenu?
+            if item.hasTrailingMenu, makeTrailingMenu != nil {
+                let itemID = item.id
+                menu = UIMenu(children: [
+                    UIDeferredMenuElement.uncached { [weak self, weak cell] completion in
+                        guard let self,
+                              let resolved = self.makeTrailingMenu?(itemID, cell) else {
+                            completion([])
+                            return
+                        }
+                        completion(resolved.children)
+                    },
+                ])
+            } else {
+                menu = nil
+            }
             cell.configure(UIKitRowVideoCell.Model(
                 style: .library,
                 title: item.title,
