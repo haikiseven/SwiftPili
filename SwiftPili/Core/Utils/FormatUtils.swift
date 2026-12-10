@@ -176,21 +176,24 @@ enum FormatUtils {
             }
         }
 
-        let currentTZID = TimeZone.autoupdatingCurrent.identifier
+        let currentTZ = TimeZone.autoupdatingCurrent
+        let currentTZID = currentTZ.identifier
+        let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+        let localDayBucket = (timestamp + currentTZ.secondsFromGMT(for: date)) / 86_400
         return timeAgoState.withLockUnchecked { state in
             if state.timeZoneID != currentTZID {
                 state.timeZoneID = currentTZID
-                state.dayFormatter.timeZone = .autoupdatingCurrent
+                state.dayFormatter.timeZone = currentTZ
                 state.dayCache.removeAll(keepingCapacity: true)
             }
-            if let cached = state.dayCache[timestamp] {
+            if let cached = state.dayCache[localDayBucket] {
                 return cached
             }
-            let formatted = state.dayFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
-            if state.dayCache.count >= 512 {
+            let formatted = state.dayFormatter.string(from: date)
+            if state.dayCache.count >= 1024 {
                 state.dayCache.removeAll(keepingCapacity: true)
             }
-            state.dayCache[timestamp] = formatted
+            state.dayCache[localDayBucket] = formatted
             return formatted
         }
     }

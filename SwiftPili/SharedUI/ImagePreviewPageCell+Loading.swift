@@ -21,15 +21,6 @@ extension ImagePreviewPageCell {
         }
     }
 
-    func flushDeferredFullImageReveal() {
-        defersFullReveal = false
-        guard let pending = pendingFullReveal, pending.generation == loadGeneration else { return }
-        pendingFullReveal = nil
-        commitFullStillResult(
-            pending.result, options: pending.options, url: pending.url, generation: pending.generation
-        )
-    }
-
     func upgradeResolutionForZoomIfNeeded() {
         guard hasFullImage,
               !hasUpgradedForZoom,
@@ -88,7 +79,6 @@ private extension ImagePreviewPageCell {
                 switch res {
                 case .success(let value):
                     self.hasFullImage = true
-                    self.isShowingServerCroppedThumb = false
                     self.spinner.stopAnimating()
                     self.errorButton.isHidden = true
                     self.imageView.alpha = 1
@@ -97,7 +87,7 @@ private extension ImagePreviewPageCell {
                         self.lastDecodedPixelEdge = max(gifPixels.width, gifPixels.height)
                         if let aspect = Self.validAspect(from: gifPixels) {
                             self.targetMetadataAspect = aspect
-                            self.applyAspect(aspect, authoritative: true, animated: false)
+                            self.applyAspect(aspect, authoritative: true)
                         }
                     }
                     self.updateZoomBoundsForCurrentMetrics()
@@ -140,10 +130,10 @@ private extension ImagePreviewPageCell {
                     guard let self, self.loadGeneration == generation, !self.hasFullImage else { return }
                     switch res {
                     case .success(let value):
-                        self.installInitialImage(value.image)
                         if !self.hasAuthoritativeAspect, let aspect = Self.validAspect(from: value.image) {
-                            self.applyAspect(aspect, authoritative: false, animated: false)
+                            self.applyAspect(aspect, authoritative: false)
                         }
+                        self.installInitialImage(value.image)
                     case .failure:
                         self.thumbFailed = true
                         self.updateFailureVisibility()
@@ -179,12 +169,6 @@ private extension ImagePreviewPageCell {
                         self.commitResolutionUpgrade(value, generation: generation)
                         return
                     }
-                    if self.defersFullReveal, self.isShowingServerCroppedThumb {
-                        self.pendingFullReveal = PendingFullReveal(
-                            generation: generation, result: value, options: parsed, url: url
-                        )
-                        return
-                    }
                     self.commitFullStillResult(value, options: parsed, url: url, generation: generation)
                 case .failure:
                     guard !isResolutionUpgrade else { return }
@@ -199,44 +183,18 @@ private extension ImagePreviewPageCell {
         _ value: RetrieveImageResult, options: KingfisherParsedOptionsInfo, url: URL, generation: UInt64
     ) {
         let wasEmpty = imageView.image == nil
-        let wasServerCropped = isShowingServerCroppedThumb
         hasFullImage = true
-        isShowingServerCroppedThumb = false
         spinner.stopAnimating()
         errorButton.isHidden = true
         if let decodedPixels = Self.validPixelSize(from: value.image) {
             lastDecodedPixelEdge = max(lastDecodedPixelEdge, max(decodedPixels.width, decodedPixels.height))
         }
 
-        let newAspect = targetMetadataAspect ?? Self.validAspect(from: value.image)
-        let aspectDiffers = newAspect.flatMap { next in
-            resolvedAspect.map { abs($0 / next - 1) > 0.02 }
-        } ?? false
-
+        if let newAspect = Self.validAspect(from: value.image) ?? targetMetadataAspect {
+            applyAspect(newAspect, authoritative: false)
+        }
         if wasEmpty {
-            if let newAspect { applyAspect(newAspect, authoritative: false, animated: false) }
             installInitialImage(value.image)
-        } else if aspectDiffers {
-            if newAspect != nil {
-                imageView.contentMode = .scaleAspectFill
-            }
-            imageView.image = value.image
-            imageView.alpha = 1
-            if let newAspect {
-                applyAspect(newAspect, authoritative: false, animated: true) { [weak self] in
-                    guard let self, self.loadGeneration == generation else { return }
-                    self.imageView.contentMode = .scaleAspectFit
-                }
-            }
-        } else if wasServerCropped {
-            if !UIAccessibility.isReduceMotionEnabled {
-                let fade = CATransition()
-                fade.type = .fade
-                fade.duration = 0.18
-                imageView.layer.add(fade, forKey: "imageUpgradeFade")
-            }
-            imageView.image = value.image
-            imageView.alpha = 1
         } else {
             imageView.image = value.image
             imageView.alpha = 1
@@ -283,7 +241,7 @@ private extension ImagePreviewPageCell {
 
             self.originalPixelSize = resolvedPixels
             self.targetMetadataAspect = aspect
-            self.applyAspect(aspect, authoritative: true, animated: true)
+            self.applyAspect(aspect, authoritative: true)
             self.updateZoomBoundsForCurrentMetrics()
 
             let viewport = self.effectiveViewportSize
@@ -322,22 +280,13 @@ private extension ImagePreviewPageCell {
         }
     }
 
-    func applyAspect(
-        _ aspect: CGFloat, authoritative: Bool, animated: Bool, onComplete: (() -> Void)? = nil
-    ) {
+    func applyAspect(_ aspect: CGFloat, authoritative: Bool) {
         if authoritative { hasAuthoritativeAspect = true }
         let changed = resolvedAspect.map { abs($0 / aspect - 1) > 0.008 } ?? true
         resolvedAspect = aspect
-        guard changed else {
-            onComplete?()
-            return
-        }
+        guard changed else { return }
         let preserveUserPose = scrollView.zoomScale > scrollView.minimumZoomScale + 0.02
             || scrollView.contentOffset.y > 4
-        layoutImageContent(
-            resetZoom: !preserveUserPose,
-            animated: animated && !preserveUserPose,
-            onComplete: onComplete
-        )
+        layoutImageContent(resetZoom: !preserveUserPose)
     }
 }

@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -21,6 +20,7 @@ final class UIKitLiveGridCell: UICollectionViewCell {
     private let metaLabel = UILabel()
 
     private var coverHeightConstraint: NSLayoutConstraint?
+    private var lastAppliedCoverHeight: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -85,13 +85,17 @@ final class UIKitLiveGridCell: UICollectionViewCell {
             metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 5),
             metaLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             metaLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            metaLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            metaLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
         ])
     }
 
     func configure(_ model: Model) {
         let coverSize = model.coverPresentation.size(width: max(1, model.columnWidth))
-        coverHeightConstraint?.constant = max(1, coverSize.height)
+        let targetCoverHeight = max(1, coverSize.height)
+        if abs(lastAppliedCoverHeight - targetCoverHeight) > 0.5 {
+            lastAppliedCoverHeight = targetCoverHeight
+            coverHeightConstraint?.constant = targetCoverHeight
+        }
 
         let request = UIKitCoverPipeline.request(
             sources: .singleUnclassified(model.coverURL),
@@ -100,7 +104,7 @@ final class UIKitLiveGridCell: UICollectionViewCell {
             scale: traitCollection.displayScale
         )
         coverBox.setCover(request: request)
-        coverBox.alpha = LiveRoomStatusPolicy.shouldDimListCard(liveStatus: model.liveStatus) ? 0.55 : 1.0
+        coverBox.imageView.alpha = LiveRoomStatusPolicy.shouldDimListCard(liveStatus: model.liveStatus) ? 0.55 : 1.0
 
         let traits = traitCollection
         if let liveStatus = model.liveStatus {
@@ -134,12 +138,9 @@ final class UIKitLiveGridCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         coverBox.resetCover()
-        coverBox.alpha = 1.0
-        statusBadge.isHidden = true
-        onlineBadge.isHidden = true
-        titleLabel.text = nil
-        metaLabel.text = nil
-        accessibilityLabel = nil
+        coverBox.imageView.alpha = 1.0
+        if !statusBadge.isHidden { statusBadge.isHidden = true }
+        if !onlineBadge.isHidden { onlineBadge.isHidden = true }
     }
 }
 
@@ -162,6 +163,7 @@ final class UIKitPosterCardCell: UICollectionViewCell {
     private let metaLabel = UILabel()
 
     private var coverHeightConstraint: NSLayoutConstraint?
+    private var lastAppliedCoverHeight: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -224,8 +226,11 @@ final class UIKitPosterCardCell: UICollectionViewCell {
 
     func configure(_ model: Model) {
         let safeWidth = max(1, model.cardWidth)
-        let coverHeight = (safeWidth * 4 / 3).rounded()
-        coverHeightConstraint?.constant = max(1, coverHeight)
+        let coverHeight = max(1, (safeWidth * 4 / 3).rounded())
+        if abs(lastAppliedCoverHeight - coverHeight) > 0.5 {
+            lastAppliedCoverHeight = coverHeight
+            coverHeightConstraint?.constant = coverHeight
+        }
 
         let request = UIKitCoverPipeline.request(
             urlString: model.coverURL,
@@ -264,9 +269,6 @@ final class UIKitPosterCardCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         coverBox.resetCover()
-        badgeView.isHidden = true
-        titleLabel.text = nil
-        metaLabel.text = nil
-        accessibilityLabel = nil
+        if !badgeView.isHidden { badgeView.isHidden = true }
     }
 }

@@ -287,3 +287,7 @@ extension Color {
 extension ShapeStyle where Self == Color {
     @MainActor static var biliAccent: Color { AccentStore.shared.semanticAccent }
 }
+
+extension UIColor {
+    @MainActor static var biliAccent: UIColor { UIColor(AccentStore.shared.semanticAccent) }
+}

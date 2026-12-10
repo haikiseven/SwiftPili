@@ -33,8 +33,6 @@ import UIKit
     struct Seed {
         let pixelSize: CGSize?
         let thumbnail: UIImage?
-        let isServerCropped: Bool
-        let deferFullReveal: Bool
     }
 
     struct Callbacks {
@@ -42,13 +40,6 @@ import UIKit
         let onSave: (Int, URL) -> Void
         let onCopy: (Int, URL, UIImage?) -> Void
         let onShare: (Int, URL, UIImage?, UIView) -> Void
-    }
-
-    struct PendingFullReveal {
-        let generation: UInt64
-        let result: RetrieveImageResult
-        let options: KingfisherParsedOptionsInfo
-        let url: URL
     }
 
     let scrollView = ImagePreviewZoomScrollView()
@@ -69,9 +60,6 @@ import UIKit
     var hasAuthoritativeAspect = false
     var hasFullImage = false
     var hasUpgradedForZoom = false
-    var isShowingServerCroppedThumb = false
-    var defersFullReveal = false
-    var pendingFullReveal: PendingFullReveal?
     var thumbFailed = false
     var fullFailed = false
     var lastDecodedPixelEdge: CGFloat = 0
@@ -140,9 +128,6 @@ import UIKit
         hasAuthoritativeAspect = false
         hasFullImage = false
         hasUpgradedForZoom = false
-        isShowingServerCroppedThumb = false
-        defersFullReveal = false
-        pendingFullReveal = nil
         thumbFailed = false
         fullFailed = false
         lastDecodedPixelEdge = 0
@@ -174,7 +159,7 @@ import UIKit
         errorButton.center = spinner.center
         if lastLayoutSize != viewportFrame.size {
             lastLayoutSize = viewportFrame.size
-            layoutImageContent(resetZoom: true, animated: false)
+            layoutImageContent(resetZoom: true)
         }
     }
 
@@ -189,9 +174,6 @@ import UIKit
         hasFullImage = false
         hasAuthoritativeAspect = false
         hasUpgradedForZoom = false
-        isShowingServerCroppedThumb = seed.isServerCropped && seed.thumbnail != nil
-        defersFullReveal = seed.deferFullReveal
-        pendingFullReveal = nil
         thumbFailed = false
         fullFailed = false
         lastDecodedPixelEdge = 0
@@ -208,17 +190,8 @@ import UIKit
 
         originalPixelSize = Self.validPixelSize(from: seed.pixelSize)
         targetMetadataAspect = Self.validAspect(from: originalPixelSize)
-        let thumbAspect = Self.validAspect(from: seed.thumbnail)
         let viewportFrame = contentView.bounds.insetBy(dx: Self.horizontalInset, dy: 0)
-        let modeViewport: CGSize? = viewportFrame.isUsableImageRect ? viewportFrame.size : nil
-        let targetMode = targetMetadataAspect.map {
-            ImagePreviewRasterPolicy.displayMode(url: canonicalURL, aspect: $0, viewport: modeViewport)
-        } ?? .fitted
-        if isShowingServerCroppedThumb, targetMode == .reading {
-            resolvedAspect = thumbAspect ?? targetMetadataAspect
-        } else {
-            resolvedAspect = targetMetadataAspect ?? thumbAspect
-        }
+        resolvedAspect = Self.validAspect(from: seed.thumbnail) ?? targetMetadataAspect
 
         if let thumbnail = seed.thumbnail {
             imageView.alpha = 1
@@ -233,7 +206,7 @@ import UIKit
         if viewportFrame.isUsableImageRect {
             scrollView.frame = viewportFrame
             lastLayoutSize = viewportFrame.size
-            layoutImageContent(resetZoom: true, animated: false)
+            layoutImageContent(resetZoom: true)
         } else {
             updateZoomBoundsForCurrentMetrics()
         }
@@ -244,23 +217,13 @@ import UIKit
         guard imageView.bounds.isUsableImageRect else {
             return scrollView.convert(scrollView.bounds, to: targetView)
         }
-        if isShowingServerCroppedThumb, let thumbAspect = Self.validAspect(from: imageView.image) {
-            let fitted = ImagePreviewMath.fittedSize(in: imageView.bounds.size, aspect: thumbAspect)
-            let localRect = CGRect(
-                x: (imageView.bounds.width - fitted.width) / 2,
-                y: (imageView.bounds.height - fitted.height) / 2,
-                width: fitted.width,
-                height: fitted.height
-            )
-            return imageView.convert(localRect, to: targetView)
-        }
         return imageView.convert(imageView.bounds, to: targetView)
     }
 
     @discardableResult
     func updateZoomBoundsForCurrentMetrics() -> ImagePreviewZoomMetrics {
         let metrics = ImagePreviewMath.zoomMetrics(
-            originalPixelSize: isShowingServerCroppedThumb ? nil : originalPixelSize,
+            originalPixelSize: originalPixelSize,
             aspect: resolvedAspect,
             viewport: effectiveViewportSize,
             displayScale: effectiveDisplayScale,
@@ -278,21 +241,11 @@ import UIKit
         return metrics
     }
 
-    func layoutImageContent(
-        resetZoom: Bool,
-        animated: Bool,
-        onComplete: (() -> Void)? = nil
-    ) {
+    func layoutImageContent(resetZoom: Bool) {
         let viewport = effectiveViewportSize
-        guard viewport.width > 1, viewport.height > 1 else {
-            onComplete?()
-            return
-        }
+        guard viewport.width > 1, viewport.height > 1 else { return }
         let metrics = updateZoomBoundsForCurrentMetrics()
-        if !resetZoom, scrollView.zoomScale > scrollView.minimumZoomScale + 0.02 {
-            onComplete?()
-            return
-        }
+        guard resetZoom || scrollView.zoomScale <= scrollView.minimumZoomScale + 0.02 else { return }
         if resetZoom, abs(scrollView.zoomScale - metrics.minimumZoomScale) > 0.001 {
             scrollView.zoomScale = metrics.minimumZoomScale
         }
@@ -303,25 +256,9 @@ import UIKit
         let originY: CGFloat = mode == .reading && baseSize.height > viewport.height
             ? 0
             : (baseSize.height < viewport.height ? (viewport.height - baseSize.height) / 2 : 0)
-        let nextFrame = CGRect(x: originX, y: originY, width: baseSize.width, height: baseSize.height)
-
-        let applyLayout = {
-            self.imageView.frame = nextFrame
-            self.scrollView.contentSize = baseSize
-            if resetZoom {
-                self.scrollView.contentOffset = .zero
-            }
-        }
-        if animated, !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(
-                withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction],
-                animations: applyLayout,
-                completion: { _ in onComplete?() }
-            )
-        } else {
-            applyLayout()
-            onComplete?()
-        }
+        imageView.frame = CGRect(x: originX, y: originY, width: baseSize.width, height: baseSize.height)
+        scrollView.contentSize = baseSize
+        if resetZoom { scrollView.contentOffset = .zero }
     }
 }
 

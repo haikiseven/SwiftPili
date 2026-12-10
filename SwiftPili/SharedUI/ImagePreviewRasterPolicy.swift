@@ -41,6 +41,15 @@ enum ImagePreviewRasterPolicy {
         originalURL(for: url).pathExtension.lowercased() == "gif"
     }
 
+    static func requestsServerCrop(_ url: URL) -> Bool {
+        guard isBilibiliImageHost(url.host),
+              let transform = url.lastPathComponent.split(separator: "@", maxSplits: 1).dropFirst().first else {
+            return false
+        }
+        let operations = transform.split(separator: ".", maxSplits: 1).first
+        return operations?.split(separator: "_").contains("1c") == true
+    }
+
     static func displayMode(
         url: URL,
         aspect: CGFloat?,

@@ -1,5 +1,4 @@
 import os
-import SwiftUI
 import UIKit
 
 enum UIKitFeedLayoutMetrics {
@@ -7,7 +6,7 @@ enum UIKitFeedLayoutMetrics {
     static let topInset: CGFloat = AppSpacing.s
     static let bottomInset: CGFloat = AppSpacing.l
     static let gridColumnSpacing: CGFloat = 12
-    static let gridRowSpacing: CGFloat = 14
+    static let gridRowSpacing: CGFloat = 12
     static let listRowSpacing: CGFloat = 12
     static let hairlineAlpha: CGFloat = 0.10
     static let hairlineWidth: CGFloat = 0.5
@@ -95,7 +94,7 @@ final class UIKitCoverBoxView: UIView {
     }
 
     let imageView = UIImageView()
-    private let scrimLayer = CAGradientLayer()
+    private var scrimLayer: CAGradientLayer?
     private var scrimStyle: ScrimStyle = .none
     private var showsHairlineBorder = true
     private var activeRequest: UIKitCoverPipeline.CoverRequest?
@@ -112,10 +111,10 @@ final class UIKitCoverBoxView: UIView {
     private func setup() {
         layer.cornerCurve = .continuous
         clipsToBounds = true
-        backgroundColor = .secondarySystemFill
+        backgroundColor = .secondarySystemBackground
 
         imageView.translatesAutoresizingMaskIntoConstraints = false
-        imageView.backgroundColor = .secondarySystemFill
+        imageView.backgroundColor = .secondarySystemBackground
         imageView.clipsToBounds = true
         addSubview(imageView)
         NSLayoutConstraint.activate([
@@ -125,14 +124,20 @@ final class UIKitCoverBoxView: UIView {
             imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
-        scrimLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-        scrimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        layer.addSublayer(scrimLayer)
-
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitCoverBoxView, _) in
             self.applyHairlineBorder()
         }
         applyHairlineBorder()
+    }
+
+    private func ensureScrimLayer() -> CAGradientLayer {
+        if let scrimLayer { return scrimLayer }
+        let gradient = CAGradientLayer()
+        gradient.startPoint = CGPoint(x: 0.5, y: 0.0)
+        gradient.endPoint = CGPoint(x: 0.5, y: 1.0)
+        layer.insertSublayer(gradient, above: imageView.layer)
+        scrimLayer = gradient
+        return gradient
     }
 
     func configureStyle(
@@ -147,21 +152,23 @@ final class UIKitCoverBoxView: UIView {
 
         switch scrim {
         case .none:
-            scrimLayer.isHidden = true
+            scrimLayer?.isHidden = true
         case .cardBottom:
-            scrimLayer.isHidden = false
-            scrimLayer.colors = [
+            let gradient = ensureScrimLayer()
+            gradient.isHidden = false
+            gradient.colors = [
                 UIColor.clear.cgColor,
                 UIColor.black.withAlphaComponent(0.55).cgColor,
             ]
-            scrimLayer.locations = [0.0, 1.0]
+            gradient.locations = [0.0, 1.0]
         case .heroOverlay:
-            scrimLayer.isHidden = false
-            scrimLayer.colors = [
+            let gradient = ensureScrimLayer()
+            gradient.isHidden = false
+            gradient.colors = [
                 UIColor.clear.cgColor,
                 UIColor.black.withAlphaComponent(0.80).cgColor,
             ]
-            scrimLayer.locations = [0.45, 1.0]
+            gradient.locations = [0.45, 1.0]
         }
         setNeedsLayout()
     }
@@ -181,22 +188,24 @@ final class UIKitCoverBoxView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        switch scrimStyle {
+        guard scrimStyle != .none, let scrimLayer else { return }
+        let targetFrame: CGRect = switch scrimStyle {
         case .none:
-            scrimLayer.frame = .zero
+            .zero
         case .cardBottom:
-            let scrimHeight: CGFloat = min(34, bounds.height)
-            scrimLayer.frame = CGRect(
+            CGRect(
                 x: 0,
-                y: bounds.height - scrimHeight,
+                y: bounds.height - min(34, bounds.height),
                 width: bounds.width,
-                height: scrimHeight
+                height: min(34, bounds.height)
             )
         case .heroOverlay:
-            scrimLayer.frame = bounds
+            bounds
         }
+        guard scrimLayer.frame != targetFrame else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        scrimLayer.frame = targetFrame
         CATransaction.commit()
     }
 

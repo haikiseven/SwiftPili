@@ -226,7 +226,12 @@ struct MediaGridView: View {
         _ item: Media, index: Int, tileSize: CGSize?, cropped: Bool,
         cropAlignment: Alignment = .center, allowsServerCrop: Bool = true
     ) -> some View {
-        let onLoaded: (UIImage) -> Void = { previewSourceGroup.recordThumbnail($0, for: item.url, index: index) }
+        let requestsServerCrop = cropped && allowsServerCrop && !item.isGIF && !item.isLongImage
+        let tileImageIsServerCropped = ImagePreviewRasterPolicy.requestsServerCrop(item.url)
+            || (requestsServerCrop && ImagePreviewRasterPolicy.isBilibiliImageHost(item.url.host))
+        let onLoaded: (UIImage) -> Void = {
+            previewSourceGroup.recordThumbnail($0, for: item.url, index: index, isServerCropped: tileImageIsServerCropped)
+        }
         if item.isGIF {
             AnimatedMediaImage(
                 urlString: item.url.absoluteString, contentMode: .scaleAspectFill,
@@ -240,7 +245,7 @@ struct MediaGridView: View {
         } else {
             CoverImage(
                 urlString: item.url.absoluteString, displaySize: tileSize,
-                contentMode: cropped ? .fill : .fit, requestsServerCrop: cropped && allowsServerCrop,
+                contentMode: cropped ? .fill : .fit, requestsServerCrop: requestsServerCrop,
                 fillAlignment: cropAlignment, fillsOfferedBox: true, onLoadedImage: onLoaded
             )
         }

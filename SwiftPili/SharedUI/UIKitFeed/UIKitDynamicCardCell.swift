@@ -30,6 +30,14 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         var actions: Actions = .init()
     }
 
+    var contextMenuPreviewView: UIView { platter }
+    var contextMenuPreviewCornerRadius: CGFloat { AppRadius.panel }
+
+    func resetHighlightForContextMenu() {
+        platter.layer.removeAllAnimations()
+        platter.alpha = 1.0
+    }
+
     private final class QuotedSlotView: UIView, UIGestureRecognizerDelegate {
         let contentView = UIKitDynamicSourceContentView()
         var onTapPost: (() -> Void)?
@@ -111,7 +119,7 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         rootStack.axis = .vertical
         rootStack.alignment = .fill
-        rootStack.spacing = 12
+        rootStack.spacing = 10
         platter.addSubview(rootStack)
 
         quoteContainer.backgroundColor = .tertiarySystemFill
@@ -119,7 +127,10 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         quoteContainer.layer.cornerCurve = .continuous
         quoteContainer.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
         quoteContainer.clipsToBounds = true
-        quoteAccentBar.isHidden = true
+        quoteAccentBar.translatesAutoresizingMaskIntoConstraints = false
+        quoteAccentBar.layer.cornerRadius = 1.5
+        quoteAccentBar.isHidden = false
+        quoteContainer.addSubview(quoteAccentBar)
         quoteStack.translatesAutoresizingMaskIntoConstraints = false
         quoteStack.axis = .vertical
         quoteStack.alignment = .fill
@@ -154,8 +165,12 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
             leadC,
             trailC,
             botC,
+            quoteAccentBar.leadingAnchor.constraint(equalTo: quoteContainer.leadingAnchor, constant: 6),
+            quoteAccentBar.topAnchor.constraint(equalTo: quoteContainer.topAnchor, constant: 12),
+            quoteAccentBar.bottomAnchor.constraint(equalTo: quoteContainer.bottomAnchor, constant: -12),
+            quoteAccentBar.widthAnchor.constraint(equalToConstant: 3),
             quoteStack.topAnchor.constraint(equalTo: quoteContainer.topAnchor, constant: 12),
-            quoteStack.leadingAnchor.constraint(equalTo: quoteContainer.leadingAnchor, constant: 12),
+            quoteStack.leadingAnchor.constraint(equalTo: quoteAccentBar.trailingAnchor, constant: 8),
             quoteStack.trailingAnchor.constraint(equalTo: quoteContainer.trailingAnchor, constant: -12),
             quoteStack.bottomAnchor.constraint(equalTo: quoteContainer.bottomAnchor, constant: -12),
         ])
@@ -183,7 +198,7 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
             showsCardPlatter = model.showsCardBackground
             lastPlatterStyleKey = nil
         }
-        platter.backgroundColor = model.showsCardBackground ? .secondarySystemGroupedBackground : .clear
+        platter.backgroundColor = model.showsCardBackground ? .secondarySystemBackground : .clear
         let hPad: CGFloat = model.usesFlushHorizontalInsets ? 0 : 16
         rootLeadingConstraint?.constant = hPad
         rootTrailingConstraint?.constant = -hPad
@@ -264,6 +279,8 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         super.prepareForReuse()
         onOpenPost = nil
         accessibilityCustomActions = nil
+        platter.layer.removeAllAnimations()
+        platter.alpha = 1.0
         authorRow.prepareForReuse()
         mainSourceView.prepareForReuse()
         detailMetaFooterLabel.isHidden = true
@@ -296,6 +313,48 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         return true
     }
 
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        guard onOpenPost != nil, let touch = touches.first, shouldHighlightForTouch(touch) else { return }
+        animatePlatterHighlight(true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        animatePlatterHighlight(false)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        animatePlatterHighlight(false)
+    }
+
+    private func shouldHighlightForTouch(_ touch: UITouch) -> Bool {
+        guard let touchView = touch.view else { return false }
+        var current: UIView? = touchView
+        while let view = current, view !== platter {
+            if view is UIControl { return false }
+            if view is UIKitDynamicDrawGridView { return false }
+            current = view.superview
+        }
+        return true
+    }
+
+    private func animatePlatterHighlight(_ highlighted: Bool) {
+        let target: CGFloat = highlighted ? 0.88 : 1.0
+        if UIAccessibility.isReduceMotionEnabled {
+            platter.alpha = target
+            return
+        }
+        UIView.animate(
+            withDuration: highlighted ? 0.08 : 0.18,
+            delay: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.platter.alpha = target
+        }
+    }
+
     @objc private func handlePlatterTap() { onOpenPost?() }
 }
 
@@ -312,9 +371,11 @@ private extension UIKitDynamicCardCell {
             ? UIColor.white.withAlphaComponent(0.08)
             : UIColor.black.withAlphaComponent(0.06)).cgColor
         quoteContainer.layer.borderColor = UIColor.separator
-            .withAlphaComponent(0.28)
+            .withAlphaComponent(0.24)
             .resolvedColor(with: traits)
             .cgColor
+        let accent = UIColor(store.semanticAccent)
+        quoteAccentBar.backgroundColor = accent.withAlphaComponent(0.45)
     }
 
     func makeSourceActions(

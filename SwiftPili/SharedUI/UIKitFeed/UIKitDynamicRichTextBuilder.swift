@@ -1,5 +1,4 @@
 import os
-import SwiftUI
 import UIKit
 
 enum UIKitDynamicRichTextBuilder {
@@ -97,7 +96,7 @@ enum UIKitDynamicRichTextBuilder {
         guard !links.isEmpty else {
             return NSAttributedString(string: text, attributes: baseAttributes)
         }
-        let runs = EmoteText.linkRuns(text, links: links)
+        let runs = EmoteLinkRunCache.shared.runs(text, links: links)
         let result = NSMutableAttributedString()
         for run in runs {
             if let url = run.url {
@@ -145,6 +144,15 @@ enum UIKitDynamicRichTextBuilder {
         }
 
         let firstFont = attributed.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
+        // Fast O(1) early-out: short single-paragraph text with no attachments cannot exceed lineLimit.
+        // Using max(pointSize, 12) * 1.15 as a conservative upper bound on CJK/wide glyph advance.
+        if newlineCount == 0, !mayHaveAttachment, lineLimit >= 2, let font = firstFont {
+            let maxGlyphAdvance = max(font.pointSize, 12) * 1.15
+            let safeCharBudget = Int(floor((width * CGFloat(lineLimit - 1)) / maxGlyphAdvance))
+            if attributed.length <= safeCharBudget {
+                return false
+            }
+        }
         let firstParagraph = attributed.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         var attachmentSignature = 0
         if mayHaveAttachment {

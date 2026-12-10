@@ -44,7 +44,17 @@ final class UIKitUserRowCell: UICollectionViewCell {
     private var separatorLeadingConstraint: NSLayoutConstraint?
     private static let avatarPlaceholder = UIImage(systemName: "person.crop.circle.fill")
 
+    private struct FollowControlsStyleKey: Equatable {
+        let isFollowing: Bool
+        let showsGroup: Bool
+        let sizeCategory: UIContentSizeCategory
+        let accentTheme: AccentTheme?
+        let accentScope: AccentScope
+    }
+
     private var activeAvatarRequest: UIKitCoverPipeline.CoverRequest?
+    private var lastFollowControlsKey: FollowControlsStyleKey?
+    private var lastChevronSizeCategory: UIContentSizeCategory?
     private var onGroupTap: (() -> Void)?
     private var onFollowTap: (() -> Void)?
 
@@ -215,9 +225,12 @@ final class UIKitUserRowCell: UICollectionViewCell {
             isAccessibilityElement = true
         case .chevron:
             chevronView.isHidden = false
-            chevronView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
-                font: UIKitFeedFont.systemFont(textStyle: .caption, traitCollection: traits)
-            )
+            if lastChevronSizeCategory != traits.preferredContentSizeCategory {
+                lastChevronSizeCategory = traits.preferredContentSizeCategory
+                chevronView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
+                    font: UIKitFeedFont.systemFont(textStyle: .caption, traitCollection: traits)
+                )
+            }
             groupButton.isHidden = true
             followButton.isHidden = true
             onGroupTap = nil
@@ -226,11 +239,6 @@ final class UIKitUserRowCell: UICollectionViewCell {
         case .followControls(let showsGroup, let isFollowing, let isBusy, let groupAction, let followAction):
             chevronView.isHidden = true
             groupButton.isHidden = !showsGroup
-            var updatedGroupConfig = groupButton.configuration
-            updatedGroupConfig?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
-                font: UIKitFeedFont.systemFont(textStyle: .subheadline, traitCollection: traits)
-            )
-            groupButton.configuration = updatedGroupConfig
             followButton.isHidden = false
             followButton.isEnabled = !isBusy
             followButton.alpha = isBusy ? 0.5 : 1.0
@@ -238,12 +246,31 @@ final class UIKitUserRowCell: UICollectionViewCell {
             onFollowTap = followAction
             isAccessibilityElement = false
 
+            let accentStore = AccentStore.shared
+            let styleKey = FollowControlsStyleKey(
+                isFollowing: isFollowing,
+                showsGroup: showsGroup,
+                sizeCategory: traits.preferredContentSizeCategory,
+                accentTheme: accentStore.theme,
+                accentScope: accentStore.scope
+            )
+            guard lastFollowControlsKey != styleKey else { return }
+            lastFollowControlsKey = styleKey
+
+            if showsGroup {
+                var updatedGroupConfig = groupButton.configuration
+                updatedGroupConfig?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+                    font: UIKitFeedFont.systemFont(textStyle: .subheadline, traitCollection: traits)
+                )
+                groupButton.configuration = updatedGroupConfig
+            }
+
             var config = UIButton.Configuration.filled()
             config.cornerStyle = .capsule
             config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
             config.baseBackgroundColor = isFollowing
                 ? UIColor.tertiarySystemFill
-                : UIColor(AccentStore.shared.semanticAccent)
+                : UIColor(accentStore.semanticAccent)
             config.baseForegroundColor = isFollowing ? .secondaryLabel : .white
             let titleText = isFollowing ? String(localized: "Following") : String(localized: "Follow")
             let font = UIKitFeedFont.systemFont(textStyle: .caption, weight: .medium, traitCollection: traits)

@@ -72,6 +72,7 @@ final class UIKitDynamicDrawGridView: UIView {
     private var lastWidth: CGFloat = 0
     private var maxWidth: CGFloat?
     private var fullWidthSingleImage = false
+    private var commentLayout = false
     private var heightConstraint: NSLayoutConstraint?
 
     override init(frame: CGRect) {
@@ -81,6 +82,12 @@ final class UIKitDynamicDrawGridView: UIView {
         heightC.priority = .required
         heightC.isActive = true
         heightConstraint = heightC
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitDynamicDrawGridView, _) in
+            let borderColor = UIColor.quaternaryLabel.resolvedColor(with: self.traitCollection).cgColor
+            for tile in self.tiles where !tile.isHidden {
+                tile.layer.borderColor = borderColor
+            }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -89,7 +96,8 @@ final class UIKitDynamicDrawGridView: UIView {
         items: [MediaItem],
         availableWidth: CGFloat,
         maxWidth: CGFloat? = nil,
-        fullWidthSingleImage: Bool = false
+        fullWidthSingleImage: Bool = false,
+        commentLayout: Bool = false
     ) {
         let nextURLs = items.map(\.url)
         if nextURLs != currentURLs {
@@ -99,6 +107,7 @@ final class UIKitDynamicDrawGridView: UIView {
         self.items = items
         self.maxWidth = maxWidth
         self.fullWidthSingleImage = fullWidthSingleImage
+        self.commentLayout = commentLayout
         self.lastWidth = max(1, availableWidth)
         ensureTileCount(min(items.count, 9))
         applyLayout(width: lastWidth)
@@ -118,6 +127,7 @@ final class UIKitDynamicDrawGridView: UIView {
         onImageTap = nil
         maxWidth = nil
         fullWidthSingleImage = false
+        commentLayout = false
         lastWidth = 0
         heightConstraint?.constant = 0
         for tile in tiles {
@@ -135,33 +145,45 @@ final class UIKitDynamicDrawGridView: UIView {
         availableWidth: CGFloat,
         maxWidth: CGFloat? = nil,
         fullWidthSingleImage: Bool = false,
+        commentLayout: Bool = false,
         scale: CGFloat
     ) -> [UIKitCoverPipeline.CoverRequest] {
         let layout = computeLayout(
             count: items.count, firstPixelSize: items.first?.pixelSize,
             availableWidth: availableWidth, maxWidth: maxWidth,
-            fullWidthSingleImage: fullWidthSingleImage
+            fullWidthSingleImage: fullWidthSingleImage, commentLayout: commentLayout
         )
         let drawn = min(items.count, 9)
         return (0 ..< drawn).compactMap { index -> UIKitCoverPipeline.CoverRequest? in
             let item = items[index]
             let box = layout.frames[index].size
             guard box.width > 1, box.height > 1 else { return nil }
-            if item.isGIF {
-                return UIKitCoverPipeline.CoverRequest(
-                    url: item.url, requestBox: box, scale: scale,
-                    displayMode: .fill, sourceURL: item.url.absoluteString
-                )
-            }
-            let cropped = items.count > 1 || item.isLongImage || item.pixelSize == nil || fullWidthSingleImage
-            return UIKitCoverPipeline.request(
-                urlString: item.url.absoluteString,
-                drawnBox: box,
-                displayMode: cropped ? .fill : .entire,
-                requestsServerCrop: items.count > 1,
-                scale: scale
+            let request = coverRequest(for: item, box: box, isSingle: drawn == 1,
+                                       fullWidthSingleImage: fullWidthSingleImage, commentLayout: commentLayout, scale: scale)
+            return request.url == nil ? nil : request
+        }
+    }
+
+    private static func coverRequest(
+        for item: MediaItem, box: CGSize, isSingle: Bool, fullWidthSingleImage: Bool,
+        commentLayout: Bool, scale: CGFloat
+    ) -> UIKitCoverPipeline.CoverRequest {
+        if item.isGIF {
+            return UIKitCoverPipeline.CoverRequest(
+                url: item.url, requestBox: box, scale: scale,
+                displayMode: .fill, sourceURL: item.url.absoluteString,
+                bypassesDownsampling: true
             )
         }
+        let cropped = if commentLayout {
+            !isSingle || CommentMediaMetrics.singleCropsToBox(item.pixelSize)
+        } else {
+            !isSingle || item.isLongImage || item.pixelSize == nil || fullWidthSingleImage
+        }
+        return UIKitCoverPipeline.request(
+            urlString: item.url.absoluteString, drawnBox: box, displayMode: cropped ? .fill : .entire,
+            requestsServerCrop: commentLayout ? cropped && !item.isLongImage : !isSingle, scale: scale
+        )
     }
 
     private func ensureTileCount(_ count: Int) {
@@ -177,7 +199,7 @@ final class UIKitDynamicDrawGridView: UIView {
         let layout = Self.computeLayout(
             count: items.count, firstPixelSize: items.first?.pixelSize,
             availableWidth: width, maxWidth: maxWidth,
-            fullWidthSingleImage: fullWidthSingleImage
+            fullWidthSingleImage: fullWidthSingleImage, commentLayout: commentLayout
         )
         heightConstraint?.constant = layout.totalHeight
         let urls = currentURLs
@@ -198,7 +220,7 @@ final class UIKitDynamicDrawGridView: UIView {
             tile.isHidden = false
             tile.frame = layout.frames[index]
             tile.layer.cornerRadius = cornerRadius
-            tile.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+            tile.layer.borderWidth = commentLayout ? 0 : UIKitFeedLayoutMetrics.hairlineWidth
             tile.layer.borderColor = tileBorderColor
             tile.onSelect = { [weak self] tapped in
                 guard let self else { return }
@@ -216,32 +238,13 @@ final class UIKitDynamicDrawGridView: UIView {
 
     private func configureTileImage(_ tile: TileView, item: MediaItem, size: CGSize, isSingle: Bool) {
         let safeScale = max(1, traitCollection.displayScale)
+        let request = Self.coverRequest(for: item, box: size, isSingle: isSingle,
+                                        fullWidthSingleImage: fullWidthSingleImage, commentLayout: commentLayout, scale: safeScale)
         if item.isGIF {
-            let gifRequest = UIKitCoverPipeline.CoverRequest(
-                url: item.url,
-                requestBox: size,
-                scale: safeScale,
-                displayMode: .fill,
-                sourceURL: item.url.absoluteString
-            )
-            tile.imageView.contentMode = .scaleAspectFill
             tile.imageView.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
-            guard tile.activeRequest != gifRequest else { return }
-            tile.activeRequest = gifRequest
-            tile.imageView.kf.setImage(
-                with: item.url,
-                options: [.backgroundDecode, .scaleFactor(safeScale), .transition(.none)]
-            )
+            UIKitCoverPipeline.apply(to: tile.imageView, request: request, activeRequest: &tile.activeRequest)
             return
         }
-        let cropped = !isSingle || item.isLongImage || item.pixelSize == nil || fullWidthSingleImage
-        let request = UIKitCoverPipeline.request(
-            urlString: item.url.absoluteString,
-            drawnBox: size,
-            displayMode: cropped ? .fill : .entire,
-            requestsServerCrop: !isSingle,
-            scale: safeScale
-        )
         UIKitCoverPipeline.apply(to: tile.imageView, request: request, activeRequest: &tile.activeRequest)
         if item.isLongImage, let pixelSize = item.pixelSize,
            pixelSize.width > 0, pixelSize.height > 0, size.width > 0 {
@@ -252,7 +255,8 @@ final class UIKitDynamicDrawGridView: UIView {
                 x: 0, y: 0, width: 1, height: min(1, max(0.05, boxRatio / imgRatio))
             )
         } else {
-            tile.imageView.contentMode = .scaleAspectFill
+            tile.imageView.contentMode = commentLayout && isSingle && !CommentMediaMetrics.singleCropsToBox(item.pixelSize)
+                ? .scaleAspectFit : .scaleAspectFill
             tile.imageView.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
         }
     }
@@ -294,12 +298,19 @@ final class UIKitDynamicDrawGridView: UIView {
         firstPixelSize: CGSize?,
         availableWidth: CGFloat,
         maxWidth: CGFloat?,
-        fullWidthSingleImage: Bool = false
+        fullWidthSingleImage: Bool = false,
+        commentLayout: Bool = false
     ) -> (frames: [CGRect], totalHeight: CGFloat) {
         let drawn = min(max(count, 0), 9)
         guard drawn > 0 else { return ([], 0) }
         let spacing: CGFloat = fullWidthSingleImage ? 6 : CommentMediaMetrics.gridSpacing
         let cappedWidth = max(1, min(availableWidth, maxWidth ?? availableWidth))
+        if commentLayout {
+            let geometry = CommentMediaMetrics.gridGeometry(
+                count: count, singlePixelSize: firstPixelSize, width: cappedWidth
+            )
+            return (geometry.frames, geometry.size.height)
+        }
 
         if drawn == 1 {
             if fullWidthSingleImage {
@@ -364,11 +375,14 @@ extension UIKitDynamicDrawGridView: ImagePreviewOriginProvider {
             return nil
         }
         let item = items[index]
-        let resolved = ImagePreviewMemoryLookup.resolveOpeningImage(
+        let tileImageIsServerCropped = tile.activeRequest?.url.map(ImagePreviewRasterPolicy.requestsServerCrop) == true
+        let openingImage = ImagePreviewMemoryLookup.resolveOpeningImage(
             url: item.url,
             tileImage: tile.imageView.image,
+            tileImageIsServerCropped: tileImageIsServerCropped,
             viewportSize: window.bounds.size,
-            pixelSize: item.pixelSize
+            pixelSize: item.pixelSize,
+            displayScale: window.traitCollection.displayScale
         )
         return ImagePreviewSourceSnapshot(
             frameInWindow: rects.frame,
@@ -377,8 +391,8 @@ extension UIKitDynamicDrawGridView: ImagePreviewOriginProvider {
             cornerCurve: tile.layer.cornerCurve,
             topAligned: item.isLongImage && !item.isGIF,
             pixelSize: item.pixelSize,
-            thumbnailImage: resolved.image,
-            isServerCropped: resolved.isServerCropped,
+            thumbnailImage: openingImage,
+            sourceUsesAspectFill: tileImageIsServerCropped || tile.imageView.contentMode != .scaleAspectFit,
             sourceView: tile.imageView
         )
     }

@@ -94,7 +94,7 @@ import UIKit
         if let presented = presentedViewController {
             presented.dismiss(animated: false)
         }
-        stopActiveAnimator()
+        stopActiveAnimator(atCurrentPosition: true)
         phase = .dismissing
 
         guard animated else {
@@ -126,33 +126,38 @@ import UIKit
     func finishDismissal(itemID: UUID) {
         guard item?.id == itemID else { return }
         stopActiveAnimator()
-        restoreHiddenSourceView()
-        setStatusBarImmersive(false, animated: false)
-        if let presented = presentedViewController {
-            presented.dismiss(animated: false)
+
+        // The overlay still holds the final animation frame while ownership returns
+        // to the source window. Keep the pager and its image intact through that handoff.
+        UIView.performWithoutAnimation {
+            restoreHiddenSourceView()
+            onDidFinishDismissal?(itemID)
         }
+        guard item?.id == itemID else { return }
         item = nil
         sourceWindow = nil
         initialSourceIndex = nil
         initialSourceSnapshot = nil
         phase = .idle
-        pagerView.transform = .identity
-        pagerView.alpha = 1
-        pagerView.isHidden = false
-        pagerView.isScrollEnabled = true
-        pagerView.reloadData()
-        transitionClipView.isHidden = true
-        transitionImageView.image = nil
-        backdropView.alpha = 0
-        chromeView.alpha = 0
-        chromeView.reset()
-        onDidFinishDismissal?(itemID)
+
+        // Releasing old pages can trigger collection-view layout. Do it off the close frame.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.phase == .idle, self.item == nil else { return }
+            self.pagerView.reloadData()
+            self.transitionImageView.image = nil
+            self.chromeView.reset()
+        }
     }
 
-    func stopActiveAnimator() {
+    func stopActiveAnimator(atCurrentPosition: Bool = false) {
         guard let animator = activeAnimator else { return }
         activeAnimator = nil
-        animator.stopAnimation(true)
+        if atCurrentPosition, animator.state == .active {
+            animator.stopAnimation(false)
+            animator.finishAnimation(at: .current)
+        } else {
+            animator.stopAnimation(true)
+        }
     }
 
     func restoreHiddenSourceView() {
@@ -161,15 +166,8 @@ import UIKit
     }
 
     func setStatusBarImmersive(_ immersive: Bool, animated: Bool) {
-        if immersive {
-            view.window?.backgroundColor = .black
-            view.window?.isOpaque = true
-            hidesStatusBar = true
-        } else {
-            hidesStatusBar = false
-            view.window?.isOpaque = false
-            view.window?.backgroundColor = .clear
-        }
+        guard hidesStatusBar != immersive else { return }
+        hidesStatusBar = immersive
         if animated, !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(withDuration: 0.20) {
                 self.setNeedsStatusBarAppearanceUpdate()
@@ -202,6 +200,7 @@ import UIKit
         flowLayout.minimumLineSpacing = 0
         flowLayout.minimumInteritemSpacing = 0
         pagerView.backgroundColor = .clear
+        pagerView.scrollsToTop = false
         pagerView.isPagingEnabled = true
         pagerView.showsHorizontalScrollIndicator = false
         pagerView.showsVerticalScrollIndicator = false
@@ -273,7 +272,6 @@ import UIKit
         case .began:
             phase = .dragging
             pagerView.isScrollEnabled = false
-            setStatusBarImmersive(false, animated: true)
         case .changed:
             let translation = recognizer.translation(in: view)
             let progress = min(max(translation.y / 320, 0), 1)
@@ -332,9 +330,7 @@ extension ImagePreviewViewController: UICollectionViewDataSource, UICollectionVi
         let snapshot = isInitialPage ? initialSourceSnapshot : nil
         let seed = ImagePreviewPageCell.Seed(
             pixelSize: item.origin?.pixelSize(at: indexPath.item),
-            thumbnail: snapshot?.thumbnailImage,
-            isServerCropped: snapshot?.isServerCropped ?? false,
-            deferFullReveal: isInitialPage && snapshot?.thumbnailImage != nil && phase != .presented
+            thumbnail: snapshot?.thumbnailImage
         )
         let callbacks = ImagePreviewPageCell.Callbacks(
             onSingleTap: { [weak self] in self?.dismiss(animated: true) },

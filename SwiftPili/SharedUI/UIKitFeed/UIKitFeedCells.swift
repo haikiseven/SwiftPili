@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -30,8 +29,17 @@ final class UIKitGridVideoCell: UICollectionViewCell {
     private let ownerLabel = UILabel()
     private let editorialNoteLabel = UILabel()
 
+    private struct TraitKey: Equatable {
+        let contentSizeCategory: UIContentSizeCategory
+        let horizontalSizeClass: UIUserInterfaceSizeClass
+    }
+
     private var coverHeightConstraint: NSLayoutConstraint?
     private var titleSlotMinHeightConstraint: NSLayoutConstraint?
+    private var lastAppliedCoverHeight: CGFloat = 0
+    private var lastAppliedTitleSlotHeight: CGFloat = 0
+    private var lastAppliedTraitKey: TraitKey?
+    private var lastAppliedBadgeText: String?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -115,7 +123,8 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         titleLabel.setContentHuggingPriority(.required, for: .vertical)
 
         titleSlotView.addSubview(titleLabel)
-        let minSlotHeight = titleSlotView.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
+        let minSlotHeight = titleSlotView.heightAnchor.constraint(equalToConstant: 36)
+        minSlotHeight.priority = UILayoutPriority(999)
         titleSlotMinHeightConstraint = minSlotHeight
 
         ownerLabel.numberOfLines = 1
@@ -126,7 +135,7 @@ final class UIKitGridVideoCell: UICollectionViewCell {
 
         editorialNoteLabel.numberOfLines = 2
         editorialNoteLabel.lineBreakMode = .byTruncatingTail
-        editorialNoteLabel.textColor = .tertiaryLabel
+        editorialNoteLabel.textColor = .secondaryLabel
         editorialNoteLabel.adjustsFontForContentSizeCategory = true
         editorialNoteLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         editorialNoteLabel.isHidden = true
@@ -157,46 +166,74 @@ final class UIKitGridVideoCell: UICollectionViewCell {
             textStack.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: 6),
             textStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
             textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
-            textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            textStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
         ])
     }
 
     func configure(_ model: Model) {
         let coverSize = model.coverPresentation.size(width: max(1, model.columnWidth))
-        coverHeightConstraint?.constant = max(1, coverSize.height)
+        let targetCoverHeight = max(1, coverSize.height)
+        if abs(lastAppliedCoverHeight - targetCoverHeight) > 0.5 {
+            lastAppliedCoverHeight = targetCoverHeight
+            coverHeightConstraint?.constant = targetCoverHeight
+        }
 
+        let traits = traitCollection
         let request = UIKitCoverPipeline.request(
             sources: model.sources,
             drawnBox: coverSize,
             presentation: model.coverPresentation,
-            scale: traitCollection.displayScale
+            scale: traits.displayScale
         )
         coverBox.setCover(request: request)
 
-        let traits = traitCollection
-        if let badge = model.achievementBadge?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !badge.isEmpty {
-            achievementBadgeView.configurePill(
-                text: badge,
-                backgroundColor: UIColor(AccentStore.shared.semanticAccent),
-                textColor: .white,
+        let traitKey = TraitKey(
+            contentSizeCategory: traits.preferredContentSizeCategory,
+            horizontalSizeClass: traits.horizontalSizeClass
+        )
+        let traitsChanged = lastAppliedTraitKey != traitKey
+        if traitsChanged {
+            lastAppliedTraitKey = traitKey
+            let badgeFont = UIKitFeedFont.font(
+                for: .overlayBadge,
+                weight: .medium,
+                monospacedDigit: true,
                 traitCollection: traits
             )
-        } else {
-            achievementBadgeView.isHidden = true
+            let iconFont = UIKitFeedFont.systemFont(textStyle: .caption2, traitCollection: traits)
+            playIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: iconFont)
+            viewsLabel.font = badgeFont
+            durationLabel.font = badgeFont
+
+            let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .medium, traitCollection: traits)
+            titleLabel.font = titleFont
+            let slotHeight = ceil(titleFont.lineHeight * 2)
+            if abs(lastAppliedTitleSlotHeight - slotHeight) > 0.5 {
+                lastAppliedTitleSlotHeight = slotHeight
+                titleSlotMinHeightConstraint?.constant = slotHeight
+            }
+            ownerLabel.font = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
+            editorialNoteLabel.font = UIKitFeedFont.font(for: .libraryRowFooter, traitCollection: traits)
         }
 
-        let badgeFont = UIKitFeedFont.font(
-            for: .overlayBadge,
-            weight: .medium,
-            monospacedDigit: true,
-            traitCollection: traits
-        )
-        let iconFont = UIKitFeedFont.systemFont(textStyle: .caption2, traitCollection: traits)
-        playIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: iconFont)
+        let trimmedBadge = model.achievementBadge?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedBadge = (trimmedBadge?.isEmpty == false) ? trimmedBadge : nil
+        if traitsChanged || lastAppliedBadgeText != normalizedBadge {
+            lastAppliedBadgeText = normalizedBadge
+            if let normalizedBadge {
+                achievementBadgeView.configurePill(
+                    text: normalizedBadge,
+                    backgroundColor: UIColor(AccentStore.shared.semanticAccent),
+                    textColor: .white,
+                    traitCollection: traits
+                )
+            } else {
+                achievementBadgeView.isHidden = true
+            }
+        }
 
-        viewsLabel.text = FormatUtils.viewCount(model.viewCount)
-        viewsLabel.font = badgeFont
+        let formattedViewCount = FormatUtils.viewCount(model.viewCount)
+        viewsLabel.text = formattedViewCount
 
         let resolvedDuration: String? = if let text = model.durationText, !text.isEmpty {
             text
@@ -205,18 +242,16 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         } else {
             nil
         }
-        durationLabel.isHidden = resolvedDuration == nil
+        let hidesDuration = resolvedDuration == nil
+        if durationLabel.isHidden != hidesDuration {
+            durationLabel.isHidden = hidesDuration
+        }
         if let resolvedDuration {
             durationLabel.text = resolvedDuration
-            durationLabel.font = badgeFont
         }
 
-        let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .medium, traitCollection: traits)
         titleLabel.text = model.title
-        titleLabel.font = titleFont
-        titleSlotMinHeightConstraint?.constant = ceil(titleFont.lineHeight * 2)
 
-        ownerLabel.font = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
         let subtitle: String? = if !model.ownerName.isEmpty {
             model.ownerName
         } else if let publishedAt = model.publishedAt, publishedAt > 0 {
@@ -224,41 +259,66 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         } else {
             nil
         }
-        ownerLabel.isHidden = subtitle == nil
+        let hidesOwner = subtitle == nil
+        if ownerLabel.isHidden != hidesOwner {
+            ownerLabel.isHidden = hidesOwner
+        }
         ownerLabel.text = subtitle
 
         let trimmedNote = model.editorialNote?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmedNote, !trimmedNote.isEmpty {
-            editorialNoteLabel.isHidden = false
-            editorialNoteLabel.text = trimmedNote
-            editorialNoteLabel.font = UIKitFeedFont.font(for: .libraryRowFooter, traitCollection: traits)
-        } else {
-            editorialNoteLabel.isHidden = true
-            editorialNoteLabel.text = nil
+        let hasNote = trimmedNote.map { !$0.isEmpty } ?? false
+        if editorialNoteLabel.isHidden != !hasNote {
+            editorialNoteLabel.isHidden = !hasNote
         }
+        editorialNoteLabel.text = hasNote ? trimmedNote : nil
 
         var parts: [String] = []
-        if let badge = model.achievementBadge?.trimmingCharacters(in: .whitespacesAndNewlines), !badge.isEmpty {
-            parts.append(badge)
-        }
+        if let normalizedBadge { parts.append(normalizedBadge) }
         parts.append(model.title)
         if let subtitle { parts.append(subtitle) }
-        if let trimmedNote, !trimmedNote.isEmpty { parts.append(trimmedNote) }
-        parts.append(FormatUtils.viewCount(model.viewCount))
+        if hasNote, let trimmedNote { parts.append(trimmedNote) }
+        parts.append(formattedViewCount)
         if let resolvedDuration { parts.append(resolvedDuration) }
         accessibilityLabel = parts.joined(separator: ", ")
     }
 
+    var contextMenuPreviewView: UIView { coverBox }
+    var contextMenuPreviewCornerRadius: CGFloat { VideoCardMetrics.cornerRadius }
+
+    func resetHighlightForContextMenu() {
+        contentView.layer.removeAllAnimations()
+        contentView.transform = .identity
+        contentView.alpha = 1.0
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            // Avoid applying a scale transform to contentView — UIContextMenuInteraction
+            // snapshots cell bounds and clips/crops cells with non-identity transforms.
+            let targetAlpha: CGFloat = isHighlighted ? 0.82 : 1.0
+            if UIAccessibility.isReduceMotionEnabled {
+                contentView.alpha = targetAlpha
+                return
+            }
+            UIView.animate(
+                withDuration: isHighlighted ? 0.08 : 0.18,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.contentView.alpha = targetAlpha
+            }
+        }
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
+        contentView.layer.removeAllAnimations()
+        contentView.transform = .identity
+        contentView.alpha = 1.0
         coverBox.resetCover()
-        achievementBadgeView.isHidden = true
-        titleLabel.text = nil
-        ownerLabel.text = nil
-        editorialNoteLabel.text = nil
-        editorialNoteLabel.isHidden = true
-        viewsLabel.text = nil
-        durationLabel.text = nil
-        accessibilityLabel = nil
+        lastAppliedBadgeText = nil
+        if !achievementBadgeView.isHidden {
+            achievementBadgeView.isHidden = true
+        }
     }
 }

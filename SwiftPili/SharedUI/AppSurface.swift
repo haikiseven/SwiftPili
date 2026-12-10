@@ -246,7 +246,7 @@ private struct AppSolidChipSurface: ViewModifier {
 
 private struct AppAmbientBrowseBackdrop: View {
     var body: some View {
-        Color(.systemGroupedBackground)
+        Color(.systemBackground)
             .ignoresSafeArea()
             .allowsHitTesting(false)
     }

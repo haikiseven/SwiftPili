@@ -4,11 +4,9 @@ extension ImagePreviewViewController {
     func prepareInitialVisualState(item: ImagePreviewItem, source: ImagePreviewSourceSnapshot?) {
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         if !reduceMotion, let source, let thumbnail = source.thumbnailImage,
-           let thumbAspect = imageAspect(of: thumbnail) {
+           let aspect = imageAspect(of: thumbnail),
+           let startImg = source.openingImageFrame(aspect: aspect, tileSize: rectFromSourceWindow(source.frameInWindow).size) {
             let sourceRect = rectFromSourceWindow(source.frameInWindow)
-            let startImg = ImagePreviewMath.aspectFillFrame(
-                aspect: thumbAspect, in: sourceRect.size, topAligned: source.topAligned
-            )
             transitionClipView.frame = sourceRect
             transitionClipView.layer.cornerRadius = source.cornerRadius
             transitionClipView.layer.cornerCurve = source.cornerCurve
@@ -23,7 +21,7 @@ extension ImagePreviewViewController {
             transitionClipView.isHidden = true
             pagerView.isHidden = false
             pagerView.alpha = 0
-            pagerView.transform = reduceMotion ? .identity : CGAffineTransform(scaleX: 0.94, y: 0.94)
+            pagerView.transform = .identity
         }
         backdropView.alpha = 0
         chromeView.alpha = 0
@@ -31,13 +29,9 @@ extension ImagePreviewViewController {
 
     func animateOpen(item: ImagePreviewItem, source: ImagePreviewSourceSnapshot?) {
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        if !reduceMotion, let source, let thumbnail = source.thumbnailImage,
-           let thumbAspect = imageAspect(of: thumbnail) {
-            let fullAspect = pixelAspect(of: source.pixelSize)
-            let displayAspect = fullAspect ?? thumbAspect
-            animateOpenFromSource(
-                item: item, source: source, displayAspect: displayAspect, thumbAspect: thumbAspect
-            )
+        if !transitionClipView.isHidden, let source, let thumbnail = source.thumbnailImage,
+           let aspect = imageAspect(of: thumbnail) {
+            animateOpenFromSource(item: item, source: source, displayAspect: aspect)
         } else {
             animateOpenFallback(item: item, reduceMotion: reduceMotion)
         }
@@ -48,9 +42,11 @@ extension ImagePreviewViewController {
         let cell = activePageCell()
         let activeImage = cell?.currentDisplayedImage ?? transitionImageView.image
         if !reduceMotion, let destination, let activeImage,
-           let aspect = imageAspect(of: activeImage) ?? pixelAspect(of: destination.pixelSize) {
+           let aspect = imageAspect(of: activeImage) ?? pixelAspect(of: destination.pixelSize),
+           destination.isFullyVisible,
+           let endImg = destination.openingImageFrame(aspect: aspect, tileSize: rectFromSourceWindow(destination.frameInWindow).size) {
             animateDismissToSource(
-                item: item, destination: destination, activeImage: activeImage, aspect: aspect, cell: cell
+                item: item, destination: destination, activeImage: activeImage, aspect: aspect, endImg: endImg, cell: cell
             )
         } else {
             animateDismissFallback(item: item, reduceMotion: reduceMotion)
@@ -63,7 +59,6 @@ extension ImagePreviewViewController {
             backdropView.alpha = 1
             chromeView.alpha = 1
             phase = .presented
-            setStatusBarImmersive(true, animated: false)
             return
         }
         let timing = UISpringTimingParameters(dampingRatio: 0.86, initialVelocity: .zero)
@@ -77,7 +72,6 @@ extension ImagePreviewViewController {
             guard let self, position == .end, self.phase == .dragging else { return }
             self.phase = .presented
             self.activeAnimator = nil
-            self.setStatusBarImmersive(true, animated: true)
         }
         activeAnimator = animator
         animator.startAnimation()
@@ -88,14 +82,11 @@ private extension ImagePreviewViewController {
     func animateOpenFromSource(
         item: ImagePreviewItem,
         source: ImagePreviewSourceSnapshot,
-        displayAspect: CGFloat,
-        thumbAspect: CGFloat
+        displayAspect: CGFloat
     ) {
         let target = targetFramesForOpen(
             url: item.urls[item.index],
-            aspect: displayAspect,
-            thumbAspect: thumbAspect,
-            isServerCropped: source.isServerCropped
+            aspect: displayAspect
         )
         hiddenSourceView = source.sourceView
         hiddenSourceView?.isHidden = true
@@ -120,7 +111,6 @@ private extension ImagePreviewViewController {
             self.phase = .presented
             self.activeAnimator = nil
             self.setStatusBarImmersive(true, animated: true)
-            self.activePageCell()?.flushDeferredFullImageReveal()
             UIAccessibility.post(notification: .screenChanged, argument: self.chromeView)
         }
         activeAnimator = animator
@@ -141,7 +131,6 @@ private extension ImagePreviewViewController {
             self.phase = .presented
             self.activeAnimator = nil
             self.setStatusBarImmersive(true, animated: !reduceMotion)
-            self.activePageCell()?.flushDeferredFullImageReveal()
             UIAccessibility.post(notification: .screenChanged, argument: self.chromeView)
         }
         activeAnimator = animator
@@ -153,6 +142,7 @@ private extension ImagePreviewViewController {
         destination: ImagePreviewSourceSnapshot,
         activeImage: UIImage,
         aspect: CGFloat,
+        endImg: CGRect,
         cell: ImagePreviewPageCell?
     ) {
         let rawStart: CGRect
@@ -172,9 +162,6 @@ private extension ImagePreviewViewController {
             height: rawStart.height
         )
         let destRect = rectFromSourceWindow(destination.frameInWindow)
-        let endImg = ImagePreviewMath.aspectFillFrame(
-            aspect: aspect, in: destRect.size, topAligned: destination.topAligned
-        )
 
         transitionClipView.frame = clipFrame
         transitionClipView.layer.cornerRadius = 0
@@ -192,7 +179,6 @@ private extension ImagePreviewViewController {
 
         let timing = UISpringTimingParameters(dampingRatio: 0.90, initialVelocity: .zero)
         let animator = UIViewPropertyAnimator(duration: 0.26, timingParameters: timing)
-        setStatusBarImmersive(false, animated: true)
         animator.addAnimations {
             self.transitionClipView.frame = destRect
             self.transitionClipView.layer.cornerRadius = destination.cornerRadius
@@ -209,7 +195,7 @@ private extension ImagePreviewViewController {
     }
 
     func animateDismissFallback(item: ImagePreviewItem, reduceMotion: Bool) {
-        setStatusBarImmersive(false, animated: !reduceMotion)
+        restoreHiddenSourceView()
         let animator = UIViewPropertyAnimator(duration: reduceMotion ? 0.14 : 0.20, curve: .easeOut) {
             self.backdropView.alpha = 0
             self.chromeView.alpha = 0
@@ -227,29 +213,14 @@ private extension ImagePreviewViewController {
         animator.startAnimation()
     }
 
-    func targetFramesForOpen(
-        url: URL,
-        aspect: CGFloat,
-        thumbAspect: CGFloat? = nil,
-        isServerCropped: Bool = false
-    ) -> (clip: CGRect, image: CGRect) {
-        let bounds = view.bounds
+    func targetFramesForOpen(url: URL, aspect: CGFloat) -> (clip: CGRect, image: CGRect) {
+        let bounds = view.bounds.insetBy(dx: ImagePreviewPageCell.horizontalInset, dy: 0)
         let mode = ImagePreviewRasterPolicy.displayMode(url: url, aspect: aspect, viewport: bounds.size)
         if mode == .reading {
-            if isServerCropped, let thumbAspect {
-                let fitted = ImagePreviewMath.fittedSize(in: bounds.size, aspect: thumbAspect)
-                let clip = CGRect(
-                    x: (bounds.width - fitted.width) / 2,
-                    y: (bounds.height - fitted.height) / 2,
-                    width: fitted.width,
-                    height: fitted.height
-                )
-                return (clip, CGRect(origin: .zero, size: clip.size))
-            }
             let baseSize = ImagePreviewMath.baseSize(in: bounds.size, aspect: aspect, mode: .reading)
             let originY = baseSize.height > bounds.height ? 0 : (bounds.height - baseSize.height) / 2
             let clip = CGRect(
-                x: (bounds.width - baseSize.width) / 2,
+                x: bounds.midX - baseSize.width / 2,
                 y: originY,
                 width: baseSize.width,
                 height: min(bounds.height, baseSize.height)
@@ -258,21 +229,11 @@ private extension ImagePreviewViewController {
         }
         let fitted = ImagePreviewMath.baseSize(in: bounds.size, aspect: aspect, mode: .fitted)
         let clip = CGRect(
-            x: (bounds.width - fitted.width) / 2,
-            y: (bounds.height - fitted.height) / 2,
+            x: bounds.midX - fitted.width / 2,
+            y: bounds.midY - fitted.height / 2,
             width: fitted.width,
             height: fitted.height
         )
-        if isServerCropped, let thumbAspect {
-            let thumbSize = ImagePreviewMath.fittedSize(in: clip.size, aspect: thumbAspect)
-            let image = CGRect(
-                x: (clip.width - thumbSize.width) / 2,
-                y: (clip.height - thumbSize.height) / 2,
-                width: thumbSize.width,
-                height: thumbSize.height
-            )
-            return (clip, image)
-        }
         return (clip, CGRect(origin: .zero, size: clip.size))
     }
 

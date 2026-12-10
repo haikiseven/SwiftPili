@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -30,7 +29,7 @@ final class UIKitDynamicActionBarView: UIView {
         backgroundColor = .clear
 
         topSeparator.translatesAutoresizingMaskIntoConstraints = false
-        topSeparator.backgroundColor = UIColor.separator.withAlphaComponent(0.32)
+        topSeparator.backgroundColor = UIColor.separator.withAlphaComponent(0.20)
         addSubview(topSeparator)
 
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -63,7 +62,7 @@ final class UIKitDynamicActionBarView: UIView {
             UITraitPreferredContentSizeCategory.self,
             UITraitUserInterfaceStyle.self,
         ]) { (self: UIKitDynamicActionBarView, _) in
-            self.topSeparator.backgroundColor = UIColor.separator.withAlphaComponent(0.32)
+            self.topSeparator.backgroundColor = UIColor.separator.withAlphaComponent(0.20)
             self.refreshAllButtons()
         }
     }

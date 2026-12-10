@@ -8,6 +8,23 @@ enum UIKitCoverPipeline {
         let scale: CGFloat
         let displayMode: CoverDisplayMode
         let sourceURL: String
+        let bypassesDownsampling: Bool
+
+        init(
+            url: URL?,
+            requestBox: CGSize,
+            scale: CGFloat,
+            displayMode: CoverDisplayMode,
+            sourceURL: String,
+            bypassesDownsampling: Bool = false
+        ) {
+            self.url = url
+            self.requestBox = requestBox
+            self.scale = scale
+            self.displayMode = displayMode
+            self.sourceURL = sourceURL
+            self.bypassesDownsampling = bypassesDownsampling
+        }
 
         var contentMode: UIView.ContentMode {
             displayMode == .fill ? .scaleAspectFill : .scaleAspectFit
@@ -85,15 +102,39 @@ enum UIKitCoverPipeline {
         )
     }
 
+    private struct OptionsCacheKey: Hashable, Sendable {
+        let widthPoints: Int
+        let heightPoints: Int
+        let scaleTenths: Int
+        let bypassesDownsampling: Bool
+    }
+
+    @MainActor private static var optionsCache: [OptionsCacheKey: KingfisherOptionsInfo] = [:]
+
+    @MainActor
     static func options(for request: CoverRequest) -> KingfisherOptionsInfo {
-        let processor = DownsamplingImageProcessor(size: request.requestBox)
+        let key = OptionsCacheKey(
+            widthPoints: Int(request.requestBox.width.rounded()),
+            heightPoints: Int(request.requestBox.height.rounded()),
+            scaleTenths: Int((request.scale * 10).rounded()),
+            bypassesDownsampling: request.bypassesDownsampling
+        )
+        if let cached = optionsCache[key] {
+            return cached
+        }
         var items = KingfisherManager.shared.defaultOptions
+        if !request.bypassesDownsampling {
+            items.append(.processor(DownsamplingImageProcessor(size: request.requestBox)))
+        }
         items.append(contentsOf: [
-            .processor(processor),
             .backgroundDecode,
             .scaleFactor(request.scale),
             .transition(.none),
         ])
+        if optionsCache.count >= 128 {
+            optionsCache.removeAll(keepingCapacity: true)
+        }
+        optionsCache[key] = items
         return items
     }
 
@@ -104,9 +145,15 @@ enum UIKitCoverPipeline {
         activeRequest: inout CoverRequest?,
         placeholderImage: UIImage? = nil
     ) {
-        imageView.contentMode = request.contentMode
-        imageView.clipsToBounds = true
-        imageView.backgroundColor = .secondarySystemFill
+        if imageView.contentMode != request.contentMode {
+            imageView.contentMode = request.contentMode
+        }
+        if !imageView.clipsToBounds {
+            imageView.clipsToBounds = true
+        }
+        if imageView.backgroundColor == nil {
+            imageView.backgroundColor = .secondarySystemBackground
+        }
 
         guard activeRequest != request else { return }
         activeRequest = request
@@ -188,13 +235,25 @@ enum UIKitCoverPipeline {
 
 @MainActor
 final class UIKitPrefetchCoordinator {
-    private struct Entry {
-        let token: UUID
-        let prefetchers: [ImagePrefetcher]
-        var remaining: Int
+    private static let maxConcurrentPrefetches = 4
+
+    private struct QueuedJob {
+        let token: UInt64
+        let indexPath: IndexPath
+        let url: URL
+        let options: KingfisherOptionsInfo
     }
 
-    private var activeEntries: [IndexPath: Entry] = [:]
+    private struct ActiveJob {
+        let token: UInt64
+        let indexPath: IndexPath
+        let task: DownloadTask?
+    }
+
+    private var nextToken: UInt64 = 0
+    private var trackedIndexPaths: Set<IndexPath> = []
+    private var pendingQueue: [QueuedJob] = []
+    private var activeJobs: [UInt64: ActiveJob] = [:]
 
     func prefetch(
         at indexPaths: [IndexPath],
@@ -209,48 +268,90 @@ final class UIKitPrefetchCoordinator {
         at indexPaths: [IndexPath],
         requestsForIndexPath: (IndexPath) -> [UIKitCoverPipeline.CoverRequest]
     ) {
-        for indexPath in indexPaths where activeEntries[indexPath] == nil {
+        let memoryCache = KingfisherManager.shared.cache.memoryStorage
+        for indexPath in indexPaths where !trackedIndexPaths.contains(indexPath) {
             let valid = requestsForIndexPath(indexPath).filter { $0.url != nil }
             guard !valid.isEmpty else { continue }
-            let token = UUID()
-            let prefetchers = valid.compactMap { request -> ImagePrefetcher? in
-                guard let url = request.url else { return nil }
-                return ImagePrefetcher(
-                    urls: [url],
-                    options: UIKitCoverPipeline.options(for: request)
-                ) { [weak self] _, _, _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, var entry = self.activeEntries[indexPath],
-                              entry.token == token else { return }
-                        entry.remaining -= 1
-                        if entry.remaining <= 0 {
-                            self.activeEntries.removeValue(forKey: indexPath)
-                        } else {
-                            self.activeEntries[indexPath] = entry
-                        }
-                    }
+            var addedAny = false
+            for request in valid {
+                guard let url = request.url else { continue }
+                let options = UIKitCoverPipeline.options(for: request)
+                let parsed = KingfisherParsedOptionsInfo(options)
+                let cacheKey = url.cacheKey
+                let computedKey = parsed.processor.identifier.isEmpty
+                    ? cacheKey
+                    : "\(cacheKey)@\(parsed.processor.identifier)"
+                if memoryCache.isCached(forKey: computedKey) {
+                    continue
                 }
+                nextToken &+= 1
+                pendingQueue.append(QueuedJob(
+                    token: nextToken,
+                    indexPath: indexPath,
+                    url: url,
+                    options: options
+                ))
+                addedAny = true
             }
-            guard !prefetchers.isEmpty else { continue }
-            activeEntries[indexPath] = Entry(
-                token: token, prefetchers: prefetchers, remaining: prefetchers.count
-            )
-            prefetchers.forEach { $0.start() }
+            if addedAny {
+                trackedIndexPaths.insert(indexPath)
+            }
         }
+        drainQueue()
     }
 
     func cancelPrefetching(at indexPaths: [IndexPath]) {
-        for indexPath in indexPaths {
-            if let entry = activeEntries.removeValue(forKey: indexPath) {
-                entry.prefetchers.forEach { $0.stop() }
+        guard !indexPaths.isEmpty else { return }
+        let cancelSet = Set(indexPaths)
+        trackedIndexPaths.subtract(cancelSet)
+        if !pendingQueue.isEmpty {
+            pendingQueue.removeAll { cancelSet.contains($0.indexPath) }
+        }
+        let tokensToCancel = activeJobs.values
+            .filter { cancelSet.contains($0.indexPath) }
+            .map(\.token)
+        for token in tokensToCancel {
+            if let job = activeJobs.removeValue(forKey: token) {
+                job.task?.cancel()
             }
         }
+        drainQueue()
     }
 
     func cancelAll() {
-        for entry in activeEntries.values {
-            entry.prefetchers.forEach { $0.stop() }
+        trackedIndexPaths.removeAll(keepingCapacity: true)
+        pendingQueue.removeAll(keepingCapacity: true)
+        for job in activeJobs.values {
+            job.task?.cancel()
         }
-        activeEntries.removeAll()
+        activeJobs.removeAll(keepingCapacity: true)
+    }
+
+    private func drainQueue() {
+        while activeJobs.count < Self.maxConcurrentPrefetches, !pendingQueue.isEmpty {
+            let job = pendingQueue.removeFirst()
+            guard trackedIndexPaths.contains(job.indexPath) else { continue }
+            let token = job.token
+            let indexPath = job.indexPath
+            let task = KingfisherManager.shared.retrieveImage(
+                with: job.url,
+                options: job.options
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.completeJob(token: token, indexPath: indexPath)
+                }
+            }
+            activeJobs[token] = ActiveJob(token: token, indexPath: indexPath, task: task)
+        }
+    }
+
+    private func completeJob(token: UInt64, indexPath: IndexPath) {
+        guard activeJobs.removeValue(forKey: token) != nil else { return }
+        let stillHasWork = pendingQueue.contains { $0.indexPath == indexPath }
+            || activeJobs.values.contains { $0.indexPath == indexPath }
+        if !stillHasWork {
+            trackedIndexPaths.remove(indexPath)
+        }
+        drainQueue()
     }
 }

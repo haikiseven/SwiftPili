@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -229,6 +228,13 @@ final class UIKitWatchProgressBar: UIView {
         clipsToBounds = true
         backgroundColor = UIColor.white.withAlphaComponent(0.30)
         layer.addSublayer(fillLayer)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.fillLayer.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
+                .resolvedColor(with: self.traitCollection).cgColor
+            CATransaction.commit()
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -243,7 +249,11 @@ final class UIKitWatchProgressBar: UIView {
         }
         isHidden = false
         self.progress = min(max(progress, 0), 1)
-        fillLayer.backgroundColor = UIColor(AccentStore.shared.semanticAccent).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fillLayer.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
+            .resolvedColor(with: traitCollection).cgColor
+        CATransaction.commit()
         setNeedsLayout()
     }
 
@@ -251,6 +261,8 @@ final class UIKitWatchProgressBar: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        fillLayer.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
+            .resolvedColor(with: traitCollection).cgColor
         fillLayer.frame = CGRect(
             x: 0,
             y: 0,

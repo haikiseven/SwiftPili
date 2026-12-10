@@ -316,7 +316,7 @@ enum DetailPlayerGeometry {
         isFullscreen ? 0 : headerBottomInset
     }
 
-    static let contentTopGap: CGFloat = 8
+    static let contentTopGap: CGFloat = 14
 
     static func pinnedHeaderHeight(
         videoHeight: CGFloat,

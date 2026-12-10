@@ -191,10 +191,10 @@ private struct ImagePreviewPresentation: UIViewRepresentable {
         activeOwnerID = nil
         activeItemID = nil
         clearActiveBinding = nil
-        overlayWindow?.isHidden = true
-        if overlayWindow?.isKeyWindow == true {
-            previousKeyWindow?.makeKey()
+        if overlayWindow?.isKeyWindow == true, let previousKeyWindow, !previousKeyWindow.isHidden {
+            previousKeyWindow.makeKey()
         }
+        overlayWindow?.isHidden = true
         previousKeyWindow = nil
     }
 }

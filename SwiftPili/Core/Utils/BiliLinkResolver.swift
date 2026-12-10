@@ -82,21 +82,63 @@ enum BiliLinkScanner {
         case url(URL)
     }
 
+    private static let urlRegex = try? NSRegularExpression(pattern: urlPattern)
+    private static let bvidRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])([Bb][Vv][A-HJ-NP-Za-km-z1-9]{10})(?![A-Za-z0-9])"#
+    )
+    private static let aidRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])[Aa][Vv](\d{1,12})(?![A-Za-z0-9])"#
+    )
+
     static func firstMatch(in text: String) -> Match? {
-        if let url = firstURL(in: text) { return .url(url) }
-        let outsideURLs = textWithURLsRemoved(text)
-        if let bvid = firstBVID(in: outsideURLs) { return .bvid(bvid) }
-        if let aid = firstAID(in: outsideURLs) { return .aid(aid) }
+        guard !text.isEmpty else { return nil }
+        let hints = scanHints(in: text)
+        guard hints.hasURL || hints.hasBV || hints.hasAV else { return nil }
+
+        if hints.hasURL, let url = firstURL(in: text) { return .url(url) }
+        guard hints.hasBV || hints.hasAV else { return nil }
+
+        let target = hints.hasURL ? textWithURLsRemoved(text) : text
+        if hints.hasBV, let bvid = firstBVID(in: target) { return .bvid(bvid) }
+        if hints.hasAV, let aid = firstAID(in: target) { return .aid(aid) }
         return nil
     }
 
+    private struct ScanHints {
+        var hasURL = false
+        var hasBV = false
+        var hasAV = false
+    }
+
+    private static func scanHints(in text: String) -> ScanHints {
+        var hints = ScanHints()
+        let bytes = Array(text.utf8)
+        let count = bytes.count
+        var i = 0
+        while i < count {
+            let b = bytes[i]
+            if b == 0x3A, i + 2 < count, bytes[i + 1] == 0x2F, bytes[i + 2] == 0x2F { // "://"
+                hints.hasURL = true
+            } else if (b == 0x42 || b == 0x62), i + 1 < count, (bytes[i + 1] == 0x56 || bytes[i + 1] == 0x76) { // BV/bv
+                hints.hasBV = true
+            } else if (b == 0x41 || b == 0x61), i + 2 < count,
+                      (bytes[i + 1] == 0x56 || bytes[i + 1] == 0x76),
+                      bytes[i + 2] >= 0x30, bytes[i + 2] <= 0x39 { // av + digit
+                hints.hasAV = true
+            }
+            if hints.hasURL && hints.hasBV && hints.hasAV { break }
+            i += 1
+        }
+        return hints
+    }
+
     private static func textWithURLsRemoved(_ text: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: urlPattern) else { return text }
+        guard let regex = urlRegex else { return text }
         let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
         let mutable = NSMutableString(string: text)
-        for match in regex.matches(
-            in: text, range: NSRange(location: 0, length: ns.length)
-        ).reversed() {
+        for match in matches.reversed() {
             mutable.replaceCharacters(
                 in: match.range,
                 with: String(repeating: " ", count: match.range.length)
@@ -108,7 +150,7 @@ enum BiliLinkScanner {
     private static let urlPattern = #"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+"#
 
     private static func firstURL(in text: String) -> URL? {
-        guard let regex = try? NSRegularExpression(pattern: urlPattern) else { return nil }
+        guard let regex = urlRegex else { return nil }
         let ns = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         for match in matches {
@@ -128,20 +170,18 @@ enum BiliLinkScanner {
     }
 
     private static func firstBVID(in text: String) -> String? {
-        let pattern = #"(?<![A-Za-z0-9])([Bb][Vv][A-HJ-NP-Za-km-z1-9]{10})(?![A-Za-z0-9])"#
-        guard let raw = firstCapture(pattern, in: text) else { return nil }
+        guard let raw = firstCapture(bvidRegex, in: text) else { return nil }
         return BiliLinkResolver.normalizedBVID(raw)
     }
 
     private static func firstAID(in text: String) -> Int? {
-        let pattern = #"(?<![A-Za-z0-9])[Aa][Vv](\d{1,12})(?![A-Za-z0-9])"#
-        guard let digits = firstCapture(pattern, in: text),
+        guard let digits = firstCapture(aidRegex, in: text),
               let aid = Int(digits), aid > 0 else { return nil }
         return aid
     }
 
-    private static func firstCapture(_ pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    private static func firstCapture(_ regex: NSRegularExpression?, in text: String) -> String? {
+        guard let regex else { return nil }
         let ns = text as NSString
         guard let match = regex.firstMatch(
             in: text, range: NSRange(location: 0, length: ns.length)

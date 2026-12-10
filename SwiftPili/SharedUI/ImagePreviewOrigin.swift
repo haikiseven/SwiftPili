@@ -10,8 +10,23 @@ import UIKit
     let topAligned: Bool
     let pixelSize: CGSize?
     let thumbnailImage: UIImage?
-    let isServerCropped: Bool
+    let sourceUsesAspectFill: Bool
     weak var sourceView: UIView?
+
+    var isFullyVisible: Bool {
+        visibleFrameInWindow.insetBy(dx: -0.5, dy: -0.5).contains(frameInWindow)
+    }
+
+    func openingImageFrame(aspect: CGFloat, tileSize: CGSize) -> CGRect? {
+        guard tileSize.width > 0, tileSize.height > 0, aspect.isFinite, aspect > 0 else { return nil }
+        let size = ImagePreviewMath.fittedSize(in: tileSize, aspect: aspect)
+        // A cropped tile opens with a dissolve to the complete composition.
+        if sourceUsesAspectFill, abs(aspect / (tileSize.width / tileSize.height) - 1) > 0.02 {
+            return nil
+        }
+        return CGRect(x: (tileSize.width - size.width) / 2, y: (tileSize.height - size.height) / 2,
+                      width: size.width, height: size.height)
+    }
 }
 
 @MainActor protocol ImagePreviewOriginProvider: AnyObject {
@@ -43,20 +58,22 @@ import UIKit
     static func resolveOpeningImage(
         url: URL,
         tileImage: UIImage?,
+        tileImageIsServerCropped: Bool,
         viewportSize: CGSize,
         pixelSize: CGSize?,
         displayScale: CGFloat? = nil
-    ) -> (image: UIImage?, isServerCropped: Bool) {
+    ) -> UIImage? {
         if let cachedFull = cachedUncroppedImage(
             for: url,
             viewportSize: viewportSize,
             pixelSize: pixelSize,
             displayScale: displayScale
         ) {
-            return (cachedFull, false)
+            return cachedFull
         }
-        guard let tileImage else { return (nil, false) }
-        return (tileImage, detectsServerCrop(tileImage: tileImage, pixelSize: pixelSize))
+        guard let tileImage, !tileImageIsServerCropped,
+              !detectsServerCrop(tileImage: tileImage, pixelSize: pixelSize) else { return nil }
+        return tileImage
     }
 
     static func cachedUncroppedImage(
@@ -198,10 +215,11 @@ import UIKit
     private struct RecordedThumbnail {
         let url: URL
         let image: UIImage
+        let isServerCropped: Bool
     }
 
-    func recordThumbnail(_ image: UIImage, for url: URL, index: Int) {
-        loadedThumbnails[index] = RecordedThumbnail(url: url, image: image)
+    func recordThumbnail(_ image: UIImage, for url: URL, index: Int, isServerCropped: Bool) {
+        loadedThumbnails[index] = RecordedThumbnail(url: url, image: image, isServerCropped: isServerCropped)
     }
 
     func makeItem(urls: [URL], index: Int, sourceID: String? = nil) -> ImagePreviewItem {
@@ -227,13 +245,14 @@ import UIKit
         let scale = rects.frame.width / anchor.bounds.width
         let radius = (anchor.cornerRadius * scale).isFinite ? max(0, anchor.cornerRadius * scale) : 0
         let pixels = validPixelSize(anchor.pixelSize)
-        let recorded = loadedThumbnails[index].flatMap { $0.url == urls[index] ? $0.image : nil }
+        let recorded = loadedThumbnails[index].flatMap { $0.url == urls[index] ? $0 : nil }
         let windowScale: CGFloat? = window.traitCollection.displayScale > 0
             ? window.traitCollection.displayScale
             : window.windowScene?.screen.scale
-        let resolved = ImagePreviewMemoryLookup.resolveOpeningImage(
+        let openingImage = ImagePreviewMemoryLookup.resolveOpeningImage(
             url: urls[index],
-            tileImage: recorded,
+            tileImage: recorded?.image,
+            tileImageIsServerCropped: recorded?.isServerCropped == true,
             viewportSize: window.bounds.size,
             pixelSize: pixels,
             displayScale: windowScale
@@ -245,8 +264,8 @@ import UIKit
             cornerCurve: .continuous,
             topAligned: anchor.alignment.vertical == .top,
             pixelSize: pixels,
-            thumbnailImage: resolved.image,
-            isServerCropped: resolved.isServerCropped,
+            thumbnailImage: openingImage,
+            sourceUsesAspectFill: anchor.cropped || recorded?.isServerCropped == true,
             sourceView: nil
         )
     }

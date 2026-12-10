@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -7,6 +6,9 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         case horizontal
         case libraryVertical
     }
+
+    var contextMenuPreviewView: UIView { coverBox }
+    var contextMenuPreviewCornerRadius: CGFloat { coverBox.layer.cornerRadius }
 
     private let coverBox = UIKitCoverBoxView()
     private let rankBadge = UIKitRankBadgeView()
@@ -29,6 +31,7 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
     private var coverHeightConstraint: NSLayoutConstraint?
     private var rowMinHeightConstraint: NSLayoutConstraint?
     private var horizontalTitleTrailingConstraint: NSLayoutConstraint?
+    private var lastAppliedCoverSize: CGSize = .zero
 
     private var horizontalConstraints: [NSLayoutConstraint] = []
     private var libraryVerticalConstraints: [NSLayoutConstraint] = []
@@ -214,9 +217,14 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
             ? RowCardMetrics.coverWidth(columnWidth: model.columnWidth, isRegularWidth: isRegular)
             : LibraryRowMetrics.coverWidth(columnWidth: model.columnWidth, isRegularWidth: isRegular)
         let coverSize = model.coverPresentation.size(width: max(1, coverWidth))
-        coverWidthConstraint?.constant = max(1, coverSize.width)
-        coverHeightConstraint?.constant = max(1, coverSize.height)
-        rowMinHeightConstraint?.constant = max(1, coverSize.height)
+        let targetSize = CGSize(width: max(1, coverSize.width), height: max(1, coverSize.height))
+        if abs(lastAppliedCoverSize.width - targetSize.width) > 0.5
+            || abs(lastAppliedCoverSize.height - targetSize.height) > 0.5 {
+            lastAppliedCoverSize = targetSize
+            coverWidthConstraint?.constant = targetSize.width
+            coverHeightConstraint?.constant = targetSize.height
+            rowMinHeightConstraint?.constant = targetSize.height
+        }
 
         let request = UIKitCoverPipeline.request(
             sources: model.sources,
@@ -318,8 +326,8 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         )
         switch model.subtitle {
         case .metaLine(let ownerName, let viewCount, let publishedAt):
-            metaLineView.isHidden = false
-            subtitleLabel.isHidden = true
+            if metaLineView.isHidden { metaLineView.isHidden = false }
+            if !subtitleLabel.isHidden { subtitleLabel.isHidden = true }
             metaLineView.configure(
                 ownerName: ownerName,
                 viewCount: viewCount,
@@ -328,9 +336,9 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
                 color: .secondaryLabel
             )
         case .text(let text):
-            metaLineView.isHidden = true
+            if !metaLineView.isHidden { metaLineView.isHidden = true }
             let hasText = text.map { !$0.isEmpty } ?? false
-            subtitleLabel.isHidden = !hasText
+            if subtitleLabel.isHidden != !hasText { subtitleLabel.isHidden = !hasText }
             subtitleLabel.text = text
             subtitleLabel.font = metaFont
         }
@@ -338,15 +346,16 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         let footerFont = UIKitFeedFont.font(for: .libraryRowFooter, traitCollection: traits)
         switch model.footer {
         case .none:
-            footerLabel.isHidden = true
-            footerStatsView.isHidden = true
+            if !footerLabel.isHidden { footerLabel.isHidden = true }
+            if !footerStatsView.isHidden { footerStatsView.isHidden = true }
         case .text(let value):
-            footerLabel.isHidden = value.isEmpty
-            footerStatsView.isHidden = true
+            let hidesFooter = value.isEmpty
+            if footerLabel.isHidden != hidesFooter { footerLabel.isHidden = hidesFooter }
+            if !footerStatsView.isHidden { footerStatsView.isHidden = true }
             footerLabel.text = value
             footerLabel.font = footerFont
         case .stats(let play, let danmaku):
-            footerLabel.isHidden = true
+            if !footerLabel.isHidden { footerLabel.isHidden = true }
             footerStatsView.configure(play: play, danmaku: danmaku, font: footerFont)
         }
     }
@@ -398,20 +407,16 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         coverBox.resetCover()
-        coverBox.imageView.alpha = 1.0
-        titleLabel.alpha = 1.0
-        textStack.alpha = 1.0
-        titleLabel.numberOfLines = 2
-        rankBadge.isHidden = true
-        statusBadgeView.isHidden = true
-        progressBar.configure(progress: nil)
+        if coverBox.imageView.alpha != 1.0 {
+            coverBox.imageView.alpha = 1.0
+            titleLabel.alpha = 1.0
+            textStack.alpha = 1.0
+        }
+        if !rankBadge.isHidden { rankBadge.isHidden = true }
+        if !statusBadgeView.isHidden { statusBadgeView.isHidden = true }
+        if !progressBar.isHidden { progressBar.configure(progress: nil) }
         menuButton.menu = nil
-        menuButton.isHidden = true
-        titleLabel.text = nil
-        subtitleLabel.text = nil
-        footerLabel.text = nil
-        accessibilityLabel = nil
-        isAccessibilityElement = true
+        if !menuButton.isHidden { menuButton.isHidden = true }
     }
 }
 

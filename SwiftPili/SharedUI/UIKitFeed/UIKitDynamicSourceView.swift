@@ -222,7 +222,9 @@ private extension UIKitDynamicSourceContentView {
             configureDraw(items, width: width, fullWidthSingleImage: expanded && !quoted)
         } else if let pgc = major.pgc {
             mediaCardView.isHidden = false
-            mediaCardView.onTap = nil
+            mediaCardView.onTap = pgc.resolvedURL.map { url in
+                { [weak self] in self?.actions.onOpenURL?(url) }
+            }
             let animeLabel = String(localized: "Anime")
             mediaCardView.configure(.init(
                 title: pgc.title, cover: pgc.cover, kind: .labeled(animeLabel),
@@ -231,7 +233,9 @@ private extension UIKitDynamicSourceContentView {
             ))
         } else if let common = major.common {
             mediaCardView.isHidden = false
-            mediaCardView.onTap = nil
+            mediaCardView.onTap = common.resolvedURL.map { url in
+                { [weak self] in self?.actions.onOpenURL?(url) }
+            }
             let commonSubtitle = common.desc?.isEmpty == false ? common.desc : (quoted ? common.label : nil)
             mediaCardView.configure(.init(
                 title: common.title, cover: common.cover, kind: .labeled(common.label),

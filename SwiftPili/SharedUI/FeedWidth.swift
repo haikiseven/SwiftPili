@@ -22,7 +22,8 @@ extension View {
     func readableFormWidth(_ surface: FormSurface = .ambientBrowse) -> some View {
         switch surface {
         case .grouped:
-            readableFormColumn()
+            scrollContentBackground(.hidden)
+                .readableFormColumn()
                 .background(Color(.systemGroupedBackground).ignoresSafeArea())
         case .plain:
             readableFormColumn()
@@ -30,7 +31,7 @@ extension View {
         case .ambientBrowse:
             scrollContentBackground(.hidden)
                 .readableFormColumn()
-                .appAmbientBrowseBackground()
+                .background(Color(.systemGroupedBackground).ignoresSafeArea())
                 .safeAreaInset(edge: .bottom) {
                     Color.clear.frame(height: SettingsScaffoldingMetrics.floatingTabBarClearance)
                 }

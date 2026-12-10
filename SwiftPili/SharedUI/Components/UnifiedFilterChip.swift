@@ -3,10 +3,10 @@ import SwiftUI
 /// Compact, Apple-native single-row filter bar metrics & chip styling shared across
 /// Search, Home Ranking, Home PGC Index, Dynamics Follow Groups, History, My Bangumi, and UP Space.
 enum UnifiedFilterBarMetrics {
-    static let barHeight: CGFloat = 38
+    static let barHeight: CGFloat = 36
     static let chipVerticalPadding: CGFloat = 6
     static let chipHorizontalPadding: CGFloat = 11
-    static let itemSpacing: CGFloat = 8
+    static let itemSpacing: CGFloat = 4
     static let horizontalInset: CGFloat = AppSpacing.m
 }
 
@@ -29,7 +29,7 @@ struct UnifiedFilterChipLabel: View {
                     .font(.caption2.weight(.semibold))
             }
             Text(title)
-                .font(.caption.weight(isSelected ? .semibold : .medium))
+                .font(.footnote.weight(isSelected ? .semibold : .medium))
                 .lineLimit(1)
             if badgeCount > 0 {
                 Text(verbatim: "\(badgeCount)")
@@ -57,17 +57,10 @@ struct UnifiedFilterChipLabel: View {
         .padding(.vertical, UnifiedFilterBarMetrics.chipVerticalPadding)
         .background(
             isSelected
-                ? AnyShapeStyle(tint.opacity(colorScheme == .dark ? 0.22 : 0.13))
-                : AnyShapeStyle(AppFill.inset),
+                ? AnyShapeStyle(tint.opacity(colorScheme == .dark ? 0.20 : 0.11))
+                : AnyShapeStyle(Color.clear),
             in: Capsule()
         )
-        .overlay {
-            Capsule()
-                .strokeBorder(
-                    AppStroke.chipBorder(isSelected: isSelected, tint: tint, colorScheme: colorScheme),
-                    lineWidth: AppStroke.hairlineWidth
-                )
-        }
         .contentShape(Capsule())
         .animation(motion.animation(normal: .smooth(duration: 0.18, extraBounce: 0)), value: isSelected)
     }

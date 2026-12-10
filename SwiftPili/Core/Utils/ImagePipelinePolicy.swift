@@ -6,7 +6,7 @@ enum ImagePipelinePolicy {
 
     static let stableRequestGeometryKey = "image_ab_stable_geometry"
 
-    nonisolated(unsafe) static var usesStableRequestGeometry: Bool = false
+    nonisolated(unsafe) static var usesStableRequestGeometry: Bool = true
 
     static let requestBoxQuantum: CGFloat = 16
 
@@ -52,7 +52,7 @@ enum ImagePipelinePolicy {
         let defaults = UserDefaults.standard
         let previousAsync = usesAsyncCacheTypeCheck
         let previousTransition = usesInstantTransition
-        usesStableRequestGeometry = allowed && defaults.bool(forKey: stableRequestGeometryKey)
+        usesStableRequestGeometry = !allowed || (defaults.object(forKey: stableRequestGeometryKey) as? Bool ?? true)
         usesAsyncCacheTypeCheck = !allowed || (defaults.object(forKey: asyncDecodeKey) as? Bool ?? true)
         usesInstantTransition = !allowed || (defaults.object(forKey: instantTransitionKey) as? Bool ?? true)
         return previousAsync != usesAsyncCacheTypeCheck || previousTransition != usesInstantTransition
