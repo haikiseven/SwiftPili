@@ -1,8 +1,10 @@
-import SwiftUI
 import UIKit
 
 @MainActor
 final class HomeHeroFeedCell: UICollectionViewCell {
+    var contextMenuPreviewView: UIView { coverBox }
+    var contextMenuPreviewCornerRadius: CGFloat { AppRadius.panel }
+
     private let coverBox = UIKitCoverBoxView()
     private let textStack = UIStackView()
     private let eyebrowRow = UIStackView()
@@ -19,7 +21,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         verticalPadding: 3
     )
     private let playCueView = HomeHeroPlayCueView()
-    private let wideFadeMask = CAGradientLayer()
+    private let wideFadeOverlay = CAGradientLayer()
 
     private var narrowConstraints: [NSLayoutConstraint] = []
     private var wideConstraints: [NSLayoutConstraint] = []
@@ -54,14 +56,14 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             wideDurationBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -10),
         ])
 
-        wideFadeMask.startPoint = CGPoint(x: 0.0, y: 0.5)
-        wideFadeMask.endPoint = CGPoint(x: 1.0, y: 0.5)
-        wideFadeMask.locations = [0.0, 0.35, 1.0]
-        wideFadeMask.colors = [
-            UIColor.clear.cgColor,
-            UIColor.black.cgColor,
-            UIColor.black.cgColor,
-        ]
+        wideFadeOverlay.startPoint = CGPoint(x: 0.0, y: 0.5)
+        wideFadeOverlay.endPoint = CGPoint(x: 1.0, y: 0.5)
+        wideFadeOverlay.isHidden = true
+        coverBox.layer.insertSublayer(wideFadeOverlay, above: coverBox.imageView.layer)
+        updateWideFadeOverlayColors()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.updateWideFadeOverlayColors()
+        }
 
         textStack.translatesAutoresizingMaskIntoConstraints = false
         textStack.axis = .vertical
@@ -158,20 +160,18 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             aspect: .sixteenByNine,
             display: coverPresentation.display
         )
-        let coverBoxSize: CGSize
+        let coverBoxSize = HomeHeroLayoutMetrics.coverBoxSize(
+            containerWidth: containerWidth,
+            isWide: isWide,
+            presentation: heroPresentation
+        )
         if isWide {
-            let coverWidth = max(1, (containerWidth * HomeHeroLayoutMetrics.heroWideCoverFraction).rounded(.down))
-            let coverHeight = max(1, (coverWidth * 9 / 16).rounded(.down))
             let textWidth = max(1, (containerWidth * HomeHeroLayoutMetrics.heroWideTextFraction).rounded(.down))
-            wideCoverWidthConstraint?.constant = coverWidth
-            wideCoverHeightConstraint?.constant = coverHeight
+            wideCoverWidthConstraint?.constant = coverBoxSize.width
+            wideCoverHeightConstraint?.constant = coverBoxSize.height
             wideTextWidthConstraint?.constant = textWidth
-            coverBoxSize = CGSize(width: coverWidth, height: coverHeight)
         } else {
-            let width = max(1, containerWidth.rounded())
-            let height = max(1, heroPresentation.height(forWidth: width))
-            narrowCoverHeightConstraint?.constant = height
-            coverBoxSize = CGSize(width: width, height: height)
+            narrowCoverHeightConstraint?.constant = coverBoxSize.height
         }
 
         let request = UIKitCoverPipeline.request(
@@ -195,7 +195,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             NSLayoutConstraint.deactivate(narrowConstraints)
             NSLayoutConstraint.activate(wideConstraints)
             coverBox.configureStyle(cornerRadius: AppRadius.panel, scrim: .none, showsBorder: false)
-            coverBox.layer.mask = wideFadeMask
+            wideFadeOverlay.isHidden = false
             textStack.spacing = 10
             titleLabel.numberOfLines = 3
             narrowDurationLabel.isHidden = true
@@ -205,7 +205,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             NSLayoutConstraint.deactivate(wideConstraints)
             NSLayoutConstraint.activate(narrowConstraints)
             coverBox.configureStyle(cornerRadius: AppRadius.panel, scrim: .heroOverlay, showsBorder: true)
-            coverBox.layer.mask = nil
+            wideFadeOverlay.isHidden = true
             textStack.spacing = 5
             titleLabel.numberOfLines = 2
             playCueView.isHidden = true
@@ -324,13 +324,32 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         accessibilityLabel = parts.joined(separator: ", ")
     }
 
+    private func updateWideFadeOverlayColors() {
+        let background = UIColor.systemBackground.resolvedColor(with: traitCollection)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        wideFadeOverlay.colors = [
+            background.cgColor,
+            background.withAlphaComponent(0).cgColor,
+        ]
+        CATransaction.commit()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         if isWideMode == true {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            wideFadeMask.frame = coverBox.bounds
-            CATransaction.commit()
+            let targetFrame = CGRect(
+                x: 0,
+                y: 0,
+                width: (coverBox.bounds.width * 0.35).rounded(.up),
+                height: coverBox.bounds.height
+            )
+            if wideFadeOverlay.frame != targetFrame {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                wideFadeOverlay.frame = targetFrame
+                CATransaction.commit()
+            }
         }
     }
 

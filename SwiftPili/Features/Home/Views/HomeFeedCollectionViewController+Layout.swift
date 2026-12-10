@@ -236,7 +236,7 @@ extension HomeFeedCollectionViewController {
         let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [item])
         let section = NSCollectionLayoutSection(group: group)
         section.contentInsets = NSDirectionalEdgeInsets(
-            top: UIKitFeedLayoutMetrics.topInset,
+            top: topInset,
             leading: UIKitFeedLayoutMetrics.horizontalInset,
             bottom: HomeHeroLayoutMetrics.heroToFeedSpacing,
             trailing: UIKitFeedLayoutMetrics.horizontalInset
@@ -258,14 +258,7 @@ extension HomeFeedCollectionViewController {
             spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
         )
         let isRegular = traitCollection.horizontalSizeClass == .regular
-        let hasGridEditorialNotes = layoutMode == .grid
-            && balancedSections.contains { section in
-                section.items.contains { item in
-                    guard let note = item.editorialNote else { return false }
-                    return !note.isEmpty
-                }
-            }
-        let gridTextHeight: CGFloat = hasGridEditorialNotes ? 102 : 68
+        let gridTextHeight: CGFloat = (layoutMode == .grid && hasGridEditorialNotes) ? 102 : 68
         let estimatedHeight: CGFloat = if layoutMode == .grid {
             coverPresentation.height(forWidth: max(1, colWidth)) + gridTextHeight
         } else {
@@ -324,16 +317,21 @@ extension HomeFeedCollectionViewController {
         var map: [HomeFeedItemIdentifier: HomeFeedItemData] = [:]
         var ordered: [HomeFeedItemIdentifier] = []
         var indices: [HomeFeedItemIdentifier: Int] = [:]
+        var foundEditorialNote = false
         for section in balancedSections {
             for item in section.items {
                 map[item.id] = item
                 indices[item.id] = ordered.count
                 ordered.append(item.id)
+                if !foundEditorialNote, let note = item.editorialNote, !note.isEmpty {
+                    foundEditorialNote = true
+                }
             }
         }
         itemByID = map
         orderedItemIDs = ordered
         itemIndexByID = indices
+        hasGridEditorialNotes = foundEditorialNote
     }
 
     func applySnapshot(

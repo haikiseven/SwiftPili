@@ -93,6 +93,17 @@ enum BangumiScheduleWindow {
     }
 }
 
+@MainActor
+private final class ScheduleFollowedIDsCache {
+    var ids: Set<Int> = []
+
+    func sync(from viewModel: HomeViewModel) -> Set<Int> {
+        let current = viewModel.followedSeasonIDs
+        ids = current
+        return current
+    }
+}
+
 struct BangumiScheduleView: View {
     let viewModel: HomeViewModel
     let coordinator: AppCoordinator
@@ -103,12 +114,8 @@ struct BangumiScheduleView: View {
     @State private var selectedDayIDByCategory: [BangumiTimelineCategory: String] = [:]
     @State private var loadingCategories: Set<BangumiTimelineCategory> = []
     @State private var errorsByCategory: [BangumiTimelineCategory: String] = [:]
-    @State private var containerWidth: CGFloat = 0
+    @State private var followedCache = ScheduleFollowedIDsCache()
     @Environment(\.colorScheme) private var colorScheme
-
-    private var usesTwoColumnGrid: Bool {
-        containerWidth >= 700
-    }
 
     private var visibleDays: [PGCTimelineDay] {
         BangumiScheduleWindow.selectWeekDays(from: daysByCategory[category] ?? [])
@@ -136,9 +143,6 @@ struct BangumiScheduleView: View {
             Divider()
             scheduleBody
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            containerWidth = width
-        }
         .task(id: category) {
             async let timeline: Void = loadTimeline(for: category, force: false)
             async let followed: Void = viewModel.loadAllFollowedSeasonIDs(indexType: 1, forceRefresh: false)
@@ -158,38 +162,17 @@ struct BangumiScheduleView: View {
     }
 
     private var categoryBar: some View {
-        HStack(spacing: AppSpacing.s) {
-            ForEach(BangumiTimelineCategory.allCases) { item in
-                categoryPill(item)
-            }
-            Spacer(minLength: 0)
+        UIKitPillBar(
+            entries: BangumiTimelineCategory.allCases.map {
+                .init(id: $0, title: $0.title)
+            },
+            selection: category,
+            style: .compact,
+            horizontalInset: 0,
+            verticalInset: 0
+        ) { selected in
+            category = selected
         }
-    }
-
-    private func categoryPill(_ item: BangumiTimelineCategory) -> some View {
-        let active = category == item
-        let tint = AccentStore.shared.semanticAccent
-        return Button {
-            category = item
-        } label: {
-            Text(item.title)
-                .font(.subheadline.weight(active ? .semibold : .medium))
-                .foregroundStyle(active ? Color.white : Color.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    active ? AccentStore.shared.badgeFill : AppFill.inset,
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        AppStroke.chipBorder(isSelected: active, tint: tint, colorScheme: colorScheme),
-                        lineWidth: AppStroke.hairlineWidth
-                    )
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func weekdayStrip(_ days: [PGCTimelineDay]) -> some View {
@@ -266,7 +249,7 @@ struct BangumiScheduleView: View {
             if groups.isEmpty {
                 emptyDayView(day: day)
             } else {
-                timeGroupedList(groups)
+                timeGroupedList(groups, dayID: "\(category.rawValue)-\(day.id)")
             }
         } else {
             emptyScheduleView
@@ -329,220 +312,19 @@ struct BangumiScheduleView: View {
         }
     }
 
-    private func timeGroupedList(_ groups: [BangumiScheduleWindow.TimeGroup]) -> some View {
-        let followedIDs = viewModel.followedSeasonIDs
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: AppSpacing.l) {
-                ForEach(groups) { group in
-                    timeGroupSection(group, followedIDs: followedIDs)
-                }
-            }
-            .frame(maxWidth: 1040, alignment: .leading)
-            .padding(.horizontal, AppSpacing.m)
-            .padding(.vertical, AppSpacing.m)
-            .frame(maxWidth: .infinity)
-        }
-        .refreshable {
-            await refreshSchedule()
-        }
-    }
-
-    private func timeGroupSection(
-        _ group: BangumiScheduleWindow.TimeGroup,
-        followedIDs: Set<Int>
+    private func timeGroupedList(
+        _ groups: [BangumiScheduleWindow.TimeGroup],
+        dayID: String
     ) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.s) {
-            timeGroupHeader(group.pubTime)
-            if usesTwoColumnGrid {
-                twoColumnEpisodeGrid(group.episodes, followedIDs: followedIDs)
-            } else {
-                VStack(spacing: AppSpacing.s) {
-                    ForEach(group.episodes) { episode in
-                        episodeCard(episode, isFollowed: followedIDs.contains(episode.seasonId))
-                    }
-                }
-            }
-        }
-    }
-
-    private func twoColumnEpisodeGrid(
-        _ episodes: [TimelineEpisode],
-        followedIDs: Set<Int>
-    ) -> some View {
-        let columns = [
-            GridItem(.flexible(), spacing: AppSpacing.m, alignment: .top),
-            GridItem(.flexible(), spacing: AppSpacing.m, alignment: .top),
-        ]
-        return LazyVGrid(columns: columns, spacing: AppSpacing.m) {
-            ForEach(episodes) { episode in
-                episodeCard(episode, isFollowed: followedIDs.contains(episode.seasonId))
-            }
-        }
-    }
-
-    private func timeGroupHeader(_ pubTime: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "clock")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AccentStore.shared.semanticAccent)
-            Text(pubTime)
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.primary)
-        }
-        .padding(.horizontal, 2)
-    }
-
-    private func episodeCard(_ episode: TimelineEpisode, isFollowed: Bool) -> some View {
-        let isReleased = episode.isPublished && !episode.isDelayed
-        return Button {
-            openEpisode(episode)
-        } label: {
-            episodeCardContent(episode, isFollowed: isFollowed, isReleased: isReleased)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func episodeCardContent(
-        _ episode: TimelineEpisode,
-        isFollowed: Bool,
-        isReleased: Bool
-    ) -> some View {
-        HStack(alignment: .top, spacing: AppSpacing.m) {
-            episodeCover(episode)
-            episodeDetails(episode, isFollowed: isFollowed, isReleased: isReleased)
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .padding(.top, 4)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(AppSpacing.m)
-        .background(
-            AppFill.card,
-            in: RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
+        let followedIDs = isSelected ? followedCache.sync(from: viewModel) : followedCache.ids
+        return UIKitBangumiScheduleCollectionView(
+            dayID: dayID,
+            groups: groups,
+            followedIDs: followedIDs,
+            isSelected: isSelected && coordinator.selectedTab == .home,
+            onSelectEpisode: openEpisode,
+            onRefresh: refreshSchedule
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-                .strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
-        )
-        .opacity(isReleased ? 1.0 : 0.84)
-    }
-
-    private func episodeCover(_ episode: TimelineEpisode) -> some View {
-        Group {
-            if let coverURL = episode.normalizedCoverURL {
-                CoverImage(
-                    urlString: coverURL,
-                    displaySize: CGSize(width: 68, height: 68),
-                    contentMode: .fill,
-                    requestsServerCrop: true
-                )
-            } else {
-                ZStack {
-                    Color.imagePlaceholderOpaque
-                    Image(systemName: "tv")
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(width: 68, height: 68)
-        .clipShape(RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous)
-                .strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
-        )
-    }
-
-    private func episodeDetails(
-        _ episode: TimelineEpisode,
-        isFollowed: Bool,
-        isReleased: Bool
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(episode.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-
-            episodeMetaLine(episode)
-            episodeBadges(episode, isFollowed: isFollowed, isReleased: isReleased)
-
-            if episode.isDelayed,
-               let reason = episode.delayReason?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !reason.isEmpty {
-                Text(reason)
-                    .font(.caption2)
-                    .foregroundStyle(Color.orange)
-                    .lineLimit(2)
-            }
-        }
-    }
-
-    private func episodeMetaLine(_ episode: TimelineEpisode) -> some View {
-        var parts: [String] = []
-        if !episode.pubTime.isEmpty {
-            parts.append(episode.pubTime)
-        }
-        if let index = episode.displayEpisodeIndex {
-            parts.append(index)
-        }
-        if let follows = episode.displayFollows {
-            parts.append(follows)
-        }
-        return Text(parts.joined(separator: " • "))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-    }
-
-    private func episodeBadges(
-        _ episode: TimelineEpisode,
-        isFollowed: Bool,
-        isReleased: Bool
-    ) -> some View {
-        HStack(spacing: 6) {
-            if isFollowed {
-                statusBadge(
-                    String(localized: "Followed"),
-                    foreground: .white,
-                    background: AccentStore.shared.badgeFill
-                )
-            }
-            if episode.isDelayed {
-                statusBadge(
-                    String(localized: "Delayed"),
-                    foreground: .white,
-                    background: Color.orange
-                )
-            } else if isReleased {
-                statusBadge(
-                    String(localized: "Released"),
-                    foreground: AccentStore.shared.semanticAccent,
-                    background: AccentStore.shared.semanticAccent.opacity(0.14)
-                )
-            } else {
-                statusBadge(
-                    String(localized: "Upcoming"),
-                    foreground: .secondary,
-                    background: AppFill.inset
-                )
-            }
-        }
-    }
-
-    private func statusBadge(
-        _ text: String,
-        foreground: Color,
-        background: Color
-    ) -> some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(foreground)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(background, in: Capsule())
     }
 
     private func openEpisode(_ episode: TimelineEpisode) {

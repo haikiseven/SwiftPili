@@ -42,6 +42,7 @@ struct SearchView: View {
                         )
                     }
                 }
+                .transaction(value: viewModel.hasSearched) { $0.animation = nil }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
                 SearchSuggestionsHost(
@@ -104,76 +105,24 @@ private struct SearchIdleContentView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \SearchHistoryItem.searchedAt, order: .reverse) private var searchHistory: [SearchHistoryItem]
-    @State private var contentWidth: CGFloat = FeedWidth.seed
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                if !searchHistory.isEmpty { historySection }
-                if !viewModel.hotWords.isEmpty { trendingSection }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .measuringContentWidth(into: $contentWidth).padding(AppSpacing.l)
-            .searchReadableColumn()
+        let keywords = Array(searchHistory.prefix(20).map(\.keyword))
+        let hotWords = viewModel.hotWords.prefix(20).map { word in
+            UIKitSearchHotWord(
+                id: word.id,
+                keyword: word.keyword,
+                displayTitle: word.showName ?? word.keyword
+            )
         }
-        .scrollDismissesKeyboard(.interactively)
-    }
-
-    private var historySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("History").appFont(.sectionTitle)
-                Spacer()
-                Button { for item in searchHistory { modelContext.delete(item) } } label: {
-                    Image(systemName: "trash").font(.subheadline).foregroundStyle(.secondary)
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.appControl).accessibilityLabel(Text("Clear"))
+        UIKitSearchIdleCollectionView(
+            historyKeywords: keywords,
+            hotWords: hotWords,
+            onSelectKeyword: onSelectKeyword,
+            onClearHistory: {
+                for item in searchHistory { modelContext.delete(item) }
             }
-            FlowLayout(spacing: 8) {
-                ForEach(searchHistory.prefix(20)) { item in
-                    Button { onSelectKeyword(item.keyword) } label: {
-                        Text(item.keyword).appFont(.messageTitle).foregroundStyle(.primary).lineLimit(1)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(Capsule().fill(Color(.quaternarySystemFill)))
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.appControl)
-                }
-            }
-        }
-    }
-
-    private var trendingSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "flame.fill").font(.subheadline).foregroundStyle(.orange)
-                Text("Trending").appFont(.sectionTitle)
-            }
-            LazyVGrid(
-                columns: Array(
-                    repeating: GridItem(.flexible(), spacing: 12),
-                    count: contentWidth >= 700 ? 3 : 2
-                ),
-                alignment: .leading, spacing: 4
-            ) {
-                ForEach(Array(viewModel.hotWords.prefix(20).enumerated()), id: \.element.id) { index, word in
-                    Button { onSelectKeyword(word.keyword) } label: {
-                        HStack(spacing: 8) {
-                            Text("\(index + 1)")
-                                .appFont(.messageMeta, monospacedDigit: true).fontWeight(.bold).monospacedDigit()
-                                .foregroundStyle(index < 3 ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
-                                .frame(width: 18, alignment: .center)
-                            Text(word.showName ?? word.keyword)
-                                .appFont(.messageTitle).foregroundStyle(.primary).lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.vertical, 8).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
+        )
     }
 }
 
@@ -201,16 +150,22 @@ private struct SearchResultsContainer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SectionTabBar(
-                values: [SearchType.all, .video, .bangumi, .mediaFT, .liveRoom, .user, .article],
+            UIKitPillBar(
+                entries: [SearchType.all, .video, .bangumi, .mediaFT, .liveRoom, .user, .article].map { type in
+                    let key = Self.tabKeys[type] ?? "SearchTabAll"
+                    return .init(id: type, title: String(localized: String.LocalizationValue(key)))
+                },
                 selection: viewModel.selectedType,
-                isScrollable: true,
-                enablesSelectionHaptic: true,
-                label: { Text(LocalizedStringKey(Self.tabKeys[$0] ?? "SearchTabAll")) },
-                onSelect: onSwitchType
-            )
+                style: .sectionTabs,
+                horizontalInset: 12,
+                verticalInset: 0
+            ) { type in
+                guard viewModel.selectedType != type else { return }
+                UISelectionFeedbackGenerator().selectionChanged()
+                onSwitchType(type)
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12).padding(.bottom, showsFilterBar ? 0 : 8)
+            .padding(.bottom, showsFilterBar ? 0 : 8)
 
             if showsFilterBar {
                 SearchFilterBar(viewModel: viewModel, onRunRequest: { onRunRequest($0) })
@@ -258,14 +213,32 @@ private struct SearchSuggestionsHost: View {
     let onSelectSuggestion: (SearchSuggestion) -> Void
     let onFillSuggestion: (SearchSuggestion) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hasMountedSuggestions = false
+
+    private var isVisible: Bool {
+        isSearchFocused && viewModel.hasEligibleSuggestions
+    }
+
     var body: some View {
-        if isSearchFocused && viewModel.hasEligibleSuggestions {
-            SearchSuggestionsOverlay(
-                suggestions: viewModel.suggestions,
-                onSelectSuggestion: onSelectSuggestion,
-                onFillSuggestion: onFillSuggestion
-            )
-            .searchReadableColumn()
+        Group {
+            if hasMountedSuggestions || isVisible {
+                SearchSuggestionsOverlay(
+                    suggestions: viewModel.suggestions,
+                    isVisible: isVisible,
+                    onSelectSuggestion: onSelectSuggestion,
+                    onFillSuggestion: onFillSuggestion
+                )
+                .opacity(isVisible ? 1 : 0)
+                .allowsHitTesting(isVisible)
+                .accessibilityHidden(!isVisible)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isVisible)
+            }
+        }
+        .onChange(of: isVisible, initial: true) { _, visible in
+            if visible, !hasMountedSuggestions {
+                hasMountedSuggestions = true
+            }
         }
     }
 }
@@ -315,8 +288,10 @@ private struct SearchHeaderBar: View {
             if isSearchFocused.wrappedValue {
                 Button("Cancel") { viewModel.cancelEditing(); isSearchFocused.wrappedValue = false }
                     .foregroundStyle(.primary).frame(minHeight: 44)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
+        .clipped()
         .padding(.horizontal, 16).padding(.vertical, 10)
         .animation(reduceMotion ? nil : KeyboardAnimation.current, value: isSearchFocused.wrappedValue)
     }
@@ -324,44 +299,22 @@ private struct SearchHeaderBar: View {
 
 private struct SearchSuggestionsOverlay: View {
     let suggestions: [SearchSuggestion]
+    let isVisible: Bool
     let onSelectSuggestion: (SearchSuggestion) -> Void
     let onFillSuggestion: (SearchSuggestion) -> Void
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
-                    HStack(spacing: 4) {
-                        Button { onSelectSuggestion(suggestion) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "magnifyingglass").font(.subheadline).foregroundStyle(.secondary)
-                                highlightedText(for: suggestion).appFont(.messageTitle).lineLimit(1)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Button { onFillSuggestion(suggestion) } label: {
-                            Image(systemName: "arrow.up.left").font(.subheadline).foregroundStyle(.secondary)
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).accessibilityLabel(Text("Fill search term"))
-                    }
-                    .padding(.leading, 16).padding(.trailing, 8)
-                    if index < suggestions.count - 1 { Divider().opacity(0.45).padding(.leading, 44) }
-                }
-            }
-            .padding(.vertical, 4)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).appAmbientBrowseBackground()
-    }
-
-    private func highlightedText(for suggestion: SearchSuggestion) -> Text {
-        suggestion.segments.reduce(Text("")) { partial, segment in
-            partial + Text(verbatim: segment.text)
-                .foregroundStyle(segment.isHighlighted ? Color.biliAccent : .primary)
-                .fontWeight(segment.isHighlighted ? .semibold : .regular)
+        UIKitSearchSuggestionsTableView(
+            suggestions: suggestions,
+            isVisible: isVisible,
+            onSelectSuggestion: onSelectSuggestion,
+            onFillSuggestion: onFillSuggestion
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            Color(.systemBackground)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .allowsHitTesting(false)
         }
     }
 }

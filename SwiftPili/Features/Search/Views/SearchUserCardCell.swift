@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -280,7 +279,7 @@ final class SearchUserCardCell: UICollectionViewCell {
     private func applyContainerStyle(hasVideos: Bool, showsSeparator: Bool, scale: CGFloat) {
         let verticalInset: CGFloat = hasVideos ? AppSpacing.m : 10
         let horizontalInset: CGFloat = hasVideos ? AppSpacing.m : 0
-        cardView.backgroundColor = hasVideos ? .secondarySystemGroupedBackground : .clear
+        cardView.backgroundColor = hasVideos ? .secondarySystemBackground : .clear
         cardView.layer.cornerRadius = hasVideos ? AppRadius.card : 0
         rootTopConstraint?.constant = verticalInset
         rootBottomConstraint?.constant = -verticalInset
@@ -354,13 +353,13 @@ final class SearchUserCardCell: UICollectionViewCell {
 }
 
 @MainActor
-private final class SearchRepresentativeVideoTile: UIControl {
+private final class SearchRepresentativeVideoTile: UIButton {
     private let coverBox = UIKitCoverBoxView()
     private let overlayBar = UIStackView()
     private let playIcon = UIImageView(image: UIImage(systemName: "play.fill"))
     private let viewsLabel = UILabel()
     private let durationLabel = UILabel()
-    private let titleLabel = UILabel()
+    private let videoTitleLabel = UILabel()
 
     override var isHighlighted: Bool {
         didSet {
@@ -419,13 +418,13 @@ private final class SearchRepresentativeVideoTile: UIControl {
         overlayBar.addArrangedSubview(UIView())
         overlayBar.addArrangedSubview(durationLabel)
 
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.isUserInteractionEnabled = false
-        titleLabel.numberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.textColor = .label
-        titleLabel.adjustsFontForContentSizeCategory = true
-        addSubview(titleLabel)
+        videoTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        videoTitleLabel.isUserInteractionEnabled = false
+        videoTitleLabel.numberOfLines = 2
+        videoTitleLabel.lineBreakMode = .byTruncatingTail
+        videoTitleLabel.textColor = .label
+        videoTitleLabel.adjustsFontForContentSizeCategory = true
+        addSubview(videoTitleLabel)
 
         NSLayoutConstraint.activate([
             coverBox.topAnchor.constraint(equalTo: topAnchor),
@@ -437,10 +436,10 @@ private final class SearchRepresentativeVideoTile: UIControl {
             overlayBar.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -5),
             overlayBar.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -4),
 
-            titleLabel.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: AppSpacing.xs),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+            videoTitleLabel.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: AppSpacing.xs),
+            videoTitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            videoTitleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            videoTitleLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -472,8 +471,8 @@ private final class SearchRepresentativeVideoTile: UIControl {
             durationLabel.isHidden = true
         }
 
-        titleLabel.text = item.title
-        titleLabel.font = UIKitFeedFont.font(for: .shelfCardTitle, weight: .medium, traitCollection: traits)
+        videoTitleLabel.text = item.title
+        videoTitleLabel.font = UIKitFeedFont.font(for: .shelfCardTitle, weight: .medium, traitCollection: traits)
 
         var a11y = [item.title, FormatUtils.viewCount(item.playCount)]
         if item.durationSeconds > 0 { a11y.append(FormatUtils.duration(item.durationSeconds)) }
@@ -482,7 +481,7 @@ private final class SearchRepresentativeVideoTile: UIControl {
 
     func reset() {
         coverBox.resetCover()
-        titleLabel.text = nil
+        videoTitleLabel.text = nil
         viewsLabel.text = nil
         durationLabel.text = nil
         accessibilityLabel = nil

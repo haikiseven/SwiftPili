@@ -1022,11 +1022,6 @@ final class HomeViewModel {
                 for item in items {
                     collectedIDs.insert(item.seasonId)
                 }
-                if !forceRefresh {
-                    var merged = paginatedFollowedSeasonIDsByType[indexType] ?? []
-                    merged.formUnion(collectedIDs)
-                    paginatedFollowedSeasonIDsByType[indexType] = merged
-                }
 
                 if items.isEmpty || items.count < pageSize {
                     break
@@ -1042,15 +1037,29 @@ final class HomeViewModel {
             if let firstPageItems {
                 let deduplicated = FeedCollectionPolicy.replaceDeduplicated(firstPageItems, id: \.seasonId)
                 if indexType == 1 {
-                    followedAnime = deduplicated
+                    if followedAnime != deduplicated {
+                        followedAnime = deduplicated
+                    }
                 } else {
-                    followedShows = deduplicated
+                    if followedShows != deduplicated {
+                        followedShows = deduplicated
+                    }
                 }
             }
-            paginatedFollowedSeasonIDsByType[indexType] = collectedIDs
+            if paginatedFollowedSeasonIDsByType[indexType] != collectedIDs {
+                paginatedFollowedSeasonIDsByType[indexType] = collectedIDs
+            }
             loadedFollowedIDTypes.insert(indexType)
         } catch {
             guard followedIDsGeneration[indexType] == nextGeneration else { return }
+            if !forceRefresh, !collectedIDs.isEmpty {
+                var merged = paginatedFollowedSeasonIDsByType[indexType] ?? []
+                let beforeCount = merged.count
+                merged.formUnion(collectedIDs)
+                if merged.count != beforeCount {
+                    paginatedFollowedSeasonIDsByType[indexType] = merged
+                }
+            }
             if !(Task.isCancelled || error is CancellationError || (error as? BiliError)?.isCancellation == true) {
                 PlayerLog.log("[HomeVM] loadAllFollowedSeasonIDs(\(indexType)) failed: \(error)")
             }

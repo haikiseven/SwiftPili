@@ -19,6 +19,7 @@ struct HomeFeedCollectionView<Item: Identifiable>: View {
     var placeholderCount = 0
     var placeholderLabel = ""
     var heroBadge: String = String(localized: "Recommend")
+    var topInset: CGFloat = UIKitFeedLayoutMetrics.topInset
     var isActive = true
     var isHomeTabSelected = true
     var scrollToTopTick = 0
@@ -42,6 +43,7 @@ struct HomeFeedCollectionView<Item: Identifiable>: View {
             placeholderCount: placeholderCount,
             placeholderLabel: placeholderLabel,
             heroBadge: heroBadge,
+            topInset: topInset,
             isActive: isActive,
             isHomeTabSelected: isHomeTabSelected,
             scrollToTopTick: scrollToTopTick,
@@ -95,6 +97,7 @@ extension HomeFeedCollectionView where Item == HomeFeedItemData {
         placeholderCount: Int = 0,
         placeholderLabel: String = "",
         heroBadge: String = String(localized: "Recommend"),
+        topInset: CGFloat = UIKitFeedLayoutMetrics.topInset,
         isActive: Bool = true,
         isHomeTabSelected: Bool = true,
         scrollToTopTick: Int = 0,
@@ -117,6 +120,7 @@ extension HomeFeedCollectionView where Item == HomeFeedItemData {
         self.placeholderCount = placeholderCount
         self.placeholderLabel = placeholderLabel
         self.heroBadge = heroBadge
+        self.topInset = topInset
         self.isActive = isActive
         self.isHomeTabSelected = isHomeTabSelected
         self.scrollToTopTick = scrollToTopTick
@@ -142,12 +146,14 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
     var itemByID: [HomeFeedItemIdentifier: HomeFeedItemData] = [:]
     var itemIndexByID: [HomeFeedItemIdentifier: Int] = [:]
     var orderedItemIDs: [HomeFeedItemIdentifier] = []
+    var hasGridEditorialNotes = false
 
     var layoutMode: HomeLayoutMode = .grid
     var coverPresentation = CoverPresentation(aspect: .current, display: .current)
     var placeholderCount = 0
     var placeholderLabel = ""
     var heroBadge = String(localized: "Recommend")
+    var topInset: CGFloat = UIKitFeedLayoutMetrics.topInset
 
     var onLastAppear: () -> Void = {}
     var onSelectVideo: (VideoRouteTarget) -> Void = { _ in }
@@ -220,9 +226,10 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         let placeholderChanged = config.placeholderCount != placeholderCount
             || config.placeholderLabel != placeholderLabel
         let badgeChanged = config.heroBadge != heroBadge
+        let topInsetChanged = abs(config.topInset - topInset) > 0.5
 
         guard sectionsChanged || layoutChanged || presentationChanged
-            || placeholderChanged || badgeChanged else {
+            || placeholderChanged || badgeChanged || topInsetChanged else {
             return
         }
 
@@ -238,9 +245,12 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         placeholderCount = config.placeholderCount
         placeholderLabel = config.placeholderLabel
         heroBadge = config.heroBadge
+        topInset = config.topInset
 
-        if layoutChanged || presentationChanged {
-            prefetchCoordinator.cancelAll()
+        if layoutChanged || presentationChanged || topInsetChanged {
+            if layoutChanged || presentationChanged {
+                prefetchCoordinator.cancelAll()
+            }
             collectionView.collectionViewLayout.invalidateLayout()
         }
 
@@ -292,9 +302,10 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         }
         var toReconfigure = Set<HomeFeedItemIdentifier>()
         for id in orderedItemIDs {
-            let changed = previousItems[id] != itemByID[id]
             let isHero = id == orderedItemIDs.first
-            if changed || (badgeChanged && isHero) {
+            if let prev = previousItems[id], let current = itemByID[id], prev != current {
+                toReconfigure.insert(id)
+            } else if badgeChanged && isHero && previousItems[id] != nil {
                 toReconfigure.insert(id)
             }
         }

@@ -18,6 +18,7 @@ struct LiveListView: View {
                 section: viewModel.section,
                 areas: viewModel.areas,
                 isLoggedIn: AuthManager.shared.isLoggedIn,
+                showsAllTagsButton: !usesRegularChrome,
                 onSelectSection: chooseSection,
                 onShowAllTags: { showAllTags = true }
             )
@@ -50,12 +51,24 @@ struct LiveListView: View {
                     .zIndex(isSelected ? 1 : 0)
                 }
             }
-            .transaction { $0.animation = nil }
+            .transaction(value: viewModel.section) { $0.animation = nil }
         }
         .appAmbientBrowseBackground()
         .navigationTitle("Live")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(usesRegularChrome ? .visible : .hidden, for: .navigationBar)
+        .toolbar {
+            if usesRegularChrome {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showAllTags = true
+                    } label: {
+                        Image(systemName: "square.grid.2x2")
+                    }
+                    .accessibilityLabel("All Tags")
+                }
+            }
+        }
         .sheet(isPresented: $showAllTags) {
             LiveAreaSheet(
                 areas: viewModel.areas,
@@ -115,7 +128,6 @@ struct LiveListView: View {
             return
         }
 
-        normalizeLiveCards()
         pageGate.finish(token, succeeded: loaded)
         outcome = loaded ? .success : .failed
         recordPageEnd(signpostID, kind: kind, generation: token.generation, page: nil, outcome: outcome)
@@ -136,7 +148,6 @@ struct LiveListView: View {
             recordPageEnd(signpostID, kind: .refresh, generation: token.generation, page: 1, outcome: .superseded)
             return false
         }
-        normalizeLiveCards()
         pageGate.finish(token, succeeded: loaded)
         let outcome: FeedLoadOutcome = loaded ? .success : .failed
         recordPageEnd(signpostID, kind: .refresh, generation: token.generation, page: 1, outcome: outcome)
@@ -150,16 +161,6 @@ struct LiveListView: View {
             signpostID, screen: .liveList, kind: kind, generation: generation,
             page: page, outcome: outcome, count: viewModel.liveCards.count
         )
-    }
-
-    private func normalizeLiveCards() {
-        let normalized = FeedCollectionPolicy.replaceDeduplicated(
-            viewModel.liveCards,
-            id: \.id
-        )
-        if normalized.count != viewModel.liveCards.count {
-            viewModel.liveCards = normalized
-        }
     }
 
     private func loadAreasIfNeeded() async {
@@ -211,7 +212,7 @@ struct LiveListView: View {
 }
 
 private struct LiveFeedRenderKey: Equatable {
-    let items: [LiveFeedItemData]
+    let cardsRevision: UInt64
     let showsSkeletons, canLoadMore, isActive, isLiveTabSelected: Bool
     let paginationCursor: String
     let scrollToTopTick: Int
@@ -228,31 +229,35 @@ private struct EquatableLiveCollectionHost<Content: View>: View, Equatable {
 @MainActor
 private final class LiveTabCache {
     struct Snapshot {
-        let cards: [LiveListResult.LiveCard]
         let items: [LiveFeedItemData]
+        let cardsRevision: UInt64
         let showsSkeletons, showsEmptyFeedback, canLoadMore: Bool
         let paginationCursor: String
         let loadFailure: LiveListViewModel.LoadFailure?
     }
 
+    private var hasSynced = false
     var snapshot = Snapshot(
-        cards: [], items: [], showsSkeletons: true, showsEmptyFeedback: false,
+        items: [], cardsRevision: 0, showsSkeletons: true, showsEmptyFeedback: false,
         canLoadMore: false, paginationCursor: "page:1", loadFailure: nil
     )
 
     func sync(from state: LiveListViewModel.SectionState) -> Snapshot {
         let cards = state.cards
+        let rev = state.cardsRevision
         let hasContent = !cards.isEmpty
         let showsSkeletons = !hasContent
             && (state.isLoading || (!state.hasLoadedPage && state.loadFailure == nil))
         let showsEmpty = !hasContent && !showsSkeletons && (state.loadFailure != nil || state.hasLoadedPage)
-        let unchanged = cards.count == snapshot.cards.count && zip(cards, snapshot.cards).allSatisfy {
-            $0.id == $1.id && $0.liveStatus == $1.liveStatus && $0.displayOnline == $1.displayOnline
-                && $0.title == $1.title && $0.areaName == $1.areaName && $0.displayCover == $1.displayCover
+        let items: [LiveFeedItemData]
+        if hasSynced, rev == snapshot.cardsRevision {
+            items = snapshot.items
+        } else {
+            hasSynced = true
+            items = cards.map(LiveSectionFeedView.feedItemData)
         }
-        let items = unchanged ? snapshot.items : cards.map(LiveSectionFeedView.feedItemData)
         snapshot = Snapshot(
-            cards: cards, items: items, showsSkeletons: showsSkeletons, showsEmptyFeedback: showsEmpty,
+            items: items, cardsRevision: rev, showsSkeletons: showsSkeletons, showsEmptyFeedback: showsEmpty,
             canLoadMore: state.hasMore && !state.isLoading, paginationCursor: "page:\(state.page)",
             loadFailure: state.loadFailure
         )
@@ -281,8 +286,8 @@ private struct LiveSectionFeedView: View, Equatable {
     var body: some View {
         let snap = isSelected ? cache.sync(from: sectionState) : cache.snapshot
         let renderKey = LiveFeedRenderKey(
-            items: snap.items, showsSkeletons: snap.showsSkeletons, canLoadMore: snap.canLoadMore,
-            isActive: isSelected, isLiveTabSelected: coordinator.selectedTab == .live,
+            cardsRevision: snap.cardsRevision, showsSkeletons: snap.showsSkeletons, canLoadMore: snap.canLoadMore,
+            isActive: isSelected && !snap.showsEmptyFeedback, isLiveTabSelected: coordinator.selectedTab == .live,
             paginationCursor: snap.paginationCursor, scrollToTopTick: coordinator.scrollToTopTick,
             coverPresentation: CoverPresentationStore.shared.presentation
         )
@@ -297,6 +302,7 @@ private struct LiveSectionFeedView: View, Equatable {
             EquatableLiveCollectionHost(key: renderKey) {
                 LiveFeedCollectionView(
                     items: snap.items,
+                    cardsRevision: snap.cardsRevision,
                     showsSkeletons: snap.showsSkeletons,
                     skeletonLabel: String(localized: "Loading live streams"),
                     canLoadMore: snap.canLoadMore,
@@ -320,8 +326,11 @@ private struct LiveSectionFeedView: View, Equatable {
                         .containerRelativeFrame(.vertical)
                 }
                 .refreshable { _ = await onRefresh() }
+                .allowsHitTesting(snap.showsEmptyFeedback)
+                .accessibilityHidden(!snap.showsEmptyFeedback)
             }
         }
+        .transaction(value: snap.showsEmptyFeedback) { $0.animation = nil }
         .alert(
             "Couldn't Load",
             isPresented: Binding(
@@ -381,6 +390,7 @@ private struct LiveTopHeaderBar: View, Equatable {
     let section: LiveSection
     let areas: [LiveParentArea]
     let isLoggedIn: Bool
+    var showsAllTagsButton: Bool = true
     let onSelectSection: (LiveSection) -> Void
     let onShowAllTags: () -> Void
 
@@ -390,6 +400,7 @@ private struct LiveTopHeaderBar: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.section == rhs.section
             && lhs.isLoggedIn == rhs.isLoggedIn
+            && lhs.showsAllTagsButton == rhs.showsAllTagsButton
             && lhs.areas.count == rhs.areas.count
             && lhs.areas.first?.id == rhs.areas.first?.id
             && lhs.areas.last?.id == rhs.areas.last?.id
@@ -429,18 +440,20 @@ private struct LiveTopHeaderBar: View, Equatable {
             HStack(alignment: .center, spacing: 10) {
                 SectionTabBar(items: topTabItems, isScrollable: true, enablesSelectionHaptic: true, itemSpacing: 18)
 
-                AppTopBarCircleButton(
-                    systemImage: "square.grid.2x2",
-                    accessibilityLabel: "All Tags",
-                    action: onShowAllTags
-                )
+                if showsAllTagsButton {
+                    AppTopBarCircleButton(
+                        systemImage: "square.grid.2x2",
+                        accessibilityLabel: "All Tags",
+                        action: onShowAllTags
+                    )
+                }
             }
             .padding(.horizontal, AppSpacing.m)
             .padding(.vertical, 6)
 
             if let parent = activeParent, !parent.list.isEmpty {
                 subAreaStrip(for: parent)
-                    .transaction { $0.animation = nil }
+                    .transaction(value: activeParent?.id) { $0.animation = nil }
             }
         }
     }

@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -53,7 +52,7 @@ final class SearchBangumiCell: UICollectionViewCell {
         accessibilityTraits = .button
 
         cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = .secondarySystemGroupedBackground
+        cardView.backgroundColor = .secondarySystemBackground
         cardView.layer.cornerRadius = AppRadius.card
         cardView.layer.cornerCurve = .continuous
         contentView.addSubview(cardView)
@@ -312,7 +311,7 @@ final class SearchArticleCell: UICollectionViewCell {
         accessibilityTraits = .button
 
         cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = .secondarySystemGroupedBackground
+        cardView.backgroundColor = .secondarySystemBackground
         cardView.layer.cornerRadius = AppRadius.card
         cardView.layer.cornerCurve = .continuous
         contentView.addSubview(cardView)

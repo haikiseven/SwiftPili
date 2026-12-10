@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 enum HomeFeedItemIdentifier: Hashable, Sendable {
@@ -91,6 +90,7 @@ struct HomeFeedConfiguration {
     let placeholderCount: Int
     let placeholderLabel: String
     let heroBadge: String
+    let topInset: CGFloat
     let isActive: Bool
     let isHomeTabSelected: Bool
     let scrollToTopTick: Int
@@ -116,7 +116,23 @@ enum HomeFeedCellKey: Hashable, Sendable {
 }
 
 enum HomeHeroLayoutMetrics {
-    static let heroToFeedSpacing: CGFloat = 14
+    static let heroToFeedSpacing: CGFloat = 12
     static let heroWideCoverFraction: CGFloat = 0.62
     static let heroWideTextFraction: CGFloat = 0.42
+
+    static func coverBoxSize(
+        containerWidth: CGFloat,
+        isWide: Bool,
+        presentation: CoverPresentation
+    ) -> CGSize {
+        let width: CGFloat = if isWide {
+            max(1, (containerWidth * heroWideCoverFraction).rounded(.down))
+        } else {
+            max(1, containerWidth.rounded())
+        }
+        return CGSize(
+            width: width,
+            height: max(1, presentation.height(forWidth: width))
+        )
+    }
 }

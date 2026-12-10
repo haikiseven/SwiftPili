@@ -22,7 +22,7 @@ enum HomeSection: String, CaseIterable {
         case .recommend: "sparkles"
         case .popular: "flame"
         case .ranking: "chart.bar"
-        case .anime: "sparkles.tv"
+        case .anime: "play.square.stack"
         case .movies: "film"
         }
     }
@@ -35,7 +35,6 @@ struct HomeView: View {
     @State private var viewModel = HomeViewModel()
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @AppMotion private var motion
     private let channelPreferences = HomeChannelPreferences.shared
 
     private static let maxVisitedSections = 3
@@ -72,33 +71,38 @@ struct HomeView: View {
     @ViewBuilder
     private var homeHeaderBar: some View {
         let visibleSections = channelPreferences.visibleSections
-        return Group {
-            if usesRegularChrome {
-                HomeSectionPillBar(
-                    sections: visibleSections,
+        let pillEntries = visibleSections.map {
+            UIKitPillBar.Entry(id: $0, title: $0.title)
+        }
+        if usesRegularChrome {
+            UIKitPillBar(
+                entries: pillEntries,
+                selection: selectedSection,
+                style: .sectionTabs,
+                horizontalInset: AppSpacing.l,
+                verticalInset: AppSpacing.xs,
+                onSelect: selectSection
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .center, spacing: 10) {
+                UIKitPillBar(
+                    entries: pillEntries,
                     selection: selectedSection,
+                    style: .sectionTabs,
+                    horizontalInset: 0,
+                    verticalInset: 0,
                     onSelect: selectSection
                 )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, AppSpacing.l)
-                .padding(.vertical, AppSpacing.xs)
-            } else {
-                HStack(alignment: .center, spacing: 10) {
-                    HomeSectionPillBar(
-                        sections: visibleSections,
-                        selection: selectedSection,
-                        onSelect: selectSection
-                    )
-                    Spacer(minLength: 0)
-                    if AuthManager.shared.isLoggedIn {
-                        HomeUnreadBellButton(style: .circle) {
-                            coordinator.navigate(to: .messages)
-                        }
+                .frame(maxWidth: .infinity)
+                if AuthManager.shared.isLoggedIn {
+                    HomeUnreadBellButton(style: .circle) {
+                        coordinator.navigate(to: .messages)
                     }
                 }
-                .padding(.horizontal, AppSpacing.m)
-                .padding(.vertical, 6)
             }
+            .padding(.horizontal, AppSpacing.m)
+            .padding(.vertical, 6)
         }
     }
 
@@ -128,13 +132,13 @@ struct HomeView: View {
                         coordinator: coordinator
                     )
                     .opacity(isSelected ? 1 : 0)
-                    .animation(motion.animation(normal: .smooth(duration: 0.18, extraBounce: 0)), value: isSelected)
                     .allowsHitTesting(isSelected)
                     .accessibilityHidden(!isSelected)
                     .zIndex(isSelected ? 1 : 0)
                 }
             }
         }
+        .transaction(value: selectedSection) { $0.animation = nil }
     }
 }
 
@@ -366,6 +370,7 @@ private struct RecommendedListView: View {
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
+                        topInset: AppSpacing.xs,
                         isActive: renderKey.isActive,
                         isHomeTabSelected: renderKey.isHomeTabSelected,
                         scrollToTopTick: renderKey.scrollToTopTick,
@@ -485,44 +490,15 @@ private struct HomeSubTabPillBar<Tab: Hashable & Identifiable>: View {
     let title: (Tab) -> String
     let onSelect: (Tab) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: AppSpacing.s) {
-                ForEach(tabs) { tab in
-                    pillButton(tab)
-                }
-            }
-            .padding(.horizontal, AppSpacing.m)
-            .padding(.vertical, 6)
-        }
-    }
-
-    private func pillButton(_ tab: Tab) -> some View {
-        let active = tab == selection
-        let tint = AccentStore.shared.semanticAccent
-        return Button {
-            onSelect(tab)
-        } label: {
-            Text(title(tab))
-                .font(.subheadline.weight(active ? .semibold : .medium))
-                .foregroundStyle(active ? Color.white : Color.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    active ? AccentStore.shared.badgeFill : AppFill.inset,
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        AppStroke.chipBorder(isSelected: active, tint: tint, colorScheme: colorScheme),
-                        lineWidth: AppStroke.hairlineWidth
-                    )
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? .isSelected : [])
+        UIKitPillBar(
+            entries: tabs.map { UIKitPillBar.Entry(id: $0, title: title($0)) },
+            selection: selection,
+            style: .filterChip,
+            horizontalInset: UIKitFeedLayoutMetrics.horizontalInset,
+            verticalInset: 3,
+            onSelect: onSelect
+        )
     }
 }
 
@@ -589,32 +565,6 @@ private final class CuratedTabCache {
     }
 }
 
-private struct CuratedPlayAllButton: View {
-    let accessibilityIdentifier: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            buttonLabel
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(accessibilityIdentifier)
-    }
-
-    private var buttonLabel: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "play.fill")
-                .font(.caption2.weight(.semibold))
-            Text("Play All")
-                .font(.caption.weight(.semibold))
-        }
-        .foregroundStyle(Color.white)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(AccentStore.shared.badgeFill, in: Capsule())
-    }
-}
-
 private func makeCuratedPlaylistEntries(from items: [CuratedVideoItem]) -> [PlaylistQueueEntry] {
     items.compactMap { item in
         guard let target = VideoRouteTarget.make(
@@ -653,16 +603,135 @@ private struct PopularListView: View {
     @State private var cache = PopularTabCache()
     @AppStorage(HomeLayoutMode.storageKey) private var layoutRaw = HomeLayoutMode.grid.rawValue
 
+    private var selectedWeeklyIssue: PopularSeriesIssue? {
+        if let number = viewModel.selectedWeeklyIssueNumber {
+            return viewModel.weeklyIssues.first(where: { $0.number == number })
+        }
+        return viewModel.weeklyIssues.first
+    }
+
+    private var weeklyIssueShortTitle: String {
+        if let issue = selectedWeeklyIssue {
+            return PopularSeriesIssue.localizedIssueNumber(issue.number)
+        }
+        if let number = viewModel.weeklyConfig?.number {
+            return PopularSeriesIssue.localizedIssueNumber(number)
+        }
+        return String(localized: "Weekly Must-Watch")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
+            popularSubBar
+            subTabContent
+        }
+    }
+
+    private var popularSubBar: some View {
+        HStack(spacing: 6) {
             HomeSubTabPillBar(
                 tabs: Array(PopularSubTab.allCases),
                 selection: selectedSubTab,
                 title: \.title,
                 onSelect: selectSubTab
             )
-            subTabContent
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if selectedSubTab == .weekly,
+               !viewModel.weeklyIssues.isEmpty || viewModel.weeklyConfig?.number != nil {
+                weeklyIssueMenu
+            }
+
+            if selectedSubTab == .weekly, !viewModel.weeklyItems.isEmpty {
+                inlinePlayAllButton(accessibilityIdentifier: "weeklySeries.playAll") {
+                    playAllWeekly()
+                }
+            } else if selectedSubTab == .classics, !viewModel.classicsItems.isEmpty {
+                inlinePlayAllButton(accessibilityIdentifier: "mustWatchClassics.playAll") {
+                    playAllClassics()
+                }
+            }
         }
+        .padding(.trailing, trailingAccessoriesActive ? UIKitFeedLayoutMetrics.horizontalInset : 0)
+    }
+
+    private var trailingAccessoriesActive: Bool {
+        switch selectedSubTab {
+        case .all:
+            false
+        case .weekly:
+            !viewModel.weeklyIssues.isEmpty || viewModel.weeklyConfig?.number != nil || !viewModel.weeklyItems.isEmpty
+        case .classics:
+            !viewModel.classicsItems.isEmpty
+        }
+    }
+
+    private var weeklyIssueMenu: some View {
+        Menu {
+            ForEach(viewModel.weeklyIssues) { issue in
+                Button {
+                    Task { await viewModel.selectWeeklyIssue(number: issue.number) }
+                } label: {
+                    let base = issue.formattedDisplayTitle
+                    let subject = issue.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = subject.isEmpty ? base : "\(base) • \(subject)"
+                    if issue.number == viewModel.selectedWeeklyIssueNumber {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(weeklyIssueShortTitle)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func inlinePlayAllButton(accessibilityIdentifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "play.circle")
+                .font(.system(size: 18, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Play All"))
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+
+    private func playAllWeekly() {
+        let entries = makeCuratedPlaylistEntries(from: viewModel.weeklyItems)
+        guard !entries.isEmpty else { return }
+        let title = selectedWeeklyIssue?.formattedDisplayTitle ?? weeklyIssueShortTitle
+        _ = PlaylistQueueLauncher.shared.launch(
+            playlistName: title,
+            entries: entries,
+            coordinator: coordinator
+        )
+    }
+
+    private func playAllClassics() {
+        let entries = makeCuratedPlaylistEntries(from: viewModel.classicsItems)
+        guard !entries.isEmpty else { return }
+        let rawTitle = viewModel.classicsTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let playlistName = (rawTitle?.isEmpty == false) ? rawTitle! : String(localized: "Must-Watch Classics")
+        _ = PlaylistQueueLauncher.shared.launch(
+            playlistName: playlistName,
+            entries: entries,
+            coordinator: coordinator
+        )
     }
 
     private func selectSubTab(_ newTab: PopularSubTab) {
@@ -674,7 +743,7 @@ private struct PopularListView: View {
 
     private var subTabContent: some View {
         ZStack {
-            ForEach(PopularSubTab.allCases) { tab in
+            ForEach(PopularSubTab.allCases, id: \.self) { tab in
                 if visitedSubTabs.contains(tab) {
                     let isTabVisible = selectedSubTab == tab
                     popularSubTabView(tab, isTabSelected: isSelected && isTabVisible)
@@ -685,7 +754,7 @@ private struct PopularListView: View {
                 }
             }
         }
-        .transaction { $0.animation = nil }
+        .transaction(value: selectedSubTab) { $0.animation = nil }
     }
 
     @ViewBuilder
@@ -739,6 +808,7 @@ private struct PopularListView: View {
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
+                        topInset: AppSpacing.xs,
                         isActive: renderKey.isActive,
                         isHomeTabSelected: renderKey.isHomeTabSelected,
                         scrollToTopTick: renderKey.scrollToTopTick,
@@ -771,134 +841,14 @@ private struct WeeklySeriesListView: View {
 
     @State private var cache = CuratedTabCache()
     @AppStorage(HomeLayoutMode.storageKey) private var layoutRaw = HomeLayoutMode.grid.rawValue
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var selectedIssue: PopularSeriesIssue? {
-        if let number = viewModel.selectedWeeklyIssueNumber {
-            return viewModel.weeklyIssues.first(where: { $0.number == number })
-        }
-        return viewModel.weeklyIssues.first
-    }
-
-    private var issueTitleText: String {
-        if let issue = selectedIssue {
-            return issue.formattedDisplayTitle
-        }
-        if let number = viewModel.weeklyConfig?.number {
-            return PopularSeriesIssue.localizedIssueNumber(number)
-        }
-        return String(localized: "Weekly Must-Watch")
-    }
-
-    private var calloutText: String? {
-        let subject = viewModel.weeklyConfig?.subject?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? selectedIssue?.subject.trimmingCharacters(in: .whitespacesAndNewlines)
-        let reminder = viewModel.weeklyReminder?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = [subject, reminder].compactMap { value -> String? in
-            guard let value, !value.isEmpty else { return nil }
-            return value
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " • ")
-    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !viewModel.weeklyIssues.isEmpty || calloutText != nil || !viewModel.weeklyItems.isEmpty {
-                weeklyHeaderBar
-            }
-            weeklyFeedBody
-        }
-        .task {
-            if viewModel.weeklyItems.isEmpty && !viewModel.feedback(for: .weeklySeries).hasSucceeded {
-                await viewModel.loadWeeklySeries()
-            }
-        }
-    }
-
-    private var weeklyHeaderBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: AppSpacing.s) {
-                if !viewModel.weeklyIssues.isEmpty || viewModel.weeklyConfig?.number != nil {
-                    issuePickerMenu
-                }
-                Spacer(minLength: 0)
-                if !viewModel.weeklyItems.isEmpty {
-                    CuratedPlayAllButton(accessibilityIdentifier: "weeklySeries.playAll") {
-                        playAllWeekly()
-                    }
+        weeklyFeedBody
+            .task {
+                if viewModel.weeklyItems.isEmpty && !viewModel.feedback(for: .weeklySeries).hasSucceeded {
+                    await viewModel.loadWeeklySeries()
                 }
             }
-            if let callout = calloutText {
-                Text(callout)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-        }
-        .padding(.horizontal, AppSpacing.m)
-        .padding(.vertical, AppSpacing.s)
-        .background(AppFill.card)
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
-    }
-
-    private func playAllWeekly() {
-        let entries = makeCuratedPlaylistEntries(from: viewModel.weeklyItems)
-        guard !entries.isEmpty else { return }
-        _ = PlaylistQueueLauncher.shared.launch(
-            playlistName: issueTitleText,
-            entries: entries,
-            coordinator: coordinator
-        )
-    }
-
-    private var issuePickerMenu: some View {
-        Menu {
-            ForEach(viewModel.weeklyIssues) { issue in
-                Button {
-                    Task { await viewModel.selectWeeklyIssue(number: issue.number) }
-                } label: {
-                    issueMenuItemLabel(issue)
-                }
-            }
-        } label: {
-            issuePickerLabel
-        }
-    }
-
-    private func issueMenuItemLabel(_ issue: PopularSeriesIssue) -> some View {
-        let base = issue.formattedDisplayTitle
-        let subject = issue.subject.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = subject.isEmpty ? base : "\(base) • \(subject)"
-        return Group {
-            if issue.number == viewModel.selectedWeeklyIssueNumber {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
-            }
-        }
-    }
-
-    private var issuePickerLabel: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "flame.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AccentStore.shared.semanticAccent)
-            Text(issueTitleText)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(AppFill.inset, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
-        )
     }
 
     private var weeklyFeedBody: some View {
@@ -935,6 +885,7 @@ private struct WeeklySeriesListView: View {
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
+                        topInset: AppSpacing.xs,
                         isActive: renderKey.isActive,
                         isHomeTabSelected: renderKey.isHomeTabSelected,
                         scrollToTopTick: renderKey.scrollToTopTick,
@@ -963,63 +914,13 @@ private struct MustWatchClassicsListView: View {
     @State private var cache = CuratedTabCache()
     @AppStorage(HomeLayoutMode.storageKey) private var layoutRaw = HomeLayoutMode.grid.rawValue
 
-    private var cleanedExplain: String? {
-        guard let explain = viewModel.classicsExplain?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !explain.isEmpty else {
-            return nil
-        }
-        return explain
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            if cleanedExplain != nil || !viewModel.classicsItems.isEmpty {
-                classicsCalloutHeader
-            }
-            classicsFeedBody
-        }
-        .task {
-            if viewModel.classicsItems.isEmpty && !viewModel.feedback(for: .mustWatchClassics).hasSucceeded {
-                await viewModel.loadMustWatchClassics()
-            }
-        }
-    }
-
-    private var classicsCalloutHeader: some View {
-        HStack(alignment: .center, spacing: AppSpacing.s) {
-            Image(systemName: "trophy.fill")
-                .font(.subheadline)
-                .foregroundStyle(AccentStore.shared.semanticAccent)
-            Text(cleanedExplain ?? String(localized: "Must-Watch Classics"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if !viewModel.classicsItems.isEmpty {
-                CuratedPlayAllButton(accessibilityIdentifier: "mustWatchClassics.playAll") {
-                    playAllClassics()
+        classicsFeedBody
+            .task {
+                if viewModel.classicsItems.isEmpty && !viewModel.feedback(for: .mustWatchClassics).hasSucceeded {
+                    await viewModel.loadMustWatchClassics()
                 }
             }
-        }
-        .padding(.horizontal, AppSpacing.m)
-        .padding(.vertical, AppSpacing.s)
-        .background(AppFill.card)
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
-    }
-
-    private func playAllClassics() {
-        let entries = makeCuratedPlaylistEntries(from: viewModel.classicsItems)
-        guard !entries.isEmpty else { return }
-        let rawTitle = viewModel.classicsTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let playlistName = (rawTitle?.isEmpty == false) ? rawTitle! : String(localized: "Must-Watch Classics")
-        _ = PlaylistQueueLauncher.shared.launch(
-            playlistName: playlistName,
-            entries: entries,
-            coordinator: coordinator
-        )
     }
 
     private var classicsFeedBody: some View {
@@ -1056,6 +957,7 @@ private struct MustWatchClassicsListView: View {
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
+                        topInset: AppSpacing.xs,
                         isActive: renderKey.isActive,
                         isHomeTabSelected: renderKey.isHomeTabSelected,
                         scrollToTopTick: renderKey.scrollToTopTick,
@@ -1102,6 +1004,7 @@ private struct HomeFeedSurfaceContainer<Content: View>: View {
                 .opacity(showsEmptyFeedback ? 0 : 1)
                 .allowsHitTesting(!showsEmptyFeedback)
                 .accessibilityHidden(showsEmptyFeedback)
+
             if showsEmptyFeedback {
                 HomeFeedFeedbackView(
                     feedback: feedback,
@@ -1112,8 +1015,11 @@ private struct HomeFeedSurfaceContainer<Content: View>: View {
                     retry: onRetry
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(showsEmptyFeedback)
+                .accessibilityHidden(!showsEmptyFeedback)
             }
         }
+        .transaction(value: showsEmptyFeedback) { $0.animation = nil }
         .alert(
             "Load Failed",
             isPresented: Binding(
@@ -1205,7 +1111,6 @@ private struct RankingListView: View {
 
     @State private var cache = RankingTabCache()
     @State private var partitionPickCount = 0
-    @AppMotion private var motion
 
     var body: some View {
         let snap = isSelected ? cache.sync(from: viewModel) : cache.snapshot
@@ -1223,26 +1128,20 @@ private struct RankingListView: View {
         )
 
         VStack(spacing: 0) {
-            UnifiedSingleRowFilterBar(
-                scrollTargetID: AnyHashable(viewModel.selectedRankingPartition),
-                selectionHapticTrigger: partitionPickCount
-            ) {
-                ForEach(HomeRankingPartition.allCases) { partition in
-                    let isPicked = viewModel.selectedRankingPartition == partition
-                    Button {
-                        guard !isPicked else { return }
-                        partitionPickCount &+= 1
-                        Task { await viewModel.selectRankingPartition(partition) }
-                    } label: {
-                        UnifiedFilterChipLabel(
-                            title: partition.label,
-                            isSelected: isPicked
-                        )
-                    }
-                    .buttonStyle(.appControl)
-                    .id(AnyHashable(partition))
-                }
+            UIKitPillBar(
+                entries: HomeRankingPartition.allCases.map {
+                    .init(id: $0, title: $0.label)
+                },
+                selection: viewModel.selectedRankingPartition,
+                style: .filterChip,
+                horizontalInset: UIKitFeedLayoutMetrics.horizontalInset,
+                verticalInset: 3
+            ) { partition in
+                guard viewModel.selectedRankingPartition != partition else { return }
+                partitionPickCount &+= 1
+                Task { await viewModel.selectRankingPartition(partition) }
             }
+            .sensoryFeedback(.selection, trigger: partitionPickCount)
 
             HomeFeedSurfaceContainer(
                 feedback: snap.feedback,
@@ -1259,6 +1158,7 @@ private struct RankingListView: View {
                             placeholderCount: placeholderCount,
                             placeholderLabel: String(format: String(localized: "Loading %@"), title),
                             heroBadge: viewModel.selectedRankingPartition.label,
+                            topInset: AppSpacing.xs,
                             isActive: renderKey.isActive,
                             isHomeTabSelected: renderKey.isHomeTabSelected,
                             scrollToTopTick: renderKey.scrollToTopTick,
@@ -1450,28 +1350,29 @@ private struct PGCListView: View {
 
     private var animeSubTabContent: some View {
         ZStack {
-            if visitedAnimeSubTabs.contains(.catalog) {
-                let isVisible = animeSubTab == .catalog
-                pgcCatalogFeed
+            ForEach(AnimeSubTab.allCases, id: \.self) { tab in
+                if visitedAnimeSubTabs.contains(tab) {
+                    let isVisible = animeSubTab == tab
+                    Group {
+                        switch tab {
+                        case .catalog:
+                            pgcCatalogFeed
+                        case .schedule:
+                            BangumiScheduleView(
+                                viewModel: viewModel,
+                                coordinator: coordinator,
+                                isSelected: isSelected && isVisible
+                            )
+                        }
+                    }
                     .opacity(isVisible ? 1 : 0)
                     .allowsHitTesting(isVisible)
                     .accessibilityHidden(!isVisible)
                     .zIndex(isVisible ? 1 : 0)
-            }
-            if visitedAnimeSubTabs.contains(.schedule) {
-                let isVisible = animeSubTab == .schedule
-                BangumiScheduleView(
-                    viewModel: viewModel,
-                    coordinator: coordinator,
-                    isSelected: isSelected && isVisible
-                )
-                .opacity(isVisible ? 1 : 0)
-                .allowsHitTesting(isVisible)
-                .accessibilityHidden(!isVisible)
-                .zIndex(isVisible ? 1 : 0)
+                }
             }
         }
-        .transaction { $0.animation = nil }
+        .transaction(value: animeSubTab) { $0.animation = nil }
     }
 
     private var pgcCatalogFeed: some View {

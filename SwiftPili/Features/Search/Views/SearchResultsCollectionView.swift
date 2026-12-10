@@ -209,6 +209,7 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
     var items: [SearchResultItemData] = []
     var itemByID: [String: SearchResultItemData] = [:]
     var itemIndexByID: [String: Int] = [:]
+    var cachedUserSectionHasRepresentativeVideos = false
     private var lastSnapshotRevision: UInt64?
     var isSearching = false
     var coverPresentation = CoverPresentationStore.shared.presentation
@@ -284,11 +285,22 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
         let presentationChanged = config.coverPresentation != coverPresentation
         let dataChanged: Bool
         let bucketsChanged: Bool
+        let isPrefixPreservingAppend: Bool
         if let incomingRev = config.snapshotRevision, let currentRev = lastSnapshotRevision,
            incomingRev == currentRev {
             dataChanged = false
             bucketsChanged = false
+            isPrefixPreservingAppend = false
+        } else if !generationChanged, !typeChanged,
+                  !items.isEmpty,
+                  config.items.count > items.count,
+                  bucketsMatchShallow(config.buckets, buckets),
+                  prefixIDsMatch(old: items, new: config.items) {
+            isPrefixPreservingAppend = true
+            bucketsChanged = false
+            dataChanged = true
         } else {
+            isPrefixPreservingAppend = false
             bucketsChanged = config.buckets != buckets
             dataChanged = bucketsChanged || config.items != items
         }
@@ -297,26 +309,40 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
 
         let previousCount = items.count
         let previousLastID = items.last?.id
-        let previousByID = itemByID
-        applyIncomingConfig(config, dataChanged: dataChanged)
+        let previousByID = isPrefixPreservingAppend ? [:] : itemByID
+        let previousHasRepVideos = cachedUserSectionHasRepresentativeVideos
+        applyIncomingConfig(
+            config,
+            dataChanged: dataChanged,
+            isPrefixPreservingAppend: isPrefixPreservingAppend,
+            previousCount: previousCount
+        )
+        let repVideosPresenceChanged = cachedUserSectionHasRepresentativeVideos != previousHasRepVideos
 
         if generationChanged || typeChanged || items.count != previousCount {
             if generationChanged || typeChanged { prefetchCoordinator.cancelAll() }
             resetPaginationGate()
         }
         guard isViewLoaded else { return }
-        if typeChanged || generationChanged || presentationChanged || bucketsChanged {
+        if typeChanged || generationChanged || presentationChanged || bucketsChanged || repVideosPresenceChanged {
             collectionView.collectionViewLayout.invalidateLayout()
         }
 
-        let reconfigureKeys = changedCellKeys(
-            generationChanged: generationChanged,
-            typeChanged: typeChanged,
-            presentationChanged: presentationChanged,
-            dataChanged: dataChanged,
-            previousByID: previousByID,
-            previousLastID: items.count > previousCount ? previousLastID : nil
-        )
+        let reconfigureKeys: [SearchCellKey]
+        if isPrefixPreservingAppend, !presentationChanged {
+            reconfigureKeys = previousLastID.map {
+                [.resultItem(generation: generation, tab: searchType, id: $0)]
+            } ?? []
+        } else {
+            reconfigureKeys = changedCellKeys(
+                generationChanged: generationChanged,
+                typeChanged: typeChanged,
+                presentationChanged: presentationChanged,
+                dataChanged: dataChanged,
+                previousByID: previousByID,
+                previousLastID: items.count > previousCount ? previousLastID : nil
+            )
+        }
         applySnapshot(reconfigureKeys: reconfigureKeys, reconfigureSkeletons: typeChanged || presentationChanged)
         if generationChanged || typeChanged { scrollToTop(animated: false) }
     }
@@ -391,7 +417,7 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
         prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
-            self?.coverRequest(for: indexPath)
+            self?.coverRequests(for: indexPath) ?? []
         }
     }
 
@@ -421,14 +447,53 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
 
     func sectionHasRepresentativeVideos(for entityType: SearchType) -> Bool {
         guard entityType == .user else { return false }
-        let userItems = searchType == .all ? (bucketByType[.user]?.items ?? []) : items
-        return userItems.contains { item in
+        return cachedUserSectionHasRepresentativeVideos
+    }
+
+    private func bucketsMatchShallow(
+        _ lhs: [SearchAllBucketData],
+        _ rhs: [SearchAllBucketData]
+    ) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for index in lhs.indices {
+            let left = lhs[index]
+            let right = rhs[index]
+            guard left.targetType == right.targetType,
+                  left.totalCount == right.totalCount,
+                  left.hasMore == right.hasMore,
+                  left.items.count == right.items.count,
+                  left.items.first?.id == right.items.first?.id,
+                  left.items.last?.id == right.items.last?.id else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func prefixIDsMatch(
+        old: [SearchResultItemData],
+        new: [SearchResultItemData]
+    ) -> Bool {
+        guard new.count >= old.count else { return false }
+        for index in old.indices where old[index].id != new[index].id {
+            return false
+        }
+        return true
+    }
+
+    private static func containsRepresentativeVideos(in list: [SearchResultItemData]) -> Bool {
+        list.contains { item in
             guard case .user(let payload) = item.kind else { return false }
             return !payload.representativeVideos.isEmpty
         }
     }
 
-    private func applyIncomingConfig(_ config: SearchResultsConfiguration, dataChanged: Bool) {
+    private func applyIncomingConfig(
+        _ config: SearchResultsConfiguration,
+        dataChanged: Bool,
+        isPrefixPreservingAppend: Bool,
+        previousCount: Int
+    ) {
         searchType = config.searchType
         generation = config.generation
         lastSnapshotRevision = config.snapshotRevision
@@ -436,6 +501,22 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
         coverPresentation = config.coverPresentation
 
         guard dataChanged else { return }
+
+        if isPrefixPreservingAppend {
+            items = config.items
+            for offset in previousCount..<items.count {
+                let item = items[offset]
+                itemByID[item.id] = item
+                itemIndexByID[item.id] = offset
+                if searchType == .user, !cachedUserSectionHasRepresentativeVideos,
+                   case .user(let payload) = item.kind,
+                   !payload.representativeVideos.isEmpty {
+                    cachedUserSectionHasRepresentativeVideos = true
+                }
+            }
+            return
+        }
+
         buckets = config.buckets
         bucketByType = Dictionary(uniqueKeysWithValues: buckets.map { ($0.targetType, $0) })
         items = config.items
@@ -448,6 +529,9 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
         for item in items { combined[item.id] = item }
         itemByID = combined
         itemIndexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
+
+        let userItems = searchType == .all ? (bucketByType[.user]?.items ?? []) : items
+        cachedUserSectionHasRepresentativeVideos = Self.containsRepresentativeVideos(in: userItems)
     }
 
     private func changedCellKeys(

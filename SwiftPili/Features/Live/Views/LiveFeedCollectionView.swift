@@ -15,6 +15,7 @@ struct LiveFeedItemData: Identifiable, Equatable, Sendable {
 @MainActor
 private struct LiveFeedConfiguration {
     let items: [LiveFeedItemData]
+    let cardsRevision: UInt64?
     let coverPresentation: CoverPresentation
     let showsSkeletons: Bool
     let skeletonLabel: String
@@ -36,6 +37,7 @@ private enum LiveFeedCellKey: Hashable, Sendable {
 
 struct LiveFeedCollectionView: View {
     let items: [LiveFeedItemData]
+    var cardsRevision: UInt64? = nil
     var showsSkeletons = false
     var skeletonLabel = ""
     var canLoadMore = false
@@ -51,6 +53,7 @@ struct LiveFeedCollectionView: View {
         let coverPresentation = CoverPresentationStore.shared.presentation
         let config = LiveFeedConfiguration(
             items: items,
+            cardsRevision: cardsRevision,
             coverPresentation: coverPresentation,
             showsSkeletons: showsSkeletons,
             skeletonLabel: skeletonLabel,
@@ -80,7 +83,9 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
     }
 
     private var dataSource: UICollectionViewDiffableDataSource<LiveFeedSectionKey, LiveFeedCellKey>?
+    private var currentSections: [LiveFeedSectionKey] = []
     private var items: [LiveFeedItemData] = []
+    private var lastCardsRevision: UInt64?
     private var itemByID: [Int: LiveFeedItemData] = [:]
     private var itemIndexByID: [Int: Int] = [:]
     private var coverPresentation = CoverPresentation(aspect: .current, display: .current)
@@ -105,11 +110,16 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
     }
 
     override func makeCollectionLayout() -> UICollectionViewLayout {
-        UICollectionViewCompositionalLayout { [weak self] _, environment in
+        UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
             guard let self else { return nil }
             let effectiveWidth = environment.container.effectiveContentSize.width
             let contentWidth = max(1, effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
-            return makeGridSection(contentWidth: contentWidth)
+            let isSkeleton = sectionIndex < currentSections.count && currentSections[sectionIndex] == .skeletonCards
+            return makeGridSection(
+                contentWidth: contentWidth,
+                traitCollection: environment.traitCollection,
+                isSkeleton: isSkeleton
+            )
         }
     }
 
@@ -131,6 +141,7 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
     }
 
     override func traitsDidChange() {
+        collectionView.collectionViewLayout.invalidateLayout()
         scheduleGeometryReconfigure()
     }
 
@@ -144,7 +155,13 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
             resetPaginationGate()
         }
 
-        let itemsChanged = config.items != items
+        let itemsChanged: Bool
+        if let incomingRev = config.cardsRevision, let currentRev = lastCardsRevision,
+           incomingRev == currentRev {
+            itemsChanged = false
+        } else {
+            itemsChanged = config.items != items
+        }
         let presentationChanged = config.coverPresentation != coverPresentation
         let skeletonChanged = config.showsSkeletons != showsSkeletons
             || config.skeletonLabel != skeletonLabel
@@ -154,9 +171,12 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
         let previousCount = items.count
         let previousByID = itemByID
 
-        items = config.items
-        itemByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
-        itemIndexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
+        if itemsChanged {
+            items = config.items
+            itemByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            itemIndexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
+        }
+        lastCardsRevision = config.cardsRevision
         coverPresentation = config.coverPresentation
         showsSkeletons = config.showsSkeletons
         skeletonLabel = config.skeletonLabel
@@ -172,10 +192,15 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
         if isViewLoaded {
             let reconfigureKeys: [LiveFeedCellKey] = if presentationChanged {
                 items.map { .card($0.id) }
-            } else {
+            } else if itemsChanged {
                 items.compactMap { item in
-                    previousByID[item.id] != item ? .card(item.id) : nil
+                    if let prev = previousByID[item.id], prev != item {
+                        return .card(item.id)
+                    }
+                    return nil
                 }
+            } else {
+                []
             }
             applySnapshot(
                 reconfigureKeys: reconfigureKeys,
@@ -286,23 +311,54 @@ private extension LiveFeedCollectionViewController {
         }
     }
 
-    func makeGridSection(contentWidth: CGFloat) -> NSCollectionLayoutSection {
+    func makeGridSection(
+        contentWidth: CGFloat,
+        traitCollection: UITraitCollection,
+        isSkeleton: Bool
+    ) -> NSCollectionLayoutSection {
         let count = max(1, FeedColumnPolicy.columnCount(.liveGrid, availableWidth: contentWidth))
         let colWidth = FeedColumnPolicy.columnWidth(
             availableWidth: contentWidth,
             count: count,
             spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
         )
-        let estimatedHeight = coverPresentation.height(forWidth: max(1, colWidth)) + 48
-        let itemSize = NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
-            heightDimension: .estimated(max(60, estimatedHeight))
-        )
+        let coverHeight = max(1, coverPresentation.height(forWidth: max(1, colWidth)))
+        let itemSize: NSCollectionLayoutSize
+        let groupSize: NSCollectionLayoutSize
+        if isSkeleton {
+            let skeletonHeight = max(60, coverHeight + 42)
+            itemSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
+                heightDimension: .estimated(skeletonHeight)
+            )
+            groupSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0),
+                heightDimension: .estimated(skeletonHeight)
+            )
+        } else {
+            let titleFont = UIKitFeedFont.font(
+                for: .narrowCardTitle,
+                weight: .medium,
+                traitCollection: traitCollection
+            )
+            let metaFont = UIKitFeedFont.font(
+                for: .narrowCardMeta,
+                traitCollection: traitCollection
+            )
+            let exactRowHeight = max(
+                60,
+                coverHeight + 6 + ceil(titleFont.lineHeight) + 5 + ceil(metaFont.lineHeight) + 2
+            )
+            itemSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
+                heightDimension: .fractionalHeight(1.0)
+            )
+            groupSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0),
+                heightDimension: .absolute(exactRowHeight)
+            )
+        }
         let item = NSCollectionLayoutItem(layoutSize: itemSize)
-        let groupSize = NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1.0),
-            heightDimension: .estimated(max(60, estimatedHeight))
-        )
         let group = NSCollectionLayoutGroup.horizontal(
             layoutSize: groupSize,
             repeatingSubitem: item,
@@ -353,6 +409,7 @@ private extension LiveFeedCollectionViewController {
         }
 
         lastReconfiguredWidth = currentContentWidth
+        currentSections = snapshot.sectionIdentifiers
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 

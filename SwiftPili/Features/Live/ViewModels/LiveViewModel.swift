@@ -29,7 +29,10 @@ final class LiveListViewModel {
     @MainActor
     @Observable
     final class SectionState {
-        var cards: [LiveListResult.LiveCard] = []
+        var cards: [LiveListResult.LiveCard] = [] {
+            didSet { cardsRevision &+= 1 }
+        }
+        @ObservationIgnored private(set) var cardsRevision: UInt64 = 0
         var page = 1
         var hasMore = true
         var hasLoadedPage = false

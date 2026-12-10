@@ -443,33 +443,47 @@ extension SearchResultsCollectionViewController {
         }
     }
 
-    func coverRequest(for indexPath: IndexPath) -> UIKitCoverPipeline.CoverRequest? {
-        guard let item = item(at: indexPath) else { return nil }
+    func coverRequests(for indexPath: IndexPath) -> [UIKitCoverPipeline.CoverRequest] {
+        guard let item = item(at: indexPath) else { return [] }
         let scale = traitCollection.displayScale
         switch item.kind {
         case .video(let payload):
             let isRegular = traitCollection.horizontalSizeClass == .regular
             let coverWidth = RowCardMetrics.coverWidth(columnWidth: videoColumnWidth, isRegularWidth: isRegular)
-            return UIKitCoverPipeline.request(
+            return [UIKitCoverPipeline.request(
                 sources: payload.sources,
                 drawnBox: coverPresentation.size(width: max(1, coverWidth)),
                 presentation: coverPresentation,
                 scale: scale
-            )
+            )]
         case .bangumi(let payload):
-            return SearchBangumiCell.coverRequest(coverURL: payload.coverURL, scale: scale)
+            return [SearchBangumiCell.coverRequest(coverURL: payload.coverURL, scale: scale)]
         case .user(let payload):
-            return UIKitCoverPipeline.avatarRequest(urlString: payload.avatarURL, pointSize: 48, scale: scale)
+            var requests = [UIKitCoverPipeline.avatarRequest(
+                urlString: payload.avatarURL,
+                pointSize: 48,
+                scale: scale
+            )]
+            let repBox = CGSize(width: 140, height: 79)
+            for video in payload.representativeVideos.prefix(3) {
+                requests.append(UIKitCoverPipeline.request(
+                    sources: video.sources,
+                    drawnBox: repBox,
+                    presentation: coverPresentation,
+                    scale: scale
+                ))
+            }
+            return requests
         case .liveRoom(let payload):
-            return UIKitCoverPipeline.request(
+            return [UIKitCoverPipeline.request(
                 sources: .singleUnclassified(payload.coverURL),
                 drawnBox: coverPresentation.size(width: max(1, liveColumnWidth)),
                 presentation: coverPresentation,
                 scale: scale
-            )
+            )]
         case .article(let payload):
-            guard let url = payload.coverURL, !url.isEmpty else { return nil }
-            return SearchArticleCell.coverRequest(coverURL: url, scale: scale)
+            guard let url = payload.coverURL, !url.isEmpty else { return [] }
+            return [SearchArticleCell.coverRequest(coverURL: url, scale: scale)]
         }
     }
 }

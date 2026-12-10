@@ -211,13 +211,17 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
         if isViewLoaded {
             var reconfigure: [PGCCellKey] = []
             if followedListChanged {
-                for item in followedItems where previousFollowed[item.id] != item {
-                    reconfigure.append(.followed(item.id))
+                for item in followedItems {
+                    if let prev = previousFollowed[item.id], prev != item {
+                        reconfigure.append(.followed(item.id))
+                    }
                 }
             }
             if itemsChanged {
-                for item in items where previousItems[item.id] != item {
-                    reconfigure.append(.poster(item.id))
+                for item in items {
+                    if let prev = previousItems[item.id], prev != item {
+                        reconfigure.append(.poster(item.id))
+                    }
                 }
             }
             applySnapshot(reconfigureKeys: reconfigure)

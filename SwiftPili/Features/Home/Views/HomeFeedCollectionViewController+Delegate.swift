@@ -52,6 +52,54 @@ extension HomeFeedCollectionViewController {
         return VideoCardContextMenuBuilder.configuration(for: target)
     }
 
+    @objc func collectionView(
+        _ collectionView: UICollectionView,
+        contextMenuConfiguration configuration: UIContextMenuConfiguration,
+        highlightPreviewForItemAt indexPath: IndexPath
+    ) -> UITargetedPreview? {
+        makeContextMenuTargetedPreview(in: collectionView, at: indexPath)
+    }
+
+    @objc func collectionView(
+        _ collectionView: UICollectionView,
+        contextMenuConfiguration configuration: UIContextMenuConfiguration,
+        dismissalPreviewForItemAt indexPath: IndexPath
+    ) -> UITargetedPreview? {
+        makeContextMenuTargetedPreview(in: collectionView, at: indexPath)
+    }
+
+    private func makeContextMenuTargetedPreview(
+        in collectionView: UICollectionView,
+        at indexPath: IndexPath
+    ) -> UITargetedPreview? {
+        guard let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+        let previewView: UIView
+        let cornerRadius: CGFloat
+        if let gridCell = cell as? UIKitGridVideoCell {
+            gridCell.resetHighlightForContextMenu()
+            previewView = gridCell.contextMenuPreviewView
+            cornerRadius = gridCell.contextMenuPreviewCornerRadius
+        } else if let heroCell = cell as? HomeHeroFeedCell {
+            previewView = heroCell.contextMenuPreviewView
+            cornerRadius = heroCell.contextMenuPreviewCornerRadius
+        } else if let rowCell = cell as? UIKitRowVideoCell {
+            previewView = rowCell.contextMenuPreviewView
+            cornerRadius = rowCell.contextMenuPreviewCornerRadius
+        } else {
+            return nil
+        }
+        guard previewView.window != nil, previewView.bounds.width > 1, previewView.bounds.height > 1 else {
+            return nil
+        }
+        let parameters = UIPreviewParameters()
+        parameters.backgroundColor = .clear
+        parameters.visiblePath = UIBezierPath(
+            roundedRect: previewView.bounds,
+            cornerRadius: cornerRadius
+        )
+        return UITargetedPreview(view: previewView, parameters: parameters)
+    }
+
     private func itemIdentifier(at indexPath: IndexPath) -> HomeFeedItemIdentifier? {
         guard let cellKey = dataSource?.itemIdentifier(for: indexPath) else { return nil }
         switch cellKey {
@@ -91,12 +139,14 @@ extension HomeFeedCollectionViewController: UICollectionViewDataSourcePrefetchin
                 aspect: .sixteenByNine,
                 display: coverPresentation.display
             )
-            let width = heroUsesWideRow
-                ? max(1, (currentContentWidth * HomeHeroLayoutMetrics.heroWideCoverFraction).rounded(.down))
-                : max(1, currentContentWidth.rounded())
+            let drawnBox = HomeHeroLayoutMetrics.coverBoxSize(
+                containerWidth: currentContentWidth,
+                isWide: heroUsesWideRow,
+                presentation: heroPresentation
+            )
             return UIKitCoverPipeline.request(
                 sources: item.sources,
-                drawnBox: heroPresentation.size(width: width),
+                drawnBox: drawnBox,
                 presentation: heroPresentation,
                 scale: traitCollection.displayScale
             )
