@@ -29,9 +29,33 @@ final class VideoDetailViewModel {
     var tags: [VideoTag] { tagPublication?.tags ?? [] }
     @ObservationIgnored var tagRequestSerial: UInt64 = 0
     var comments: [CommentResult.CommentItem] = [] {
-        didSet { commentRowsRevision &+= 1 }
+        didSet {
+            commentRowsRevision &+= 1
+            syncHotCommentPreviews()
+        }
     }
+    private(set) var hotCommentPreviews: [CommentResult.CommentItem] = []
     @ObservationIgnored private(set) var commentRowsRevision: UInt64 = 0
+
+    private func syncHotCommentPreviews() {
+        let next = Array(comments.prefix(2))
+        guard !Self.hotCommentPreviewsEqual(hotCommentPreviews, next) else { return }
+        hotCommentPreviews = next
+    }
+
+    private static func hotCommentPreviewsEqual(
+        _ lhs: [CommentResult.CommentItem],
+        _ rhs: [CommentResult.CommentItem]
+    ) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { a, b in
+            a.rpid == b.rpid
+                && a.member.uname == b.member.uname
+                && a.member.avatar == b.member.avatar
+                && a.content.displayMessage == b.content.displayMessage
+                && a.content.emoteURLs == b.content.emoteURLs
+        }
+    }
     var isLoading = false
     var error: String?
     var unavailability: PlaybackUnavailability?

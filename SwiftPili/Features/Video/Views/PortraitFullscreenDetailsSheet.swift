@@ -84,7 +84,7 @@ struct PortraitFullscreenDetailsSheet: View {
                     dismiss()
                 }
             )
-            .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
+            .appStandardSheetSurface()
         }
     }
 

@@ -527,7 +527,7 @@ struct VideoDetailAISummaryCard: View {
 
 // MARK: - AI Summary Detail Sheet
 
-private struct VideoAISummarySheetView: View {
+struct VideoAISummarySheetView: View {
     let info: VideoInfo
     let initialCid: Int
     let onAfterSeek: @MainActor () -> Void

@@ -120,7 +120,6 @@ struct PlayerPortraitFullscreenChrome: View {
     @State private var showShareSheet = false
     @State private var inlineDanmakuDraft = ""
     @State private var inlineDanmakuNotice: DanmakuNotice?
-    @State private var inlineKeyboardFrame: CGRect?
     @State private var inlineDanmakuSend = DanmakuComposerSendGate()
 
     private var context: PlayerPortraitFullscreenContext? {
@@ -285,37 +284,24 @@ struct PlayerPortraitFullscreenChrome: View {
     @ViewBuilder
     private var inlineImmersiveDanmakuComposerOverlay: some View {
         if mountsInlineDanmakuComposer {
-            ZStack(alignment: .bottom) {
-                Color.white.opacity(0.001)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        AppWindowMetrics.endEditingAllWindows()
-                        dismissInlineImmersiveDanmakuComposer(clearDraft: false)
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 6)
-                            .onEnded { _ in
-                                AppWindowMetrics.endEditingAllWindows()
-                                dismissInlineImmersiveDanmakuComposer(clearDraft: false)
-                            }
-                    )
-
-                FullscreenDanmakuComposer(
+            KeyboardIsolatedOverlayHost {
+                PortraitInlineDanmakuComposerOverlayBody(
                     draft: $inlineDanmakuDraft,
-                    notice: nil,
                     isSending: inlineDanmakuSend.isSending,
-                    keyboardFrame: inlineKeyboardFrame,
                     onSubmit: submitInlineImmersiveDanmaku,
                     onClose: {
                         AppWindowMetrics.endEditingAllWindows()
                         dismissInlineImmersiveDanmakuComposer(clearDraft: true)
                     },
+                    onDismissKeepingDraft: {
+                        AppWindowMetrics.endEditingAllWindows()
+                        dismissInlineImmersiveDanmakuComposer(clearDraft: false)
+                    },
                     onFocusLost: inlineImmersiveDanmakuFocusLost
                 )
             }
             .ignoresSafeArea(.all, edges: .all)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(.opacity)
         }
     }
 
@@ -369,7 +355,6 @@ struct PlayerPortraitFullscreenChrome: View {
                         .appStandardSheetSurface()
                 }
             }
-            .modifier(LiveKeyboardFrameTracker(frame: $inlineKeyboardFrame))
     }
 
     private func applyLifecycleObservers<Content: View>(to content: Content) -> some View {
@@ -395,7 +380,6 @@ struct PlayerPortraitFullscreenChrome: View {
             .onChange(of: context?.isInRouteImmersiveStage ?? false) { _, active in
                 if !active {
                     dismissInlineImmersiveDanmakuComposer(clearDraft: true)
-                    inlineKeyboardFrame = nil
                 }
             }
             .onChange(of: danmakuEnabled) { _, enabled in
@@ -414,7 +398,6 @@ struct PlayerPortraitFullscreenChrome: View {
                     dismissInlineImmersiveDanmakuComposer(clearDraft: true)
                 }
                 inlineDanmakuNotice = nil
-                inlineKeyboardFrame = nil
             }
     }
 

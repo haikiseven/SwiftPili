@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 
@@ -21,6 +22,7 @@ struct VideoDetailColumnView: View {
     let usesCompactPhoneActions: Bool
     let isActiveVideoRoute: Bool
     var isTransitionSettled: Bool = true
+    var showsRelatedSection: Bool = true
     let favoriteRequestInFlight: Bool
     let commentPresentation: CommentZoomPresentation
     let onHeroBarHeightChange: (CGFloat) -> Void
@@ -31,7 +33,7 @@ struct VideoDetailColumnView: View {
     var onSelectSeasonEpisode: ((VideoInfo.UGCSeason.Episode) -> Void)? = nil
     let onRetry: () -> Void
 
-    @State private var isDescExpanded = false
+    @State private var descriptionDisclosure = VideoDescriptionDisclosure()
 
     private var metadataRevealTransition: AnyTransition {
         motion.transition(
@@ -62,7 +64,7 @@ struct VideoDetailColumnView: View {
                                 horizontalInset: horizontalInset,
                                 stagePresentation: stagePresentation,
                                 favoriteRequestInFlight: favoriteRequestInFlight,
-                                isDescExpanded: $isDescExpanded,
+                                descriptionDisclosure: descriptionDisclosure,
                                 onHeroBarHeightChange: onHeroBarHeightChange,
                                 onOpenComments: onOpenComments,
                                 onPresentFavorite: onPresentFavorite,
@@ -96,7 +98,7 @@ struct VideoDetailColumnView: View {
                                 model: model,
                                 previewTitle: previewTitle,
                                 horizontalInset: horizontalInset,
-                                isDescExpanded: $isDescExpanded
+                                descriptionDisclosure: descriptionDisclosure
                             )
                         } else {
                             VideoDetailTitleSkeletonView(horizontalInset: horizontalInset)
@@ -140,17 +142,14 @@ struct VideoDetailColumnView: View {
                                 horizontalInset: horizontalInset
                             )
                         }
-                        if isDescExpanded {
-                            VideoDetailDescriptionBlockView(
-                                info: info,
-                                model: model,
-                                horizontalInset: horizontalInset,
-                                isActiveVideoRoute: isActiveVideoRoute,
-                                isDescExpanded: $isDescExpanded,
-                                onSelectMusic: onSelectMusic
-                            )
-                            .transition(motion.transition(normal: .opacity))
-                        }
+                        VideoDetailDescriptionDisclosureView(
+                            info: info,
+                            model: model,
+                            horizontalInset: horizontalInset,
+                            isActiveVideoRoute: isActiveVideoRoute,
+                            descriptionDisclosure: descriptionDisclosure,
+                            onSelectMusic: onSelectMusic
+                        )
                         if let pages = info.pages, pages.count > 1 {
                             VideoDetailPartsSelectorView(
                                 pages: pages,
@@ -176,14 +175,16 @@ struct VideoDetailColumnView: View {
                             )
                             .padding(.horizontal, horizontalInset)
                         }
-                        VideoDetailRelatedSectionView(
-                            model: model,
-                            columnWidth: columnWidth,
-                            horizontalInset: horizontalInset,
-                            isCompact: isCompact,
-                            isTransitionSettled: isTransitionSettled,
-                            isLoadingRelated: model.isLoading && model.relatedVideos.isEmpty
-                        )
+                        if showsRelatedSection {
+                            VideoDetailRelatedSectionView(
+                                model: model,
+                                columnWidth: columnWidth,
+                                horizontalInset: horizontalInset,
+                                isCompact: isCompact,
+                                isTransitionSettled: isTransitionSettled,
+                                isLoadingRelated: model.isLoading && model.relatedVideos.isEmpty
+                            )
+                        }
                     }
                     .transition(metadataRevealTransition)
                 } else {
@@ -193,7 +194,8 @@ struct VideoDetailColumnView: View {
                         horizontalInset: horizontalInset,
                         showsHeroBar: showsHeroBar,
                         isCompact: isCompact,
-                        usesCompactPhoneActions: usesCompactPhoneActions
+                        usesCompactPhoneActions: usesCompactPhoneActions,
+                        showsRelatedSection: showsRelatedSection
                     )
                     .transition(.opacity)
                 }
@@ -203,7 +205,7 @@ struct VideoDetailColumnView: View {
                 value: contentPhase
             )
             .onChange(of: requestedVideoID) { _, _ in
-                isDescExpanded = false
+                descriptionDisclosure.isExpanded = false
             }
         } else if let message = model.error {
             VideoDetailUnavailableStateView(
@@ -348,6 +350,7 @@ private struct VideoDetailLoadingSkeletonView: View {
     let showsHeroBar: Bool
     let isCompact: Bool
     let usesCompactPhoneActions: Bool
+    var showsRelatedSection: Bool = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -410,8 +413,10 @@ private struct VideoDetailLoadingSkeletonView: View {
                     .modifier(VideoDetailSkeletonPulse())
             }
 
-            relatedSkeleton
-                .modifier(VideoDetailSkeletonPulse())
+            if showsRelatedSection {
+                relatedSkeleton
+                    .modifier(VideoDetailSkeletonPulse())
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Loading…"))
@@ -469,9 +474,10 @@ struct VideoDetailTitleHeaderView: View {
     let previewTitle: String
     let horizontalInset: CGFloat
     var fixedLineLimit: Int?
-    @Binding var isDescExpanded: Bool
+    let descriptionDisclosure: VideoDescriptionDisclosure
 
     var body: some View {
+        let isDescExpanded = descriptionDisclosure.isExpanded
         let titleText = info?.title ?? previewTitle
         let hasDesc = info.map { !$0.desc.isEmpty && $0.desc != "-" } ?? false
         let canExpand = info != nil && (hasDesc || !titleText.isEmpty || !model.tags.isEmpty)
@@ -486,14 +492,16 @@ struct VideoDetailTitleHeaderView: View {
                 Image(systemName: "chevron.down")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .appDisclosureRotation(isExpanded: isDescExpanded)
+                    .rotationEffect(.degrees(isDescExpanded ? 180 : 0))
+                    .accessibilityHidden(true)
+                    .animation(motion.animation(normal: .snappy(duration: 0.2)), value: isDescExpanded)
             }
         }
         .contentShape(Rectangle())
         .onTapGesture {
             guard canExpand else { return }
             withAnimation(motion.animation(normal: .snappy(duration: 0.22, extraBounce: 0))) {
-                isDescExpanded.toggle()
+                descriptionDisclosure.toggle()
             }
         }
         .accessibilityElement(children: .combine)
@@ -660,7 +668,7 @@ struct VideoDetailHeroBarView: View {
     let horizontalInset: CGFloat
     let stagePresentation: DetailStagePresentation
     let favoriteRequestInFlight: Bool
-    @Binding var isDescExpanded: Bool
+    let descriptionDisclosure: VideoDescriptionDisclosure
     let onHeroBarHeightChange: (CGFloat) -> Void
     let onOpenComments: () -> Void
     let onPresentFavorite: () -> Void
@@ -674,7 +682,7 @@ struct VideoDetailHeroBarView: View {
                 previewTitle: previewTitle,
                 horizontalInset: 0,
                 fixedLineLimit: 1,
-                isDescExpanded: $isDescExpanded
+                descriptionDisclosure: descriptionDisclosure
             )
         } leading: {
             VideoDetailOwnerRowView(info: info, model: model, fillsWidth: false)
@@ -992,13 +1000,55 @@ private struct TripleComboLikeButton: View {
     }
 }
 
-struct VideoDetailDescriptionBlockView: View {
+// Only the title and the description slot observe disclosure. The enclosing column
+// still lays them out, but doesn't rebuild its other sections when the title is tapped.
+@MainActor
+@Observable
+final class VideoDescriptionDisclosure {
+    var isExpanded = false
+
+    func toggle() {
+        // Keep the height change out of the scroll view's animation transaction.
+        // The chevron and description apply their visual feedback locally.
+        isExpanded.toggle()
+    }
+}
+
+private struct VideoDetailDescriptionDisclosureView: View {
     @AppMotion private var motion
     let info: VideoInfo
     let model: VideoDetailViewModel
     let horizontalInset: CGFloat
     let isActiveVideoRoute: Bool
-    @Binding var isDescExpanded: Bool
+    let descriptionDisclosure: VideoDescriptionDisclosure
+    let onSelectMusic: (MusicDestination) -> Void
+
+    var body: some View {
+        let isExpanded = descriptionDisclosure.isExpanded
+        Group {
+            if isExpanded {
+                VideoDetailDescriptionBlockView(
+                    info: info,
+                    model: model,
+                    horizontalInset: horizontalInset,
+                    isActiveVideoRoute: isActiveVideoRoute,
+                    descriptionDisclosure: descriptionDisclosure,
+                    onSelectMusic: onSelectMusic
+                )
+                .transition(.opacity)
+            }
+        }
+        .animation(motion.feedbackAnimation(normal: .easeOut(duration: 0.16)), value: isExpanded)
+    }
+}
+
+private struct VideoDetailDescriptionBlockView: View {
+    @AppMotion private var motion
+    let info: VideoInfo
+    let model: VideoDetailViewModel
+    let horizontalInset: CGFloat
+    let isActiveVideoRoute: Bool
+    let descriptionDisclosure: VideoDescriptionDisclosure
     let onSelectMusic: (MusicDestination) -> Void
 
     @State private var showDescriptionActions = false
@@ -1021,7 +1071,7 @@ struct VideoDetailDescriptionBlockView: View {
                         }
                         .linkAwareTap {
                             withAnimation(motion.animation(normal: .snappy(duration: 0.22, extraBounce: 0))) {
-                                isDescExpanded.toggle()
+                                descriptionDisclosure.toggle()
                             }
                         }
                         .confirmationDialog(

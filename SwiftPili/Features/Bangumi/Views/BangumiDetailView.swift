@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private struct BangumiActivationTaskID: Hashable {
     let isActive: Bool
@@ -496,7 +497,7 @@ struct BangumiDetailView: View {
         BangumiFeedbackAndSheetsModifier(
             toast: viewModel.toast,
             error: viewModel.error,
-            hasSeasonEpisodes: !(viewModel.season?.allEpisodes.isEmpty ?? true),
+            hasSeasonEpisodes: !viewModel.allEpisodes.isEmpty,
             errorAlert: $errorAlert,
             previewImages: $previewImages,
             batchDownloadPresentation: $batchDownloadPresentation,
@@ -619,32 +620,45 @@ struct BangumiDetailView: View {
         ) {
             ObservedModel(viewModel) { _ in
                 commentReplyRegion {
-                    commentList(isWide: true)
-                        .transaction(value: stagePresentation) { $0.animation = nil }
-                        .allowsHitTesting(showThread == nil)
-                        .accessibilityHidden(showThread != nil)
-                        .overlay(alignment: .bottom) {
-                            if showsCommentInput { commentComposer(observedExpansion: $wideComposerExpanded) }
+                    ZStack(alignment: .top) {
+                        commentList(isWide: true)
+                            .ignoresSafeArea(.keyboard, edges: .bottom)
+                            .transaction(value: stagePresentation) { $0.animation = nil }
+                            .allowsHitTesting(showThread == nil)
+                            .accessibilityHidden(showThread != nil)
+                        if wideComposerExpanded, showThread == nil {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    commentFocus.dismiss()
+                                    wideComposerExpanded = false
+                                }
                         }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if showsCommentInput { commentComposer(observedExpansion: $wideComposerExpanded) }
+                    }
                 }
             }
         }
     }
 
     private var compactDetailsPage: some View {
-        let topInset = playerAreaHeight + DetailPlayerGeometry.contentTopGap
-        let commentsPresented = commentPresentation.isPresented
-        return ScrollView {
-            Color.clear.frame(height: topInset)
+        let details = ScrollView {
+            Color.clear.frame(height: DetailPlayerGeometry.contentTopGap)
             bangumiColumn(horizontalInset: 16, isCompact: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Color.clear.frame(height: safeAreaBottom + Self.contentBottomPadding)
         }
-        .mask { DetailPinnedFadeMask(topInset: topInset) }
+        .clipped()
+        .padding(.top, playerAreaHeight)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea(.container, edges: .bottom)
-        .allowsHitTesting(!commentsPresented)
-        .accessibilityHidden(commentsPresented)
+        return VideoDetailCommentPresentationReader(presentation: commentPresentation) { commentsPresented in
+            details
+                .allowsHitTesting(!commentsPresented)
+                .accessibilityHidden(commentsPresented)
+        }
     }
 
     private var compactCommentsOverlay: some View {
@@ -675,6 +689,7 @@ struct BangumiDetailView: View {
                         commentSurfaceHeader(isOverlay: true)
                         commentList(isWide: false)
                             .ignoresSafeArea(.container, edges: .bottom)
+                            .ignoresSafeArea(.keyboard, edges: .bottom)
                     }
                     .allowsHitTesting(showThread == nil)
                     .accessibilityHidden(showThread != nil)
@@ -688,14 +703,17 @@ struct BangumiDetailView: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if showsCommentInput {
-                        commentComposer(
-                            observedExpansion: Binding(
-                                get: { compactComposerPresentation.isExpanded },
-                                set: { compactComposerPresentation.isExpanded = $0 }
-                            ),
-                            ignoresContainerBottomSafeArea: true
-                        )
+                    VideoDetailCommentPresentationReader(presentation: commentPresentation) { isPresented in
+                        if showThread == nil && isInlineCommentInputEligible
+                            && (isWideLayout ? stagePresentation == .stage : isPresented) {
+                            commentComposer(
+                                observedExpansion: Binding(
+                                    get: { compactComposerPresentation.isExpanded },
+                                    set: { compactComposerPresentation.isExpanded = $0 }
+                                ),
+                                ignoresContainerBottomSafeArea: true
+                            )
+                        }
                     }
                 }
             }
@@ -831,6 +849,20 @@ struct BangumiDetailView: View {
         if isWideLayout { setStagePresentation(.stage) }
         commentPresentation.isPresented = true
         if showThread != nil { replyPresentation.isPresented = true }
+        recoverInitialCommentsIfNeeded()
+    }
+
+    private func recoverInitialCommentsIfNeeded() {
+        guard !viewModel.commentsClosed,
+              viewModel.comments.isEmpty,
+              !viewModel.isLoadingComments,
+              !viewModel.commentFeedback.hasLoaded,
+              viewModel.commentFeedback.failure == nil,
+              let source = viewModel.currentCommentSource,
+              let request = viewModel.prepareCommentRefresh(from: source) else {
+            return
+        }
+        Task { await viewModel.performCommentRequest(request) }
     }
 
     private func closeComments() {
@@ -912,7 +944,7 @@ struct BangumiDetailView: View {
     @ViewBuilder
     private func bangumiColumn(horizontalInset inset: CGFloat, isCompact: Bool) -> some View {
         if let season = viewModel.season {
-            let extraSections = BangumiViewModel.extraSections(from: season)
+            let extraSections = viewModel.extraSections
             VStack(alignment: .leading, spacing: 18) {
                 if showsHeroBar {
                     heroBar(season, horizontalInset: inset)
@@ -925,15 +957,19 @@ struct BangumiDetailView: View {
                     seasonSwitcherBar(seasons, horizontalInset: inset)
                 }
 
-                if let episodes = season.episodes, !episodes.isEmpty {
-                    episodePanel(episodes, horizontalInset: inset)
+                let mainEpisodes = season.episodes ?? []
+                if !mainEpisodes.isEmpty || !extraSections.isEmpty {
+                    BangumiEpisodesSelectorView(
+                        mainEpisodes: mainEpisodes,
+                        extraSections: extraSections,
+                        selectedEpisodeId: viewModel.selectedEpisodeId,
+                        horizontalInset: inset
+                    ) { episode in
+                        Task { await viewModel.selectEpisode(episode) }
+                    }
                 }
 
-                ForEach(extraSections) { section in
-                    extraSectionPanel(section, horizontalInset: inset)
-                }
-
-                if season.allEpisodes.isEmpty, let error = viewModel.error {
+                if viewModel.allEpisodes.isEmpty, let error = viewModel.error {
                     ContentUnavailableView(
                         "Unavailable",
                         systemImage: "exclamationmark.triangle",
@@ -948,11 +984,12 @@ struct BangumiDetailView: View {
                 }
 
                 if isCompact, !viewModel.commentsClosed {
+                    let previewComments = viewModel.hotCommentPreviews
                     CommentZoomSource(anchors: commentPresentation.anchors) {
                         HotCommentsPreviewCard(
-                            comments: Array(viewModel.comments.prefix(2)),
+                            comments: previewComments,
                             total: viewModel.commentTotal,
-                            isLoading: viewModel.isLoadingComments,
+                            isLoading: previewComments.isEmpty && viewModel.isLoadingComments,
                             isRegularWidth: sizeClass == .regular,
                             action: openComments
                         )
@@ -1133,12 +1170,12 @@ struct BangumiDetailView: View {
         let source = model.commentListSource
         let requestSource = model.currentCommentSource
         let receipt = model.commentListReceipt
-        let context = model.composerContext
         let footer = commentFooter(model: model, requestSource: requestSource, receipt: receipt)
         return UIKitCommentFeedCollectionView(
             headerItems: commentHeaderItems(isWide: isWide, model: model, source: requestSource),
-            items: commentFeedItems(model: model, source: source, context: context),
+            items: commentFeedItems(model: model, source: source),
             footerContent: footer.content,
+            nativeFooter: footer.native,
             footerFingerprint: footer.fingerprint,
             skeletonCount: isEmptyInitialCommentLoad(model: model) ? 6 : 0,
             showsItemDividers: true,
@@ -1196,27 +1233,26 @@ struct BangumiDetailView: View {
         if model.season == nil {
             return model.isLoading || model.error == nil
         }
-        return !model.commentsClosed && model.comments.isEmpty && model.isLoadingComments
+        return !model.commentsClosed && model.comments.isEmpty
+            && (model.isLoadingComments
+                || (!model.commentFeedback.hasLoaded && model.commentFeedback.failure == nil && model.isLoading))
     }
 
     private func commentFeedItems(
         model: BangumiViewModel,
-        source: BangumiViewModel.CommentListSource?,
-        context: CommentComposerUploadOwner.Context
+        source: BangumiViewModel.CommentListSource?
     ) -> [UIKitCommentFeedItem] {
         guard model.season != nil, !model.commentsClosed else { return [] }
         let extra = AnyHashableSendable(BangumiCommentRowFingerprint(
             sourceAid: source?.aid,
             sourceRevision: source?.revision,
-            sort: model.commentSort,
-            composerSourceRevision: context.sourceRevision,
-            composerReplacementEpoch: context.replacementEpoch
+            sort: model.commentSort
         ))
         let visibleComments = CommentAIFilterEngine.shared.visibleComments(from: model.comments, upMid: nil)
         return visibleComments.map { comment in
-            UIKitCommentFeedItem(comment: comment, extraFingerprint: extra) {
-                commentRow(comment, source: source, context: context)
-            }
+            UIKitCommentFeedItem(comment: comment, extraFingerprint: extra, nativeRow: {
+                commentRow(comment, source: source)
+            })
         }
     }
 
@@ -1224,25 +1260,20 @@ struct BangumiDetailView: View {
         model: BangumiViewModel,
         requestSource: BangumiViewModel.CommentListSource?,
         receipt: BangumiViewModel.CommentListReceipt?
-    ) -> (content: AnyView?, fingerprint: AnyHashableSendable?) {
+    ) -> (content: AnyView?, native: (@MainActor () -> UIView)?, fingerprint: AnyHashableSendable?) {
         if model.season == nil {
-            guard let error = model.error, !model.isLoading else { return (nil, nil) }
+            guard let error = model.error, !model.isLoading else { return (nil, nil, nil) }
             return (
-                AnyView(seasonLoadFeedback.frame(maxWidth: .infinity, alignment: .top)),
+                AnyView(seasonLoadFeedback.frame(maxWidth: .infinity, alignment: .top)), nil,
                 AnyHashableSendable(BangumiCommentFooterFingerprint.seasonError(error))
             )
         }
         if model.commentsClosed {
-            let closedView = ContentUnavailableView(
-                "Comments are turned off",
-                systemImage: "exclamationmark.bubble"
-            )
-            .padding(.top, 40)
-            return (AnyView(closedView), AnyHashableSendable(BangumiCommentFooterFingerprint.closed))
+            return (nil, { CommentLoadFeedbackView.closed(top: 58) }, AnyHashableSendable(BangumiCommentFooterFingerprint.closed))
         }
-        if isEmptyInitialCommentLoad(model: model) { return (nil, nil) }
+        if isEmptyInitialCommentLoad(model: model) { return (nil, nil, nil) }
         if !model.isLoadingComments, model.commentFeedback.failure == nil, !model.comments.isEmpty {
-            return (nil, nil)
+            return (nil, nil, nil)
         }
         let feedbackView = CommentLoadFeedbackView(
             feedback: model.commentFeedback,
@@ -1250,9 +1281,10 @@ struct BangumiDetailView: View {
             isEmpty: model.comments.isEmpty
         ) {
             guard viewModel === model,
-                  let requestSource, model.currentCommentSource == requestSource else { return }
+                  let activeSource = requestSource ?? model.currentCommentSource,
+                  model.currentCommentSource == activeSource else { return }
             let request = model.commentFeedback.failure == .pagination
-                ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: requestSource)
+                ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: activeSource)
             if let request { Task { await model.performCommentRequest(request) } }
         }
         let fingerprint = BangumiCommentFooterFingerprint.feedback(
@@ -1263,21 +1295,20 @@ struct BangumiDetailView: View {
             sourceAid: requestSource?.aid,
             sourceRevision: requestSource?.revision
         )
-        return (AnyView(feedbackView), AnyHashableSendable(fingerprint))
+        return (nil, { feedbackView.makeView() }, AnyHashableSendable(fingerprint))
     }
 
     private func commentRow(
         _ comment: CommentResult.CommentItem,
-        source: BangumiViewModel.CommentListSource?,
-        context: CommentComposerUploadOwner.Context
-    ) -> some View {
+        source: BangumiViewModel.CommentListSource?
+    ) -> CommentRowView {
         let model = viewModel
         return CommentRowView(
             comment: comment,
             upMid: nil,
             onReply: { target in
-                guard composerIsCurrent(context), model.admitsComment(target, from: source) else { return }
-                setCommentReplyTarget(target, context: context)
+                guard viewModel === model, model.admitsComment(target, from: source) else { return }
+                setCommentReplyTarget(target, context: model.composerContext)
                 commentFocus.request()
             },
             onViewThread: { root in
@@ -1463,6 +1494,14 @@ struct BangumiDetailView: View {
                     .foregroundStyle(.secondary)
                 }
 
+                if AuthManager.shared.isLoggedIn {
+                    HStack(spacing: 8) {
+                        followSeasonControl
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 4)
+                }
+
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 140, alignment: .top)
@@ -1475,163 +1514,26 @@ struct BangumiDetailView: View {
         _ seasons: [PGCSeasonInfo.SeasonBrief],
         horizontalInset: CGFloat
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let entries = seasons.map { brief -> UIKitPillBar<Int>.Entry in
+            let trimmed = brief.seasonTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let label = trimmed.isEmpty
+                ? String(format: String(localized: "Season %lld"), brief.seasonId)
+                : trimmed
+            return .init(id: brief.seasonId, title: label)
+        }
+        return VStack(alignment: .leading, spacing: 6) {
             DetailSectionHeader("Seasons", count: seasons.count)
                 .padding(.horizontal, horizontalInset)
-
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(seasons) { brief in
-                            seasonPill(brief)
-                                .id(brief.seasonId)
-                        }
-                    }
-                    .padding(.horizontal, horizontalInset)
-                }
-                .onAppear {
-                    if seasons.contains(where: { $0.seasonId == activeSeasonId }) {
-                        proxy.scrollTo(activeSeasonId, anchor: .center)
-                    }
-                }
-                .onChange(of: activeSeasonId) { _, targetSeasonId in
-                    guard seasons.contains(where: { $0.seasonId == targetSeasonId }) else { return }
-                    withAnimation(motion.animation(normal: .snappy(duration: 0.24))) {
-                        proxy.scrollTo(targetSeasonId, anchor: .center)
-                    }
-                }
+            UIKitPillBar(
+                entries: entries,
+                selection: activeSeasonId,
+                style: .filterChip,
+                horizontalInset: horizontalInset,
+                verticalInset: 2
+            ) { seasonId in
+                switchToSeason(seasonId)
             }
         }
-    }
-
-    private func seasonPill(_ brief: PGCSeasonInfo.SeasonBrief) -> some View {
-        let isSelected = brief.seasonId == activeSeasonId
-        let trimmed = brief.seasonTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let label = trimmed.isEmpty
-            ? String(format: String(localized: "Season %lld"), brief.seasonId)
-            : trimmed
-        return Button {
-            switchToSeason(brief.seasonId)
-        } label: {
-            Text(label)
-                .appFont(.controlLabel)
-                .fontWeight(isSelected ? .semibold : .medium)
-                .lineLimit(1)
-                .padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
-                .background(
-                    isSelected
-                        ? AnyShapeStyle(Color.biliAccent.opacity(0.16))
-                        : AnyShapeStyle(AppFill.inset),
-                    in: Capsule()
-                )
-                .foregroundStyle(isSelected ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.primary))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.appControl)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    // MARK: - Episodes & Extra Sections
-
-    private func episodePanel(
-        _ episodes: [PGCSeasonInfo.Episode], horizontalInset: CGFloat
-    ) -> some View {
-        let canDownload = !playableDownloadItems.isEmpty
-        return VStack(alignment: .leading, spacing: 8) {
-            DetailSectionHeader(title: "Episodes", count: episodes.count) {
-                if canDownload {
-                    Button {
-                        offerBatchDownload()
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle")
-                            .appFont(.controlLabel)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.biliAccent)
-                    }
-                    .buttonStyle(.appControl)
-                    .accessibilityIdentifier("bangumi.batchDownload")
-                }
-            }
-            .padding(.horizontal, horizontalInset)
-
-            episodeScrollStrip(episodes, horizontalInset: horizontalInset)
-        }
-    }
-
-    private func extraSectionPanel(
-        _ section: BangumiViewModel.ExtraSection,
-        horizontalInset: CGFloat
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(section.title)
-                    .appFont(.sectionTitle)
-                    .fontWeight(.semibold)
-                Text("\(section.episodes.count)")
-                    .appFont(.messageMeta)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, horizontalInset)
-
-            episodeScrollStrip(section.episodes, horizontalInset: horizontalInset)
-        }
-    }
-
-    private func episodeScrollStrip(
-        _ episodes: [PGCSeasonInfo.Episode],
-        horizontalInset: CGFloat
-    ) -> some View {
-        let hasAnySubtitle = episodes.contains { episode in
-            !(episode.longTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        }
-        return ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(episodes) { episode in
-                        episodeChip(episode, reservesSubtitleLine: hasAnySubtitle)
-                            .id(episode.id)
-                    }
-                }
-                .padding(.horizontal, horizontalInset)
-            }
-            .onAppear {
-                if let selectedId = viewModel.selectedEpisodeId,
-                   episodes.contains(where: { $0.id == selectedId }) {
-                    proxy.scrollTo(selectedId, anchor: .center)
-                }
-            }
-            .onChange(of: viewModel.selectedEpisodeId) { _, targetId in
-                guard let targetId,
-                      episodes.contains(where: { $0.id == targetId }) else { return }
-                withAnimation(motion.animation(normal: .snappy(duration: 0.24))) {
-                    proxy.scrollTo(targetId, anchor: .center)
-                }
-            }
-        }
-    }
-
-    private func episodeChip(_ episode: PGCSeasonInfo.Episode, reservesSubtitleLine: Bool) -> some View {
-        let selected = viewModel.selectedEpisodeId == episode.id
-        return PlaybackEntryChip(
-            label: episode.indexLabel,
-            title: episode.longTitle ?? "",
-            reservesSubtitleLine: reservesSubtitleLine,
-            isSelected: selected,
-            action: { Task { await viewModel.selectEpisode(episode) } },
-            badge: {
-                if let badge = episode.badge, !badge.isEmpty {
-                    Text(badge)
-                        .appFont(.overlayBadge)
-                        .fontWeight(.bold)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1.5)
-                        .background(AccentStore.shared.badgeFill, in: RoundedRectangle(cornerRadius: AppRadius.badge))
-                }
-            }
-        )
     }
 
     // MARK: - Synopsis
@@ -1678,8 +1580,6 @@ private struct BangumiCommentRowFingerprint: Hashable, Sendable {
     let sourceAid: Int?
     let sourceRevision: UInt64?
     let sort: CommentSort
-    let composerSourceRevision: UInt64
-    let composerReplacementEpoch: UInt64
 }
 
 private enum BangumiCommentFooterFingerprint: Hashable, Sendable {
@@ -1801,6 +1701,247 @@ private struct BangumiFeedbackAndSheetsModifier: ViewModifier {
                 }
                 .appStandardSheetSurface()
             }
+    }
+}
+
+private struct BangumiEpisodeSectionGroup: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let episodes: [PGCSeasonInfo.Episode]
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+private struct BangumiEpisodesSelectorView: View {
+    let mainEpisodes: [PGCSeasonInfo.Episode]
+    let extraSections: [BangumiViewModel.ExtraSection]
+    let selectedEpisodeId: Int?
+    let horizontalInset: CGFloat
+    let onSelectEpisode: (PGCSeasonInfo.Episode) -> Void
+
+    @State private var showSheet = false
+    @State private var episodePicks = 0
+
+    private var sectionGroups: [BangumiEpisodeSectionGroup] {
+        var result: [BangumiEpisodeSectionGroup] = []
+        if !mainEpisodes.isEmpty {
+            result.append(BangumiEpisodeSectionGroup(
+                id: "main",
+                title: String(localized: "Episodes"),
+                episodes: mainEpisodes
+            ))
+        }
+        for section in extraSections where !section.episodes.isEmpty {
+            result.append(BangumiEpisodeSectionGroup(
+                id: "extra-\(section.id)",
+                title: section.title,
+                episodes: section.episodes
+            ))
+        }
+        return result
+    }
+
+    private var activeLocation: (group: BangumiEpisodeSectionGroup, index: Int, episode: PGCSeasonInfo.Episode)? {
+        if let selectedEpisodeId {
+            for group in sectionGroups {
+                if let idx = group.episodes.firstIndex(where: { $0.id == selectedEpisodeId }) {
+                    return (group, idx, group.episodes[idx])
+                }
+            }
+        }
+        guard let firstGroup = sectionGroups.first, let firstEpisode = firstGroup.episodes.first else {
+            return nil
+        }
+        return (firstGroup, 0, firstEpisode)
+    }
+
+    var body: some View {
+        if let active = activeLocation {
+            let badgeText = "\(active.index + 1)/\(active.group.episodes.count)"
+            let badgeMeta = active.episode.badge?.trimmingCharacters(in: .whitespacesAndNewlines)
+            VideoDetailDockedEpisodeBar(
+                iconName: "rectangle.stack.fill",
+                sectionTitle: Text(active.group.title),
+                progressBadge: badgeText,
+                durationText: (badgeMeta?.isEmpty == false) ? badgeMeta : nil,
+                currentItemTitle: active.episode.displayTitle
+            ) {
+                showSheet = true
+            }
+            .padding(.horizontal, horizontalInset)
+            .appSelectionHaptic(userPicks: episodePicks)
+            .sheet(isPresented: $showSheet) {
+                BangumiEpisodesSheet(
+                    sectionGroups: sectionGroups,
+                    initialSectionID: active.group.id,
+                    selectedEpisodeId: selectedEpisodeId
+                ) { episode in
+                    guard episode.id != selectedEpisodeId else { return }
+                    episodePicks &+= 1
+                    onSelectEpisode(episode)
+                }
+                .appStandardSheetSurface()
+            }
+        }
+    }
+}
+
+private struct BangumiEpisodesSheet: View {
+    let sectionGroups: [BangumiEpisodeSectionGroup]
+    let selectedEpisodeId: Int?
+    let onSelectEpisode: (PGCSeasonInfo.Episode) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @AppStorage(VideoEpisodeDrawerDisplayMode.storageKey)
+    private var displayModeRaw = VideoEpisodeDrawerDisplayMode.list.rawValue
+    @State private var selectedSectionID: String
+    @State private var searchQuery = ""
+
+    init(
+        sectionGroups: [BangumiEpisodeSectionGroup],
+        initialSectionID: String,
+        selectedEpisodeId: Int?,
+        onSelectEpisode: @escaping (PGCSeasonInfo.Episode) -> Void
+    ) {
+        self.sectionGroups = sectionGroups
+        self.selectedEpisodeId = selectedEpisodeId
+        self.onSelectEpisode = onSelectEpisode
+        _selectedSectionID = State(initialValue: initialSectionID)
+    }
+
+    private var displayMode: VideoEpisodeDrawerDisplayMode {
+        VideoEpisodeDrawerDisplayMode(rawValue: displayModeRaw) ?? .list
+    }
+
+    private var activeGroup: BangumiEpisodeSectionGroup? {
+        sectionGroups.first(where: { $0.id == selectedSectionID }) ?? sectionGroups.first
+    }
+
+    private var activeEpisodes: [PGCSeasonInfo.Episode] {
+        activeGroup?.episodes ?? []
+    }
+
+    private var filteredEpisodes: [PGCSeasonInfo.Episode] {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return activeEpisodes }
+        return activeEpisodes.filter { ep in
+            ep.displayTitle.localizedCaseInsensitiveContains(trimmed)
+                || ep.indexLabel.localizedCaseInsensitiveContains(trimmed)
+                || (ep.title?.localizedCaseInsensitiveContains(trimmed) ?? false)
+                || (ep.longTitle?.localizedCaseInsensitiveContains(trimmed) ?? false)
+        }
+    }
+
+    private var activeScrollID: String? {
+        guard let selectedEpisodeId,
+              activeEpisodes.contains(where: { $0.id == selectedEpisodeId }) else { return nil }
+        return "\(selectedEpisodeId)"
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if sectionGroups.count > 1 {
+                    UIKitPillBar(
+                        entries: sectionGroups.map { .init(id: $0.id, title: "\($0.title) (\($0.episodes.count))") },
+                        selection: selectedSectionID,
+                        style: .filterChip,
+                        horizontalInset: AppSpacing.l,
+                        verticalInset: 6
+                    ) { nextID in
+                        selectedSectionID = nextID
+                    }
+                    Divider().opacity(0.35)
+                }
+                episodeCollectionBody
+            }
+            .navigationTitle(Text(activeGroup?.title ?? String(localized: "Episodes")))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        displayModeRaw = displayMode.next.rawValue
+                    } label: {
+                        Image(systemName: displayMode.toggleIconName)
+                    }
+                    .accessibilityLabel(Text(displayMode.toggleAccessibilityLabel))
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .modifier(OptionalEpisodeSearchModifier(
+                isEnabled: activeEpisodes.count >= 8,
+                query: $searchQuery
+            ))
+        }
+        .appAdaptiveSheet(
+            compactDetents: [.medium, .large],
+            padSizing: .form,
+            interactiveUpThrough: .medium
+        )
+        .accentContentBoundary()
+    }
+
+    @ViewBuilder
+    private var episodeCollectionBody: some View {
+        let hasCovers = activeEpisodes.contains { !($0.cover?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        let hasLongTitles = activeEpisodes.contains { !($0.longTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        let gridCols: Int = if hasCovers {
+            sizeClass == .regular ? 3 : 2
+        } else {
+            hasLongTitles ? (sizeClass == .regular ? 3 : 2) : (sizeClass == .regular ? 5 : 4)
+        }
+        let items = filteredEpisodes.map { episode -> UIKitVideoEpisodeItem in
+            let isCurrent = episode.id == selectedEpisodeId
+            let badgeText = episode.badge?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let longTitle = episode.longTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if hasCovers {
+                return UIKitVideoEpisodeItem(
+                    id: "\(episode.id)",
+                    isCurrent: isCurrent,
+                    kind: .seasonEpisode(
+                        badge: episode.indexLabel,
+                        title: longTitle.isEmpty ? episode.indexLabel : longTitle,
+                        metaText: badgeText.isEmpty ? episode.indexLabel : badgeText,
+                        coverURL: episode.cover?.httpsURL,
+                        durationText: nil
+                    )
+                )
+            } else {
+                return UIKitVideoEpisodeItem(
+                    id: "\(episode.id)",
+                    isCurrent: isCurrent,
+                    kind: .part(
+                        badge: episode.indexLabel,
+                        title: episode.displayTitle,
+                        subtitle: longTitle,
+                        showsGridSubtitle: hasLongTitles && gridCols <= 3,
+                        durationText: badgeText.isEmpty ? nil : badgeText
+                    )
+                )
+            }
+        }
+        UIKitVideoEpisodeCollectionView(
+            items: items,
+            displayMode: displayMode,
+            gridColumnCount: gridCols,
+            scrollToActiveID: activeScrollID,
+            scrollContextKey: "\(displayMode.rawValue)-\(selectedSectionID)-\(searchQuery.isEmpty)",
+            onSelectIndex: { index in
+                guard index < filteredEpisodes.count else { return }
+                let episode = filteredEpisodes[index]
+                dismiss()
+                onSelectEpisode(episode)
+            }
+        )
+        .overlay {
+            if items.isEmpty {
+                ContentUnavailableView.search(text: searchQuery)
+            }
+        }
     }
 }
 

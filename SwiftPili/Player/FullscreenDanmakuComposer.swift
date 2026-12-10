@@ -91,7 +91,6 @@ struct FullscreenDanmakuComposer: View {
     static let restingBottomFloor: CGFloat = 14
     static let restingExtraBottomSpacing: CGFloat = 6
 
-    @FocusState private var isFocused: Bool
     @State private var hasAcquiredFocusOnce = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -149,46 +148,35 @@ struct FullscreenDanmakuComposer: View {
             .padding(.leading, 1)
             .padding(.vertical, 1)
 
-            TextField(String(localized: "Send danmaku"), text: $draft)
-                .textFieldStyle(.plain)
-                .font(.callout)
-                .foregroundStyle(.white)
-                .submitLabel(.send)
-                .focused($isFocused)
-                .padding(.vertical, IPadKeyboardComposerLayout.pillVerticalPadding)
-                .padding(.trailing, AppSpacing.xs)
-                .frame(maxWidth: .infinity)
-                .disabled(isSending)
-                .onSubmit {
+            DanmakuUIKitTextField(
+                text: $draft,
+                placeholder: String(localized: "Send danmaku"),
+                isDisabled: isSending,
+                onSubmit: {
                     guard !isSending else { return }
                     onSubmit()
-                }
-                .onAppear {
-                    isFocused = true
-                    scheduleMainRunloopTurn {
-                        if !isFocused, !hasAcquiredFocusOnce, !isSending {
-                            isFocused = true
-                        }
-                    }
-                }
-                .onChange(of: isFocused) { _, focused in
-                    if focused {
-                        hasAcquiredFocusOnce = true
-                    } else if UnifiedComposerDismissPolicy.shouldTreatFocusLossAsDismiss(
-                        hasAcquiredFocusOnce: hasAcquiredFocusOnce,
-                        isSending: isSending
-                    ) {
-                        onFocusLost()
-                    }
-                }
-                .onSystemKeyboardVisibilityChange(onWillHide: {
+                },
+                onFocusAcquired: {
+                    hasAcquiredFocusOnce = true
+                },
+                onFocusLost: {
                     guard UnifiedComposerDismissPolicy.shouldTreatFocusLossAsDismiss(
                         hasAcquiredFocusOnce: hasAcquiredFocusOnce,
                         isSending: isSending
                     ) else { return }
-                    isFocused = false
                     onFocusLost()
-                })
+                }
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: 36)
+            .padding(.trailing, AppSpacing.xs)
+            .onSystemKeyboardVisibilityChange(onWillHide: {
+                guard UnifiedComposerDismissPolicy.shouldTreatFocusLossAsDismiss(
+                    hasAcquiredFocusOnce: hasAcquiredFocusOnce,
+                    isSending: isSending
+                ) else { return }
+                onFocusLost()
+            })
 
             FloatingComposerSendButton(
                 canSend: canSend,
@@ -227,5 +215,167 @@ struct FullscreenDanmakuComposer: View {
                     .allowsHitTesting(false)
             }
         }
+    }
+}
+
+/// Pure UIKit UITextField wrapper so focusing the danmaku composer never triggers
+/// SwiftUI's `_UIHostingView` keyboard-avoidance scrolling on the player behind it.
+private struct DanmakuUIKitTextField: UIViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let isDisabled: Bool
+    let onSubmit: () -> Void
+    let onFocusAcquired: () -> Void
+    let onFocusLost: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> AutoFocusDanmakuTextField {
+        let tf = AutoFocusDanmakuTextField()
+        tf.delegate = context.coordinator
+        tf.textColor = .white
+        tf.tintColor = UIColor.biliAccent
+        tf.font = .preferredFont(forTextStyle: .callout)
+        tf.adjustsFontForContentSizeCategory = true
+        tf.returnKeyType = .send
+        tf.enablesReturnKeyAutomatically = false
+        tf.keyboardAppearance = .dark
+        tf.borderStyle = .none
+        tf.backgroundColor = .clear
+        tf.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.55)]
+        )
+        tf.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
+        tf.text = text
+        tf.isEnabled = !isDisabled
+        return tf
+    }
+
+    func updateUIView(_ uiView: AutoFocusDanmakuTextField, context: Context) {
+        context.coordinator.parent = self
+        uiView.isEnabled = !isDisabled
+        if uiView.markedTextRange == nil, uiView.text != text {
+            uiView.text = text
+        }
+        if !isDisabled, !uiView.hasRequestedInitialFocus, uiView.window != nil {
+            uiView.requestInitialFocusIfNeeded()
+        }
+    }
+
+    final class AutoFocusDanmakuTextField: UITextField {
+        var hasRequestedInitialFocus = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                requestInitialFocusIfNeeded()
+            }
+        }
+
+        func requestInitialFocusIfNeeded() {
+            guard !hasRequestedInitialFocus, isEnabled, window != nil else { return }
+            hasRequestedInitialFocus = true
+            if !isFirstResponder {
+                becomeFirstResponder()
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, self.isEnabled, !self.isFirstResponder else { return }
+                self.becomeFirstResponder()
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: DanmakuUIKitTextField
+
+        init(parent: DanmakuUIKitTextField) {
+            self.parent = parent
+        }
+
+        @objc func textDidChange(_ sender: UITextField) {
+            let next = sender.text ?? ""
+            if parent.text != next {
+                parent.text = next
+            }
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            parent.onFocusAcquired()
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            parent.onFocusLost()
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            parent.onSubmit()
+            return false
+        }
+    }
+}
+
+/// Hosts an overlay view inside a child `UIHostingController` whose `.keyboard` safeAreaRegion
+/// is removed so keyboard transitions never reflow or shift the parent view hierarchy.
+struct KeyboardIsolatedOverlayHost<Content: View>: UIViewControllerRepresentable {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    func makeUIViewController(context: Context) -> UIHostingController<Content> {
+        let controller = UIHostingController(rootView: content)
+        controller.safeAreaRegions.remove(.keyboard)
+        controller.view.backgroundColor = .clear
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIHostingController<Content>, context: Context) {
+        uiViewController.safeAreaRegions.remove(.keyboard)
+        uiViewController.rootView = content
+    }
+}
+
+/// Self-contained inline portrait danmaku overlay so keyboard frame updates never trigger
+/// re-evaluation or layout passes in `PlayerPortraitFullscreenChrome` behind it.
+struct PortraitInlineDanmakuComposerOverlayBody: View {
+    @Binding var draft: String
+    let isSending: Bool
+    let onSubmit: () -> Void
+    let onClose: () -> Void
+    let onDismissKeepingDraft: () -> Void
+    let onFocusLost: () -> Void
+
+    @State private var keyboardFrame: CGRect?
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.white.opacity(0.001)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onDismissKeepingDraft)
+                .gesture(
+                    DragGesture(minimumDistance: 6)
+                        .onEnded { _ in onDismissKeepingDraft() }
+                )
+
+            FullscreenDanmakuComposer(
+                draft: $draft,
+                notice: nil,
+                isSending: isSending,
+                keyboardFrame: keyboardFrame,
+                onSubmit: onSubmit,
+                onClose: onClose,
+                onFocusLost: onFocusLost
+            )
+        }
+        .ignoresSafeArea(.all, edges: .all)
+        .modifier(LiveKeyboardFrameTracker(frame: $keyboardFrame))
     }
 }

@@ -99,6 +99,9 @@ struct VideoDetailView: View {
             case batchDownload(UUID)
             case playlist
             case share(UUID)
+            case parts
+            case ugcSeason
+            case aiSummary(String)
         }
 
         case report(aid: Int)
@@ -108,6 +111,9 @@ struct VideoDetailView: View {
         case batchDownload(BatchDownloadPresentation)
         case playlist
         case share(VideoSharePayload)
+        case parts
+        case ugcSeason
+        case aiSummary(info: VideoInfo, cid: Int)
 
         var id: ID {
             switch self {
@@ -118,6 +124,9 @@ struct VideoDetailView: View {
             case .batchDownload(let presentation): .batchDownload(presentation.id)
             case .playlist: .playlist
             case .share(let payload): .share(payload.id)
+            case .parts: .parts
+            case .ugcSeason: .ugcSeason
+            case .aiSummary(let info, let cid): .aiSummary("\(info.bvid)-\(cid)")
             }
         }
     }
@@ -143,6 +152,10 @@ struct VideoDetailView: View {
     @State var previewImages: ImagePreviewItem?
     @State var downloadRequestSerial: UInt64 = 0
     @State var favoriteRequestInFlight = false
+    @State var followRequestInFlight = false
+    @State var actionInFlight: Set<String> = []
+    @State var isCompactDescriptionExpanded = false
+    @AppStorage("player.aiVideoSummaryEnabled") private var aiVideoSummaryEnabled = true
     @State var pageOffsetStore = PageOffsetStore()
     @State var lastCondenseFlipAt: CFTimeInterval = 0
     @State var inlineScrollOffset: CGFloat = 0
@@ -170,6 +183,8 @@ struct VideoDetailView: View {
     @Environment(AppCoordinator.self) var coordinator
     @Environment(\.horizontalSizeClass) var sizeClass
     @Environment(\.scenePhase) var scenePhase
+    @Environment(\.openURL) private var openURL
+    @Environment(\.contentLinkContext) private var contentLinkContext
 
     init(target: VideoRouteTarget, routePosition: PlayerRoutePosition? = nil) {
         self.target = target
@@ -678,13 +693,14 @@ struct VideoDetailView: View {
         let base = applyRouteAndImmersiveObservers(to: rootStageStack)
         let observed = applyPlaybackAndQueueObservers(to: base)
         return applySheetsAndAlerts(to: observed)
+            .ignoresSafeArea(.keyboard, edges: rendersFullBleedImmersiveStage ? .all : [])
             .biliHandoffActivity(handoffTarget)
     }
 
     private var rootStageStack: some View {
         let inlineCornerRadius = showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
         let isImmersiveStage = rendersFullBleedImmersiveStage
-        return ZStack(alignment: .bottom) {
+        return ZStack(alignment: isImmersiveStage ? .topLeading : .bottom) {
             PlayerDetailGeometryProbes(
                 isWideLayout: isWideLayout,
                 restingHeight: containerMetrics.restingHeight,
@@ -773,10 +789,11 @@ struct VideoDetailView: View {
                     player: player,
                     ownerLease: viewModel.playerLease,
                     isRouteActive: isActiveVideoRoute,
-                    inlinePlayerHeight: playerVideoHeight
+                    inlinePlayerHeight: expandedInlineVideoHeight
                 )
             }
         }
+        .ignoresSafeArea(.keyboard, edges: isImmersiveStage ? .all : [])
     }
 
     private func mainStageContentStack(
@@ -796,6 +813,8 @@ struct VideoDetailView: View {
 
                 compactCommentsOverlay
                     .padding(.top, AppWindowMetrics.safeAreaInsets.top)
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
                     .opacity(isImmersiveStage ? 0 : 1)
                     .allowsHitTesting(!isImmersiveStage)
                     .accessibilityHidden(isImmersiveStage)
@@ -883,6 +902,7 @@ struct VideoDetailView: View {
             }
             .onChange(of: videoID) { _, _ in
                 userCollapsedImmersiveVideoID = nil
+                isCompactDescriptionExpanded = false
                 composer.cancelSend()
                 composer.collapse(motion: motion)
                 composer.clearDraft(in: viewModel)
@@ -1143,6 +1163,40 @@ struct VideoDetailView: View {
                 await viewModel.shareVideo()
                 syncPortraitFullscreenContext()
             }
+        case .parts:
+            if let info = viewModel.videoInfo, let pages = info.pages, !pages.isEmpty {
+                VideoDetailPartsSheet(
+                    pages: pages,
+                    currentCid: viewModel.currentCid ?? pages[0].cid
+                ) { page in
+                    guard page.cid != viewModel.currentCid else { return }
+                    Task { await viewModel.switchPage(page) }
+                }
+            }
+        case .ugcSeason:
+            if let info = viewModel.videoInfo, let season = info.ugcSeason {
+                VideoDetailUGCSeasonSheet(
+                    season: season,
+                    currentAid: info.aid,
+                    currentCid: viewModel.currentCid,
+                    fallbackOwnerName: info.owner.name
+                ) { episode in
+                    switchToSeasonEpisodeInline(
+                        episode,
+                        season: season,
+                        fallbackOwnerName: info.owner.name
+                    )
+                }
+            }
+        case .aiSummary(let info, let cid):
+            VideoAISummarySheetView(
+                info: info,
+                initialCid: cid,
+                onAfterSeek: { activeSheet = nil }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .appStandardSheetSurface()
         }
     }
 
@@ -1365,44 +1419,327 @@ struct VideoDetailView: View {
         }
     }
 
+    private var compactRelatedState: UIKitVideoRelatedState {
+        let infoMatches = viewModel.matchesLoadedVideo(videoID) && viewModel.videoInfo != nil
+        if !infoMatches && !viewModel.isLoading && viewModel.error != nil {
+            return .empty
+        }
+        let columnCount = pageWidth >= VideoDetailLayoutMetrics.compactCapsuleMinimumWidth ? 3 : 2
+        let placeholderCount = columnCount * 2
+        let videos = infoMatches ? viewModel.relatedVideos : []
+        if videos.isEmpty {
+            return (viewModel.isLoading || !infoMatches) ? .placeholder(count: placeholderCount) : .empty
+        }
+        if DetailDepartureHeightFreezePolicy.shouldDeferRelatedGrid(
+            isCompact: true,
+            hasVideos: true,
+            isTransitionSettled: isRouteTransitionSettled
+        ) {
+            return .placeholder(count: placeholderCount)
+        }
+        return .content(videos)
+    }
+
+    private var compactAISummaryTaskID: String {
+        guard !isWideLayout, aiVideoSummaryEnabled,
+              viewModel.matchesLoadedVideo(videoID),
+              let info = viewModel.videoInfo else { return "disabled" }
+        let cid = viewModel.currentCid ?? info.cid
+        return VideoAISummaryStore.cacheKey(bvid: info.bvid, cid: cid)
+    }
+
+    private func buildCompactHeaderSnapshot(
+        horizontalInset: CGFloat
+    ) -> (rows: [UIKitVideoDetailHeaderRow], payload: UIKitVideoDetailHeaderPayload) {
+        let info: VideoInfo? = viewModel.matchesLoadedVideo(videoID) ? viewModel.videoInfo : nil
+        guard let info else {
+            if !viewModel.isLoading, let message = viewModel.error {
+                let row = UIKitVideoDetailHeaderRow.unavailable(
+                    symbolName: viewModel.unavailability?.symbolName ?? "exclamationmark.triangle",
+                    title: viewModel.unavailability != nil
+                        ? String(localized: "Unavailable")
+                        : String(localized: "Couldn't Load"),
+                    message: message,
+                    isRetryable: viewModel.unavailability?.isRetryable ?? true
+                )
+                return ([row], UIKitVideoDetailHeaderPayload(
+                    info: nil, cid: 0, staff: [], desc: "", descLinks: [:],
+                    musicTags: [], normalTags: [], canChooseTwoCoins: false
+                ))
+            }
+            let row = UIKitVideoDetailHeaderRow.skeleton(
+                previewTitle: activeTarget.preview.title,
+                previewOwnerName: activeTarget.preview.ownerName
+            )
+            return ([row], UIKitVideoDetailHeaderPayload(
+                info: nil, cid: 0, staff: [], desc: "", descLinks: [:],
+                musicTags: [], normalTags: [], canChooseTwoCoins: false
+            ))
+        }
+
+        let cid = viewModel.currentCid ?? info.cid
+        let aiResult = aiVideoSummaryEnabled
+            ? VideoAISummaryStore.shared.summary(bvid: info.bvid, cid: cid)
+            : nil
+        let hasDesc = !info.desc.isEmpty && info.desc != "-"
+        let canExpand = hasDesc || !info.title.isEmpty || !viewModel.tags.isEmpty
+
+        var rows: [UIKitVideoDetailHeaderRow] = []
+
+        rows.append(.titleStats(UIKitVideoTitleStatsCell.Model(
+            title: info.title,
+            canExpand: canExpand,
+            isExpanded: isCompactDescriptionExpanded,
+            playsText: String(localized: "\(FormatUtils.viewCount(info.stat.view)) plays"),
+            danmakuText: String(localized: "\(FormatUtils.viewCount(info.stat.danmaku)) danmaku"),
+            onlineText: viewModel.onlineCount.flatMap { $0.isEmpty ? nil : String(localized: "\($0) watching") },
+            timeAgoText: FormatUtils.timeAgo(from: info.pubdate),
+            aiSummarySectionCount: aiResult?.outline.count,
+            horizontalInset: horizontalInset
+        )))
+
+        rows.append(.creatorActions(UIKitVideoCreatorActionsCell.Model(
+            videoKey: "\(info.aid)-\(info.bvid)",
+            ownerMid: info.owner.mid,
+            ownerName: info.owner.name,
+            ownerAvatarURL: info.owner.face,
+            isFollowing: viewModel.isFollowingUp,
+            isFollowMutating: followRequestInFlight,
+            likeCount: info.stat.like,
+            coinCount: info.stat.coin,
+            favoriteCount: info.stat.favorite,
+            shareCount: info.stat.share,
+            isLiked: viewModel.isLiked,
+            isCoined: viewModel.isCoined,
+            isFavorited: viewModel.isFavorited,
+            hasShared: viewModel.hasShared,
+            isInWatchLater: viewModel.isInWatchLater,
+            compactActions: usesCompactPhoneActions,
+            horizontalInset: horizontalInset
+        )))
+
+        let staff = info.staff ?? []
+        if staff.count >= 2 {
+            rows.append(.jointCreators(
+                staffSignature: staff.map(\.mid),
+                count: staff.count,
+                horizontalInset: horizontalInset
+            ))
+        }
+
+        let tagSource = viewModel.currentTagSource
+        let musicTags = viewModel.tags.filter(\.isMusic).map { tag in
+            (tag: tag, destination: viewModel.musicDestination(for: tag, source: tagSource))
+        }
+        let normalTags = viewModel.tags.filter { !$0.isMusic }
+        if isCompactDescriptionExpanded && (hasDesc || !viewModel.tags.isEmpty) {
+            rows.append(.description(
+                descSignature: info.desc,
+                descLinks: info.descLinks,
+                musicTags: musicTags.map {
+                    UIKitVideoDetailHeaderRow.MusicTagSignature(
+                        tagID: $0.tag.id,
+                        tagName: $0.tag.tagName,
+                        destination: $0.destination
+                    )
+                },
+                tagIDs: viewModel.tags.map(\.id),
+                horizontalInset: horizontalInset
+            ))
+        }
+
+        if let pages = info.pages, pages.count > 1 {
+            let activePage = pages.first(where: { $0.cid == cid }) ?? pages[0]
+            let trimmed = activePage.part.trimmingCharacters(in: .whitespacesAndNewlines)
+            rows.append(.partsBar(UIKitVideoDockedEpisodeBarCell.Model(
+                iconName: "list.number",
+                sectionTitle: String(localized: "Parts"),
+                progressBadge: "P\(activePage.page)/\(pages.count)",
+                durationText: activePage.duration > 0 ? FormatUtils.duration(activePage.duration) : nil,
+                currentItemTitle: trimmed.isEmpty ? "P\(activePage.page)" : trimmed,
+                horizontalInset: horizontalInset
+            )))
+        }
+
+        if let season = info.ugcSeason, !season.allEpisodes.isEmpty {
+            let allEpisodes = season.allEpisodes
+            let activeIndex = allEpisodes.firstIndex(where: {
+                $0.aid == info.aid && ($0.cid == cid)
+            }) ?? allEpisodes.firstIndex(where: { $0.aid == info.aid }) ?? 0
+            let ep = allEpisodes[activeIndex]
+            let trimmedTitle = season.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            rows.append(.seasonBar(UIKitVideoDockedEpisodeBarCell.Model(
+                iconName: "rectangle.stack.fill",
+                sectionTitle: trimmedTitle.isEmpty ? String(localized: "Collection") : trimmedTitle,
+                progressBadge: "\(activeIndex + 1)/\(allEpisodes.count)",
+                durationText: ep.durationSeconds.flatMap { $0 > 0 ? FormatUtils.duration($0) : nil },
+                currentItemTitle: ep.displayTitle,
+                horizontalInset: horizontalInset
+            )))
+        }
+
+        if !viewModel.commentsClosed {
+            let rawComments: [CommentResult.CommentItem] = if !viewModel.hotCommentPreviews.isEmpty {
+                viewModel.hotCommentPreviews
+            } else {
+                Array((viewModel.cachedPreviewComments?.items ?? []).prefix(2))
+            }
+            let showsLoadingSkeleton = rawComments.isEmpty
+                && (viewModel.isLoadingComments || viewModel.commentsAwaitingInitialResponse)
+            let previews = rawComments.map { comment in
+                UIKitVideoHotCommentsCardCell.CommentPreview(
+                    id: comment.rpid,
+                    authorName: comment.member.uname,
+                    avatarURL: comment.member.avatar,
+                    messageText: comment.content.displayMessage,
+                    emotes: comment.content.emoteURLs
+                )
+            }
+            rows.append(.hotComments(UIKitVideoHotCommentsCardCell.Model(
+                total: max(info.stat.reply, viewModel.commentTotal),
+                isLoading: showsLoadingSkeleton,
+                previews: previews,
+                horizontalInset: horizontalInset
+            )))
+        }
+
+        let payload = UIKitVideoDetailHeaderPayload(
+            info: info,
+            cid: cid,
+            staff: staff,
+            desc: info.desc,
+            descLinks: info.descLinks,
+            musicTags: musicTags,
+            normalTags: normalTags,
+            canChooseTwoCoins: (viewModel.maxCoins - viewModel.coinCount) >= 2
+        )
+        return (rows, payload)
+    }
+
     private func detailsPage(
         topInset: CGFloat,
         fadeTopInset: CGFloat,
         bottomInset: CGFloat
     ) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                Color.clear
-                    .frame(height: topInset)
-                    .id("video-detail-compact-top")
-                detailColumn(
-                    columnWidth: pageWidth,
-                    horizontalInset: 16,
-                    showsCommentsCapsule: false,
-                    isCompact: true
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Color.clear.frame(
-                    height: bottomInset
-                        + VideoDetailLayoutMetrics.contentBottomPadding
-                        + (activeFloatingPlaylistQueue != nil ? 76 : 0)
-                )
-            }
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                -(geometry.contentOffset.y + geometry.contentInsets.top)
-            } action: { _, offset in
-                handleCompactDetailScroll(offset)
-            }
-            .onChange(of: detailScrollToTopTick) { _, _ in
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) {
-                    proxy.scrollTo("video-detail-compact-top", anchor: .top)
+        let bottomSpacer = bottomInset
+            + VideoDetailLayoutMetrics.contentBottomPadding
+            + (activeFloatingPlaylistQueue != nil ? 76 : 0)
+        let snapshot = buildCompactHeaderSnapshot(horizontalInset: 16)
+        let actions = UIKitVideoDetailActions(
+            onToggleDescription: {
+                isCompactDescriptionExpanded.toggle()
+            },
+            onOpenAISummary: { info, cid in
+                activeSheet = .aiSummary(info: info, cid: cid)
+            },
+            onOpenUser: { mid in
+                guard mid > 0 else { return }
+                coordinator.navigate(to: .userSpace(mid))
+            },
+            onToggleFollow: {
+                guard !followRequestInFlight else { return }
+                Task {
+                    followRequestInFlight = true
+                    defer { followRequestInFlight = false }
+                    await viewModel.toggleFollowUp()
                 }
+            },
+            onToggleLike: {
+                guard !actionInFlight.contains("like"), !actionInFlight.contains("triple") else { return }
+                Task {
+                    actionInFlight.insert("like")
+                    defer { actionInFlight.remove("like") }
+                    await viewModel.toggleLike()
+                }
+            },
+            onTripleCombo: {
+                guard !actionInFlight.contains("triple") else { return }
+                Task {
+                    actionInFlight.insert("triple")
+                    defer { actionInFlight.remove("triple") }
+                    _ = await viewModel.performTripleCombo()
+                }
+            },
+            onCoin: { count in
+                guard !actionInFlight.contains("coin"), !actionInFlight.contains("triple") else { return }
+                Task {
+                    actionInFlight.insert("coin")
+                    defer { actionInFlight.remove("coin") }
+                    await viewModel.addCoin(multiply: count)
+                }
+            },
+            onPresentFavorite: {
+                guard !favoriteRequestInFlight, !actionInFlight.contains("favorite"),
+                      !actionInFlight.contains("triple") else { return }
+                Task {
+                    actionInFlight.insert("favorite")
+                    defer { actionInFlight.remove("favorite") }
+                    await viewModel.loadFavFolders()
+                    activeSheet = .favorite
+                }
+            },
+            onShare: { info in
+                prepareShareCard(info)
+            },
+            onToggleWatchLater: {
+                guard !actionInFlight.contains("watchLater") else { return }
+                Task {
+                    actionInFlight.insert("watchLater")
+                    defer { actionInFlight.remove("watchLater") }
+                    await viewModel.toggleWatchLater()
+                }
+            },
+            onOpenURL: { url in
+                coordinator.handle(url: url, context: contentLinkContext)
+            },
+            onSelectMusic: { dest in
+                guard isActiveVideoRoute else { return }
+                coordinator.contentLinks.cancel()
+                activeSheet = .music(dest)
+            },
+            onSelectTag: { tag in
+                if let jump = tag.jumpUrl, jump.hasPrefix("http"),
+                   let url = URL(string: jump.httpsURL) {
+                    openURL(url)
+                } else {
+                    coordinator.navigate(to: .search(.all, keyword: tag.tagName))
+                }
+            },
+            onOpenPartsSheet: {
+                activeSheet = .parts
+            },
+            onOpenSeasonSheet: {
+                activeSheet = .ugcSeason
+            },
+            onOpenComments: openComments,
+            onRetry: {
+                Task { await activateIfNeeded(settlesNavigationAdmission: false) }
             }
-            .mask { DetailPinnedFadeMask(topInset: fadeTopInset) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .ignoresSafeArea(.container, edges: .bottom)
+        )
+        return UIKitVideoDetailCollectionView(
+            topInset: topInset,
+            fadeTopInset: fadeTopInset,
+            bottomSpacer: bottomSpacer,
+            horizontalInset: 16,
+            scrollToTopTrigger: detailScrollToTopTick,
+            headerRows: snapshot.rows,
+            headerPayload: snapshot.payload,
+            relatedState: compactRelatedState,
+            coverPresentation: CoverPresentationStore.shared.presentation,
+            onScrollOffset: handleCompactDetailScroll,
+            onSelectVideo: { target in
+                coordinator.navigateToVideo(target)
+            },
+            actions: actions
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea(.container, edges: .bottom)
+        .task(id: compactAISummaryTaskID) {
+            guard !isWideLayout, aiVideoSummaryEnabled,
+                  viewModel.matchesLoadedVideo(videoID),
+                  let info = viewModel.videoInfo else { return }
+            let cid = viewModel.currentCid ?? info.cid
+            _ = await VideoAISummaryStore.shared.load(bvid: info.bvid, cid: cid, upMid: info.owner.mid)
         }
     }
 
@@ -1410,7 +1747,8 @@ struct VideoDetailView: View {
         columnWidth: CGFloat,
         horizontalInset: CGFloat,
         showsCommentsCapsule: Bool,
-        isCompact: Bool
+        isCompact: Bool,
+        showsRelatedSection: Bool = true
     ) -> some View {
         VideoDetailColumnView(
             model: viewModel,
@@ -1426,6 +1764,7 @@ struct VideoDetailView: View {
             usesCompactPhoneActions: usesCompactPhoneActions,
             isActiveVideoRoute: isActiveVideoRoute,
             isTransitionSettled: isRouteTransitionSettled,
+            showsRelatedSection: showsRelatedSection,
             favoriteRequestInFlight: favoriteRequestInFlight,
             commentPresentation: commentPresentation,
             onHeroBarHeightChange: { height in stageController.updateHeroBarHeight(height, motion: motion) },

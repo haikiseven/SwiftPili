@@ -249,7 +249,23 @@ struct PlayerView: View {
     private func openPortraitComments() {
         guard portraitCommentContext != nil else { return }
         showCommentsSheet = true
-        dismissAllSidePanels()
+        let hadOtherPanels = (danmakuPanelPresented && danmakuEnabled)
+            || subtitlePanelPresented
+            || playlistPanelPresented
+            || showSponsorBlock
+            || landscapeEnhancementPresentation != nil
+            || landscapeEqualizerPresentation != nil
+        if hadOtherPanels {
+            danmakuPanelPresented = false
+            subtitlePanelPresented = false
+            playlistPanelPresented = false
+            showSponsorBlock = false
+            landscapeEnhancementPresentation = nil
+            landscapeEqualizerPresentation = nil
+        }
+        DispatchQueue.main.async {
+            syncSettingsHoldIfOwner()
+        }
     }
 
     private var usesLandscapeDanmakuDrawer: Bool {
@@ -570,6 +586,17 @@ struct PlayerView: View {
         let overlays = applyInteractiveAndDanmakuOverlays(to: applyStageOverlays(to: playerStageCore))
         let staged = applyPanelSheetsAndListeners(to: overlays)
         let hudStage = applyHUDOverlays(to: applyViewportMetrics(to: staged))
+            .overlay {
+                if let portraitContext = portraitCommentContext,
+                   let makeComments = portraitContext.makeCommentsSheetView {
+                    PortraitCommentsDrawerOverlay(
+                        isPresented: $showCommentsSheet,
+                        contentKey: portraitContext.aid,
+                        contentBuilder: makeComments,
+                        onDismissed: syncSettingsHoldIfOwner
+                    )
+                }
+            }
         let seekObserved = applyLifecycleAndSeekObservers(to: hudStage)
         let observed = applyHapticsObservers(
             to: applyInteractiveAndDanmakuObservers(
@@ -1226,14 +1253,6 @@ struct PlayerView: View {
                     }
             }
         let withComments = withSheets
-            .background {
-                Color.clear.sheet(isPresented: $showCommentsSheet, onDismiss: syncSettingsHoldIfOwner) {
-                    if let makeComments = portraitCommentContext?.makeCommentsSheetView {
-                        makeComments()
-                            .appStandardSheetSurface()
-                    }
-                }
-            }
             .onChange(of: portraitCommentContext?.aid) { _, _ in
                 showCommentsSheet = false
             }

@@ -128,7 +128,9 @@ final class BangumiViewModel {
         let episodes: [PGCSeasonInfo.Episode]
     }
 
-    var season: PGCSeasonInfo?
+    var season: PGCSeasonInfo? {
+        didSet { rebuildSeasonCaches() }
+    }
     var selectedEpisodeId: Int?
     var isLoading = false
     var error: String?
@@ -147,11 +149,68 @@ final class BangumiViewModel {
     private var loadedSeasonId: Int?
     private var acceptedHistoryEpisode: BangumiHistoryEpisode?
     private var episodePlaybackRequestSerial: UInt64 = 0
-    private var fetchedSkipSegments: [Int: [PlaybackSkipSegment]] = [:]
+    private var fetchedSkipSegments: [Int: [PlaybackSkipSegment]] = [:] {
+        didSet { skipSegmentsRevision &+= 1 }
+    }
+
+    @ObservationIgnored private var cachedExtraSections: [ExtraSection] = []
+    @ObservationIgnored private var cachedAllEpisodes: [PGCSeasonInfo.Episode] = []
+    @ObservationIgnored private var cachedPlayableEpisodes: [PGCSeasonInfo.Episode] = []
+    @ObservationIgnored private var cachedEpisodesById: [Int: PGCSeasonInfo.Episode] = [:]
+    @ObservationIgnored private var seasonCacheRevision: UInt64 = 0
+    @ObservationIgnored private var skipSegmentsRevision: UInt64 = 0
+
+    private struct InstalledQueueKey: Equatable {
+        let playerObjectID: ObjectIdentifier
+        let seasonId: Int
+        let seasonCacheRevision: UInt64
+        let episodeId: Int?
+        let skipSegmentsRevision: UInt64
+    }
+
+    @ObservationIgnored private var lastInstalledQueueKey: InstalledQueueKey?
+    @ObservationIgnored private var lastInstalledQueue: PlaybackQueueContext?
+
+    var extraSections: [ExtraSection] {
+        guard season != nil else { return [] }
+        return cachedExtraSections
+    }
+
+    var allEpisodes: [PGCSeasonInfo.Episode] {
+        guard season != nil else { return [] }
+        return cachedAllEpisodes
+    }
 
     var selectedEpisode: PGCSeasonInfo.Episode? {
-        guard let selectedEpisodeId else { return nil }
-        return season?.episode(withId: selectedEpisodeId)
+        guard season != nil, let selectedEpisodeId else { return nil }
+        return cachedEpisodesById[selectedEpisodeId]
+    }
+
+    private func rebuildSeasonCaches() {
+        seasonCacheRevision &+= 1
+        lastInstalledQueueKey = nil
+        lastInstalledQueue = nil
+        guard let season else {
+            cachedExtraSections = []
+            cachedAllEpisodes = []
+            cachedPlayableEpisodes = []
+            cachedEpisodesById = [:]
+            return
+        }
+        let sections = Self.extraSections(from: season)
+        let all = season.allEpisodes
+        let mainEpisodes = season.episodes ?? []
+        let sectionEpisodes = sections.flatMap(\.episodes)
+        let playable = (mainEpisodes + sectionEpisodes).filter { $0.aid != nil && $0.cid != nil }
+        var byId: [Int: PGCSeasonInfo.Episode] = [:]
+        byId.reserveCapacity(all.count)
+        for ep in all where byId[ep.id] == nil {
+            byId[ep.id] = ep
+        }
+        cachedExtraSections = sections
+        cachedAllEpisodes = all
+        cachedPlayableEpisodes = playable
+        cachedEpisodesById = byId
     }
 
     var currentEpisodeTitle: String? {
@@ -211,9 +270,10 @@ final class BangumiViewModel {
         season: PGCSeasonInfo,
         seasonId: Int,
         currentEpisodeId: Int?,
-        overrideSkipSegments: [Int: [PlaybackSkipSegment]] = [:]
+        overrideSkipSegments: [Int: [PlaybackSkipSegment]] = [:],
+        playableEpisodes precomputedEpisodes: [PGCSeasonInfo.Episode]? = nil
     ) -> PlaybackQueueContext? {
-        let episodes = playableEpisodes(from: season)
+        let episodes = precomputedEpisodes ?? playableEpisodes(from: season)
         guard !episodes.isEmpty else { return nil }
         let trimmedSeasonTitle = season.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let queueTitle = trimmedSeasonTitle?.isEmpty == false ? trimmedSeasonTitle : nil
@@ -897,6 +957,18 @@ final class BangumiViewModel {
         )
         guard updated != currentQueue else { return }
         PlayerViewModel.shared.playbackQueue = updated
+        if lastInstalledQueueKey?.playerObjectID == ObjectIdentifier(PlayerViewModel.shared) {
+            lastInstalledQueue = updated
+            if let key = lastInstalledQueueKey {
+                lastInstalledQueueKey = InstalledQueueKey(
+                    playerObjectID: key.playerObjectID,
+                    seasonId: key.seasonId,
+                    seasonCacheRevision: key.seasonCacheRevision,
+                    episodeId: key.episodeId,
+                    skipSegmentsRevision: skipSegmentsRevision
+                )
+            }
+        }
     }
 
     @discardableResult
@@ -1055,16 +1127,34 @@ final class BangumiViewModel {
         currentEpisodeId: Int?,
         on player: PlayerViewModel = .shared
     ) {
+        let queueKey = InstalledQueueKey(
+            playerObjectID: ObjectIdentifier(player),
+            seasonId: seasonId,
+            seasonCacheRevision: seasonCacheRevision,
+            episodeId: currentEpisodeId,
+            skipSegmentsRevision: skipSegmentsRevision
+        )
+        if lastInstalledQueueKey == queueKey,
+           let lastInstalledQueue,
+           player.playbackQueue == lastInstalledQueue,
+           player.liveQueueItemSelectionHandler != nil {
+            return
+        }
         guard let season,
               let queue = Self.buildPlaybackQueue(
                   season: season,
                   seasonId: seasonId,
                   currentEpisodeId: currentEpisodeId,
-                  overrideSkipSegments: fetchedSkipSegments
+                  overrideSkipSegments: fetchedSkipSegments,
+                  playableEpisodes: cachedPlayableEpisodes
               ) else {
+            lastInstalledQueueKey = nil
+            lastInstalledQueue = nil
             player.setPlaybackQueue(nil)
             return
         }
+        lastInstalledQueueKey = queueKey
+        lastInstalledQueue = queue
         player.setPlaybackQueue(queue) { [weak self, weak player] offset in
             guard let self,
                   let player,
@@ -1102,8 +1192,7 @@ final class BangumiViewModel {
     }
 
     private func playableEpisodes() -> [PGCSeasonInfo.Episode] {
-        guard let season else { return [] }
-        return Self.playableEpisodes(from: season)
+        cachedPlayableEpisodes
     }
 
     private func canPlayAdjacentEpisode(offset: Int) -> Bool {
@@ -1132,9 +1221,33 @@ final class BangumiViewModel {
     // MARK: - Comments (评论区, keyed to the playing episode's aid)
 
     var comments: [CommentResult.CommentItem] = [] {
-        didSet { commentRowsRevision &+= 1 }
+        didSet {
+            commentRowsRevision &+= 1
+            syncHotCommentPreviews()
+        }
     }
+    private(set) var hotCommentPreviews: [CommentResult.CommentItem] = []
     @ObservationIgnored private var commentRowsRevision: UInt64 = 0
+
+    private func syncHotCommentPreviews() {
+        let next = Array(comments.prefix(2))
+        guard !Self.hotCommentPreviewsEqual(hotCommentPreviews, next) else { return }
+        hotCommentPreviews = next
+    }
+
+    private static func hotCommentPreviewsEqual(
+        _ lhs: [CommentResult.CommentItem],
+        _ rhs: [CommentResult.CommentItem]
+    ) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { a, b in
+            a.rpid == b.rpid
+                && a.member.uname == b.member.uname
+                && a.member.avatar == b.member.avatar
+                && a.content.displayMessage == b.content.displayMessage
+                && a.content.emoteURLs == b.content.emoteURLs
+        }
+    }
     struct CommentListSource: Equatable, Sendable {
         let aid: Int
         let revision: UInt64
@@ -1371,11 +1484,12 @@ extension BangumiViewModel {
             commentListReceipt = CommentListReceipt(source: request.source, sort: request.sort, lineage: UUID())
         }
         if case .replacement = request.mode, let count = result.page?.count {
-            commentTotal = FeedCollectionPolicy.totalAfterLocalRemovals(count, removals: localRemovals)
+            let nextTotal = FeedCollectionPolicy.totalAfterLocalRemovals(count, removals: localRemovals)
+            if commentTotal != nextTotal { commentTotal = nextTotal }
         }
         commentsHaveMore = !(result.replies ?? []).isEmpty
         commentPage = request.page + 1
-        commentsClosed = false
+        if commentsClosed { commentsClosed = false }
     }
 }
 

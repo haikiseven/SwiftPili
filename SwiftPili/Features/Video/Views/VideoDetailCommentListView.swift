@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct VideoDetailCommentRowActions {
     let isRouteActive: () -> Bool
@@ -57,6 +58,73 @@ private enum VideoCommentFooterFingerprint: Hashable, Sendable {
     }
 }
 
+@MainActor
+private enum VideoCommentVisibleFilterCache {
+    struct Key: Equatable {
+        let count: Int
+        let firstRpid: Int?
+        let lastRpid: Int?
+        let receiptLineage: UUID?
+        let upMid: Int?
+        let localFilterRevision: UInt64
+        let collapseFiltered: Bool
+        let blocklistEnabled: Bool
+        let blockedCount: Int
+        let aiEnabled: Bool
+        let aiHideCompletely: Bool
+        let aiRevision: Int
+    }
+
+    private static var lastKey: Key?
+    private static var lastResult: [CommentResult.CommentItem] = []
+
+    static func resolve(
+        comments: [CommentResult.CommentItem],
+        receiptLineage: UUID?,
+        upMid: Int?,
+        filterStore: LocalContentFilterStore,
+        aiEngine: CommentAIFilterEngine
+    ) -> [CommentResult.CommentItem] {
+        guard !comments.isEmpty else { return [] }
+        let aiEnabled = aiEngine.isEnabled
+        let aiHide = aiEnabled && aiEngine.config.mode == .hideCompletely
+        let key = Key(
+            count: comments.count,
+            firstRpid: comments.first?.rpid,
+            lastRpid: comments.last?.rpid,
+            receiptLineage: receiptLineage,
+            upMid: upMid,
+            localFilterRevision: filterStore.revision,
+            collapseFiltered: filterStore.collapseFilteredComments,
+            blocklistEnabled: BlocklistManager.shared.isEnabled,
+            blockedCount: BlocklistManager.shared.blockedMids.count,
+            aiEnabled: aiEnabled,
+            aiHideCompletely: aiHide,
+            aiRevision: aiHide ? aiEngine.refinementVersion : 0
+        )
+        if lastKey == key {
+            return lastResult
+        }
+        let afterAI = aiHide
+            ? aiEngine.visibleComments(from: comments, upMid: upMid)
+            : comments
+        let result: [CommentResult.CommentItem]
+        if !filterStore.collapseFilteredComments {
+            result = afterAI.filter {
+                !filterStore.shouldHideCommentCompletely(
+                    mid: $0.mid,
+                    content: $0.content.displayMessage
+                )
+            }
+        } else {
+            result = afterAI
+        }
+        lastKey = key
+        lastResult = result
+        return result
+    }
+}
+
 struct VideoDetailCommentList: View {
     let model: VideoDetailViewModel
     let requestedID: VideoID
@@ -84,30 +152,29 @@ struct VideoDetailCommentList: View {
                 && model.hasCommentSource(for: requestedID)
                 && model.currentCommentSource == receiptSource
         }
-        let footer = resolvedFooter(receipt: receipt)
         let currentComments = model.comments
         let filterStore = LocalContentFilterStore.shared
+        let aiEngine = CommentAIFilterEngine.shared
         let _ = (
             filterStore.revision,
             filterStore.collapseFilteredComments,
             BlocklistManager.shared.isEnabled,
-            BlocklistManager.shared.blockedMids.count
+            BlocklistManager.shared.blockedMids.count,
+            aiEngine.isEnabled
         )
-        let visibleComments = CommentAIFilterEngine.shared
-            .visibleComments(
-                from: currentComments,
-                upMid: model.videoInfo?.owner.mid
-            )
-            .filter {
-                !filterStore.shouldHideCommentCompletely(
-                    mid: $0.mid,
-                    content: $0.content.displayMessage
-                )
-            }
+        let visibleComments = VideoCommentVisibleFilterCache.resolve(
+            comments: currentComments,
+            receiptLineage: receipt?.lineage,
+            upMid: model.videoInfo?.owner.mid,
+            filterStore: filterStore,
+            aiEngine: aiEngine
+        )
+        let footer = resolvedFooter(receipt: receipt, visibleCount: visibleComments.count)
         UIKitCommentFeedCollectionView(
             headerItems: headerItems,
             items: commentItems(visibleComments, receipt: receipt),
             footerContent: footer.content,
+            nativeFooter: footer.native,
             footerFingerprint: footer.fingerprint,
             skeletonCount: resolvedSkeletonCount,
             highlightedItemID: highlightedRpid.map { AnyHashableSendable($0) },
@@ -181,7 +248,7 @@ struct VideoDetailCommentList: View {
             requestedID: requestedID
         ))
         return comments.map { comment in
-            UIKitCommentFeedItem(comment: comment, extraFingerprint: extra) {
+            UIKitCommentFeedItem(comment: comment, extraFingerprint: extra, nativeRow: {
                 VideoDetailCommentRow(
                     comment: comment,
                     upMid: upMid,
@@ -190,52 +257,47 @@ struct VideoDetailCommentList: View {
                     model: model,
                     actions: actions
                 )
-                .equatable()
-            }
+                .configuration
+            })
         }
     }
 
     private func resolvedFooter(
-        receipt: VideoDetailViewModel.CommentListReceipt?
-    ) -> (content: AnyView?, fingerprint: AnyHashableSendable?) {
+        receipt: VideoDetailViewModel.CommentListReceipt?,
+        visibleCount: Int
+    ) -> (content: AnyView?, native: (@MainActor () -> UIView)?, fingerprint: AnyHashableSendable?) {
         if let unavailableView, let unavailableFingerprint, model.videoInfo == nil {
             return (
-                unavailableView,
+                unavailableView, nil,
                 AnyHashableSendable(VideoCommentFooterFingerprint.unavailable(unavailableFingerprint))
             )
         }
-        guard model.videoInfo != nil else { return (nil, nil) }
+        guard model.videoInfo != nil else { return (nil, nil, nil) }
         if model.commentsClosed {
-            let view = ContentUnavailableView(
-                "Comments are turned off",
-                systemImage: "exclamationmark.bubble"
-            )
-            .padding(.top, closedTopPadding)
-            return (
-                AnyView(view),
-                AnyHashableSendable(VideoCommentFooterFingerprint.closed(topPadding: closedTopPadding))
-            )
+            return (nil, { CommentLoadFeedbackView.closed(top: closedTopPadding + 18) }, AnyHashableSendable(VideoCommentFooterFingerprint.closed(topPadding: closedTopPadding)))
         }
-        if isEmptyInitialCommentLoad { return (nil, nil) }
+        if isEmptyInitialCommentLoad { return (nil, nil, nil) }
         let source = model.currentCommentSource
         let isLoading = model.isLoadingComments || model.commentsAwaitingInitialResponse
         let hasMore = model.commentsHaveMore
         if !isLoading, model.commentFeedback.failure == nil, !model.comments.isEmpty, !hasMore {
-            return (nil, nil)
+            return (nil, nil, nil)
         }
+        let needsShortListMoreButton = hasMore && receipt != nil && visibleCount < 5 && !model.comments.isEmpty
         let feedbackView = CommentLoadFeedbackView(
             feedback: model.commentFeedback,
             isLoading: isLoading,
             isEmpty: model.comments.isEmpty,
             hasMore: hasMore,
-            showsMoreButton: hasMore && receipt != nil
+            showsMoreButton: needsShortListMoreButton
         ) {
             guard actions.isRouteActive(), actions.currentVideoID() == requestedID,
                   model.hasCommentSource(for: requestedID),
-                  model.currentCommentSource == source else { return }
+                  let activeSource = model.currentCommentSource else { return }
+            if let source, source != activeSource { return }
             let appends = model.commentFeedback.failure == .pagination
-                || (model.commentFeedback.failure == nil && receipt != nil && hasMore)
-            let request = appends ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: source)
+                || (model.commentFeedback.failure == nil && receipt != nil && hasMore && !model.comments.isEmpty)
+            let request = appends ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: activeSource)
             if let request { Task { await model.performCommentRequest(request) } }
         }
         let fingerprint = VideoCommentFooterFingerprint.feedback(
@@ -248,7 +310,7 @@ struct VideoDetailCommentList: View {
             sourceGeneration: source?.generation,
             receiptLineage: receipt?.lineage
         )
-        return (AnyView(feedbackView), AnyHashableSendable(fingerprint))
+        return (nil, { feedbackView.makeView() }, AnyHashableSendable(fingerprint))
     }
 
     private func triggerPagination(
@@ -272,7 +334,8 @@ struct VideoDetailCommentList: View {
     }
 }
 
-private struct VideoDetailCommentRow: View, Equatable {
+@MainActor
+private struct VideoDetailCommentRow {
     let comment: CommentResult.CommentItem
     let upMid: Int?
     let receipt: VideoDetailViewModel.CommentListReceipt?
@@ -280,14 +343,7 @@ private struct VideoDetailCommentRow: View, Equatable {
     let model: VideoDetailViewModel
     let actions: VideoDetailCommentRowActions
 
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.comment.rpid == rhs.comment.rpid
-            && lhs.upMid == rhs.upMid
-            && lhs.receipt == rhs.receipt
-            && lhs.requestedID == rhs.requestedID
-    }
-
-    var body: some View {
+    var configuration: CommentRowView {
         let model = model
         let source = receipt?.source
         let requestedID = requestedID
@@ -300,7 +356,7 @@ private struct VideoDetailCommentRow: View, Equatable {
                 && model.currentCommentSource == source
         }
         let actionIsCurrent: @MainActor @Sendable () -> Bool = { sourceIsCurrent() }
-        CommentRowView(
+        return CommentRowView(
             comment: comment,
             upMid: upMid,
             onReply: { target in

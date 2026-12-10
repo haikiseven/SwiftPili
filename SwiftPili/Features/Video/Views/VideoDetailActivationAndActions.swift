@@ -99,7 +99,7 @@ extension VideoDetailView {
         switch sheet {
         case .playlist:
             break
-        case .report, .favorite, .music, .download, .batchDownload, .share:
+        case .report, .favorite, .music, .download, .batchDownload, .share, .parts, .ugcSeason, .aiSummary:
             activeSheet = nil
         }
     }
@@ -543,16 +543,24 @@ extension VideoDetailView {
         openComments()
         let anchor = request.anchor
         let rootRpid = anchor.rootRpid ?? anchor.rpid
+        let showedLocatingToast = !model.comments.contains(where: { $0.rpid == rootRpid })
+        if showedLocatingToast {
+            model.showToast(String(localized: "Locating comment…"), style: .progress)
+        }
         let location = await model.locateComment(rpid: rootRpid)
         guard !Task.isCancelled, isActiveVideoRoute, viewModel === model,
               videoID == requestedID, model.commentSourceGeneration == sourceGeneration,
               model.hasCommentSource(for: requestedID),
-              model.isCurrentCommentLocation(location) else { return }
+              model.isCurrentCommentLocation(location) else {
+            if showedLocatingToast, model.toast?.style == .progress { model.toast = nil }
+            return
+        }
         guard case .found(let intent) = location,
               let root = model.comments.first(where: { $0.rpid == rootRpid }) else {
             model.showToast(String(localized: "Comment is unavailable"), style: .error)
             return
         }
+        if showedLocatingToast, model.toast?.style == .progress { model.toast = nil }
         if anchor.isNestedReply {
             openCommentThread(CommentThreadTarget(
                 oid: intent.receipt.source.aid, type: 1, root: root, highlightRpid: anchor.rpid
@@ -647,6 +655,9 @@ extension VideoDetailView {
     func updateImmersiveViewportSize(_ size: CGSize) {
         guard size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1 else { return }
         if DeviceCapability.supportsOrientationLock, player.isFullscreenPresentationActive { return }
+        if player.fullscreenDanmakuComposerPresented || containerMetrics.isKeyboardDocked { return }
+        let windowHeight = WindowMetricsFallback.currentBounds.height
+        if windowHeight > 1, size.height < windowHeight * 0.78 { return }
         let rounded = CGSize(width: size.width.rounded(), height: size.height.rounded())
         if immersiveViewportSize != rounded {
             immersiveViewportSize = rounded

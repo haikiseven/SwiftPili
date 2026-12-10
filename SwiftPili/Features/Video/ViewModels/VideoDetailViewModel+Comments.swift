@@ -137,11 +137,12 @@ extension VideoDetailViewModel {
         }
     }
 
-    func performCommentRequest(_ request: PreparedCommentRequest) async {
+    @discardableResult
+    func performCommentRequest(_ request: PreparedCommentRequest) async -> Bool {
         var succeeded = false
         defer { finishCommentRequest(request, succeeded: succeeded) }
         let response = await fetchCommentResponse(request)
-        guard ownsCommentRequest(request) else { return }
+        guard ownsCommentRequest(request) else { return false }
         var preparedAppend: [CommentResult.CommentItem]?
         var preparedTotal: Int?
         if request.purpose == .append, case .success(let result)? = response {
@@ -151,7 +152,7 @@ extension VideoDetailViewModel {
                 let revision = commentRowsRevision
                 guard let prepared = try? await FeedCollectionPolicy.appendingAgainstRetainedIDs(
                     existing: comments, incoming: incoming, id: { $0.rpid }
-                ), ownsCommentRequest(request) else { return }
+                ), ownsCommentRequest(request) else { return false }
                 if revision == commentRowsRevision {
                     preparedAppend = prepared.rows
                     break
@@ -167,6 +168,7 @@ extension VideoDetailViewModel {
         succeeded = consumeCommentResponse(
             response, for: request, preparedAppend: preparedAppend, preparedTotal: preparedTotal
         )
+        return succeeded
     }
 
     func finishCommentRequest(_ request: PreparedCommentRequest, succeeded: Bool) {
@@ -221,7 +223,8 @@ extension VideoDetailViewModel {
                 source: request.source, sort: request.sort, lineage: UUID()
             )
         }
-        commentTotal = preparedTotal ?? result.page?.count ?? (request.purpose == .initial ? 0 : commentTotal)
+        let nextTotal = preparedTotal ?? result.page?.count ?? (request.purpose == .initial ? 0 : commentTotal)
+        if commentTotal != nextTotal { commentTotal = nextTotal }
         commentPage = request.page + 1
         commentsHaveMore = !(result.replies ?? []).isEmpty
         if commentsClosed { commentsClosed = false }
@@ -313,7 +316,8 @@ extension VideoDetailViewModel {
         message: String,
         root: Int? = nil,
         parent: Int? = nil,
-        pictures: [ComposedPicture] = []
+        pictures: [ComposedPicture] = [],
+        onFailure: @MainActor (CommentSendFailure, BiliError?) -> Void = { _, _ in }
     ) async -> Int? {
         guard !Task.isCancelled, let source = currentCommentSource else { return nil }
         let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
@@ -332,12 +336,12 @@ extension VideoDetailViewModel {
             guard isCurrentCommentSource(aid: aid, generation: generation),
                   !error.isCancellation else { return nil }
             PlayerLog.log("[VideoDetailVM] post comment failed: \(error)")
-            showToast(String(localized: "Failed to post: \(error.localizedDescription)"), style: .error)
+            onFailure(CommentSendFailure(error), error)
             return nil
         }
         guard isCurrentCommentSource(aid: aid, generation: generation) else { return nil }
-        guard let rpid = result.rpid else {
-            showToast(String(localized: "Comment was not accepted"), style: .error)
+        guard let rpid = result.rpid, rpid > 0 else {
+            onFailure(.unconfirmed, nil)
             return nil
         }
         if let request = prepareCommentRequest(purpose: .acceptedPost, from: currentCommentSource) {

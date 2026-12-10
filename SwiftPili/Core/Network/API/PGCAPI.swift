@@ -170,7 +170,7 @@ enum BangumiFollowStatus: Int, CaseIterable, Identifiable, Hashable, Sendable {
     var systemImage: String {
         switch self {
         case .wantToWatch: "bookmark.fill"
-        case .watching: "play.tv.fill"
+        case .watching: "play.circle.fill"
         case .watched: "checkmark.circle.fill"
         }
     }
