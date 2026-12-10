@@ -13,7 +13,8 @@ struct CommentInlineRepliesSection: View {
     @MainActor
     static func replyPreviews(
         for comment: CommentResult.CommentItem,
-        upMid: Int?
+        upMid: Int?,
+        revisionFor: ((Int) -> CommentAIFilterEngine.ReplyRevision?)? = nil
     ) -> ArraySlice<CommentResult.CommentItem> {
         let replies = comment.replies ?? []
         let engine = CommentAIFilterEngine.shared
@@ -25,7 +26,7 @@ struct CommentInlineRepliesSection: View {
             if filterStore.shouldHideCommentCompletely(mid: sub.mid, content: sub.content.displayMessage) {
                 continue
             }
-            if hideAI, engine.shouldHide(sub, upMid: upMid) {
+            if hideAI, engine.shouldHide(sub, upMid: upMid, revision: revisionFor?(sub.rpid)) {
                 continue
             }
             visible.append(sub)

@@ -102,10 +102,11 @@ struct VideoDetailCommentComposerBar: View {
     ) -> Void
 
     var body: some View {
-        let sourceIdentity = model.commentComposerContext.sourceIdentity
+        let captured = composer.capture(model: model, requestedID: requestedVideoID)
+        let sourceIdentity = captured.context.sourceIdentity
         CommentComposerMorphContainer(
             isExpanded: composer.isExpanded,
-            hasDraft: composer.hasDraft,
+            hasDraft: captured.hasDraft,
             sourceIdentity: AnyHashable(sourceIdentity),
             ignoresContainerBottomSafeArea: ignoresContainerBottomSafeArea,
             onExpand: { composer.open(motion: motion) },
@@ -126,9 +127,7 @@ struct VideoDetailCommentComposerBar: View {
     }
 }
 
-/// Dedicated observing view so both inline `warmComposerLayer` and iPad `IPadKeyboardDockPresenter`
-/// (`UIHostingController`) stay live-subscribed to `composer` (`text`, `replyTarget`, `pictures`, `isSending`)
-/// without re-evaluating `VideoDetailView.body`.
+/// Observes the draft independently of `VideoDetailView.body`.
 private struct VideoDetailExpandedComposerView: View {
     @AppMotion private var motion
     let composer: VideoCommentComposerState
@@ -146,15 +145,21 @@ private struct VideoDetailExpandedComposerView: View {
 
     var body: some View {
         let captured = composer.capture(model: model, requestedID: requestedVideoID)
+        let draft = composer.draftAccess(for: captured, isCurrentModelAndVideo: isModelCurrent)
+        let isEditorVisible: @MainActor () -> Bool = {
+            showsCommentInput(commentPresentation.isPresented)
+        }
         CommentComposerBar(
-            text: composer.textBinding(for: captured, isCurrentModelAndVideo: isModelCurrent),
-            pictures: composer.picturesBinding(for: captured, isCurrentModelAndVideo: isModelCurrent),
-            placeholder: composer.replyTarget.map { CommentComposerBar.replyPlaceholder(to: $0.member.uname) }
+            text: draft.text,
+            pictures: draft.pictures,
+            placeholder: captured.target.map { CommentComposerBar.replyPlaceholder(to: $0.member.uname) }
                 ?? String(localized: "Write a comment..."),
-            replyBanner: composer.replyTarget.map { CommentComposerBar.replyBannerText(for: $0.member.uname) },
-            isSending: composer.isSending,
+            replyBanner: captured.target.map { CommentComposerBar.replyBannerText(for: $0.member.uname) },
+            isSending: captured.isSending,
+            sendFeedback: captured.sendFeedback,
+            sendCooldown: captured.sendCooldown,
             focus: composer.focus,
-            autoFocusOnAppear: composer.isExpanded && !composer.isSending,
+            autoFocusOnAppear: composer.isExpanded && !captured.isSending,
             usesExternalMorphSurface: true,
             onCancelReply: {
                 composer.cancelReply(
@@ -171,16 +176,26 @@ private struct VideoDetailExpandedComposerView: View {
                     model: model,
                     requestedVideoID: requestedVideoID,
                     isCurrentModelAndVideo: isModelCurrent,
+                    isEditorVisible: isEditorVisible,
                     motion: motion,
                     onReveal: onRevealPostedComment
                 )
             },
-            onCancelSend: { composer.cancelSend() },
-            uploadScope: composer.uploadScope(for: captured, isCurrentModelAndVideo: isModelCurrent),
+            onCheckDelivery: {
+                guard draft.isEditorCurrent() else { return }
+                composer.collapse(motion: motion)
+                if let request = model.prepareCommentRefresh(from: captured.source) {
+                    Task {
+                        guard await model.performCommentRequest(request), draft.isEditorCurrent() else { return }
+                        captured.acknowledgeDeliveryCheck()
+                    }
+                }
+            },
+            uploadScope: draft.uploadScope,
             isInteractionCurrent: {
-                showsCommentInput(commentPresentation.isPresented)
-                    && composer.isCurrent(captured, isCurrentModelAndVideo: isModelCurrent)
-            }
+                composer.isExpanded && isEditorVisible() && draft.isEditorCurrent()
+            },
+            selection: draft.selection
         )
         .id(captured.context.sourceIdentity)
         .id(captured.sessionGeneration)

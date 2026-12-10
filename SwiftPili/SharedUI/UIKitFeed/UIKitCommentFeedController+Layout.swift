@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 import UIKit
 
@@ -32,7 +33,7 @@ extension UIKitCommentFeedViewController {
     func makeDiffableDataSource(
         for collectionView: UICollectionView
     ) -> UICollectionViewDiffableDataSource<CommentFeedSectionKey, CommentFeedCellKey> {
-        let hostedReg = UICollectionView.CellRegistration<UICollectionViewCell, CommentFeedCellKey>(
+        let hostedReg = UICollectionView.CellRegistration<UIKitCommentFeedCell, CommentFeedCellKey>(
             handler: { [weak self] cell, _, key in
                 self?.configureHostedCell(cell, for: key)
             }
@@ -97,6 +98,8 @@ extension UIKitCommentFeedViewController {
         let shouldResetOffset = resetScrollToTop
             && !refreshControl.isRefreshing
             && !collectionView.isTracking
+            && !collectionView.isDragging
+            && !collectionView.isDecelerating
             && pendingScrollToItemID == nil
         performWithoutLayoutAnimations {
             if shouldResetOffset {
@@ -121,7 +124,7 @@ extension UIKitCommentFeedViewController {
         } else if config.skeletonCount > 0 {
             expectedSections.append(.skeletons)
         }
-        if config.footerContent != nil { expectedSections.append(.footer) }
+        if config.hasFooter { expectedSections.append(.footer) }
         guard currentSnapshot.sectionIdentifiers == expectedSections else { return false }
 
         if !orderedHeaderIDs.isEmpty {
@@ -165,7 +168,7 @@ extension UIKitCommentFeedViewController {
             snapshot.appendSections([.skeletons])
             snapshot.appendItems((0 ..< config.skeletonCount).map { .skeleton($0) }, toSection: .skeletons)
         }
-        if config.footerContent != nil {
+        if config.hasFooter {
             snapshot.appendSections([.footer])
             snapshot.appendItems([.footer], toSection: .footer)
         }
@@ -208,7 +211,7 @@ extension UIKitCommentFeedViewController {
         if shouldReconfigureAllItems(for: input) {
             var all = orderedHeaderIDs.map { CommentFeedCellKey.header($0) }
             all.append(contentsOf: orderedItemIDs.map { CommentFeedCellKey.item($0) })
-            if input.newConfig.footerContent != nil { all.append(.footer) }
+            if input.newConfig.hasFooter { all.append(.footer) }
             return all
         }
 
@@ -220,17 +223,19 @@ extension UIKitCommentFeedViewController {
                 keys.append(.header(id))
             }
         }
-        for id in orderedItemIDs where input.oldItemByID[id]?.fingerprint != itemByID[id]?.fingerprint {
+        for id in orderedItemIDs where input.oldItemByID[id] != nil && input.oldItemByID[id]?.fingerprint != itemByID[id]?.fingerprint {
             keys.append(.item(id))
         }
         if input.oldConfig.highlightedItemID != input.newConfig.highlightedItemID {
-            if let oldHighlight = input.oldConfig.highlightedItemID { keys.append(.item(oldHighlight)) }
-            if let newHighlight = input.newConfig.highlightedItemID { keys.append(.item(newHighlight)) }
+            for targetID in [input.oldConfig.highlightedItemID, input.newConfig.highlightedItemID].compactMap({ $0 }) {
+                if itemByID[targetID] != nil { keys.append(.item(targetID)) }
+                if headerByID[targetID] != nil { keys.append(.header(targetID)) }
+            }
         }
         if input.newConfig.showsItemDividers {
             keys.append(contentsOf: dividerBoundaryReconfigureKeys(oldOrderedIDs: input.oldOrderedIDs))
         }
-        if input.newConfig.footerContent != nil,
+        if input.newConfig.hasFooter,
            input.newConfig.footerFingerprint == nil
             || input.oldConfig.footerFingerprint != input.newConfig.footerFingerprint {
             keys.append(.footer)
@@ -335,16 +340,53 @@ private extension UIKitCommentFeedViewController {
         cell.clipsToBounds = false
         cell.contentView.clipsToBounds = false
 
+        let isItem: Bool
+        let nativeItem: UIKitCommentFeedItem?
+        switch key {
+        case .header(let id): isItem = false; nativeItem = headerByID[id]
+        case .item(let id): isItem = true; nativeItem = itemByID[id]
+        case .footer, .skeleton: isItem = false; nativeItem = nil
+        }
+        if let nativeItem, let row = nativeItem.makeNativeRow?() {
+            let gap: CGFloat = config.itemSpacing <= 10 ? 8 : 10
+            let usesDividers = isItem && config.showsItemDividers
+            let divider = usesDividers && nativeItem.id != orderedItemIDs.last
+            cell.contentConfiguration = NativeCommentCellConfiguration(
+                row: row,
+                openURL: { [weak self] url in
+                    if let action = self?.hostEnvironment.openURL { action(url) }
+                    else { UIApplication.shared.open(url) }
+                },
+                openProfile: { [weak self] mid in self?.hostEnvironment.coordinator?.navigate(to: .userSpace(mid)) },
+                highlighted: config.highlightedItemID == nativeItem.id,
+                divider: divider, dividerInset: config.dividerLeadingInset,
+                topInset: usesDividers && nativeItem.id != orderedItemIDs.first ? gap : 0,
+                bottomInset: divider ? gap : 0,
+                initialWidth: currentColumnWidth
+            )
+            return
+        }
+        if let makeView = nativeItem?.makeNativeView {
+            cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: makeView)
+            return
+        }
+
+        if case .footer = key, let nativeFooter = config.nativeFooter {
+            cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: nativeFooter)
+            return
+        }
+
         let body: AnyView? = switch key {
         case .header(let id):
-            headerByID[id]?.makeContent()
+            headerByID[id]?.makeContent?()
         case .item(let id):
-            itemByID[id].map { item in
+            itemByID[id].flatMap { item -> AnyView? in
+                guard let content = item.makeContent?() else { return nil }
                 let isHighlighted = config.highlightedItemID == id
                 let isFirst = id == orderedItemIDs.first
                 let showsDivider = config.showsItemDividers && id != orderedItemIDs.last
                 return AnyView(decoratedItemView(
-                    item.makeContent(),
+                    content,
                     isHighlighted: isHighlighted,
                     isFirst: isFirst,
                     showsBottomDivider: showsDivider
@@ -446,5 +488,38 @@ private struct CommentFeedHostedEnvironmentModifier: ViewModifier {
             .environment(\.appNoticeCenter, noticeCenter)
             .rowCardColumnWidth(resolvedColumnWidth)
             .environment(coordinator)
+    }
+}
+
+@MainActor
+final class UIKitCommentFeedCell: UICollectionViewCell {
+    private static let sizingLog = Logger(subsystem: "com.swiftpili.app", category: "CommentFeedSizing")
+
+    override func preferredLayoutAttributesFitting(
+        _ layoutAttributes: UICollectionViewLayoutAttributes
+    ) -> UICollectionViewLayoutAttributes {
+        guard contentConfiguration is NativeCommentCellConfiguration
+            || contentConfiguration is NativeCommentChromeConfiguration else {
+            return super.preferredLayoutAttributesFitting(layoutAttributes)
+        }
+
+        // The section owns the width. Measure the native content directly so the
+        // collection view never receives an invalid Auto Layout fitting result.
+        let width = layoutAttributes.size.width
+        guard width.isFinite, width > 1 else { return layoutAttributes }
+        let row = contentView as? NativeCommentRow
+            ?? contentView.subviews.lazy.compactMap { $0 as? NativeCommentRow }.first
+        let height = row?.fittedSize(for: width).height ?? contentView.systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height
+        guard height.isFinite, height > 0, height < UIView.layoutFittingExpandedSize.height else {
+            Self.sizingLog.error("Invalid comment cell height \(height) at width \(width)")
+            return layoutAttributes
+        }
+        let scale = max(1, traitCollection.displayScale)
+        layoutAttributes.size.height = ceil(height * scale) / scale
+        return layoutAttributes
     }
 }

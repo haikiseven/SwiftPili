@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 enum CommentFeedSectionKey: Hashable, Sendable {
@@ -57,6 +56,9 @@ final class UIKitCommentFeedViewController: UIViewController,
     private var lastHandledScrollToItemID: AnyHashableSendable?
     private var geometryTask: Task<Void, Never>?
     private var scrollTask: Task<Void, Never>?
+    private var scrollSettleTask: Task<Void, Never>?
+    private var paginationTask: Task<Void, Never>?
+    private var pendingPaginationID: AnyHashableSendable?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -127,6 +129,11 @@ final class UIKitCommentFeedViewController: UIViewController,
         geometryTask = nil
         scrollTask?.cancel()
         scrollTask = nil
+        scrollSettleTask?.cancel()
+        scrollSettleTask = nil
+        paginationTask?.cancel()
+        paginationTask = nil
+        pendingPaginationID = nil
         prefetchCoordinator.cancelAll()
     }
 
@@ -145,6 +152,9 @@ final class UIKitCommentFeedViewController: UIViewController,
             oldHeaderByID: headerByID
         )
 
+        if newConfig.onScrollOffsetChange == nil {
+            lastReportedScrollOffset = nil
+        }
         config = newConfig
         hostEnvironment = newEnv
         applyEnvironmentTraits(newEnv.snapshot)
@@ -201,21 +211,40 @@ final class UIKitCommentFeedViewController: UIViewController,
         willDisplay cell: UICollectionViewCell,
         forItemAt indexPath: IndexPath
     ) {
-        guard let key = dataSource?.itemIdentifier(for: indexPath),
+        guard config.onWillDisplayItemAt != nil,
+              let key = dataSource?.itemIdentifier(for: indexPath),
               case .item(let id) = key,
-              let index = itemIndexByID[id] else { return }
-        let totalCount = orderedItemIDs.count
-        guard totalCount > 0 else { return }
-        let thresholdIndex = max(0, totalCount - max(1, config.thresholdOffset))
-        guard index >= thresholdIndex else { return }
-        config.onWillDisplayItemAt?(index)
+              paginationIndex(for: id) != nil else { return }
+        pendingPaginationID = id
+        guard paginationTask == nil else { return }
+        // Starting pagination publishes observable state. Let UIKit finish the display pass first.
+        paginationTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            paginationTask = nil
+            let id = pendingPaginationID
+            pendingPaginationID = nil
+            guard let id, let index = paginationIndex(for: id) else { return }
+            config.onWillDisplayItemAt?(index)
+        }
+    }
+
+    private func paginationIndex(for id: AnyHashableSendable) -> Int? {
+        guard let index = itemIndexByID[id] else { return nil }
+        let threshold = max(0, orderedItemIDs.count - max(1, config.thresholdOffset))
+        return index >= threshold ? index : nil
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        scrollSettleTask?.cancel()
+        scrollSettleTask = nil
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard let onScrollOffsetChange = config.onScrollOffsetChange else { return }
         let offset = -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top)
         if let last = lastReportedScrollOffset, abs(last - offset) <= 0.25 { return }
         lastReportedScrollOffset = offset
-        config.onScrollOffsetChange?(offset)
+        onScrollOffsetChange(offset)
     }
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
@@ -354,12 +383,38 @@ private extension UIKitCommentFeedViewController {
         guard let indexPath else { return }
         pendingScrollToItemID = nil
         lastHandledScrollToItemID = targetID
+        let animated = !UIAccessibility.isReduceMotionEnabled
         collectionView.layoutIfNeeded()
         collectionView.scrollToItem(
             at: indexPath,
             at: config.scrollToPosition,
-            animated: !UIAccessibility.isReduceMotionEnabled
+            animated: animated
         )
+        // Self-sizing compositional cells above the target may adjust height during scroll;
+        // run a single settle check to guarantee the jumped comment lands cleanly in view.
+        scrollSettleTask?.cancel()
+        scrollSettleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard let self, !Task.isCancelled,
+                  self.collectionView.window != nil,
+                  let resolvedIndexPath = self.dataSource?.indexPath(for: .item(targetID))
+                    ?? self.dataSource?.indexPath(for: .header(targetID))
+            else { return }
+            self.collectionView.layoutIfNeeded()
+            let visibleBounds = self.collectionView.bounds.inset(by: self.collectionView.adjustedContentInset)
+            guard visibleBounds.height > 0 else { return }
+            if let attrs = self.collectionView.layoutAttributesForItem(at: resolvedIndexPath) {
+                let isComfortablyVisible = attrs.frame.minY >= visibleBounds.minY + 4
+                    && attrs.frame.maxY <= visibleBounds.maxY - 4
+                if !isComfortablyVisible {
+                    self.collectionView.scrollToItem(
+                        at: resolvedIndexPath,
+                        at: self.config.scrollToPosition,
+                        animated: animated
+                    )
+                }
+            }
+        }
     }
 
     func scheduleGeometryReconfigure() {
@@ -392,6 +447,9 @@ private extension UIKitCommentFeedViewController {
         return UIKitCommentPrefetchExtractor.coverRequests(
             for: comment,
             avatarPointSize: item.prefetchAvatarPointSize,
+            contentWidth: currentColumnWidth > 1
+                ? max(1, currentColumnWidth - item.prefetchAvatarPointSize - (item.prefetchAvatarPointSize == 30 ? 10 : 12))
+                : CommentMediaMetrics.maxWidth,
             scale: max(1, traitCollection.displayScale)
         )
     }

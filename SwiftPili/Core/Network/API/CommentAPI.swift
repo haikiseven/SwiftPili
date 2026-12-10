@@ -200,8 +200,15 @@ enum CommentAPI {
     }
 
     static func getEmotePanel() async throws(BiliError) -> EmotePanelResult {
-        try await BiliAPIClient.shared.request(
+        let panel = try await BiliAPIClient.shared.request(
             BiliEndpoint(path: "/x/emote/user/panel/web", params: ["business": "reply"]),
+            type: EmotePanelResult.self
+        )
+        if panel.packages?.contains(where: { $0.emote?.isEmpty == false }) == true {
+            return panel
+        }
+        return try await BiliAPIClient.shared.request(
+            BiliEndpoint(path: "/x/emote/package", params: ["business": "reply", "ids": "1"]),
             type: EmotePanelResult.self
         )
     }

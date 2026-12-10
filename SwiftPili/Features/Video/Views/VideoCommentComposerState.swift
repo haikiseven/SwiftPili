@@ -4,53 +4,101 @@ import SwiftUI
 @MainActor
 @Observable
 final class VideoCommentComposerState {
+    @MainActor
     struct Capture {
         let model: VideoDetailViewModel
         let requestedID: VideoID
         let source: VideoDetailViewModel.CommentSource?
         let context: CommentComposerUploadOwner.Context
         let sessionGeneration: UUID
+        let target: CommentResult.CommentItem?
+        fileprivate let drafts: CommentComposerDrafts
+        fileprivate let draftSource: DraftSource
+        fileprivate let selectionRevision: UInt64
+        fileprivate let draftID: CommentComposerDraftID
+
+        fileprivate var draft: CommentComposerDraft { drafts[target?.rpid] }
+        var isSending: Bool { draft.submission.isSending }
+        var sendFeedback: CommentComposerDraft.SendFeedback? { draft.sendFeedback }
+        var sendCooldown: CommentSendCooldown { drafts.sendCooldown }
+
+        func acknowledgeDeliveryCheck() { draft.acknowledgeDeliveryCheck() }
+        var hasDraft: Bool { draft.hasContent || target != nil }
     }
 
-    var text = ""
-    var pictures: [ComposedPicture] = []
-    var submission = CommentComposerSubmission()
-    var replyTarget: CommentResult.CommentItem?
+    fileprivate struct DraftSource: Hashable {
+        let requestedID: VideoID
+        let modelID: UUID
+    }
+
+    private struct ReplySelection {
+        let target: CommentResult.CommentItem
+        let aid: Int
+        let sessionGeneration: UUID
+    }
+
+    private var selection: ReplySelection?
+    private var selectionRevision: UInt64 = 0
+    @ObservationIgnored private var draftsBySource: [DraftSource: CommentComposerDrafts] = [:]
+    @ObservationIgnored private var draftSession: UUID?
+    @ObservationIgnored private var threadStores: [CommentThreadTarget.Identity: CommentThreadStore] = [:]
+    @ObservationIgnored private var threadStoreSession: UUID?
     let presentation = CommentComposerPresentation()
     let focus = CommentComposerFocus()
 
     @ObservationIgnored var replyCommentSource: VideoDetailViewModel.CommentSource?
-    @ObservationIgnored private var sendTask: Task<Void, Never>?
 
     var isExpanded: Bool {
         get { presentation.isExpanded }
         set { presentation.isExpanded = newValue }
     }
 
-    var isSending: Bool { submission.isSending }
-
-    var hasDraft: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !pictures.isEmpty
-            || replyTarget != nil
+    func threadStore(for target: CommentThreadTarget) -> CommentThreadStore {
+        let session = AuthManager.shared.sessionGeneration
+        if threadStoreSession != session {
+            threadStores.removeAll()
+            threadStoreSession = session
+        }
+        if let store = threadStores[target.id] { return store }
+        let store = CommentThreadStore()
+        threadStores[target.id] = store
+        return store
     }
 
     func capture(model: VideoDetailViewModel, requestedID: VideoID) -> Capture {
-        Capture(
-            model: model,
-            requestedID: requestedID,
-            source: model.currentCommentSource,
-            context: model.commentComposerContext,
-            sessionGeneration: AuthManager.shared.sessionGeneration
+        _ = AuthManager.shared.isLoggedIn
+        _ = AccountManager.shared.identityRevision
+        let session = AuthManager.shared.sessionGeneration
+        let context = model.commentComposerContext
+        let source = model.currentCommentSource
+        let draftSource = DraftSource(requestedID: requestedID, modelID: context.owner)
+        if draftSession != session {
+            for drafts in draftsBySource.values { drafts.retire() }
+            draftsBySource.removeAll()
+            draftSession = session
+        }
+        let drafts: CommentComposerDrafts
+        if let existing = draftsBySource[draftSource] {
+            drafts = existing
+        } else {
+            drafts = CommentComposerDrafts(sessionGeneration: session)
+            draftsBySource[draftSource] = drafts
+        }
+        let target = selection.flatMap { selection -> CommentResult.CommentItem? in
+            guard selection.sessionGeneration == session, selection.aid == source?.aid,
+                  source?.videoID == requestedID else { return nil }
+            return selection.target
+        }
+        return Capture(
+            model: model, requestedID: requestedID, source: source, context: context,
+            sessionGeneration: session, target: target, drafts: drafts, draftSource: draftSource,
+            selectionRevision: selectionRevision, draftID: drafts[target?.rpid].id
         )
     }
 
-    func isCurrent(
-        _ captured: Capture,
-        isCurrentModelAndVideo: () -> Bool
-    ) -> Bool {
+    private func retainsDraft(_ captured: Capture) -> Bool {
         guard let source = captured.source else { return false }
-        return isCurrentModelAndVideo()
+        return draftsBySource[captured.draftSource] === captured.drafts
             && captured.model.hasCommentSource(for: captured.requestedID)
             && captured.model.currentCommentSource == source
             && captured.model.commentComposerContext == captured.context
@@ -58,18 +106,21 @@ final class VideoCommentComposerState {
             && AuthManager.shared.sessionGeneration == captured.sessionGeneration
     }
 
-    func uploadScope(
+    func isCurrent(_ captured: Capture, isCurrentModelAndVideo: () -> Bool) -> Bool {
+        selectionRevision == captured.selectionRevision
+            && captured.draft.id == captured.draftID
+            && retainsDraft(captured) && isCurrentModelAndVideo()
+    }
+
+    func draftAccess(
         for captured: Capture,
         isCurrentModelAndVideo: @escaping @MainActor () -> Bool
-    ) -> CommentComposerUploadScope {
-        CommentComposerUploadScope(
-            owner: captured.model.commentUpload,
-            context: captured.context,
-            isCurrent: { [weak self] in
-                self?.isCurrent(captured, isCurrentModelAndVideo: isCurrentModelAndVideo) ?? false
-            },
-            onAdmission: { [weak self] in
-                self?.submission.draftDidChange()
+    ) -> CommentComposerDraftAccess {
+        captured.draft.access(
+            id: captured.draftID,
+            isStored: { [weak self] in self?.retainsDraft(captured) == true },
+            isEditorCurrent: { [weak self] in
+                self?.isCurrent(captured, isCurrentModelAndVideo: isCurrentModelAndVideo) == true
             }
         )
     }
@@ -78,42 +129,34 @@ final class VideoCommentComposerState {
         for captured: Capture,
         isCurrentModelAndVideo: @escaping @MainActor () -> Bool
     ) -> Binding<String> {
-        Binding(
-            get: { self.text },
-            set: { newText in
-                guard self.isCurrent(captured, isCurrentModelAndVideo: isCurrentModelAndVideo) else { return }
-                self.updateText(newText)
-            }
-        )
+        draftAccess(for: captured, isCurrentModelAndVideo: isCurrentModelAndVideo).text
     }
 
     func picturesBinding(
         for captured: Capture,
         isCurrentModelAndVideo: @escaping @MainActor () -> Bool
     ) -> Binding<[ComposedPicture]> {
-        Binding(
-            get: { self.pictures },
-            set: { newPictures in
-                guard self.isCurrent(captured, isCurrentModelAndVideo: isCurrentModelAndVideo) else { return }
-                self.updatePictures(newPictures)
-            }
-        )
+        draftAccess(for: captured, isCurrentModelAndVideo: isCurrentModelAndVideo).pictures
     }
 
-    func updateText(_ newText: String) {
-        submission.draftDidChange()
-        text = newText
+    func uploadScope(
+        for captured: Capture,
+        isCurrentModelAndVideo: @escaping @MainActor () -> Bool
+    ) -> CommentComposerUploadScope {
+        draftAccess(for: captured, isCurrentModelAndVideo: isCurrentModelAndVideo).uploadScope
     }
 
-    func updatePictures(_ newPictures: [ComposedPicture]) {
-        guard newPictures != pictures else { return }
-        submission.draftDidChange()
-        pictures = newPictures
-    }
-
-    func setReplyTarget(_ target: CommentResult.CommentItem?) {
-        if replyTarget?.rpid != target?.rpid { submission.draftDidChange() }
-        replyTarget = target
+    private func setReplyTarget(_ target: CommentResult.CommentItem?, aid: Int? = nil) {
+        let old = selection
+        let session = AuthManager.shared.sessionGeneration
+        let new = target.flatMap { target in
+            aid.map { ReplySelection(target: target, aid: $0, sessionGeneration: session) }
+        }
+        if old?.target.rpid != new?.target.rpid || old?.aid != new?.aid
+            || old?.sessionGeneration != new?.sessionGeneration {
+            selectionRevision &+= 1
+        }
+        selection = new
     }
 
     func beginReply(
@@ -123,10 +166,10 @@ final class VideoCommentComposerState {
     ) {
         if presentation.isExpanded {
             withAnimation(motion.animation(normal: CollapsibleComposer.composerExpandAnimation)) {
-                setReplyTarget(target)
+                setReplyTarget(target, aid: aid)
             }
         } else {
-            setReplyTarget(target)
+            setReplyTarget(target, aid: aid)
         }
         PlayerLog.log(
             "[Composer] reply target set rpid=\(target.rpid) "
@@ -143,18 +186,13 @@ final class VideoCommentComposerState {
         guard isCurrent(captured, isCurrentModelAndVideo: isCurrentModelAndVideo) else { return }
         PlayerLog.log(
             "[Composer] reply target cleared (explicit ✕) "
-            + "was rpid=\(replyTarget?.rpid ?? 0)"
+            + "was rpid=\(captured.target?.rpid ?? 0)"
         )
-        let shouldCollapse = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty
-        if shouldCollapse {
+        let shouldCollapse = !captured.draft.hasContent && !captured.drafts[nil].hasContent
+        withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
             setReplyTarget(nil)
-            collapse(motion: motion)
-        } else {
-            withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
-                setReplyTarget(nil)
-            }
-            focus.dismiss()
         }
+        if shouldCollapse { collapse(motion: motion) }
     }
 
     func open(motion: AppMotionPreferences) {
@@ -172,9 +210,7 @@ final class VideoCommentComposerState {
     func collapse(motion: AppMotionPreferences) {
         focus.dismiss()
         guard presentation.isExpanded else { return }
-        PlayerLog.log(
-            "[Composer] collapsing to launcher draft=\(hasDraft ? 1 : 0)"
-        )
+        PlayerLog.log("[Composer] collapsing to launcher")
         // `CommentComposerMorphContainer` owns the collapse spring transition on `presentedExpanded`.
         presentation.isExpanded = false
     }
@@ -189,20 +225,22 @@ final class VideoCommentComposerState {
     }
 
     func clearDraft(in model: VideoDetailViewModel) {
-        updateText("")
-        updatePictures([])
+        for drafts in draftsBySource.values { drafts.retire() }
+        draftsBySource.removeAll()
         setReplyTarget(nil)
+        selectionRevision &+= 1
         model.commentDraftWasReplaced()
     }
 
     func cancelSend() {
-        sendTask?.cancel()
+        for drafts in draftsBySource.values { drafts.cancelSends() }
     }
 
     func send(
         model: VideoDetailViewModel,
         requestedVideoID: VideoID,
         isCurrentModelAndVideo: @escaping @MainActor () -> Bool,
+        isEditorVisible: @escaping @MainActor () -> Bool = { true },
         motion: AppMotionPreferences,
         onReveal: @escaping @MainActor (
             _ postedRpid: Int,
@@ -211,46 +249,41 @@ final class VideoCommentComposerState {
             _ sourceIsCurrent: @escaping @MainActor () -> Bool
         ) -> Void
     ) {
-        let msg = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !msg.isEmpty || !pictures.isEmpty,
-              !model.commentUpload.isUploading,
-              model.hasCommentSource(for: requestedVideoID),
-              let aid = model.videoInfo?.aid,
-              let attempt = submission.begin() else { return }
-        let target = replyTarget
-        let attachedPictures = pictures
-        let generation = model.commentSourceGeneration
-        let sourceIsCurrent: @MainActor () -> Bool = {
-            isCurrentModelAndVideo()
-                && model.hasCommentSource(for: requestedVideoID)
-                && model.videoInfo?.aid == aid
-                && model.commentSourceGeneration == generation
+        let captured = capture(model: model, requestedID: requestedVideoID)
+        let draft = captured.draft
+        guard isCurrent(captured, isCurrentModelAndVideo: isCurrentModelAndVideo),
+              isEditorVisible(), draft.hasContent, !draft.upload.isUploading,
+              let attempt = draft.beginSubmission(cooldown: captured.sendCooldown) else { return }
+        let message = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pictures = draft.pictures
+        let target = captured.target
+        let sessionIsCurrent: @MainActor () -> Bool = { [weak self] in
+            self?.retainsDraft(captured) == true
         }
-        let canApply: @MainActor () -> Bool = { [weak self] in
-            guard let self else { return false }
-            return !Task.isCancelled && sourceIsCurrent() && self.submission.canApply(attempt)
+        let canReveal: @MainActor () -> Bool = {
+            sessionIsCurrent() && isCurrentModelAndVideo() && isEditorVisible()
         }
-        sendTask = Task { [weak self] in
-            guard let self else { return }
-            guard !Task.isCancelled, sourceIsCurrent() else {
-                self.finishSubmission(attempt)
-                return
-            }
+        draft.sendTask = Task { [weak self] in
+            defer { draft.finishSubmission(attempt) }
+            guard !Task.isCancelled, sessionIsCurrent() else { return }
             let postedRpid = await model.postComment(
-                message: msg,
-                root: target?.rpid,
-                parent: target?.rpid,
-                pictures: attachedPictures
-            )
-            self.finishSubmission(attempt)
-            guard let postedRpid, canApply() else { return }
-            self.clearDraft(in: model)
-            self.collapse(motion: motion)
-            onReveal(postedRpid, target, model, sourceIsCurrent)
+                message: message, root: target?.rpid, parent: target?.rpid, pictures: pictures
+            ) { failure, error in
+                guard sessionIsCurrent(), draft.id == captured.draftID else { return }
+                if let error { captured.sendCooldown.register(error) }
+                draft.recordFailure(failure, for: attempt)
+            }
+            guard let self, let postedRpid, !Task.isCancelled, sessionIsCurrent(),
+                  draft.id == captured.draftID, draft.submission.canApply(attempt) else { return }
+            let wasSelected = self.selectionRevision == captured.selectionRevision
+            let shouldReveal = wasSelected && self.isExpanded && canReveal()
+            draft.clearContent()
+            draft.renewIdentity()
+            if wasSelected { self.setReplyTarget(nil) }
+            if shouldReveal {
+                self.collapse(motion: motion)
+                onReveal(postedRpid, target, model, canReveal)
+            }
         }
-    }
-
-    private func finishSubmission(_ attempt: CommentComposerSubmission.Attempt) {
-        if submission.finish(attempt) { sendTask = nil }
     }
 }

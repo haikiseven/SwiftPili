@@ -81,34 +81,43 @@ final class CommentThreadStore {
     private(set) var commentsClosed = false
     var isLoading: Bool { loadingKind != nil }
     var requestGeneration: UInt64 { admission.generation }
-    private var draftText = ""
-    var commentText: String {
-        get { draftText }
-        set {
-            submission.draftDidChange()
-            sendError = nil
-            draftText = newValue
-        }
-    }
-    private var draftPictures: [ComposedPicture] = []
-    var commentPictures: [ComposedPicture] {
-        get { draftPictures }
-        set {
-            if newValue != draftPictures {
-                submission.draftDidChange()
-                sendError = nil
-            }
-            draftPictures = newValue
-        }
-    }
-    private var submission = CommentComposerSubmission()
-    let commentUpload = CommentComposerUploadOwner()
-    private let composerID = UUID()
+    private var selectedReply: CommentResult.CommentItem?
+    private var selectedReplySession: UUID?
     private var replacementEpoch: UInt64 = 0
-    private let composerSessionGeneration = AuthManager.shared.sessionGeneration
-    var isSending: Bool { submission.isSending }
-    private(set) var sendError: String?
-    private(set) var replyTarget: CommentResult.CommentItem?
+    @ObservationIgnored private var drafts: CommentComposerDrafts?
+
+    private var accountDrafts: CommentComposerDrafts {
+        _ = AuthManager.shared.isLoggedIn
+        _ = AccountManager.shared.identityRevision
+        let session = AuthManager.shared.sessionGeneration
+        if let drafts, drafts.sessionGeneration == session { return drafts }
+        drafts?.retire()
+        let next = CommentComposerDrafts(sessionGeneration: session)
+        drafts = next
+        return next
+    }
+
+    private var activeDraft: CommentComposerDraft { accountDrafts[replyTarget?.rpid] }
+    var replyTarget: CommentResult.CommentItem? {
+        selectedReplySession == accountDrafts.sessionGeneration ? selectedReply : nil
+    }
+    var commentText: String {
+        get { activeDraft.text }
+        set { activeDraft.updateText(newValue) }
+    }
+    var commentPictures: [ComposedPicture] {
+        get { activeDraft.pictures }
+        set { activeDraft.updatePictures(newValue) }
+    }
+    var commentUpload: CommentComposerUploadOwner { activeDraft.upload }
+    var isSending: Bool { activeDraft.submission.isSending }
+    var sendFeedback: CommentComposerDraft.SendFeedback? { activeDraft.sendFeedback }
+    var sendCooldown: CommentSendCooldown { accountDrafts.sendCooldown }
+
+    func acknowledgeDeliveryCheck(in context: Context, expected: CommentComposerUploadOwner.Context) {
+        guard composerIsCurrent(in: context, expected: expected) else { return }
+        activeDraft.acknowledgeDeliveryCheck()
+    }
     private(set) var postedCount = 0
     @ObservationIgnored private let requests: Requests
 
@@ -131,13 +140,10 @@ final class CommentThreadStore {
     }
 
     private func setReplyTarget(_ target: CommentResult.CommentItem?, in context: Context) {
-        let previousParent = replyTarget?.rpid ?? context.root.rpid
-        let nextParent = target?.rpid ?? context.root.rpid
-        if previousParent != nextParent {
-            submission.draftDidChange()
-            sendError = nil
-        }
-        replyTarget = target
+        let next = target?.rpid == context.root.rpid ? nil : target
+        if replyTarget?.rpid != next?.rpid { replacementEpoch &+= 1 }
+        selectedReply = next
+        selectedReplySession = accountDrafts.sessionGeneration
     }
 
     func removeReply(rpid: Int) {
@@ -287,57 +293,82 @@ final class CommentThreadStore {
 
 extension CommentThreadStore {
     var composerContext: CommentComposerUploadOwner.Context {
-        .init(owner: composerID, sourceRevision: 0, replacementEpoch: replacementEpoch)
+        .init(owner: accountDrafts.identifier, sourceRevision: 0, replacementEpoch: replacementEpoch)
     }
 
     func composerIsCurrent(in context: Context, expected: CommentComposerUploadOwner.Context) -> Bool {
-        expected == composerContext && composerSourceIsCurrent(in: context)
+        expected == composerContext && composerSourceIsCurrent(in: context, drafts: accountDrafts)
     }
 
-    private func composerSourceIsCurrent(in context: Context) -> Bool {
+    private func composerSourceIsCurrent(in context: Context, drafts: CommentComposerDrafts) -> Bool {
         AuthManager.shared.isLoggedIn
-            && AuthManager.shared.sessionGeneration == composerSessionGeneration
+            && AuthManager.shared.sessionGeneration == drafts.sessionGeneration
+            && self.drafts === drafts
             && (openedSource == nil || openedSource == context.source)
+    }
+
+    func draftAccess(
+        in context: Context,
+        expected: CommentComposerUploadOwner.Context
+    ) -> CommentComposerDraftAccess {
+        let drafts = accountDrafts
+        let draft = activeDraft
+        let matches = composerIsCurrent(in: context, expected: expected) && bindOpenedSource(context)
+        return draft.access(
+            id: draft.id,
+            isStored: { [weak self] in
+                matches && self?.composerSourceIsCurrent(in: context, drafts: drafts) == true
+            },
+            isEditorCurrent: { [weak self] in
+                self?.composerIsCurrent(in: context, expected: expected) == true
+            }
+        )
     }
 
     func imageSelectionWasAdmitted(in context: Context, expected: CommentComposerUploadOwner.Context) {
         guard composerIsCurrent(in: context, expected: expected), bindOpenedSource(context) else { return }
-        submission.draftDidChange()
-        sendError = nil
+        activeDraft.draftDidChange()
     }
 
     func sendReply(
         in context: Context, expectedComposer: CommentComposerUploadOwner.Context,
         onAcceptedDraftCleared: @escaping @MainActor () -> Void
     ) {
-        guard composerIsCurrent(in: context, expected: expectedComposer), !commentUpload.isUploading else { return }
-        let msg = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !msg.isEmpty || !commentPictures.isEmpty,
-              !commentsClosed, bindOpenedSource(context),
-              let attempt = submission.begin() else { return }
-        sendError = nil
-        let target = replyTarget
-        let pics = commentPictures
+        let drafts = accountDrafts
+        let draft = activeDraft
+        guard composerIsCurrent(in: context, expected: expectedComposer), !commentsClosed,
+              !draft.upload.isUploading, draft.hasContent, bindOpenedSource(context),
+              let attempt = draft.beginSubmission(cooldown: drafts.sendCooldown) else { return }
+        let draftID = draft.id
         let request = ReplyRequest(
-            context: context, message: msg, parent: target?.rpid ?? context.root.rpid, pictures: pics
+            context: context,
+            message: draft.text.trimmingCharacters(in: .whitespacesAndNewlines),
+            parent: replyTarget?.rpid ?? context.root.rpid,
+            pictures: draft.pictures
         )
-        Task {
-            defer {
-                submission.finish(attempt)
-                withExtendedLifetime(onAcceptedDraftCleared) {}
-            }
-            guard composerIsCurrent(in: context, expected: expectedComposer) else { return }
+        draft.sendTask = Task {
+            defer { draft.finishSubmission(attempt) }
+            guard !Task.isCancelled, composerSourceIsCurrent(in: context, drafts: drafts) else { return }
             do {
-                _ = try await requests.post(request)
-                guard composerSourceIsCurrent(in: context) else { return }
-                if composerIsCurrent(in: context, expected: expectedComposer), submission.canApply(attempt) {
-                    commentText = ""
-                    commentPictures = []
-                    cancelReply(in: context)
-                    sendError = nil
-                    onAcceptedDraftCleared()
-                    replacementEpoch &+= 1
-                    commentUpload.retire()
+                let result = try await requests.post(request)
+                guard composerSourceIsCurrent(in: context, drafts: drafts) else { return }
+                guard let rpid = result.rpid, rpid > 0 else {
+                    if !Task.isCancelled, draft.id == draftID { draft.recordFailure(.unconfirmed, for: attempt) }
+                    return
+                }
+                if !Task.isCancelled, draft.id == draftID, draft.submission.canApply(attempt) {
+                    let wasSelected = composerIsCurrent(in: context, expected: expectedComposer)
+                    draft.clearContent()
+                    draft.finishSubmission(attempt)
+                    // The legacy caller uses its original editor context to authorize collapse.
+                    if wasSelected { onAcceptedDraftCleared() }
+                    draft.renewIdentity()
+                    if wasSelected && composerIsCurrent(in: context, expected: expectedComposer) {
+                        cancelReply(in: context)
+                        replacementEpoch &+= 1
+                    }
+                } else {
+                    draft.finishSubmission(attempt)
                 }
                 postedCount += 1
                 if let refresh = prepareRefresh(in: context) {
@@ -345,16 +376,10 @@ extension CommentThreadStore {
                 }
             } catch {
                 PlayerLog.log("[CommentThread] post failed: \(error)")
-                let nsError = error as NSError
-                guard !Task.isCancelled,
-                      !(error is CancellationError),
-                      (error as? BiliError)?.isCancellation != true,
-                      !(nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled),
-                      composerIsCurrent(in: context, expected: expectedComposer) else { return }
-                sendError = String(
-                    format: String(localized: "Failed to post: %@"),
-                    error.localizedDescription
-                )
+                guard !Task.isCancelled, let error = error as? BiliError, !error.isCancellation,
+                      composerSourceIsCurrent(in: context, drafts: drafts), draft.id == draftID else { return }
+                drafts.sendCooldown.register(error)
+                draft.recordFailure(CommentSendFailure(error), for: attempt)
             }
         }
     }

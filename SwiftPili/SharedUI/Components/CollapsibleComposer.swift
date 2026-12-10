@@ -1,33 +1,24 @@
 import Observation
 import SwiftUI
-import UIKit
 
 @MainActor
 @Observable
 final class CommentComposerFocus {
-    private(set) var requestToken: UInt64 = 0
-    private(set) var dismissToken: UInt64 = 0
-    @ObservationIgnored private weak var activeHostView: UIView?
+    struct Command: Equatable {
+        enum Action { case request, dismiss }
+
+        let id = UUID()
+        let action: Action
+    }
+
+    private(set) var command: Command?
 
     func request() {
-        requestToken &+= 1
+        command = Command(action: .request)
     }
 
     func dismiss() {
-        dismissToken &+= 1
-        guard AppKeyboardCommandBus.shared.isTextInputActive else { return }
-        scheduleMainRunloopTurn { [weak view = activeHostView] in
-            view?.endEditing(true)
-            AppWindowMetrics.endEditingAllWindows()
-        }
-    }
-
-    func attachHostView(_ view: UIView) {
-        activeHostView = view
-    }
-
-    func detachHostView(_ view: UIView) {
-        if activeHostView === view { activeHostView = nil }
+        command = Command(action: .dismiss)
     }
 }
 
@@ -35,51 +26,6 @@ final class CommentComposerFocus {
 @Observable
 final class CommentComposerPresentation {
     var isExpanded = false
-}
-
-struct ComposerWindowAttachmentProbe: UIViewRepresentable {
-    let onAttach: @MainActor (UIView) -> Void
-    let onDetach: @MainActor (UIView) -> Void
-
-    func makeUIView(context: Context) -> WindowProbeView {
-        let view = WindowProbeView()
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        view.isAccessibilityElement = false
-        view.accessibilityElementsHidden = true
-        view.onAttach = onAttach
-        view.onDetach = onDetach
-        return view
-    }
-
-    func updateUIView(_ uiView: WindowProbeView, context: Context) {
-        uiView.onAttach = onAttach
-        uiView.onDetach = onDetach
-    }
-
-    static func dismantleUIView(_ uiView: WindowProbeView, coordinator: ()) {
-        let onDetach = uiView.onDetach
-        uiView.onAttach = nil
-        uiView.onDetach = nil
-        onDetach?(uiView)
-    }
-
-    @MainActor
-    final class WindowProbeView: UIView {
-        var onAttach: (@MainActor (UIView) -> Void)?
-        var onDetach: (@MainActor (UIView) -> Void)?
-
-        override var intrinsicContentSize: CGSize { .zero }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window != nil {
-                onAttach?(self)
-            } else {
-                onDetach?(self)
-            }
-        }
-    }
 }
 
 struct CollapsibleComposer: View {
@@ -90,15 +36,20 @@ struct CollapsibleComposer: View {
     var replyBanner: String?
     var isSending = false
     var sendError: String?
+    var sendFeedback: CommentComposerDraft.SendFeedback?
+    var sendCooldown: CommentSendCooldown?
     var focus: CommentComposerFocus
     var onCancelReply: (() -> Void)?
     var onSend: () -> Void
+    var onCheckDelivery: (() -> Void)?
     var allowsCollapseAfterSend: () -> Bool = { true }
     var uploadScope: CommentComposerUploadScope?
     var isInteractionCurrent: () -> Bool = { true }
 
+    var selection: Binding<NSRange?>?
     var expansion: Binding<Bool>?
     var observedExpansion: Binding<Bool>?
+    var showsLauncher = true
     var ignoresContainerBottomSafeArea = false
 
     @State private var isLocallyExpanded = false
@@ -111,7 +62,8 @@ struct CollapsibleComposer: View {
         CommentComposerMorphContainer(
             isExpanded: isExpanded,
             hasDraft: hasDraft,
-            sourceIdentity: uploadScope.map { AnyHashable($0.context.sourceIdentity) },
+            sourceIdentity: selection == nil ? uploadScope.map { AnyHashable($0.context.sourceIdentity) } : nil,
+            showsLauncher: showsLauncher,
             ignoresContainerBottomSafeArea: ignoresContainerBottomSafeArea,
             onExpand: {
                 guard isInteractionCurrent() else { return }
@@ -129,8 +81,9 @@ struct CollapsibleComposer: View {
                 collapseIfNothingDrafted()
             }
         }
-        .onChange(of: focus.requestToken) {
-            guard !usesExternalAuthority, isInteractionCurrent(), !isExpanded else { return }
+        .onChange(of: focus.command) { _, command in
+            guard command?.action == .request, !usesExternalAuthority,
+                  isInteractionCurrent(), !isExpanded else { return }
             openForFocusRequest()
         }
         .onChange(of: uploadScope?.context) {
@@ -151,6 +104,8 @@ struct CollapsibleComposer: View {
             replyBanner: replyBanner,
             isSending: isSending,
             sendError: sendError,
+            sendFeedback: sendFeedback,
+            sendCooldown: sendCooldown,
             focus: focus,
             autoFocusOnAppear: isExpanded && !isSending,
             usesExternalMorphSurface: true,
@@ -163,10 +118,12 @@ struct CollapsibleComposer: View {
                 guard isExpanded, isInteractionCurrent() else { return }
                 onSend()
             },
+            onCheckDelivery: onCheckDelivery,
             uploadScope: uploadScope,
-            isInteractionCurrent: isInteractionCurrent
+            isInteractionCurrent: { isExpanded && isInteractionCurrent() },
+            selection: selection
         )
-        .id(uploadScope?.context.sourceIdentity)
+        .id(selection == nil ? uploadScope?.context.sourceIdentity : nil)
         .id(AuthManager.shared.sessionGeneration)
     }
 

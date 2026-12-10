@@ -53,9 +53,12 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
         return view
     }()
     private weak var attachedPresentation: CommentZoomPresentation?
-    private var pendingRoot: CommentDrawerRoot<Destination>?
+    private var needsRootFlush = false
+    private var rootFlushTask: Task<Void, Never>?
     private var pendingAction: (@MainActor () -> Void)?
     private var lastPresented: Bool?
+    private var lastAllowsInteractiveDismissal: Bool?
+    private var lastInterfaceStyle: UIUserInterfaceStyle?
     private var isShown = false
     private var isAnimating = false
     private var isDragging = false
@@ -84,7 +87,11 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
     }
 
     func update(_ new: CommentDrawerPresenter<Destination>) {
+        let previousAllowsInteractiveDismissal = lastAllowsInteractiveDismissal
+        let previousInterfaceStyle = lastInterfaceStyle
         props = new
+        lastAllowsInteractiveDismissal = new.allowsInteractiveDismissal
+        lastInterfaceStyle = new.interfaceStyle
         if attachedPresentation !== new.presentation {
             attachedPresentation?.detach(self)
             attachedPresentation = new.presentation
@@ -92,9 +99,11 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
         }
         host?.view.overrideUserInterfaceStyle = new.interfaceStyle
         if new.isPresented || isShown {
-            pendingRoot = new.rootViewBuilder()
+            needsRootFlush = true
         } else {
-            pendingRoot = nil
+            needsRootFlush = false
+            rootFlushTask?.cancel()
+            rootFlushTask = nil
         }
         let previous = lastPresented
         lastPresented = new.isPresented
@@ -106,6 +115,8 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
             return
         }
         if previous != new.isPresented {
+            rootFlushTask?.cancel()
+            rootFlushTask = nil
             new.onPresentationChanged(new.isPresented)
             if new.isPresented {
                 cancelPendingAction()
@@ -114,13 +125,23 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
                 dismiss()
             }
         } else if isShown {
-            flushRoot()
+            let needsImmediateFlush = previousAllowsInteractiveDismissal != new.allowsInteractiveDismissal
+                || previousInterfaceStyle != new.interfaceStyle
+            if needsImmediateFlush {
+                rootFlushTask?.cancel()
+                rootFlushTask = nil
+                flushRoot()
+            } else {
+                scheduleRootFlush()
+            }
         }
     }
 
     func teardown() {
         transitionToken &+= 1
-        pendingRoot = nil
+        needsRootFlush = false
+        rootFlushTask?.cancel()
+        rootFlushTask = nil
         cancelPendingAction()
         attachedPresentation?.detach(self)
         attachedPresentation = nil
@@ -141,17 +162,30 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
 
     // MARK: Content
 
+    private func scheduleRootFlush() {
+        guard !isBusy, needsRootFlush, rootFlushTask == nil else { return }
+        rootFlushTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            self.rootFlushTask = nil
+            self.flushRoot()
+        }
+    }
+
     private func flushRoot() {
-        guard !isBusy, let host, let root = pendingRoot else { return }
-        pendingRoot = nil
-        host.rootView = root
+        guard !isBusy, isShown || lastPresented == true, needsRootFlush, let host, let props else { return }
+        needsRootFlush = false
+        host.rootView = props.rootViewBuilder()
     }
 
     private func mountHostIfNeeded(_ props: CommentDrawerPresenter<Destination>) -> Bool {
-        guard host == nil, let root = pendingRoot else { return false }
-        pendingRoot = nil
+        guard host == nil, needsRootFlush else { return false }
+        needsRootFlush = false
+        let root = props.rootViewBuilder()
         let controller = UIHostingController(rootView: root)
-        controller.view.backgroundColor = .clear
+        controller.safeAreaRegions.remove(.keyboard)
+        // Keep the drawer surface opaque so underlying VideoDetail related videos can never
+        // bleed through behind iOS 26's translucent Liquid Glass keyboard.
+        controller.view.backgroundColor = .secondarySystemGroupedBackground
         controller.view.overrideUserInterfaceStyle = props.interfaceStyle
         controller.view.layer.cornerRadius = 0
         controller.view.layer.cornerCurve = .continuous
@@ -243,7 +277,9 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
         ) { [weak self] in
             guard let self, let host = self.host, lastPresented == false else { return }
             isAnimating = false
-            pendingRoot = nil
+            needsRootFlush = false
+            rootFlushTask?.cancel()
+            rootFlushTask = nil
             scrimView.alpha = 0
             scrimView.isHidden = true
             host.view.isHidden = true
@@ -325,6 +361,8 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
             transitionToken &+= 1
             isAnimating = false
             isDragging = true
+            rootFlushTask?.cancel()
+            rootFlushTask = nil
             host.view.layer.removeAllAnimations()
             scrimView.layer.removeAllAnimations()
         case .changed:

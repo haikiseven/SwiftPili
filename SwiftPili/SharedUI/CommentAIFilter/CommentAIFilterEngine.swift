@@ -10,6 +10,33 @@ final class CommentAIFilterEngine {
     private static let maxAvatarCacheEntries = 500
 
     private(set) var refinementVersion: Int = 0
+    private var scoreCacheRevision: Int = 0
+
+    @Observable
+    final class ReplyRevision {
+        fileprivate var value = 0
+    }
+
+    private struct WeakRevision {
+        weak var revision: ReplyRevision?
+    }
+
+    @ObservationIgnored private var replyRevisions: [Int: WeakRevision] = [:]
+
+    func revision(for rpid: Int) -> ReplyRevision {
+        if let revision = replyRevisions[rpid]?.revision { return revision }
+        if replyRevisions.count >= Self.maxCacheEntries {
+            replyRevisions = replyRevisions.filter { $0.value.revision != nil }
+        }
+        let revision = ReplyRevision()
+        replyRevisions[rpid] = WeakRevision(revision: revision)
+        return revision
+    }
+
+    private func publishRefinement(for rpid: Int) {
+        replyRevisions[rpid]?.revision?.value &+= 1
+        refinementVersion &+= 1
+    }
 
     @ObservationIgnored private var heuristicCache: [Int: CommentAIAssessment] = [:]
     @ObservationIgnored private var heuristicOrder: [Int] = []
@@ -55,10 +82,16 @@ final class CommentAIFilterEngine {
 
     func assessment(
         for comment: CommentResult.CommentItem,
-        upMid: Int?
+        upMid: Int?,
+        revision: ReplyRevision? = nil
     ) -> CommentAIAssessment? {
         guard isEnabled, !isAllowedAuthor(mid: comment.mid) else { return nil }
-        _ = refinementVersion
+        if let revision {
+            _ = revision.value
+            _ = scoreCacheRevision
+        } else {
+            _ = refinementVersion
+        }
         if let refined = refinedCache[comment.rpid] {
             return refined
         }
@@ -78,9 +111,9 @@ final class CommentAIFilterEngine {
         return scored
     }
 
-    func shouldHide(_ comment: CommentResult.CommentItem, upMid: Int?) -> Bool {
+    func shouldHide(_ comment: CommentResult.CommentItem, upMid: Int?, revision: ReplyRevision? = nil) -> Bool {
         guard isEnabled, config.mode == .hideCompletely else { return false }
-        guard let result = assessment(for: comment, upMid: upMid) else { return false }
+        guard let result = assessment(for: comment, upMid: upMid, revision: revision) else { return false }
         return result.matches(config)
     }
 
@@ -146,7 +179,7 @@ final class CommentAIFilterEngine {
             if analysis.tier != .none {
                 self.heuristicCache.removeValue(forKey: rpid)
                 self.refinedCache.removeValue(forKey: rpid)
-                self.refinementVersion &+= 1
+                self.publishRefinement(for: rpid)
                 if !self.isAllowedAuthor(mid: authorMid) {
                     self.enqueueFoundationRefinementIfNeeded(for: comment, upMid: upMid)
                 }
@@ -187,7 +220,7 @@ final class CommentAIFilterEngine {
                   !self.isAllowedAuthor(mid: authorMid),
                   let refined else { return }
             self.storeRefined(refined, for: rpid)
-            self.refinementVersion &+= 1
+            self.publishRefinement(for: rpid)
         }
         inFlightTasks[rpid] = task
     }
@@ -198,6 +231,7 @@ final class CommentAIFilterEngine {
         heuristicOrder.removeAll()
         refinedCache.removeAll()
         refinedOrder.removeAll()
+        scoreCacheRevision &+= 1
         refinementVersion &+= 1
     }
 

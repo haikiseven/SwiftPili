@@ -2850,6 +2850,11 @@ struct DynamicFeedResult: Decodable, Sendable {
             let moduleAuthor: ModuleAuthor?
             let moduleDynamic: ModuleDynamic?
             let moduleStat: ModuleStat?
+            let moduleTag: ModuleTag?
+
+            struct ModuleTag: Decodable, Sendable {
+                let text: String?
+            }
 
             struct ModuleStat: Decodable, Sendable {
                 let comment: StatItem?
@@ -3050,6 +3055,28 @@ struct DynamicFeedResult: Decodable, Sendable {
                         let title: String?
                         let cover: String?
                         let epid: Int?
+                        let seasonId: Int?
+                        let jumpUrl: String?
+
+                        enum CodingKeys: String, CodingKey {
+                            case title, cover, epid
+                            case seasonId = "season_id"
+                            case jumpUrl = "jump_url"
+                        }
+
+                        var resolvedURL: URL? {
+                            if let raw = jumpUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                                let normalized = raw.hasPrefix("//") ? "https:\(raw)" : raw
+                                if let url = URL(string: normalized) { return url }
+                            }
+                            if let epid, epid > 0 {
+                                return URL(string: "https://www.bilibili.com/bangumi/play/ep\(epid)")
+                            }
+                            if let seasonId, seasonId > 0 {
+                                return URL(string: "https://www.bilibili.com/bangumi/play/ss\(seasonId)")
+                            }
+                            return nil
+                        }
                     }
 
                     struct CommonInfo: Decodable, Sendable {
@@ -3062,6 +3089,14 @@ struct DynamicFeedResult: Decodable, Sendable {
                         enum CodingKeys: String, CodingKey {
                             case title, cover, desc, label
                             case jumpUrl = "jump_url"
+                        }
+
+                        var resolvedURL: URL? {
+                            guard let raw = jumpUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                                return nil
+                            }
+                            let normalized = raw.hasPrefix("//") ? "https:\(raw)" : raw
+                            return URL(string: normalized)
                         }
                     }
 
@@ -3197,6 +3232,7 @@ struct DynamicFeedResult: Decodable, Sendable {
                 case moduleAuthor = "module_author"
                 case moduleDynamic = "module_dynamic"
                 case moduleStat = "module_stat"
+                case moduleTag = "module_tag"
             }
         }
 
@@ -4206,10 +4242,18 @@ struct SystemNotifyResult: Decodable, Sendable {
         }
 
         var avatarURL: String? {
+            // Only accept real, loadable image URLs. A non-empty but unusable value (relative path,
+            // "null", default "noface" placeholder) would otherwise win over later candidates and
+            // render an empty avatar circle instead of the fallback bell icon.
             for candidate in [source?.logo, publisher?.face] {
-                if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-                    return trimmed.httpsURL
-                }
+                guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !trimmed.isEmpty else { continue }
+                let https = trimmed.httpsURL
+                guard let url = URL(string: https),
+                      let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+                      let host = url.host, !host.isEmpty,
+                      !https.localizedCaseInsensitiveContains("noface") else { continue }
+                return https
             }
             return nil
         }
@@ -4873,6 +4917,21 @@ struct EmotePanelResult: Decodable, Sendable {
             let meta: EmoteMeta?
 
             var isLargeSticker: Bool { meta?.size == 2 }
+
+            func hasImage(inTextPackage: Bool) -> Bool {
+                !inTextPackage && type != 4 && !url.isEmpty
+            }
+
+            private enum CodingKeys: String, CodingKey { case id, text, url, type, meta }
+
+            init(from decoder: any Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                id = try values.decode(Int.self, forKey: .id)
+                text = try values.decode(String.self, forKey: .text)
+                url = try values.decodeIfPresent(String.self, forKey: .url) ?? ""
+                type = try values.decodeIfPresent(Int.self, forKey: .type)
+                meta = try values.decodeIfPresent(EmoteMeta.self, forKey: .meta)
+            }
         }
     }
 }

@@ -124,8 +124,43 @@ extension UIFont {
     var emoteBaselineOffset: CGFloat { (ascender + descender - emoteBoxHeight) * 0.5 }
 }
 
+extension UIImage {
+    @MainActor private static var commentEmoteBoxCache: [Int: UIImage] = [:]
+
+    @MainActor
+    func fittedInCommentEmoteBox(side: CGFloat) -> UIImage {
+        if abs(size.width - side) < 0.5 && abs(size.height - side) < 0.5 {
+            return self
+        }
+        var hasher = Hasher()
+        hasher.combine(ObjectIdentifier(self))
+        hasher.combine(Int((side * 10).rounded()))
+        let cacheKey = hasher.finalize()
+        if let cached = Self.commentEmoteBoxCache[cacheKey] {
+            return cached
+        }
+        let ratio = side / max(size.width, size.height)
+        let width = size.width * ratio
+        let height = size.height * ratio
+        let box = CGSize(width: side, height: side)
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        format.scale = scale
+        let rendered = UIGraphicsImageRenderer(size: box, format: format).image { _ in
+            draw(in: CGRect(x: (side - width) / 2, y: (side - height) / 2, width: width, height: height))
+        }
+        if Self.commentEmoteBoxCache.count >= 256 {
+            Self.commentEmoteBoxCache.removeAll(keepingCapacity: true)
+        }
+        Self.commentEmoteBoxCache[cacheKey] = rendered
+        return rendered
+    }
+}
+
 actor EmoteImageLoader {
     static let shared = EmoteImageLoader()
+
+    enum Source: Hashable, Sendable { case resized, original }
 
     private static let maxEntries = 256
 
@@ -133,9 +168,11 @@ actor EmoteImageLoader {
         let url: String
         let heightTenths: Int
         let baselineHundredths: Int
+        let source: Source
 
-        init(_ urlString: String, height: CGFloat, baselineFromBottom: CGFloat) {
-            url = urlString
+        init(_ urlString: String, height: CGFloat, baselineFromBottom: CGFloat, source: Source) {
+            url = urlString.httpsURL
+            self.source = source
             heightTenths = Int((height * 10).rounded())
             baselineHundredths = Int((baselineFromBottom * 100).rounded())
         }
@@ -169,15 +206,16 @@ actor EmoteImageLoader {
     private var inflight: [CacheKey: Task<UIImage?, Never>] = [:]
 
     func image(
-        for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0, scale: CGFloat = 3.0
+        for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0, scale: CGFloat = 3.0,
+        source: Source = .resized
     ) async -> UIImage? {
-        let key = CacheKey(urlString, height: height, baselineFromBottom: baselineFromBottom)
+        let key = CacheKey(urlString, height: height, baselineFromBottom: baselineFromBottom, source: source)
         if let hit = resident.withLock({ $0.get(key) }) { return hit }
         if let task = inflight[key] { return await task.value }
 
         let task = Task.detached(priority: .utility) {
             await Self.loadAndDecode(
-                urlString: urlString, height: height, baselineFromBottom: baselineFromBottom, scale: scale
+                urlString: key.url, height: height, baselineFromBottom: baselineFromBottom, scale: scale, source: source
             )
         }
         inflight[key] = task
@@ -188,20 +226,21 @@ actor EmoteImageLoader {
     }
 
     nonisolated func residentImage(
-        for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0
+        for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0, source: Source = .resized
     ) -> UIImage? {
-        let key = CacheKey(urlString, height: height, baselineFromBottom: baselineFromBottom)
+        let key = CacheKey(urlString, height: height, baselineFromBottom: baselineFromBottom, source: source)
         return resident.withLock { $0.get(key) }
     }
 
     private nonisolated static func loadAndDecode(
-        urlString: String, height: CGFloat, baselineFromBottom: CGFloat, scale: CGFloat
+        urlString: String, height: CGFloat, baselineFromBottom: CGFloat, scale: CGFloat, source: Source
     ) async -> UIImage? {
         guard height > 0 else { return nil }
         let safeScale = scale.isFinite && scale > 0 ? scale : 3.0
-        let requested = urlString.biliResized(
+        // Comment stickers need the original alpha channel. The generic CDN thumbnail can add a matte.
+        let requested = source == .original ? urlString : urlString.biliResized(
             toPixel: CGSize(width: ceil(height * safeScale * 2), height: ceil(height * safeScale))
-        ).httpsURL
+        )
         guard let url = URL(string: requested) else { return nil }
         let cacheKey = url.cacheKey
         let cache = ImageCache.default

@@ -46,7 +46,9 @@ struct UIKitCommentFeedItem: Identifiable {
     let hasExplicitFingerprint: Bool
     let comment: CommentResult.CommentItem?
     let prefetchAvatarPointSize: CGFloat
-    let makeContent: @MainActor () -> AnyView
+    let makeContent: (@MainActor () -> AnyView)?
+    let makeNativeRow: (@MainActor () -> CommentRowView)?
+    let makeNativeView: (@MainActor () -> UIView)?
 
     init<ID: Hashable & Sendable, F: Hashable & Sendable, Content: View>(
         id: ID,
@@ -62,6 +64,8 @@ struct UIKitCommentFeedItem: Identifiable {
         self.comment = comment
         self.prefetchAvatarPointSize = prefetchAvatarPointSize
         self.makeContent = { AnyView(content()) }
+        self.makeNativeRow = nil
+        self.makeNativeView = nil
     }
 
     init<Content: View>(
@@ -78,7 +82,36 @@ struct UIKitCommentFeedItem: Identifiable {
         self.comment = comment
         self.prefetchAvatarPointSize = prefetchAvatarPointSize
         self.makeContent = { AnyView(content()) }
+        self.makeNativeRow = nil
+        self.makeNativeView = nil
     }
+    init<ID: Hashable & Sendable, F: Hashable & Sendable>(
+        id: ID, fingerprint: F, nativeView: @escaping @MainActor () -> UIView
+    ) {
+        self.id = AnyHashableSendable(id)
+        self.fingerprint = AnyHashableSendable(fingerprint)
+        self.hasExplicitFingerprint = true
+        self.comment = nil
+        self.prefetchAvatarPointSize = 36
+        self.makeContent = nil
+        self.makeNativeRow = nil
+        self.makeNativeView = nativeView
+    }
+
+    init(
+        comment: CommentResult.CommentItem, extraFingerprint: AnyHashableSendable? = nil,
+        prefetchAvatarPointSize: CGFloat = 36, nativeRow: @escaping @MainActor () -> CommentRowView
+    ) {
+        self.id = AnyHashableSendable(comment.rpid)
+        self.fingerprint = AnyHashableSendable(UIKitCommentItemFingerprint(comment, extra: extraFingerprint))
+        self.hasExplicitFingerprint = true
+        self.comment = comment
+        self.prefetchAvatarPointSize = prefetchAvatarPointSize
+        self.makeContent = nil
+        self.makeNativeRow = nativeRow
+        self.makeNativeView = nil
+    }
+
 }
 
 enum UIKitCommentPrefetchExtractor {
@@ -94,6 +127,7 @@ enum UIKitCommentPrefetchExtractor {
     static func coverRequests(
         for comment: CommentResult.CommentItem,
         avatarPointSize: CGFloat,
+        contentWidth: CGFloat = CommentMediaMetrics.maxWidth,
         scale: CGFloat
     ) -> [UIKitCoverPipeline.CoverRequest] {
         var requests: [UIKitCoverPipeline.CoverRequest] = []
@@ -108,63 +142,13 @@ enum UIKitCommentPrefetchExtractor {
             requests.append(authorAvatar)
         }
 
-        appendPictureRequests(for: comment, scale: safeScale, into: &requests)
-
-        for reply in (comment.replies ?? []).prefix(3) {
-            let replyAvatar = UIKitCoverPipeline.avatarRequest(
-                urlString: reply.member.avatar.httpsURL,
-                pointSize: 30,
-                scale: safeScale
-            )
-            if replyAvatar.url != nil {
-                requests.append(replyAvatar)
-            }
-        }
+        requests += UIKitDynamicDrawGridView.coverRequests(
+            for: CommentRowView.mediaItems(comment).map { .init(url: $0.url, pixelSize: $0.pixelSize) },
+            availableWidth: contentWidth, maxWidth: CommentMediaMetrics.maxWidth, commentLayout: true, scale: safeScale
+        )
         return requests
     }
 
-    @MainActor
-    private static func appendPictureRequests(
-        for comment: CommentResult.CommentItem,
-        scale: CGFloat,
-        into requests: inout [UIKitCoverPipeline.CoverRequest]
-    ) {
-        let media = CommentRowView.mediaItems(comment)
-        guard !media.isEmpty else { return }
-
-        let geometry = CommentMediaMetrics.gridGeometry(
-            count: media.count,
-            singlePixelSize: media.first?.pixelSize,
-            width: CommentMediaMetrics.maxWidth,
-            spacing: CommentMediaMetrics.gridSpacing
-        )
-
-        for (index, item) in media.prefix(9).enumerated() {
-            let box = index < geometry.frames.count ? geometry.frames[index].size : .zero
-            guard box.width > 1, box.height > 1 else { continue }
-            if item.isGIF {
-                requests.append(UIKitCoverPipeline.CoverRequest(
-                    url: item.url,
-                    requestBox: box,
-                    scale: scale,
-                    displayMode: .fill,
-                    sourceURL: item.url.absoluteString
-                ))
-                continue
-            }
-            let cropped = media.count > 1 || geometry.singleCropsToBox
-            let request = UIKitCoverPipeline.request(
-                urlString: item.url.absoluteString,
-                drawnBox: box,
-                displayMode: cropped ? .fill : .entire,
-                requestsServerCrop: cropped && !item.isLongImage,
-                scale: scale
-            )
-            if request.url != nil {
-                requests.append(request)
-            }
-        }
-    }
 }
 
 @MainActor

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct CommentThreadTarget: Identifiable {
     struct Identity: Hashable {
@@ -17,6 +18,7 @@ struct CommentThreadTarget: Identifiable {
 
 struct CommentThreadView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.commentThreadNavigationSession) private var navigationSession
     private var isRegularWidth: Bool { sizeClass == .regular }
 
     let oid: Int
@@ -27,15 +29,22 @@ struct CommentThreadView: View {
     var isStandalonePage = true
     var onAvatarTap: ((Int) -> Void)?
     var onComposerExpansionChanged: ((Bool) -> Void)? = nil
+    var isNavigationCurrent: () -> Bool = { true }
+    var onNavigationExit: (() -> Void)? = nil
 
-    @State private var thread = CommentThreadStore()
+    var retainedStore: CommentThreadStore?
+    @State private var localStore = CommentThreadStore()
+
+    private var thread: CommentThreadStore { retainedStore ?? localStore }
 
     private struct ComposerCapture {
         let store: CommentThreadStore
         let source: CommentThreadStore.Context
         let context: CommentComposerUploadOwner.Context
+        let navigation: CommentThreadNavigationSession?
     }
     @State private var didScrollToHighlight = false
+    @State private var isLocatingHighlight = false
     @State private var locatedHighlightRpid: Int?
     @State private var highlightedReplyRpid: Int?
     @State private var highlightClearTask: Task<Void, Never>?
@@ -44,6 +53,10 @@ struct CommentThreadView: View {
     @State private var composerFocus = CommentComposerFocus()
     @AppMotion private var motion
     @Environment(AppCoordinator.self) private var coordinator
+
+    private var navigationAllowsInteraction: Bool {
+        navigationSession?.isActive != false && isNavigationCurrent()
+    }
 
     private var threadContext: CommentThreadStore.Context {
         CommentThreadStore.Context(oid: oid, root: rootComment, type: type)
@@ -91,23 +104,25 @@ struct CommentThreadView: View {
             UIKitCommentFeedItem(
                 comment: reply,
                 extraFingerprint: AnyHashableSendable(thread.commentsClosed),
-                prefetchAvatarPointSize: 30
-            ) {
-                replyRow(reply, composer: composer)
-            }
+                prefetchAvatarPointSize: 30,
+                nativeRow: { replyRow(reply, composer: composer) }
+            )
         }
-        let showsInitialSkeletons = thread.isLoading && thread.replies.isEmpty && !thread.commentsClosed
+        let showsInitialSkeletons = !thread.commentsClosed
+            && thread.replies.isEmpty
+            && (thread.isLoading || (!thread.loadFeedback.hasLoaded && thread.loadFeedback.failure == nil))
         let hasMoreReplies = thread.totalReplies.map { thread.replies.count < $0 } ?? !thread.loadFeedback.hasLoaded
         let showsFooter = !showsInitialSkeletons && (
             thread.commentsClosed || thread.isLoading || thread.loadFeedback.failure != nil
                 || thread.replies.isEmpty || hasMoreReplies
         )
         let composerVisible = AuthManager.shared.isLoggedIn && oid > 0 && !thread.commentsClosed
+        let nativeFooter = nativeFooterView(isVisible: showsFooter, hasMore: hasMoreReplies)
 
         UIKitCommentFeedCollectionView(
             headerItems: headerItems,
             items: replyItems,
-            footerContent: showsFooter ? AnyView(threadFooterView(hasMore: hasMoreReplies)) : nil,
+            nativeFooter: nativeFooter,
             footerFingerprint: showsFooter ? AnyHashableSendable(ThreadFooterFingerprint(
                 commentsClosed: thread.commentsClosed,
                 hasLoaded: thread.loadFeedback.hasLoaded,
@@ -140,9 +155,38 @@ struct CommentThreadView: View {
                 Task { await thread.perform(request) }
             }
         )
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .modifier(CommentThreadSurfaceBackground(isStandalonePage: isStandalonePage))
         .navigationTitle("Thread")
         .navigationBarTitleDisplayMode(.inline)
+        .overlay {
+            if composerVisible, isComposerExpanded {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        composerFocus.dismiss()
+                        isComposerExpanded = false
+                    }
+            }
+        }
+        .overlay(alignment: .top) {
+            if isLocatingHighlight {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Locating comment…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .padding(.top, 8)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .bottom) {
             if composerVisible {
                 threadComposer(composer: composer)
@@ -154,6 +198,14 @@ struct CommentThreadView: View {
                 await thread.loadMore(in: threadContext)
             }
             await scrollToHighlight(generation: generation)
+        }
+        .onAppear {
+            if let onNavigationExit { navigationSession?.setExitHandler(onNavigationExit) }
+        }
+        .onChange(of: navigationAllowsInteraction) { _, active in
+            guard !active else { return }
+            composerFocus.dismiss()
+            isComposerExpanded = false
         }
         .onDisappear {
             highlightClearTask?.cancel()
@@ -175,15 +227,17 @@ struct CommentThreadView: View {
     }
 
     private func threadComposer(composer: ComposerCapture) -> some View {
-        CollapsibleComposer(
-            text: composerText(for: composer),
-            pictures: composerPictures(for: composer),
+        let draft = composer.store.draftAccess(in: composer.source, expected: composer.context)
+        return CollapsibleComposer(
+            text: draft.text,
+            pictures: draft.pictures,
             placeholder: CommentComposerBar.replyPlaceholder(
                 to: thread.replyTarget?.member.uname ?? rootComment.member.uname
             ),
             replyBanner: thread.replyTarget.map { CommentComposerBar.replyBannerText(for: $0.member.uname) },
             isSending: thread.isSending,
-            sendError: composerCanInteract(composer) ? thread.sendError : nil,
+            sendFeedback: composerCanInteract(composer) ? thread.sendFeedback : nil,
+            sendCooldown: thread.sendCooldown,
             focus: composerFocus,
             onCancelReply: {
                 guard composerCanInteract(composer) else { return }
@@ -193,59 +247,52 @@ struct CommentThreadView: View {
                 composerFocus.dismiss()
             },
             onSend: { sendReply(from: composer) },
-            uploadScope: composerUploadScope(for: composer),
-            isInteractionCurrent: { composerCanInteract(composer) },
+            onCheckDelivery: {
+                guard composerCanInteract(composer), draft.isEditorCurrent() else { return }
+                composerFocus.dismiss()
+                isComposerExpanded = false
+                if let request = composer.store.prepareRefresh(in: composer.source) {
+                    Task {
+                        let result = await composer.store.perform(request)
+                        guard result.signature != nil, composerCanInteract(composer), draft.isEditorCurrent() else { return }
+                        composer.store.acknowledgeDeliveryCheck(in: composer.source, expected: composer.context)
+                    }
+                }
+            },
+            uploadScope: draft.uploadScope,
+            isInteractionCurrent: { composerCanInteract(composer) && draft.isEditorCurrent() },
+            selection: draft.selection,
             expansion: $isComposerExpanded,
             ignoresContainerBottomSafeArea: ignoresComposerContainerBottomSafeArea
         )
     }
 
     private func threadHeaderItems(composer: ComposerCapture) -> [UIKitCommentFeedItem] {
-        let rootItem = UIKitCommentFeedItem(
-            id: "thread-root-\(rootComment.rpid)",
-            fingerprint: UIKitCommentItemFingerprint(rootComment)
-        ) {
-            CommentThreadRootRow(
-                comment: rootComment,
-                upMid: upMid,
+        let rootItem = UIKitCommentFeedItem(comment: rootComment, nativeRow: {
+            CommentRowView(
+                comment: rootComment, upMid: upMid, showsInlineReplies: false, bypassContentFilter: true,
                 onReply: { _ in beginReply(to: nil, from: composer) },
-                onImageTap: { item in previewImages = item },
-                onAvatarTap: onAvatarTap
+                onImageTap: { previewImages = $0 }, onAvatarTap: onAvatarTap
             )
-        }
+        })
         let subheaderFingerprint = ThreadSubheaderFingerprint(
             replyTotal: rootComment.rcount + thread.postedCount
         )
         let subheaderItem = UIKitCommentFeedItem(
-            id: "thread-replies-header",
-            fingerprint: subheaderFingerprint
-        ) {
-            VStack(alignment: .leading, spacing: 8) {
-                Rectangle()
-                    .fill(AppFill.nested)
-                    .frame(height: 8)
-                    .padding(.horizontal, -AppSpacing.l)
-                HStack(spacing: 6) {
-                    Text("Thread Replies")
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                    Text("\(rootComment.rcount + thread.postedCount)")
-                        .font(.caption)
-                        .fontWeight(.medium)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.top, 8)
-                .padding(.bottom, 2)
-            }
-        }
+            id: "thread-replies-header", fingerprint: subheaderFingerprint,
+            nativeView: { CommentThreadHeader.makeSubtitle(count: rootComment.rcount + thread.postedCount) }
+        )
         return [rootItem, subheaderItem]
     }
 
-    @ViewBuilder
-    private func threadFooterView(hasMore: Bool) -> some View {
+    private func nativeFooterView(isVisible: Bool, hasMore: Bool) -> (@MainActor () -> UIView)? {
+        guard isVisible else { return nil }
+        return { threadFooterView(hasMore: hasMore) }
+    }
+
+    private func threadFooterView(hasMore: Bool) -> UIView {
         if thread.commentsClosed {
-            ContentUnavailableView("Replies are unavailable", systemImage: "bubble.left.and.bubble.right")
+            CommentLoadFeedbackView.closed("Replies are unavailable", symbol: "bubble.left.and.bubble.right")
         } else {
             CommentLoadFeedbackView(
                 feedback: thread.loadFeedback,
@@ -253,7 +300,7 @@ struct CommentThreadView: View {
                 isEmpty: thread.replies.isEmpty,
                 hasMore: hasMore,
                 retry: retryReplies
-            )
+            ).makeView()
         }
     }
 
@@ -262,18 +309,12 @@ struct CommentThreadView: View {
         Task { await thread.perform(request) }
     }
 
-    private func replyRow(
-        _ reply: CommentResult.CommentItem,
-        composer: ComposerCapture
-    ) -> some View {
-        CommentThreadReplyRow(
-            reply: reply,
-            upMid: upMid,
-            isRegularWidth: isRegularWidth,
-            commentsClosed: thread.commentsClosed,
-            onAvatarTap: openProfile,
-            onBeginReply: AuthManager.shared.isLoggedIn ? { beginReply(to: reply, from: composer) } : nil,
-            onDelete: { thread.removeReply(rpid: reply.rpid) }
+    private func replyRow(_ reply: CommentResult.CommentItem, composer: ComposerCapture) -> CommentRowView {
+        CommentRowView(
+            comment: reply, upMid: upMid, showsInlineReplies: false,
+            onReply: AuthManager.shared.isLoggedIn && !thread.commentsClosed ? { _ in beginReply(to: reply, from: composer) } : nil,
+            onImageTap: { previewImages = $0 }, onAvatarTap: openProfile,
+            onDelete: { thread.removeReply(rpid: reply.rpid) }, avatarSize: 30, showsPinned: false, isThreadReply: true
         )
     }
 
@@ -296,7 +337,9 @@ struct CommentThreadView: View {
 
 private extension CommentThreadView {
     private var composerCapture: ComposerCapture {
-        ComposerCapture(store: thread, source: threadContext, context: thread.composerContext)
+        ComposerCapture(
+            store: thread, source: threadContext, context: thread.composerContext, navigation: navigationSession
+        )
     }
 
     private func composerIsCurrent(_ captured: ComposerCapture) -> Bool {
@@ -306,37 +349,14 @@ private extension CommentThreadView {
     }
 
     private func composerCanInteract(_ captured: ComposerCapture) -> Bool {
-        composerIsCurrent(captured) && !captured.store.commentsClosed
-    }
-
-    private func composerUploadScope(for captured: ComposerCapture) -> CommentComposerUploadScope {
-        CommentComposerUploadScope(
-            owner: captured.store.commentUpload, context: captured.context,
-            isCurrent: { composerIsCurrent(captured) },
-            onAdmission: {
-                captured.store.imageSelectionWasAdmitted(in: captured.source, expected: captured.context)
-            }
-        )
-    }
-
-    private func composerText(for captured: ComposerCapture) -> Binding<String> {
-        Binding(get: { captured.store.commentText }, set: { value in
-            guard composerIsCurrent(captured) else { return }
-            captured.store.commentText = value
-        })
-    }
-
-    private func composerPictures(for captured: ComposerCapture) -> Binding<[ComposedPicture]> {
-        Binding(get: { captured.store.commentPictures }, set: { value in
-            guard composerIsCurrent(captured) else { return }
-            captured.store.commentPictures = value
-        })
+        captured.navigation?.isActive != false && isNavigationCurrent()
+            && composerIsCurrent(captured) && !captured.store.commentsClosed
     }
 
     private func sendReply(from captured: ComposerCapture) {
         guard composerCanInteract(captured) else { return }
         captured.store.sendReply(in: captured.source, expectedComposer: captured.context) {
-            guard composerIsCurrent(captured) else { return }
+            guard composerCanInteract(captured) else { return }
             composerFocus.dismiss()
             isComposerExpanded = false
         }
@@ -360,9 +380,15 @@ private extension CommentThreadView {
         guard highlightMayContinue(generation: generation, target: target, pages: 0, detail: nil) else { return }
 
         guard target != rootComment.rpid else {
+            applyLocatedHighlight(target, generation: generation, pages: 0, detail: nil)
             logHighlight(.targetIsRoot, target: target, pages: 0, detail: nil)
             return
         }
+
+        if !thread.replies.contains(where: { $0.rpid == target }) {
+            isLocatingHighlight = true
+        }
+        defer { isLocatingHighlight = false }
 
         var pagesFetched = 0
         var consecutiveStalls = 0
@@ -376,6 +402,7 @@ private extension CommentThreadView {
             if let total = thread.totalReplies, thread.replies.count >= total {
                 logHighlight(.endOfThread, target: target, pages: pagesFetched,
                              detail: "loaded=\(thread.replies.count)/\(total)")
+                AppNoticeCenter.shared.show(String(localized: "Target reply is unavailable"), style: .warning)
                 return
             }
 
@@ -388,6 +415,9 @@ private extension CommentThreadView {
             case .failed, .cancelled, .superseded, .closed:
                 logHighlight(highlightExit(for: outcome), target: target, pages: pagesFetched,
                              detail: lastSignature)
+                if case .failed = outcome {
+                    AppNoticeCenter.shared.show(String(localized: "Target reply is unavailable"), style: .warning)
+                }
                 return
 
             case .skipped:
@@ -403,6 +433,7 @@ private extension CommentThreadView {
                 guard !isRepeat(signature, of: &lastSignature, count: &repeatedSignatures) else {
                     logHighlight(.repeatedResponse, target: target,
                                  pages: pagesFetched, detail: signature)
+                    AppNoticeCenter.shared.show(String(localized: "Target reply is unavailable"), style: .warning)
                     return
                 }
             }
@@ -410,6 +441,7 @@ private extension CommentThreadView {
             guard consecutiveStalls <= Self.highlightStallTolerance else {
                 logHighlight(.noProgress, target: target, pages: pagesFetched,
                              detail: lastSignature)
+                AppNoticeCenter.shared.show(String(localized: "Target reply is unavailable"), style: .warning)
                 return
             }
             if consecutiveStalls > 0 {
@@ -426,7 +458,7 @@ private extension CommentThreadView {
         highlightedReplyRpid = target
         highlightClearTask?.cancel()
         highlightClearTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .milliseconds(2800))
             guard !Task.isCancelled else { return }
             highlightedReplyRpid = nil
         }
@@ -502,109 +534,6 @@ private struct ThreadFooterFingerprint: Hashable, Sendable {
     let isLoading: Bool
     let isEmpty: Bool
     let hasMore: Bool
-}
-
-private struct CommentThreadRootRow: View {
-    let comment: CommentResult.CommentItem
-    let upMid: Int?
-    let onReply: (CommentResult.CommentItem) -> Void
-    let onImageTap: (ImagePreviewItem) -> Void
-    let onAvatarTap: ((Int) -> Void)?
-
-    @Environment(\.rowCardColumnWidth) private var envColumnWidth
-
-    var body: some View {
-        CommentRowView(
-            comment: comment,
-            upMid: upMid,
-            showsInlineReplies: false,
-            bypassContentFilter: true,
-            onReply: onReply,
-            onImageTap: onImageTap,
-            onAvatarTap: onAvatarTap
-        )
-        .rowCardColumnWidth(envColumnWidth.flatMap { $0 > 24 ? $0 - 24 : nil })
-        .padding(12)
-    }
-}
-
-private struct CommentThreadReplyRow: View {
-    let reply: CommentResult.CommentItem
-    let upMid: Int?
-    let isRegularWidth: Bool
-    let commentsClosed: Bool
-    let onAvatarTap: (Int) -> Void
-    let onBeginReply: (() -> Void)?
-    let onDelete: () -> Void
-
-    @State private var actionState = CommentActionState()
-
-    private var replyAction: ((CommentResult.CommentItem) -> Void)? {
-        guard AuthManager.shared.isLoggedIn, !commentsClosed, let onBeginReply else { return nil }
-        return { _ in onBeginReply() }
-    }
-
-    var body: some View {
-        let _ = actionState.syncReplyHandler(replyAction)
-        ContentFilterCommentRowContainer(comment: reply) {
-            CommentAIFilterRowContainer(comment: reply, upMid: upMid) { aiAssessment, onInspectAI in
-                rowBody(aiAssessment: aiAssessment, onInspectAI: onInspectAI)
-            }
-        }
-    }
-
-    private func rowBody(
-        aiAssessment: CommentAIAssessment?,
-        onInspectAI: @escaping () -> Void
-    ) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            AvatarImage(urlString: reply.member.avatar.httpsURL, size: 30)
-                .contentShape(Circle())
-                .onTapGesture { onAvatarTap(reply.mid) }
-
-            VStack(alignment: .leading, spacing: 4) {
-                CommentAuthorHeader(
-                    comment: reply,
-                    upMid: upMid,
-                    actionState: actionState,
-                    onDelete: onDelete,
-                    aiAssessment: aiAssessment,
-                    onInspectAI: onInspectAI
-                )
-
-                EmoteText(
-                    message: reply.content.displayMessage,
-                    emotes: CommentRowView.emoteMap(reply),
-                    links: reply.content.resolvedLinks,
-                    font: .app(AppTypeScale.style(.commentBody, isRegularWidth: isRegularWidth)),
-                    collapsedLineLimit: 6,
-                    detectTimestamps: true
-                )
-                .lineSpacing(2)
-                .modifier(TapToReply(action: onBeginReply))
-                .padding(.top, 2)
-                .padding(.bottom, 3)
-
-                if reply.upAction?.like == true {
-                    UPLikedTag()
-                }
-
-                if let vote = reply.content.vote, let voteId = vote.id {
-                    VoteCardView(voteId: voteId, initialTitle: vote.title)
-                }
-
-                HStack(spacing: 20) {
-                    CommentLikeButton(comment: reply, state: actionState)
-                    CommentDislikeButton(comment: reply, state: actionState)
-                    if AuthManager.shared.isLoggedIn, !commentsClosed, let onBeginReply {
-                        CommentReplyActionButton(action: onBeginReply)
-                    }
-                    Spacer()
-                }
-            }
-        }
-        .commentContextActions(reply, state: actionState, onReply: replyAction, onDelete: onDelete)
-    }
 }
 
 private struct CommentThreadSurfaceBackground: ViewModifier {

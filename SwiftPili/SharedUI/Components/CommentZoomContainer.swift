@@ -45,6 +45,15 @@ final class CommentZoomAnchors {
     var sourceProvider: (@MainActor () -> UIView?)?
     var crossDissolvesWithoutSource = false
 
+    func setRegion(_ view: UIView, for role: CommentZoomRegion.Role) {
+        switch role {
+        case .header: header = view
+        case .closeControl: closeControl = view
+        case .backControl: backControl = view
+        case .sortControl: sortControl = view
+        }
+    }
+
     var transitionSource: UIView? {
         if let sourceProvider { return sourceProvider() }
         return source
@@ -97,12 +106,7 @@ struct CommentZoomRegion: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) { register(view) }
 
     private func register(_ view: UIView) {
-        switch role {
-        case .header: anchors.header = view
-        case .closeControl: anchors.closeControl = view
-        case .backControl: anchors.backControl = view
-        case .sortControl: anchors.sortControl = view
-        }
+        anchors.setRegion(view, for: role)
     }
 }
 
@@ -196,6 +200,8 @@ private struct CommentZoomMountedHost<Destination: View>: View {
             onDismissed: onDismissed
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea(.container, edges: .bottom)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 }
 
@@ -213,6 +219,8 @@ struct CommentDrawerRoot<Destination: View>: View {
         destination
             .appNoticeOverlay(bottomPadding: 64)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             .environment(coordinator)
             .environment(noticeCenter)
             .environment(\.appNoticeCenter, noticeCenter)

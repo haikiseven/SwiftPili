@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 
@@ -10,6 +11,31 @@ struct CommentZoomEnvironment<Content: View>: View {
     }
 }
 
+@MainActor
+@Observable
+final class CommentThreadNavigationSession {
+    private(set) var isActive = true
+    @ObservationIgnored private var exitHandler: (() -> Void)?
+
+    // The editor can persist its caret here before focus is dismissed on a committed exit.
+    func setExitHandler(_ handler: @escaping () -> Void) {
+        guard isActive else { return }
+        exitHandler = handler
+    }
+
+    func end() {
+        guard isActive else { return }
+        isActive = false
+        let handler = exitHandler
+        exitHandler = nil
+        handler?()
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var commentThreadNavigationSession: CommentThreadNavigationSession?
+}
+
 private typealias ReplyZoomContext = UIViewController.Transition.ZoomSourceViewProviderContext
 
 struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControllerRepresentable {
@@ -19,6 +45,8 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
     let root: Root
     let destination: Destination
     var ownsKeyboardSafeArea = true
+    var allowsEmbeddedInteractivePop = false
+    var destinationID: CommentThreadTarget.Identity?
     let onDismissed: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -31,6 +59,7 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
         controller.view.clipsToBounds = true
         controller.allowsInteractivePop = ownsKeyboardSafeArea
         controller.delegate = context.coordinator
+        context.coordinator.installEmbeddedPopGesture(on: controller.view)
         controller.onAppearance = { [weak coordinator = context.coordinator] in coordinator?.reconcile() }
         return controller
     }
@@ -45,6 +74,8 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
             configuration: CommentReplyZoomConfiguration(
                 reducesMotion: motion.reducesGeometry,
                 ownsKeyboardSafeArea: ownsKeyboardSafeArea,
+                allowsEmbeddedInteractivePop: allowsEmbeddedInteractivePop,
+                destinationID: destinationID,
                 onDismissed: onDismissed
             ),
             root: CommentZoomEnvironment(content: root, values: environment),
@@ -58,18 +89,25 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
     }
 
     @MainActor
-    final class Coordinator: NSObject, UINavigationControllerDelegate, CommentZoomDismissalHost {
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIGestureRecognizerDelegate,
+        CommentZoomDismissalHost {
         private weak var navigation: UINavigationController?
         private weak var intent: CommentZoomPresentation?
         private var root: UIHostingController<CommentZoomEnvironment<Root>>?
         private var destination: UIHostingController<CommentZoomEnvironment<Destination>>?
         private var destinationContent: CommentZoomEnvironment<Destination>?
+        private var destinationSession: CommentThreadNavigationSession?
+        private var requestedDestinationID: CommentThreadTarget.Identity?
+        private var hostedDestinationID: CommentThreadTarget.Identity?
+        private var allowsEmbeddedInteractivePop = false
+        private var embeddedPopInteraction: UIPercentDrivenInteractiveTransition?
         private var reducesMotion = false
         private var ownsKeyboardSafeArea = true
         private var onDismissed: (() -> Void)?
         private var isTransitioning = false
         private var transitionTarget: ObjectIdentifier?
         private var isProgrammaticPop = false
+        private var hasCommittedPop = false
         private var isRetired = false
         private var pendingAction: (destination: ObjectIdentifier, perform: @MainActor () -> Void)?
 
@@ -84,12 +122,16 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
             if self.intent !== intent {
                 self.intent?.detach(self)
                 cancelPendingAction()
+                destinationSession?.end()
                 self.intent = intent
                 intent.attach(self)
             }
             self.reducesMotion = configuration.reducesMotion
             self.ownsKeyboardSafeArea = configuration.ownsKeyboardSafeArea
+            self.allowsEmbeddedInteractivePop = configuration.allowsEmbeddedInteractivePop
             self.onDismissed = configuration.onDismissed
+            requestedDestinationID = configuration.destinationID
+            if !intent.isPresented { destinationSession?.end() }
             (navigation as? CommentReplyNavigationController)?.allowsInteractivePop = configuration.ownsKeyboardSafeArea
             destinationContent = destination
             let style: UIUserInterfaceStyle = root.values.colorScheme == .dark ? .dark : .light
@@ -102,7 +144,16 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
             applyCommentKeyboardSafeAreaPolicy(self.ownsKeyboardSafeArea, to: self.destination)
             let rootID = self.root.map(ObjectIdentifier.init)
             let isPopping = isTransitioning && (isProgrammaticPop || transitionTarget == rootID)
-            if !isPopping { self.destination?.rootView = destination }
+            if let controller = self.destination, !isPopping, intent.isPresented {
+                if requestedDestinationID != hostedDestinationID {
+                    destinationSession?.end()
+                    destinationSession = CommentThreadNavigationSession()
+                    hostedDestinationID = requestedDestinationID
+                }
+                if let destinationSession {
+                    controller.rootView = withNavigationSession(destination, session: destinationSession)
+                }
+            }
             if let controller = self.root {
                 controller.overrideUserInterfaceStyle = style
                 applyCommentKeyboardSafeAreaPolicy(self.ownsKeyboardSafeArea, to: controller)
@@ -126,7 +177,12 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
                 cancelPendingAction()
                 guard destination == nil, navigation.topViewController === root,
                       let destinationContent else { return }
-                let controller = makeDestination(content: destinationContent, anchors: intent.anchors)
+                let session = CommentThreadNavigationSession()
+                let controller = makeDestination(
+                    content: withNavigationSession(destinationContent, session: session), anchors: intent.anchors
+                )
+                destinationSession = session
+                hostedDestinationID = requestedDestinationID
                 destination = controller
                 isProgrammaticPop = false
                 isTransitioning = true
@@ -136,6 +192,7 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
             } else if let destination, navigation.topViewController === destination {
                 isProgrammaticPop = true
                 isTransitioning = true
+                commitPop()
                 navigation.popToViewController(
                     root, animated: animated
                 )
@@ -145,6 +202,7 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
         func dismissThenPerform(_ action: @escaping @MainActor () -> Void) {
             guard !isRetired, let intent else { return }
             intent.isPresented = false
+            destinationSession?.end()
             guard let destination else {
                 action()
                 return
@@ -154,6 +212,79 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
         }
 
         func cancelPendingAction() { pendingAction = nil }
+
+        private func withNavigationSession(
+            _ content: CommentZoomEnvironment<Destination>, session: CommentThreadNavigationSession
+        ) -> CommentZoomEnvironment<Destination> {
+            var values = content.values
+            values.commentThreadNavigationSession = session
+            return CommentZoomEnvironment(content: content.content, values: values)
+        }
+
+        private func commitPop() {
+            guard !hasCommittedPop else { return }
+            hasCommittedPop = true
+            if intent?.isPresented == true { intent?.isPresented = false }
+            destinationSession?.end()
+        }
+
+        func installEmbeddedPopGesture(on view: UIView) {
+            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handleEmbeddedPop))
+            recognizer.maximumNumberOfTouches = 1
+            recognizer.delegate = self
+            view.addGestureRecognizer(recognizer)
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard allowsEmbeddedInteractivePop, !ownsKeyboardSafeArea, !isRetired, !isTransitioning,
+                  intent?.isPresented == true, destinationSession?.isActive == true,
+                  let navigation, navigation.transitionCoordinator == nil,
+                  let destination, navigation.topViewController === destination,
+                  let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
+            return isLeadingEdgeHorizontalSwipe(pan, in: view)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            otherGestureRecognizer.view is UIScrollView
+        }
+
+        @objc private func handleEmbeddedPop(_ pan: UIPanGestureRecognizer) {
+            guard let navigation, let view = pan.view else { return }
+            let direction: CGFloat = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+            let distance = pan.translation(in: view).x * direction
+            let progress = min(max(distance / max(view.bounds.width, 1), 0), 1)
+            switch pan.state {
+            case .began:
+                let interaction = UIPercentDrivenInteractiveTransition()
+                embeddedPopInteraction = interaction
+                if navigation.popViewController(animated: true) == nil { embeddedPopInteraction = nil }
+            case .changed:
+                embeddedPopInteraction?.update(progress)
+            case .ended, .cancelled, .failed:
+                guard let interaction = embeddedPopInteraction else { return }
+                let velocity = pan.velocity(in: view).x * direction
+                let shouldFinish = progress >= 0.4 ? velocity > -500 : progress >= 0.08 && velocity >= 500
+                if pan.state == .ended && shouldFinish {
+                    commitPop()
+                    interaction.finish()
+                } else {
+                    interaction.cancel()
+                }
+            default:
+                break
+            }
+        }
+
+        func navigationController(
+            _ navigationController: UINavigationController,
+            interactionControllerFor animationController: any UIViewControllerAnimatedTransitioning
+        ) -> (any UIViewControllerInteractiveTransitioning)? {
+            guard !isRetired, navigationController === navigation else { return nil }
+            return embeddedPopInteraction
+        }
 
         private func makeDestination(
             content: CommentZoomEnvironment<Destination>, anchors: CommentZoomAnchors
@@ -212,7 +343,11 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
                   toVC.preferredTransition == nil else {
                 return nil
             }
-            return CommentReplySlideAnimator(isPush: operation == .push, reducesMotion: reducesMotion)
+            let interaction = embeddedPopInteraction
+            return CommentReplySlideAnimator(isPush: operation == .push, reducesMotion: reducesMotion) { [weak self] completed in
+                guard !completed, let self, let interaction, self.embeddedPopInteraction === interaction else { return }
+                self.restoreCancelledPop()
+            }
         }
 
         func navigationController(
@@ -222,7 +357,33 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
             guard !isRetired, navigationController === navigation else { return }
             isTransitioning = true
             transitionTarget = ObjectIdentifier(viewController)
+            if let root, viewController === root, let destination, !hasCommittedPop,
+               let transition = navigationController.transitionCoordinator, transition.initiallyInteractive,
+               transition.viewController(forKey: .from) === destination,
+               transition.viewController(forKey: .to) === root {
+                let session = destinationSession
+                transition.notifyWhenInteractionChanges { [weak self] context in
+                    guard let self, !self.isRetired, self.destinationSession === session,
+                          !context.isCancelled else { return }
+                    self.commitPop()
+                }
+                transition.animate(alongsideTransition: nil) { [weak self] context in
+                    guard let self, !self.isRetired, self.destinationSession === session,
+                          self.transitionTarget == ObjectIdentifier(root), context.isCancelled else { return }
+                    self.restoreCancelledPop()
+                }
+            }
             coordinateRootVisibility(in: navigationController, showing: viewController, animated: animated)
+        }
+
+        private func restoreCancelledPop() {
+            restoreRootVisibility()
+            embeddedPopInteraction = nil
+            transitionTarget = nil
+            isProgrammaticPop = false
+            isTransitioning = false
+            // UIKit is still unwinding the cancelled transition in its completion callback.
+            Task { @MainActor [weak self] in self?.reconcile() }
         }
 
         private func coordinateRootVisibility(
@@ -302,25 +463,31 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
             didShow viewController: UIViewController, animated: Bool
         ) {
             guard !isRetired, navigationController === navigation, let intent else { return }
+            if let destination, viewController === destination,
+               let root, transitionTarget == ObjectIdentifier(root) {
+                restoreCancelledPop()
+                return
+            }
             isTransitioning = false
-            let target = transitionTarget
             transitionTarget = nil
+            embeddedPopInteraction = nil
             if let destination, viewController === destination {
-                if let root, target == ObjectIdentifier(root) {
-                    cancelPendingAction()
-                    intent.isPresented = true
-                }
                 isProgrammaticPop = false
                 reconcile()
                 return
             }
             guard viewController === root, let destination,
                   !navigationController.viewControllers.contains(where: { $0 === destination }) else { return }
-            let reopen = isProgrammaticPop && intent.isPresented
+            // Some system transitions only report completion through didShow.
+            commitPop()
+            let reopen = intent.isPresented
             let action = !reopen && pendingAction?.destination == ObjectIdentifier(destination)
                 ? pendingAction?.perform : nil
             cancelPendingAction()
             self.destination = nil
+            destinationSession = nil
+            hostedDestinationID = nil
+            hasCommittedPop = false
             isProgrammaticPop = false
             if reopen {
                 reconcile()
@@ -334,6 +501,10 @@ struct CommentReplyZoomContainer<Root: View, Destination: View>: UIViewControlle
         func retire() {
             restoreRootVisibility()
             isRetired = true
+            destinationSession?.end()
+            destinationSession = nil
+            embeddedPopInteraction?.cancel()
+            embeddedPopInteraction = nil
             cancelPendingAction()
             intent?.detach(self)
             intent = nil
@@ -358,6 +529,8 @@ private struct CommentReplyRootVisibility {
 struct CommentReplyZoomConfiguration {
     let reducesMotion: Bool
     let ownsKeyboardSafeArea: Bool
+    let allowsEmbeddedInteractivePop: Bool
+    let destinationID: CommentThreadTarget.Identity?
     let onDismissed: () -> Void
 }
 
@@ -396,7 +569,7 @@ private final class CommentReplyNavigationController: UINavigationController, UI
             guard canBeginInteractivePop, let pan = gestureRecognizer as? UIPanGestureRecognizer else {
                 return false
             }
-            return isLeadingEdgeHorizontalSwipe(pan)
+            return isLeadingEdgeHorizontalSwipe(pan, in: pan.view ?? view)
         }
         return true
     }
@@ -417,21 +590,23 @@ private final class CommentReplyNavigationController: UINavigationController, UI
         return false
     }
 
-    private func isLeadingEdgeHorizontalSwipe(_ pan: UIPanGestureRecognizer) -> Bool {
-        guard let targetView = pan.view ?? view, targetView.bounds.width > 0 else { return false }
-        let isRTL = targetView.effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let translation = pan.translation(in: targetView)
-        let velocity = pan.velocity(in: targetView)
-        let startX = pan.location(in: targetView).x - translation.x
-        let edgeThreshold: CGFloat = 40
-        let isLeadingEdge = isRTL
-            ? startX >= targetView.bounds.width - edgeThreshold
-            : startX <= edgeThreshold
-        let isLeadingDirection = isRTL
-            ? velocity.x < -abs(velocity.y)
-            : velocity.x > abs(velocity.y)
-        return isLeadingEdge && isLeadingDirection
-    }
+}
+
+@MainActor
+private func isLeadingEdgeHorizontalSwipe(_ pan: UIPanGestureRecognizer, in view: UIView) -> Bool {
+    guard view.bounds.width > 0 else { return false }
+    let isRTL = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+    let translation = pan.translation(in: view)
+    let velocity = pan.velocity(in: view)
+    let startX = pan.location(in: view).x - translation.x
+    let edgeThreshold: CGFloat = 40
+    let isLeadingEdge = isRTL
+        ? startX >= view.bounds.width - edgeThreshold
+        : startX <= edgeThreshold
+    let isLeadingDirection = isRTL
+        ? velocity.x < -abs(velocity.y)
+        : velocity.x > abs(velocity.y)
+    return isLeadingEdge && isLeadingDirection
 }
 
 private func commentReplyDestinationSurface(ownsKeyboardSafeArea: Bool) -> UIColor {
@@ -444,19 +619,21 @@ private func applyCommentKeyboardSafeAreaPolicy<T: View>(
     to controller: UIHostingController<T>?
 ) {
     guard let controller else { return }
-    if !controller.safeAreaRegions.contains(.keyboard) {
-        controller.safeAreaRegions.insert(.keyboard)
-    }
+    // The comment composer is mounted directly on UIKit's `keyboardLayoutGuide`, so underlying
+    // comment lists and thread controllers must never resize/reload on keyboard or emote swaps.
+    controller.safeAreaRegions.remove(.keyboard)
 }
 
 @MainActor
 private final class CommentReplySlideAnimator: NSObject, UIViewControllerAnimatedTransitioning {
     private let isPush: Bool
     private let reducesMotion: Bool
+    private let onCompletion: (Bool) -> Void
 
-    init(isPush: Bool, reducesMotion: Bool) {
+    init(isPush: Bool, reducesMotion: Bool, onCompletion: @escaping (Bool) -> Void) {
         self.isPush = isPush
         self.reducesMotion = reducesMotion
+        self.onCompletion = onCompletion
         super.init()
     }
 
@@ -470,6 +647,7 @@ private final class CommentReplySlideAnimator: NSObject, UIViewControllerAnimate
               let fromView = transitionContext.view(forKey: .from) ?? fromVC.view,
               let toView = transitionContext.view(forKey: .to) ?? toVC.view else {
             transitionContext.completeTransition(false)
+            onCompletion(false)
             return
         }
 
@@ -485,6 +663,7 @@ private final class CommentReplySlideAnimator: NSObject, UIViewControllerAnimate
         }
 
         let width = targetFrame.width > 0 ? targetFrame.width : container.bounds.width
+        let slide = container.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -width : width
         UIView.performWithoutAnimation {
             toView.layoutIfNeeded()
             fromView.transform = .identity
@@ -492,14 +671,15 @@ private final class CommentReplySlideAnimator: NSObject, UIViewControllerAnimate
             if reducesMotion {
                 toView.transform = .identity
             } else {
-                toView.transform = CGAffineTransform(translationX: isPush ? width : -width, y: 0)
+                toView.transform = CGAffineTransform(translationX: isPush ? slide : -slide, y: 0)
             }
             toView.alpha = 0
         }
 
         let duration = transitionDuration(using: transitionContext)
-        let fromEndX = isPush ? -width : width
-        UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut]) {
+        let fromEndX = isPush ? -slide : slide
+        let curve: UIView.AnimationOptions = transitionContext.isInteractive ? .curveLinear : .curveEaseOut
+        UIView.animate(withDuration: duration, delay: 0, options: curve) {
             if !self.reducesMotion {
                 fromView.transform = CGAffineTransform(translationX: fromEndX, y: 0)
             }
@@ -516,6 +696,7 @@ private final class CommentReplySlideAnimator: NSObject, UIViewControllerAnimate
                 toView.removeFromSuperview()
             }
             transitionContext.completeTransition(completed)
+            self.onCompletion(completed)
         }
     }
 }

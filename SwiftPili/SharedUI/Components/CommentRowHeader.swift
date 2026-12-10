@@ -123,6 +123,14 @@ struct UPBadge: View {
 
     @MainActor
     static var inlineText: Text {
+        Text(verbatim: " ")
+            + Text(Image(uiImage: inlineImage))
+                .font(EmoteTextFont.inlineAttachment)
+                .baselineOffset(-1.5)
+    }
+
+    @MainActor
+    static var inlineImage: UIImage {
         let store = AccentStore.shared
         let cacheKey = "\(store.theme?.rawValue ?? "default"):\(store.scope.rawValue)"
         let image: UIImage
@@ -133,10 +141,7 @@ struct UPBadge: View {
             cachedInlineImage = (cacheKey, rendered)
             image = rendered
         }
-        return Text(verbatim: " ")
-            + Text(Image(uiImage: image))
-                .font(EmoteTextFont.inlineAttachment)
-                .baselineOffset(-1.5)
+        return image
     }
 
     private static func renderInlinePill(fill: UIColor) -> UIImage {

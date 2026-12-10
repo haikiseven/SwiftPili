@@ -6,6 +6,8 @@ struct UIKitCommentFeedConfiguration {
     var headerItems: [UIKitCommentFeedItem] = []
     var items: [UIKitCommentFeedItem] = []
     var footerContent: AnyView?
+    var nativeFooter: (@MainActor () -> UIView)?
+    var hasFooter: Bool { footerContent != nil || nativeFooter != nil }
     var footerFingerprint: AnyHashableSendable?
     var skeletonCount: Int = 0
     var highlightedItemID: AnyHashableSendable?
@@ -85,6 +87,7 @@ struct UIKitCommentFeedCollectionView: View {
         headerItems: [UIKitCommentFeedItem] = [],
         items: [UIKitCommentFeedItem],
         footerContent: AnyView? = nil,
+        nativeFooter: (@MainActor () -> UIView)? = nil,
         footerFingerprint: AnyHashableSendable? = nil,
         skeletonCount: Int = 0,
         highlightedItemID: AnyHashableSendable? = nil,
@@ -110,6 +113,7 @@ struct UIKitCommentFeedCollectionView: View {
             headerItems: headerItems,
             items: items,
             footerContent: footerContent,
+            nativeFooter: nativeFooter,
             footerFingerprint: footerFingerprint,
             skeletonCount: skeletonCount,
             highlightedItemID: highlightedItemID,
@@ -255,9 +259,10 @@ struct UIKitCommentFeedCollectionView: View {
     private var effectiveConfig: UIKitCommentFeedConfiguration {
         let filterStore = LocalContentFilterStore.shared
         _ = filterStore.revision
-        _ = filterStore.collapseFilteredComments
+        let collapseFiltered = filterStore.collapseFilteredComments
         _ = BlocklistManager.shared.isEnabled
         _ = BlocklistManager.shared.blockedMids
+        guard !collapseFiltered else { return config }
         let filteredItems = config.items.filter { item in
             guard let comment = item.comment else { return true }
             return !filterStore.shouldHideCommentCompletely(

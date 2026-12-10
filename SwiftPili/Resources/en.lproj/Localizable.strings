@@ -2317,3 +2317,36 @@
 "Rule Type" = "Rule Type";
 "Regular expression pattern" = "Regular expression pattern";
 "Keyword to block" = "Keyword to block";
+
+/* Comment composer recovery and attachments */
+"Comment not sent. Check your connection." = "Comment not sent. Check your connection.";
+"Comment couldn't be sent. Check what you wrote and try again." = "Comment couldn't be sent. Check what you wrote and try again.";
+"Sign in again to send your comment." = "Sign in again to send your comment.";
+"Too many attempts. Try again later." = "Too many attempts. Try again later.";
+"Couldn't confirm whether your comment was sent." = "Couldn't confirm whether your comment was sent.";
+"View comments" = "View comments";
+"Comment images" = "Comment images";
+"Image %lld" = "Image %lld";
+"Image upload failed" = "Image upload failed";
+"Retry upload" = "Retry upload";
+"Uploading image…" = "Uploading image…";
+"Manage comment images" = "Manage comment images";
+"An image failed to upload" = "An image failed to upload";
+"%lld images" = "%lld images";
+"Find someone you follow" = "Find someone you follow";
+"Hide mention suggestions" = "Hide mention suggestions";
+"Loading following" = "Loading following";
+"Couldn’t load people you follow." = "Couldn’t load people you follow.";
+"Find People" = "Find People";
+"Image preview" = "Image preview";
+"People you follow" = "People you follow";
+"Could not search following" = "Could not search following";
+"You are not following anyone yet." = "You are not following anyone yet.";
+"No matching people you follow" = "No matching people you follow";
+"Clear search" = "Clear search";
+"No Matching Moments" = "No Matching Moments";
+"None of the loaded moments match the selected filter." = "None of the loaded moments match the selected filter.";
+"Load More" = "Load More";
+"Deleted moments cannot be recovered." = "Deleted moments cannot be recovered.";
+"Locating comment…" = "Locating comment…";
+"Target reply is unavailable" = "Target reply is unavailable";
