@@ -9,6 +9,7 @@ struct DynamicsWaterfallSummary: Sendable {
         case video(VideoRouteTarget)
         case liveRoom(Int)
         case article(Int)
+        case url(URL)
         case post
     }
 
@@ -78,13 +79,16 @@ struct DynamicsWaterfallSummary: Sendable {
 
         let voteDesc = Self.clean(item.modules?.moduleDynamic?.additional?.vote?.desc)
             ?? Self.clean(item.orig?.item.modules?.moduleDynamic?.additional?.vote?.desc)
+        let pinnedText = Self.clean(item.modules?.moduleTag?.text)
+        let resolvedTopBadge: TopBadge? = extractedMedia.topBadge
+            ?? pinnedText.map { .label($0, isAccent: true) }
 
         return DynamicsWaterfallSummary(
             postID: postID,
             primaryTarget: isRepost ? .post : extractedMedia.target,
             coverURL: extractedMedia.coverURL,
             coverAspectRatio: extractedMedia.aspectRatio,
-            topBadge: extractedMedia.topBadge,
+            topBadge: resolvedTopBadge,
             bottomDuration: extractedMedia.bottomDuration,
             repostHeader: repostHeader,
             headlineText: headline,
@@ -212,6 +216,9 @@ struct DynamicsWaterfallSummary: Sendable {
             result.aspectRatio = 9.0 / 16.0
             result.topBadge = .label(String(localized: "Anime"), isAccent: true)
             result.headline = clean(pgc.title)
+            if !isRepost, let url = pgc.resolvedURL {
+                result.target = .url(url)
+            }
         } else if let liveRcmd = major.liveRcmd, liveRcmd.content != nil {
             let parsed = liveRcmd.parsed
             result.coverURL = clean(parsed.cover)?.httpsURL
@@ -229,6 +236,9 @@ struct DynamicsWaterfallSummary: Sendable {
             }
             result.headline = clean(common.title)
             result.body = clean(common.desc)
+            if !isRepost, let url = common.resolvedURL {
+                result.target = .url(url)
+            }
         } else {
             result.body = extractPlainBody(from: source)
         }
@@ -408,6 +418,8 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         var onOpenProfile: ((Int) -> Void)?
         var onRepost: (() -> Void)?
         var onLike: (() -> Void)?
+        var onCopyLink: (() -> Void)? = nil
+        var onDelete: (() -> Void)? = nil
     }
 
     private let platter = UIView()
@@ -430,6 +442,23 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private let authorNameLabel = UILabel()
     private let likeButton = UIButton(type: .custom)
 
+    private struct SurfaceStyleKey: Equatable {
+        let style: UIUserInterfaceStyle
+        let accentTheme: AccentTheme?
+        let accentScope: AccentScope
+    }
+
+    private struct LikeRenderKey: Equatable {
+        let liked: Bool
+        let count: Int
+        let style: UIUserInterfaceStyle
+        let accentTheme: AccentTheme?
+        let accentScope: AccentScope
+    }
+
+    private static let durationFont = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+    private static let likeSymbolConfig = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+
     private var activeCoverRequest: UIKitCoverPipeline.CoverRequest?
     private var activeAvatarRequest: UIKitCoverPipeline.CoverRequest?
     private weak var interactionStore: MomentInteractionStore?
@@ -437,6 +466,9 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private var currentSummary: DynamicsWaterfallSummary?
     private var currentFrames: DynamicsWaterfallMetrics.LayoutFrames?
     private var lastAppliedWidth: CGFloat = 0
+    private var lastSurfaceStyleKey: SurfaceStyleKey?
+    private var lastRenderedLikeState: LikeRenderKey?
+    private var durationBadgeSize: CGSize = .zero
     private var observationToken = UUID()
     private var actions = Actions()
 
@@ -675,17 +707,23 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     // MARK: - Subview Configuration
 
     private func applySurfaceColors() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        platter.backgroundColor = .secondarySystemGroupedBackground
+        let accentStore = AccentStore.shared
+        let styleKey = SurfaceStyleKey(
+            style: traitCollection.userInterfaceStyle,
+            accentTheme: accentStore.theme,
+            accentScope: accentStore.scope
+        )
+        guard lastSurfaceStyleKey != styleKey else { return }
+        lastSurfaceStyleKey = styleKey
+
+        let isDark = styleKey.style == .dark
+        platter.backgroundColor = .secondarySystemBackground
         platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
-        platter.layer.borderColor = UIColor.white
-            .withAlphaComponent(isDark ? 0.08 : 0.0)
-            .cgColor
-        if !isDark {
-            platter.layer.borderColor = UIColor.black.withAlphaComponent(0.06).cgColor
-        }
+        platter.layer.borderColor = isDark
+            ? UIColor.white.withAlphaComponent(0.08).cgColor
+            : UIColor.black.withAlphaComponent(0.06).cgColor
         avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
-        let accent = UIColor(AccentStore.shared.semanticAccent)
+        let accent = UIColor(accentStore.semanticAccent)
         repostLabel.textColor = accent
         pollIcon.tintColor = accent
     }
@@ -749,10 +787,16 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
             durationBadge.isHidden = false
             durationBadge.configure(
                 text: duration,
-                font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+                font: Self.durationFont
+            )
+            let textSize = (duration as NSString).size(withAttributes: [.font: Self.durationFont])
+            durationBadgeSize = CGSize(
+                width: ceil(textSize.width) + 10,
+                height: ceil(textSize.height) + 4
             )
         } else {
             durationBadge.isHidden = true
+            durationBadgeSize = .zero
         }
 
         if let badge = summary.topBadge {
@@ -787,13 +831,12 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private func layoutBadgesOnCover(coverFrame: CGRect) {
         guard !coverImageView.isHidden, coverFrame.height > 1 else { return }
 
-        if !durationBadge.isHidden {
-            let size = durationBadge.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        if !durationBadge.isHidden, durationBadgeSize.width > 0, durationBadgeSize.height > 0 {
             durationBadge.frame = CGRect(
-                x: coverFrame.maxX - size.width - 6,
-                y: coverFrame.maxY - size.height - 6,
-                width: size.width,
-                height: size.height
+                x: coverFrame.maxX - durationBadgeSize.width - 6,
+                y: coverFrame.maxY - durationBadgeSize.height - 6,
+                width: durationBadgeSize.width,
+                height: durationBadgeSize.height
             )
         }
 
@@ -859,14 +902,25 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         return (currentSummary?.fallbackLiked ?? false, currentSummary?.fallbackLikeCount ?? 0)
     }
 
-    private func refreshLikeAppearance() {
+    @discardableResult
+    private func refreshLikeAppearance() -> Bool {
         let state = currentLikeState()
-        let accent = UIColor(AccentStore.shared.semanticAccent)
+        let accentStore = AccentStore.shared
+        let renderKey = LikeRenderKey(
+            liked: state.liked,
+            count: state.count,
+            style: traitCollection.userInterfaceStyle,
+            accentTheme: accentStore.theme,
+            accentScope: accentStore.scope
+        )
+        guard lastRenderedLikeState != renderKey else { return false }
+        lastRenderedLikeState = renderKey
+
+        let accent = UIColor(accentStore.semanticAccent)
         let color: UIColor = state.liked ? accent : .secondaryLabel
-        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
         let image = UIImage(
             systemName: state.liked ? "heart.fill" : "heart",
-            withConfiguration: symbolConfig
+            withConfiguration: Self.likeSymbolConfig
         )
         var config = UIButton.Configuration.plain()
         config.image = image
@@ -883,6 +937,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         }
         likeButton.configuration = config
         likeButton.accessibilityLabel = String(localized: "Like")
+        return true
     }
 
     private func observeLikeState(token: UUID) {
@@ -892,8 +947,9 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.observationToken == token else { return }
-                self.refreshLikeAppearance()
-                self.setNeedsLayout()
+                if self.refreshLikeAppearance() {
+                    self.setNeedsLayout()
+                }
                 self.observeLikeState(token: token)
             }
         }
@@ -947,6 +1003,12 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
                     image: UIImage(systemName: "bubble.right")
                 ) { _ in onOpenPost() })
             }
+            if let onCopyLink = self.actions.onCopyLink {
+                children.append(UIAction(
+                    title: String(localized: "Copy Link"),
+                    image: UIImage(systemName: "link")
+                ) { _ in onCopyLink() })
+            }
             if let onRepost = self.actions.onRepost {
                 children.append(UIAction(
                     title: String(localized: "Repost"),
@@ -958,6 +1020,13 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
                     title: String(localized: "UP Space"),
                     image: UIImage(systemName: "person.circle")
                 ) { _ in onOpenProfile(mid) })
+            }
+            if let onDelete = self.actions.onDelete {
+                children.append(UIAction(
+                    title: String(localized: "Delete"),
+                    image: UIImage(systemName: "trash"),
+                    attributes: .destructive
+                ) { _ in onDelete() })
             }
             return UIMenu(children: children)
         }
@@ -980,7 +1049,7 @@ final class UIKitDynamicWaterfallSkeletonCell: UICollectionViewCell {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
 
-        platter.backgroundColor = .secondarySystemGroupedBackground
+        platter.backgroundColor = .secondarySystemBackground
         platter.layer.cornerRadius = VideoCardMetrics.cornerRadius
         platter.layer.cornerCurve = .continuous
         platter.clipsToBounds = true
@@ -1030,8 +1099,11 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
 
     var provider: MetricsProvider?
 
+    private static let stripeHeight: CGFloat = 512
+
     private var cachedAttributes: [IndexPath: UICollectionViewLayoutAttributes] = [:]
     private var orderedAttributes: [UICollectionViewLayoutAttributes] = []
+    private var stripeBuckets: [Int: [UICollectionViewLayoutAttributes]] = [:]
     private var contentHeight: CGFloat = 0
     private var lastPreparedWidth: CGFloat = 0
 
@@ -1054,10 +1126,21 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
         return floor((usable - totalSpacing) / CGFloat(max(1, cols)))
     }
 
+    private func indexAttribute(_ attr: UICollectionViewLayoutAttributes) {
+        cachedAttributes[attr.indexPath] = attr
+        orderedAttributes.append(attr)
+        let minStripe = Int(floor(attr.frame.minY / Self.stripeHeight))
+        let maxStripe = Int(floor(max(attr.frame.minY, attr.frame.maxY) / Self.stripeHeight))
+        for stripe in minStripe...maxStripe {
+            stripeBuckets[stripe, default: []].append(attr)
+        }
+    }
+
     override func prepare() {
         super.prepare()
         cachedAttributes.removeAll(keepingCapacity: true)
         orderedAttributes.removeAll(keepingCapacity: true)
+        stripeBuckets.removeAll(keepingCapacity: true)
         contentHeight = 0
 
         guard let collectionView, let provider else { return }
@@ -1084,8 +1167,7 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
                 let h = provider.peopleHeaderHeight()
                 let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
                 attr.frame = CGRect(x: Self.horizontalInset, y: currentY, width: fullWidth, height: h)
-                cachedAttributes[indexPath] = attr
-                orderedAttributes.append(attr)
+                indexAttribute(attr)
                 currentY = attr.frame.maxY + 8
 
             case "items", "skeletons":
@@ -1100,8 +1182,7 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
                         : provider.skeletonHeight(item, colWidth)
                     let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
                     attr.frame = CGRect(x: x, y: y, width: colWidth, height: h)
-                    cachedAttributes[indexPath] = attr
-                    orderedAttributes.append(attr)
+                    indexAttribute(attr)
                     colHeights[targetCol] = attr.frame.maxY + Self.rowSpacing
                 }
                 currentY = (colHeights.max() ?? currentY) + 4
@@ -1110,16 +1191,14 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
                 let indexPath = IndexPath(item: 0, section: section)
                 let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
                 attr.frame = CGRect(x: Self.horizontalInset, y: currentY + 12, width: fullWidth, height: 260)
-                cachedAttributes[indexPath] = attr
-                orderedAttributes.append(attr)
+                indexAttribute(attr)
                 currentY = attr.frame.maxY + 12
 
             default:
                 let indexPath = IndexPath(item: 0, section: section)
                 let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
                 attr.frame = CGRect(x: Self.horizontalInset, y: currentY, width: fullWidth, height: 64)
-                cachedAttributes[indexPath] = attr
-                orderedAttributes.append(attr)
+                indexAttribute(attr)
                 currentY = attr.frame.maxY
             }
         }
@@ -1133,7 +1212,24 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
     }
 
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
-        orderedAttributes.filter { $0.frame.intersects(rect) }
+        guard !orderedAttributes.isEmpty, rect.height > 0, rect.width > 0 else { return [] }
+        let minStripe = Int(floor(rect.minY / Self.stripeHeight))
+        let maxStripe = Int(floor(rect.maxY / Self.stripeHeight))
+        if minStripe == maxStripe {
+            guard let bucket = stripeBuckets[minStripe] else { return [] }
+            return bucket.filter { $0.frame.intersects(rect) }
+        }
+        var results: [UICollectionViewLayoutAttributes] = []
+        var seen: Set<IndexPath> = []
+        for stripe in minStripe...maxStripe {
+            guard let bucket = stripeBuckets[stripe] else { continue }
+            for attr in bucket where attr.frame.intersects(rect) {
+                if seen.insert(attr.indexPath).inserted {
+                    results.append(attr)
+                }
+            }
+        }
+        return results
     }
 
     override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {

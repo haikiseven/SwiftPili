@@ -30,6 +30,7 @@ struct DynamicCommentSheet: View {
     @State private var previewImages: ImagePreviewItem?
     @State private var sendError: String?
     @State private var commentFocus = CommentComposerFocus()
+    @State private var isComposerExpanded = false
     @Environment(\.dismiss) private var dismiss
     @Environment(AppCoordinator.self) private var coordinator
 
@@ -108,6 +109,16 @@ struct DynamicCommentSheet: View {
         }
         .allowsHitTesting(replyState.target == nil)
         .accessibilityHidden(replyState.target != nil)
+        .overlay {
+            if composerVisible, replyState.target == nil, isComposerExpanded {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        commentFocus.dismiss()
+                        isComposerExpanded = false
+                    }
+            }
+        }
         .overlay(alignment: .bottom) {
             if composerVisible, replyState.target == nil {
                 commentComposer
@@ -151,7 +162,8 @@ struct DynamicCommentSheet: View {
             onSend: { send(from: composer) },
             allowsCollapseAfterSend: allowsCollapseAfterCommentSend,
             uploadScope: commentUploadScope(for: composer),
-            isInteractionCurrent: { composerIsCurrent(composer) }
+            isInteractionCurrent: { composerIsCurrent(composer) },
+            observedExpansion: $isComposerExpanded
         )
     }
 
@@ -171,7 +183,7 @@ struct DynamicCommentSheet: View {
         )
         return UIKitCommentFeedCollectionView(
             items: items,
-            footerContent: footer.content,
+            nativeFooter: footer.makeView,
             footerFingerprint: footer.fingerprint,
             skeletonCount: showsInitialSkeletons ? 6 : 0,
             showsItemDividers: true,
@@ -196,6 +208,7 @@ struct DynamicCommentSheet: View {
                 }
             }
         )
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .contentLinks(presentsFeedback: false, handlesURLs: true, isCurrent: {
             source != nil && source == commentSource
         })
@@ -225,9 +238,9 @@ private extension DynamicCommentSheet {
             upMid: upMid, oid: oid ?? 0, type: commentType, sort: commentSort, lineage: lineage
         ))
         return visibleComments.map { comment in
-            UIKitCommentFeedItem(comment: comment, extraFingerprint: rowFingerprint) {
+            UIKitCommentFeedItem(comment: comment, extraFingerprint: rowFingerprint, nativeRow: {
                 commentRow(comment, source: source, composer: composer)
-            }
+            })
         }
     }
 
@@ -247,7 +260,7 @@ private extension DynamicCommentSheet {
         _ comment: CommentResult.CommentItem,
         source: CommentSource?,
         composer: CommentComposerCapture
-    ) -> some View {
+    ) -> CommentRowView {
         let threadOID = oid ?? 0
         let threadType = commentType
         return CommentRowView(

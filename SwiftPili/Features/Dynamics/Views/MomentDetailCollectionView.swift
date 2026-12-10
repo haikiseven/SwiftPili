@@ -94,11 +94,12 @@ struct MomentDetailCollectionActions {
     let onScrolledPastAuthorChanged: (Bool) -> Void
     let makeStateView: () -> AnyView
     let makeHeaderView: () -> AnyView
-    let makeCommentRow: (CommentResult.CommentItem) -> AnyView
+    let makeCommentRow: (CommentResult.CommentItem) -> CommentRowView
     let makeForwardRow: (DynamicForwardItem) -> AnyView
     let makeReactionRow: (MomentDetailViewModel.ReactionEntry) -> AnyView
     let makeReactionBanner: () -> AnyView
     let makeFooterView: () -> AnyView
+    let makeCommentFooter: @MainActor () -> UIView
 }
 
 @MainActor
@@ -189,7 +190,6 @@ enum MomentDetailCellKey: Hashable, Sendable {
 
 @MainActor
 final class MomentDetailStickyHeaderView: UICollectionReusableView {
-    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
     private let solidBackdrop = UIView()
     private let topHairline = UIView()
     private let bottomHairline = UIView()
@@ -198,9 +198,6 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-
-        blurView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(blurView)
 
         solidBackdrop.translatesAutoresizingMaskIntoConstraints = false
         solidBackdrop.backgroundColor = .systemBackground
@@ -213,10 +210,6 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
 
         let hairline = UIKitFeedLayoutMetrics.hairlineWidth
         NSLayoutConstraint.activate([
-            blurView.topAnchor.constraint(equalTo: topAnchor),
-            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
             solidBackdrop.topAnchor.constraint(equalTo: topAnchor),
             solidBackdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
             solidBackdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -263,11 +256,9 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
     }
 
     private func applyBackdropStyle() {
-        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
-        blurView.isHidden = reduceTransparency
-        solidBackdrop.isHidden = !reduceTransparency
+        solidBackdrop.backgroundColor = .systemBackground
         let sep = UIColor.separator.resolvedColor(with: traitCollection)
-        topHairline.backgroundColor = sep.withAlphaComponent(0.32)
-        bottomHairline.backgroundColor = sep.withAlphaComponent(0.45)
+        topHairline.backgroundColor = sep.withAlphaComponent(0.18)
+        bottomHairline.backgroundColor = sep.withAlphaComponent(0.28)
     }
 }

@@ -79,7 +79,7 @@ final class MomentDetailCollectionViewController: UIViewController,
         super.viewDidLoad()
         edgesForExtendedLayout = .all
         extendedLayoutIncludesOpaqueBars = true
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(collectionView)
         NSLayoutConstraint.activate([
@@ -307,7 +307,7 @@ private extension MomentDetailCollectionViewController {
     }
 
     func resolvedSideInset(effectiveWidth: CGFloat) -> CGFloat {
-        let outerMargin = AppSpacing.m
+        let outerMargin = AppSpacing.l
         let column = max(1, min(effectiveWidth - outerMargin * 2, ReadableWidth.feed))
         return max(outerMargin, ((effectiveWidth - column) / 2).rounded(.down))
     }
@@ -334,7 +334,7 @@ private extension MomentDetailCollectionViewController {
             )
         case .card:
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: AppSpacing.xs, leading: sideInset, bottom: AppSpacing.s, trailing: sideInset
+                top: AppSpacing.xs, leading: sideInset, bottom: AppSpacing.m, trailing: sideInset
             )
         case .interactions:
             section.supplementaryContentInsetsReference = .none
@@ -374,6 +374,11 @@ private extension MomentDetailCollectionViewController {
                 ))
             }
         )
+        let commentReg = UICollectionView.CellRegistration<UIKitCommentFeedCell, Int>(
+            handler: { [weak self] cell, _, rpid in
+                self?.configureCommentCell(cell, rpid: rpid)
+            }
+        )
         let skeletonReg = UICollectionView.CellRegistration<UIKitCommentSkeletonCell, Int> { cell, _, index in
             cell.configure(accessibilityLabel: index == 0 ? String(localized: "Loading comments") : nil)
         }
@@ -394,6 +399,8 @@ private extension MomentDetailCollectionViewController {
             switch key {
             case .card:
                 return item.map { collection.dequeueConfiguredReusableCell(using: cardReg, for: indexPath, item: $0) }
+            case .comment(let rpid):
+                return collection.dequeueConfiguredReusableCell(using: commentReg, for: indexPath, item: rpid)
             case .commentSkeleton(let idx):
                 return collection.dequeueConfiguredReusableCell(using: skeletonReg, for: indexPath, item: idx)
             default:
@@ -431,20 +438,34 @@ private extension MomentDetailCollectionViewController {
         }
     }
 
+    func configureCommentCell(_ cell: UIKitCommentFeedCell, rpid: Int) {
+        cell.backgroundColor = .clear
+        cell.contentView.backgroundColor = .clear
+        guard let comment = commentCache.byID[rpid], let actions else {
+            cell.contentConfiguration = nil
+            return
+        }
+        let divider = rpid != commentCache.orderedIDs.last
+        cell.contentConfiguration = NativeCommentCellConfiguration(
+            row: actions.makeCommentRow(comment),
+            openURL: { [weak self] url in self?.hostEnvironment.openURL(url) },
+            openProfile: actions.onOpenProfile,
+            divider: divider, dividerInset: 48,
+            topInset: rpid != commentCache.orderedIDs.first ? 11 : 0,
+            bottomInset: divider ? 11 : 0
+        )
+    }
+
     func configureHostedCell(_ cell: UICollectionViewCell, for key: MomentDetailCellKey) {
         cell.backgroundColor = .clear
         cell.contentView.backgroundColor = .clear
+        if case .footer = key, case .comments = currentInput?.footerFingerprint, let actions {
+            cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: actions.makeCommentFooter)
+            return
+        }
         let content: AnyView? = switch key {
         case .state: actions?.makeStateView()
-        case .comment(let rpid): commentCache.byID[rpid].flatMap { comment in
-            makeDividedCellView(
-                actions?.makeCommentRow(comment),
-                showsTopSpacing: rpid != commentCache.orderedIDs.first,
-                showsBottomDivider: rpid != commentCache.orderedIDs.last,
-                verticalPadding: 11,
-                dividerLeadingInset: 48
-            )
-        }
+        case .comment: nil
         case .forward(let id): forwardCache.byID[id].flatMap { forward in
             makeDividedCellView(
                 actions?.makeForwardRow(forward),
@@ -548,7 +569,7 @@ private extension MomentDetailCollectionViewController {
         let insetWidth = boundsWidth
             - collectionView.safeAreaInsets.left
             - collectionView.safeAreaInsets.right
-        return max(1, min(insetWidth - AppSpacing.m * 2, ReadableWidth.feed))
+        return max(1, min(insetWidth - AppSpacing.l * 2, ReadableWidth.feed))
     }
 
     func shouldResetCommentsToHeader(
@@ -631,7 +652,6 @@ private extension MomentDetailCollectionViewController {
             }
             currentSections = snapshot.sectionIdentifiers
             dataSource.apply(snapshot, animatingDifferences: false)
-            refreshVisibleStickyHeader()
             if shouldAnchorHeader {
                 collectionView.layoutIfNeeded()
                 anchorScrollToInteractionsHeaderIfScrolledPast()

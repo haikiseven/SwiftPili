@@ -61,6 +61,7 @@ struct MomentDetailView: View {
                     followState: resolvedFollowState,
                     actions: makeCollectionActions(source: source)
                 )
+                .ignoresSafeArea(.keyboard, edges: .bottom)
                 .overlay(alignment: .bottom) {
                     if showsBottomBar {
                         MomentBottomDockHost(
@@ -81,7 +82,7 @@ struct MomentDetailView: View {
         .contentLinks(presentsFeedback: false, isCurrent: {
             viewModel === model && dynamicId == requestedID
         })
-        .appAmbientBrowseBackground()
+        .background(Color(.systemBackground).ignoresSafeArea())
         .appNoticeOverlay(bottomPadding: showsBottomBar ? 74 : 24)
         .navigationTitle("Moment")
         .navigationBarTitleDisplayMode(.inline)
@@ -264,7 +265,9 @@ struct MomentDetailView: View {
     private var isInitialCommentsLoading: Bool {
         section == .comments
             && !viewModel.commentsClosed && viewModel.oid != nil
-            && viewModel.isLoadingComments && viewModel.comments.isEmpty
+            && viewModel.comments.isEmpty
+            && (viewModel.isLoadingComments
+                || (!viewModel.commentFeedback.hasLoaded && viewModel.commentFeedback.failure == nil && viewModel.isLoading))
     }
 
     private func makeSnapshotInput(
@@ -405,7 +408,7 @@ struct MomentDetailView: View {
             makeStateView: { AnyView(momentStateView) },
             makeHeaderView: { AnyView(interactionsHeader) },
             makeCommentRow: { comment in
-                AnyView(commentRow(comment, model: model, requestedID: requestedID, source: source, thread: thread))
+                commentRow(comment, model: model, requestedID: requestedID, source: source, thread: thread)
             },
             makeForwardRow: { forward in
                 AnyView(MomentForwardRow(
@@ -421,7 +424,8 @@ struct MomentDetailView: View {
                 ))
             },
             makeReactionBanner: { AnyView(reactionUnclassifiedBanner) },
-            makeFooterView: { AnyView(sectionFooterView(source: source, lineage: lineage)) }
+            makeFooterView: { AnyView(sectionFooterView()) },
+            makeCommentFooter: { makeNativeCommentFooter(source: source, lineage: lineage) }
         )
     }
 
@@ -446,28 +450,28 @@ struct MomentDetailView: View {
     }
 
     @ViewBuilder
-    private func sectionFooterView(
-        source: MomentDetailViewModel.CommentSourceReceipt?,
-        lineage: UUID?
-    ) -> some View {
+    private func sectionFooterView() -> some View {
         switch section {
-        case .comments:
-            if viewModel.commentsClosed {
-                ContentUnavailableView("Comments are turned off", systemImage: "exclamationmark.bubble")
-                    .padding(.vertical, 12)
-            } else if viewModel.oid == nil {
-                Text("This post does not expose a comment thread.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                commentFeedback(source: source, lineage: lineage)
-            }
-        case .forwards:
-            forwardsFooter
-        case .likes:
-            likesFooter
+        case .comments: EmptyView()
+        case .forwards: forwardsFooter
+        case .likes: likesFooter
         }
+    }
+
+    private func makeNativeCommentFooter(
+        source: MomentDetailViewModel.CommentSourceReceipt?, lineage: UUID?
+    ) -> UIView {
+        if viewModel.commentsClosed { return CommentLoadFeedbackView.closed() }
+        if viewModel.oid == nil {
+            let label = UILabel()
+            label.text = String(localized: "This post does not expose a comment thread.")
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.numberOfLines = 0
+            label.adjustsFontForContentSizeCategory = true
+            label.textColor = .secondaryLabel
+            return label
+        }
+        return commentFeedback(source: source, lineage: lineage).makeView()
     }
 
     private var sectionBinding: Binding<InteractionSection> {
@@ -533,7 +537,7 @@ struct MomentDetailView: View {
         requestedID: String,
         source: MomentDetailViewModel.CommentSourceReceipt?,
         thread: (oid: Int, type: Int)
-    ) -> some View {
+    ) -> CommentRowView {
         CommentRowView(
             comment: comment,
             upMid: model.authorMid,
@@ -587,17 +591,18 @@ struct MomentDetailView: View {
 
     private func commentFeedback(
         source: MomentDetailViewModel.CommentSourceReceipt?, lineage: UUID?
-    ) -> some View {
+    ) -> CommentLoadFeedbackView {
         CommentLoadFeedbackView(
             feedback: viewModel.commentFeedback, isLoading: viewModel.isLoadingComments,
             isEmpty: viewModel.comments.isEmpty, retry: {
                 Task {
-                    guard viewModel.readyCommentSource == source else { return }
+                    let activeSource = source ?? viewModel.readyCommentSource
+                    guard let activeSource, viewModel.readyCommentSource == activeSource else { return }
                     if viewModel.commentFeedback.failure == .pagination,
                        viewModel.commentListLineage == lineage {
                         await viewModel.loadMoreComments()
                     } else {
-                        await viewModel.refreshComments(from: source)
+                        await viewModel.refreshComments(from: activeSource)
                     }
                 }
             }
@@ -678,14 +683,9 @@ private struct MomentBottomDockHost: View {
                         }
                     }
                     .transition(.opacity)
+            }
 
-                MomentCommentComposerOverlay(
-                    viewModel: viewModel,
-                    dynamicId: dynamicId,
-                    state: state
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else {
+            if !state.isExpanded {
                 MomentBottomInteractionBar(
                     viewModel: viewModel,
                     state: state,
@@ -695,6 +695,12 @@ private struct MomentBottomDockHost: View {
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+
+            MomentCommentComposerOverlay(
+                viewModel: viewModel,
+                dynamicId: dynamicId,
+                state: state
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: state.isExpanded ? .infinity : nil, alignment: .bottom)
     }
@@ -724,7 +730,7 @@ private struct MomentBottomInteractionBar: View {
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-                .opacity(0.45)
+                .opacity(0.32)
 
             HStack(spacing: 10) {
                 inputCapsuleButton
@@ -753,7 +759,7 @@ private struct MomentBottomInteractionBar: View {
             .padding(.bottom, 8)
             .frame(maxWidth: .infinity)
         }
-        .background(.bar)
+        .background(Color(.systemBackground).ignoresSafeArea(edges: .bottom))
     }
 
     private var inputCapsuleButton: some View {
@@ -778,7 +784,7 @@ private struct MomentBottomInteractionBar: View {
             }
             .padding(.horizontal, 14)
             .frame(minHeight: 38)
-            .background(Color(.tertiarySystemFill), in: Capsule())
+            .background(Color(.secondarySystemFill).opacity(0.68), in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -874,7 +880,8 @@ private struct MomentCommentComposerOverlay: View {
             allowsCollapseAfterSend: allowsCollapseAfterCommentSend,
             uploadScope: commentUploadScope(for: composer),
             isInteractionCurrent: { composerIsCurrent(composer) },
-            expansion: $state.isExpanded
+            expansion: $state.isExpanded,
+            showsLauncher: false
         )
     }
 
@@ -1211,30 +1218,35 @@ private extension MomentDetailView {
         visibleComments: [CommentResult.CommentItem]
     ) -> some View {
         let footerFingerprint = currentFooterFingerprint
+        let footerContent: AnyView? = footerFingerprint != nil && section != .comments ? actions.makeFooterView() : nil
+        let nativeFooter: (@MainActor () -> UIView)? = footerFingerprint != nil && section == .comments ? actions.makeCommentFooter : nil
+        let collection = UIKitCommentFeedCollectionView(
+            items: splitItems(actions: actions, visibleComments: visibleComments),
+            footerContent: footerContent,
+            nativeFooter: nativeFooter,
+            footerFingerprint: footerFingerprint.map(AnyHashableSendable.init),
+            skeletonCount: isInitialCommentsLoading ? 6 : 0,
+            showsItemDividers: true,
+            dividerLeadingInset: 48,
+            itemSpacing: AppSpacing.l,
+            horizontalInset: 20,
+            topInset: AppSpacing.m,
+            bottomClearance: showsBottomBar ? 76 : AppSpacing.l,
+            keyboardDismissMode: .interactive,
+            thresholdOffset: 4,
+            onRefresh: actions.onRefresh,
+            onWillDisplayItemAt: { _ in
+                switch section {
+                case .comments: actions.onLoadMoreComments()
+                case .forwards: actions.onLoadMoreForwards()
+                case .likes: actions.onLoadMoreReactions()
+                }
+            }
+        )
         return VStack(spacing: 0) {
             splitCompanionHeader
-            UIKitCommentFeedCollectionView(
-                items: splitItems(actions: actions, visibleComments: visibleComments),
-                footerContent: footerFingerprint == nil ? nil : actions.makeFooterView(),
-                footerFingerprint: footerFingerprint.map(AnyHashableSendable.init),
-                skeletonCount: isInitialCommentsLoading ? 6 : 0,
-                showsItemDividers: true,
-                dividerLeadingInset: 48,
-                itemSpacing: AppSpacing.l,
-                horizontalInset: 20,
-                topInset: AppSpacing.m,
-                bottomClearance: showsBottomBar ? 76 : AppSpacing.l,
-                keyboardDismissMode: .interactive,
-                thresholdOffset: 4,
-                onRefresh: actions.onRefresh,
-                onWillDisplayItemAt: { _ in
-                    switch section {
-                    case .comments: actions.onLoadMoreComments()
-                    case .forwards: actions.onLoadMoreForwards()
-                    case .likes: actions.onLoadMoreReactions()
-                    }
-                }
-            )
+            collection
+                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .overlay(alignment: .bottom) {
             if showsBottomBar {
@@ -1259,10 +1271,9 @@ private extension MomentDetailView {
             return visibleComments.map { comment in
                 UIKitCommentFeedItem(
                     comment: comment,
-                    extraFingerprint: AnyHashableSendable(viewModel.authorMid)
-                ) {
-                    actions.makeCommentRow(comment)
-                }
+                    extraFingerprint: AnyHashableSendable(viewModel.authorMid),
+                    nativeRow: { actions.makeCommentRow(comment) }
+                )
             }
         case .forwards:
             return viewModel.forwards.map { forward in

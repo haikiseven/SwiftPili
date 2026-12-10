@@ -30,13 +30,18 @@ struct DynamicsFollowingPeopleRail: View {
     private var avatarRail: some View {
         HStack(spacing: 2) {
             allDynamicsButton
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 4) {
-                    recentPeopleContent
-                }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-            }
+            UIKitDynamicsFollowingPeopleCollectionView(
+                people: people,
+                selectedMID: selectedMID,
+                isLoading: isLoading,
+                hasLoaded: hasLoaded,
+                hasMore: hasMore,
+                failure: failure,
+                onSelectAll: onSelectAll,
+                onSelect: onSelect,
+                onLoadMore: onLoadMore,
+                onRetry: onRetry
+            )
             .frame(maxWidth: .infinity)
             moreFollowingButton
         }
@@ -71,91 +76,6 @@ struct DynamicsFollowingPeopleRail: View {
             .accessibilityValue(selectedPerson.map { Text($0.displayName) } ?? Text(""))
         }
         .padding(.horizontal, 4)
-    }
-
-    @ViewBuilder
-    private var recentPeopleContent: some View {
-        if !people.isEmpty {
-            ForEach(people) { person in
-                personButton(person)
-                    .onAppear {
-                        if person.id == people.last?.id, hasMore, failure == nil {
-                            onLoadMore()
-                        }
-                    }
-            }
-        } else if isLoading {
-            loadingPlaceholders
-        } else if let failure {
-            VStack(spacing: 4) {
-                Text(failure)
-                    .appFont(.messageMeta)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                Button("Retry", action: onRetry)
-                    .appFont(.messageMeta)
-            }
-            .frame(width: 120)
-            .frame(minHeight: 72)
-        } else if hasLoaded {
-            VStack(spacing: 6) {
-                Text("No recent updates")
-                    .appFont(.messageMeta)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                if hasMore {
-                    Button("Load More Updates", action: onLoadMore)
-                        .appFont(.messageMeta)
-                }
-            }
-            .frame(minWidth: 104, minHeight: 72)
-        } else {
-            Button("Retry", action: onRetry)
-                .frame(minWidth: 104, minHeight: 72)
-        }
-
-        if !people.isEmpty, isLoading {
-            ProgressView()
-                .controlSize(.small)
-                .frame(width: 28, height: 68)
-        } else if !people.isEmpty, let failure {
-            VStack(spacing: 4) {
-                Text(failure)
-                    .appFont(.messageMeta)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                Button("Retry", action: onRetry)
-                    .appFont(.messageMeta)
-            }
-            .frame(width: 120)
-            .frame(minHeight: 68)
-        } else if !people.isEmpty, hasMore {
-            Button("Load More Updates", action: onLoadMore)
-                .appFont(.messageMeta)
-                .frame(minWidth: 104, minHeight: 68)
-        }
-    }
-
-    private var loadingPlaceholders: some View {
-        HStack(spacing: 4) {
-            ForEach(0..<4, id: \.self) { _ in
-                VStack(spacing: 5) {
-                    Circle()
-                        .fill(Color.imagePlaceholder)
-                        .frame(width: 44, height: 44)
-                        .frame(width: 52, height: 52)
-                    RoundedRectangle(cornerRadius: AppRadius.badge)
-                        .fill(Color.imagePlaceholder)
-                        .frame(width: 42, height: 8)
-                }
-                .frame(width: 66, height: 78)
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Loading recent people"))
     }
 
     private var allDynamicsButton: some View {
@@ -230,61 +150,6 @@ struct DynamicsFollowingPeopleRail: View {
         .accessibilityLabel(Text("More Following"))
         .accessibilityValue(selectedPerson.map { Text($0.displayName) } ?? Text(""))
     }
-
-    private func personButton(_ person: DynamicFollowingPerson) -> some View {
-        let isSelected = selectedMID == person.mid
-        return Button {
-            if isSelected {
-                onSelectAll()
-            } else {
-                onSelect(person)
-            }
-        } label: {
-            VStack(spacing: 5) {
-                ZStack {
-                    if isSelected {
-                        Circle()
-                            .strokeBorder(Color.biliAccent, lineWidth: 2)
-                            .frame(width: 50, height: 50)
-                    } else if person.hasUpdate {
-                        Circle()
-                            .strokeBorder(Color.biliAccent.opacity(0.45), lineWidth: 1.5)
-                            .frame(width: 50, height: 50)
-                    }
-
-                    AvatarImage(urlString: person.face, size: 44)
-                }
-                .frame(width: 52, height: 52)
-                .overlay(alignment: .topTrailing) {
-                    if person.hasUpdate {
-                        Circle()
-                            .fill(Color.biliAccent)
-                            .frame(width: 10, height: 10)
-                            .overlay {
-                                Circle()
-                                    .strokeBorder(Color(.systemGroupedBackground), lineWidth: 2)
-                            }
-                            .offset(x: -1, y: 1)
-                    }
-                }
-                .appValueFeedback(value: isSelected)
-
-                Text(person.displayName)
-                    .appFont(.messageMeta)
-                    .fontWeight(isSelected ? .semibold : .regular)
-                    .foregroundStyle(isSelected ? Color.biliAccent : Color.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(width: 62)
-            }
-            .frame(width: 66, height: 78)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.appControl)
-        .accessibilityLabel(Text(person.displayName))
-        .accessibilityValue(isSelected ? Text("Selected") : Text(""))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
 }
 
 struct DynamicsFollowingPeoplePickerSheet: View {
@@ -322,9 +187,8 @@ struct DynamicsFollowingPeoplePickerSheet: View {
 
                 followingSection
             }
-            .listRowBackground(AppFill.card)
             .listStyle(.insetGrouped)
-            .readableFormWidth(.ambientBrowse)
+            .readableFormWidth(.grouped)
             .navigationTitle("Choose Following Person")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

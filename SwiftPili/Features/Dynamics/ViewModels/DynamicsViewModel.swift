@@ -66,7 +66,7 @@ final class DynamicsViewModel {
         var icon: String {
             switch self {
             case .all: "square.grid.2x2"
-            case .bangumi: "sparkles.tv"
+            case .bangumi: "play.square.stack"
             case .article: "doc.richtext"
             }
         }

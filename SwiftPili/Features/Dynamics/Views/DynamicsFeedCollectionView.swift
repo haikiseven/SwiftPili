@@ -44,7 +44,7 @@ struct DynamicsFeedCollectionActions {
     let onRepost: (DynamicFeedResult.DynamicItem) -> Void
     let onComment: (DynamicFeedResult.DynamicItem) -> Void
     let onLike: (DynamicFeedResult.DynamicItem) -> Void
-    let makePeopleHeader: (DynamicsPeopleHeaderState) -> AnyView
+    let peopleHeaderActions: UIKitDynamicsPeopleHeaderActions
     let makeFeedbackView: (DynamicsEmptyFeedbackState) -> AnyView
 }
 
@@ -157,11 +157,12 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
                 return currentSections[section].rawValue
             },
             peopleHeaderHeight: { [weak self] in
-                guard let state = self?.peopleHeader else { return 0 }
-                if state.usesAccessibilityLayout {
-                    return state.viewingPersonName != nil ? 108 : 72
-                }
-                return state.viewingPersonName != nil ? 128 : 94
+                guard let self, let state = self.peopleHeader else { return 0 }
+                return DynamicsFollowingRailMetrics.headerHeight(
+                    hasViewingBanner: state.viewingPersonName != nil,
+                    usesAccessibilityLayout: state.usesAccessibilityLayout,
+                    traitCollection: self.traitCollection
+                )
             },
             itemHeight: { [weak self] indexPath, columnWidth in
                 guard let self else { return 220 }
@@ -196,6 +197,9 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
 
     override func traitsDidChange() {
         framesCache.removeAll(keepingCapacity: true)
+        if peopleHeader != nil {
+            applySnapshot(reconfigureKeys: [.peopleHeader])
+        }
         waterfallLayout.invalidateLayout()
     }
 
@@ -244,6 +248,8 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
         let previousLastID = orderedItemIDs.last
         let previousFirstID = orderedItemIDs.first
         let previousFingerprints = fingerprintByID
+        let previousPeopleHeader = peopleHeader
+        let previousHeaderHeight = resolvedPeopleHeaderHeight(for: previousPeopleHeader)
 
         lastItemsRevision = view.itemsRevision
         if itemsChanged {
@@ -255,11 +261,25 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
         placeholderCount = view.placeholderCount
         showsPaginationSpinner = view.showsPaginationSpinner
 
+        let newHeaderHeight = resolvedPeopleHeaderHeight(for: peopleHeader)
+        let headerHeightChanged = abs(previousHeaderHeight - newHeaderHeight) > 0.5
+
         if itemsChanged {
             rebuildItemCaches()
             if items.count != previousCount || orderedItemIDs.last != previousLastID { resetPaginationGate() }
         }
         guard isViewLoaded else { return }
+
+        if peopleChanged, !itemsChanged, !feedbackChanged, !placeholderChanged, !footerChanged,
+           previousPeopleHeader != nil, let newHeader = peopleHeader, !headerHeightChanged {
+            if let path = dataSource?.indexPath(for: .peopleHeader),
+               let headerCell = collectionView.cellForItem(at: path) as? UIKitDynamicsPeopleHeaderCell,
+               let headerActions = actions?.peopleHeaderActions {
+                headerCell.configure(state: newHeader, actions: headerActions)
+            }
+            return
+        }
+
         var reconfigure: [DynamicsCellKey] = []
         if peopleChanged, peopleHeader != nil { reconfigure.append(.peopleHeader) }
         if itemsChanged {
@@ -269,7 +289,9 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
         }
         let switchedFeedDataset = itemsChanged && orderedItemIDs.first != previousFirstID && previousCount > 0
         applySnapshot(reconfigureKeys: reconfigure)
-        waterfallLayout.invalidateLayout()
+        if headerHeightChanged {
+            waterfallLayout.invalidateLayout()
+        }
         if switchedFeedDataset, collectionView.contentOffset.y > restingTopContentOffsetY + 40 {
             scrollToTop(animated: false)
         }
@@ -286,7 +308,7 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
 
 private extension DynamicsFeedCollectionViewController {
     struct Registrations {
-        let peopleHeader: UICollectionView.CellRegistration<UICollectionViewCell, DynamicsPeopleHeaderState>
+        let peopleHeader: UICollectionView.CellRegistration<UIKitDynamicsPeopleHeaderCell, DynamicsPeopleHeaderState>
         let card: UICollectionView.CellRegistration<UIKitDynamicWaterfallCardCell, String>
         let skeleton: UICollectionView.CellRegistration<UIKitDynamicWaterfallSkeletonCell, Int>
         let feedback: UICollectionView.CellRegistration<UICollectionViewCell, DynamicsEmptyFeedbackState>
@@ -299,6 +321,15 @@ private extension DynamicsFeedCollectionViewController {
         return DynamicsWaterfallCollectionLayout.columnWidth(
             for: containerWidth,
             isAccessibilityCategory: isA11y
+        )
+    }
+
+    func resolvedPeopleHeaderHeight(for state: DynamicsPeopleHeaderState?) -> CGFloat {
+        guard let state else { return 0 }
+        return DynamicsFollowingRailMetrics.headerHeight(
+            hasViewingBanner: state.viewingPersonName != nil,
+            usesAccessibilityLayout: state.usesAccessibilityLayout,
+            traitCollection: traitCollection
         )
     }
 
@@ -374,12 +405,10 @@ private extension DynamicsFeedCollectionViewController {
     }
 
     func makeRegistrations() -> Registrations {
-        let peopleHeader = UICollectionView.CellRegistration<UICollectionViewCell, DynamicsPeopleHeaderState>(
+        let peopleHeader = UICollectionView.CellRegistration<UIKitDynamicsPeopleHeaderCell, DynamicsPeopleHeaderState>(
             handler: { [weak self] cell, _, state in
-                guard let self, let view = actions?.makePeopleHeader(state) else { return }
-                cell.backgroundColor = .clear
-                cell.contentView.backgroundColor = .clear
-                cell.contentConfiguration = UIHostingConfiguration { view }.margins(.all, 0).background(.clear)
+                guard let self, let headerActions = actions?.peopleHeaderActions else { return }
+                cell.configure(state: state, actions: headerActions)
             }
         )
         let card = UICollectionView.CellRegistration<UIKitDynamicWaterfallCardCell, String>(
@@ -436,6 +465,8 @@ private extension DynamicsFeedCollectionViewController {
             { [weak self] in self?.actions?.onOpenLiveRoom(roomID) }
         case .article(let cvid):
             { [weak self] in self?.actions?.onOpenArticle(cvid) }
+        case .url(let url):
+            { [weak self] in self?.onOpenURL?(url) }
         case .post:
             nil
         }

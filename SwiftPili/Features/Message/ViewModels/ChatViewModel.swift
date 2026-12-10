@@ -38,6 +38,7 @@ final class ChatViewModel {
 
     private(set) var messages: [SessionMsgsResult.ChatMessage] = []
     private(set) var displayRows: [DisplayRow] = []
+    private(set) var rowsRevision: UInt64 = 0
     private(set) var scrollTargetID: Int?
     private(set) var hasMore = false
     private(set) var loadedOnce = false
@@ -294,6 +295,7 @@ final class ChatViewModel {
             let previousTimestamp = messages.last?.timestamp
             messages.append(message)
             displayRows.append(DisplayRow(message: message, previousTimestamp: previousTimestamp))
+            rowsRevision &+= 1
             scrollTargetID = message.id
         }
     }
@@ -337,6 +339,7 @@ final class ChatViewModel {
             let previousTimestamp = messages.last?.timestamp
             messages.append(message)
             displayRows.append(DisplayRow(message: message, previousTimestamp: previousTimestamp))
+            rowsRevision &+= 1
             scrollTargetID = message.id
         }
     }
@@ -379,6 +382,7 @@ final class ChatViewModel {
             previousTimestamp = message.timestamp
         }
         displayRows = rows
+        rowsRevision &+= 1
     }
 }
 

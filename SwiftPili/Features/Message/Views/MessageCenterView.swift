@@ -58,6 +58,17 @@ enum MessageTab: String, CaseIterable {
         }
     }
 
+    var localizedTitle: String { String(localized: String.LocalizationValue(rawValue)) }
+
+    var uiTint: UIColor {
+        switch self {
+        case .reply: .systemBlue
+        case .at: .systemOrange
+        case .like: .systemPink
+        case .system: .systemPurple
+        }
+    }
+
     var tint: Color {
         switch self {
         case .reply: .blue
@@ -74,6 +85,7 @@ struct MessageCenterView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var selection: MessageSelection?
+    @State private var compactNavigationTab: MessageTab?
     @State private var containerSize = WindowMetricsFallback.currentSize
 
     private var usesSplit: Bool {
@@ -91,7 +103,8 @@ struct MessageCenterView: View {
                         viewModel: viewModel,
                         coordinator: coordinator,
                         usesSplit: true,
-                        selection: $selection
+                        selection: $selection,
+                        compactNavigationTab: $compactNavigationTab
                     )
                     .frame(width: Self.sidebarWidth(for: containerSize.width))
                     Divider()
@@ -108,11 +121,21 @@ struct MessageCenterView: View {
                     viewModel: viewModel,
                     coordinator: coordinator,
                     usesSplit: false,
-                    selection: $selection
+                    selection: $selection,
+                    compactNavigationTab: $compactNavigationTab
                 )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationDestination(item: $compactNavigationTab) { tab in
+            MessageTabDestinationView(tab: tab, viewModel: viewModel, coordinator: coordinator)
+                .contentLinks()
+        }
+        .onChange(of: usesSplit) { _, isSplit in
+            if isSplit {
+                compactNavigationTab = nil
+            }
+        }
         .detailContainerSize { size in
             if containerSize != size { containerSize = size }
         }
@@ -133,119 +156,98 @@ private struct MessageSidebarView: View {
     let coordinator: AppCoordinator
     let usesSplit: Bool
     @Binding var selection: MessageSelection?
+    @Binding var compactNavigationTab: MessageTab?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: AppSpacing.xl) {
-                MessageCategorySectionView(
-                    viewModel: viewModel,
-                    coordinator: coordinator,
-                    usesSplit: usesSplit,
-                    selection: $selection
-                )
-
-                MessageChatsSectionView(
-                    viewModel: viewModel,
-                    coordinator: coordinator,
-                    usesSplit: usesSplit,
-                    selectedTalkerID: usesSplit ? selection?.talkerId : nil,
-                    onSelectChat: { talkerId, name, face in
-                        selection = .chat(talkerId: talkerId, name: name, face: face)
-                    }
-                )
-            }
-            .padding(.horizontal, usesSplit ? AppSpacing.m : AppSpacing.l)
-            .padding(.vertical, AppSpacing.l)
-            .frame(maxWidth: usesSplit ? .infinity : ReadableWidth.feed)
-            .frame(maxWidth: .infinity)
-        }
-        .refreshable { await viewModel.loadInitial() }
-    }
-}
-
-private struct MessageCategorySectionView: View {
-    let viewModel: MessageCenterViewModel
-    let coordinator: AppCoordinator
-    let usesSplit: Bool
-    @Binding var selection: MessageSelection?
-
-    var body: some View {
-        let tabs = MessageTab.allCases
-        VStack(spacing: 0) {
-            ForEach(Array(tabs.enumerated()), id: \.element) { index, tab in
-                let isSelected = usesSplit && selection == .category(tab)
-                let nextSelected = usesSplit && index + 1 < tabs.count
-                    && selection == .category(tabs[index + 1])
-                categoryEntry(tab, isSelected: isSelected)
-                if index < tabs.count - 1, !isSelected, !nextSelected {
-                    Divider()
-                        .opacity(0.35)
-                        .padding(.leading, usesSplit ? 70 : 66)
+        UIKitMessageSidebarTableView(
+            categories: categoryModels,
+            sessions: sessionModels,
+            sessionsState: sessionsState,
+            usesSplit: usesSplit,
+            onSelectCategory: { tab in
+                if usesSplit {
+                    selection = .category(tab)
+                } else {
+                    compactNavigationTab = tab
                 }
+            },
+            onSelectSession: { session in
+                if usesSplit {
+                    selection = .chat(
+                        talkerId: session.talkerID,
+                        name: session.displayName,
+                        face: session.face
+                    )
+                } else {
+                    coordinator.navigate(to: .chat(
+                        talkerId: session.talkerID,
+                        name: session.displayName,
+                        face: session.face
+                    ))
+                }
+            },
+            onTapAvatar: { talkerID in
+                coordinator.navigate(to: .userSpace(talkerID))
+            },
+            onRetrySessions: {
+                Task { await viewModel.retrySessions() }
+            },
+            onRefresh: {
+                await viewModel.loadInitial()
             }
-        }
-        .padding(.vertical, usesSplit ? 4 : 0)
-        .background(
-            AppFill.card,
-            in: RoundedRectangle(cornerRadius: AppRadius.panel, style: .continuous)
         )
     }
 
-    @ViewBuilder
-    private func categoryEntry(_ tab: MessageTab, isSelected: Bool) -> some View {
-        if usesSplit {
-            Button {
-                selection = .category(tab)
-            } label: {
-                categoryCard(tab, isSelected: isSelected)
-                    .background(MessageSelectionHighlight(isSelected: isSelected))
-                    .padding(.horizontal, 6)
-            }
-            .buttonStyle(.appControl)
-        } else {
-            NavigationLink {
-                MessageTabDestinationView(tab: tab, viewModel: viewModel, coordinator: coordinator)
-                    .contentLinks()
-            } label: {
-                categoryCard(tab)
-            }
-            .buttonStyle(.appControl)
+    private var categoryModels: [UIKitMessageCategoryRowModel] {
+        MessageTab.allCases.map { tab in
+            UIKitMessageCategoryRowModel(
+                tab: tab,
+                title: tab.localizedTitle,
+                icon: tab.icon,
+                tint: tab.uiTint,
+                unreadCount: unreadCount(for: tab),
+                isSelected: usesSplit && selection == .category(tab)
+            )
         }
     }
 
-    private func categoryCard(_ tab: MessageTab, isSelected: Bool = false) -> some View {
-        let unread = unreadCount(for: tab)
-        return HStack(spacing: 12) {
-            Circle()
-                .fill(tab.tint.opacity(isSelected ? 0.22 : 0.15))
-                .frame(width: 40, height: 40)
-                .overlay {
-                    Image(systemName: tab.icon)
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(tab.tint)
-                }
-
-            Text(tab.title)
-                .appFont(.messageTitle)
-                .fontWeight(.semibold)
-                .foregroundStyle(isSelected ? Color.biliAccent : Color.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            if unread > 0 {
-                MessageUnreadBadge(count: unread)
-            } else {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isSelected ? AnyShapeStyle(Color.biliAccent) : AnyShapeStyle(.tertiary))
-            }
+    private var sessionModels: [UIKitMessageSessionRowModel] {
+        guard AuthManager.shared.isLoggedIn else { return [] }
+        let selectedTalkerID = usesSplit ? selection?.talkerId : nil
+        return viewModel.chatSessions.map { session in
+            let resolved = viewModel.sessionUsers[session.talkerId]
+            let face = session.accountInfo?.face
+                ?? resolved?.face
+                ?? session.groupCover
+            let name = session.accountInfo?.name
+                ?? resolved?.name
+                ?? session.groupName
+            let displayName = name ?? String(localized: "User \(session.talkerId)")
+            let ts = sessionTimestamp(session)
+            return UIKitMessageSessionRowModel(
+                talkerID: session.talkerId,
+                displayName: displayName,
+                face: face,
+                timeText: ts.map { FormatUtils.timeAgo(from: $0) },
+                previewText: session.lastMsg?.displayContent ?? "",
+                unreadCount: session.unreadCount ?? 0,
+                isSelected: usesSplit && selectedTalkerID == session.talkerId,
+                isClickable: (session.sessionType ?? 1) == 1
+            )
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .frame(minHeight: 44)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
+    }
+
+    private var sessionsState: UIKitMessageSidebarTableView.SessionsState {
+        if !AuthManager.shared.isLoggedIn {
+            return .signedOut
+        }
+        if let error = viewModel.sessionLoadError {
+            return .error(error)
+        }
+        if viewModel.chatSessions.isEmpty {
+            return (viewModel.sessionsLoaded && !viewModel.isLoadingSessions) ? .empty : .loading
+        }
+        return .loaded
     }
 
     private func unreadCount(for tab: MessageTab) -> Int {
@@ -256,159 +258,10 @@ private struct MessageCategorySectionView: View {
         case .system: viewModel.unread?.sysMsg ?? 0
         }
     }
-}
-
-private struct MessageChatsSectionView: View {
-    let viewModel: MessageCenterViewModel
-    let coordinator: AppCoordinator
-    let usesSplit: Bool
-    let selectedTalkerID: Int?
-    let onSelectChat: (Int, String, String?) -> Void
-
-    var body: some View {
-        let sessions = viewModel.chatSessions
-        VStack(alignment: .leading, spacing: AppSpacing.s) {
-            HStack {
-                Text("Chats")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .padding(.horizontal, usesSplit ? 10 : 4)
-
-            if !AuthManager.shared.isLoggedIn {
-                ContentUnavailableView(
-                    "Sign In Required", systemImage: "person.crop.circle.badge.exclamationmark"
-                )
-                .padding(.vertical, 24)
-            } else {
-                if !sessions.isEmpty {
-                    LazyVStack(spacing: 0) {
-                        ForEach(sessions) { session in
-                            sessionRow(session)
-                        }
-                    }
-                }
-
-                if let error = viewModel.sessionLoadError {
-                    MessageLoadFailureView(message: error) {
-                        Task { await viewModel.retrySessions() }
-                    }
-                } else if sessions.isEmpty {
-                    if viewModel.sessionsLoaded && !viewModel.isLoadingSessions {
-                        ContentUnavailableView("No Messages", systemImage: "bubble.left.and.bubble.right")
-                            .padding(.vertical, 24)
-                    } else {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 24)
-                    }
-                }
-            }
-        }
-    }
-
-    private func sessionRow(_ session: SessionListResult.SessionItem) -> some View {
-        let resolved = viewModel.sessionUsers[session.talkerId]
-        let face = session.accountInfo?.face
-            ?? resolved?.face
-            ?? session.groupCover
-        let name = session.accountInfo?.name
-            ?? resolved?.name
-            ?? session.groupName
-
-        let displayName = name ?? String(localized: "User \(session.talkerId)")
-        let isSelected = usesSplit && selectedTalkerID == session.talkerId
-
-        return HStack(spacing: 12) {
-            SessionAvatarView(talkerId: session.talkerId, name: name, face: face)
-                .onTapGesture {
-                    coordinator.navigate(to: .userSpace(session.talkerId))
-                }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(displayName)
-                        .appFont(.messageTitle)
-                        .fontWeight(isSelected ? .semibold : .medium)
-                        .foregroundStyle(isSelected ? Color.biliAccent : Color.primary)
-                        .lineLimit(1)
-                    Spacer()
-                    if let ts = sessionTimestamp(session) {
-                        Text(FormatUtils.timeAgo(from: ts))
-                            .appFont(.messageMeta)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                HStack {
-                    Text(session.lastMsg?.displayContent ?? "")
-                        .appFont(.messageBody)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    if let unread = session.unreadCount, unread > 0 {
-                        MessageUnreadBadge(count: unread)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, usesSplit ? 10 : 0)
-        .padding(.vertical, 12)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .overlay(alignment: .bottom) {
-            if !isSelected {
-                Divider()
-                    .opacity(0.35)
-                    .padding(.leading, usesSplit ? 70 : 60)
-            }
-        }
-        .background(MessageSelectionHighlight(isSelected: isSelected))
-        .onTapGesture {
-            guard (session.sessionType ?? 1) == 1 else { return }
-            if usesSplit {
-                onSelectChat(session.talkerId, displayName, face)
-            } else {
-                coordinator.navigate(to: .chat(
-                    talkerId: session.talkerId,
-                    name: displayName,
-                    face: face
-                ))
-            }
-        }
-    }
 
     private func sessionTimestamp(_ session: SessionListResult.SessionItem) -> Int? {
         guard let ts = session.lastMsg?.timestamp ?? session.sessionTs else { return nil }
         return ts > 4_000_000_000 ? ts / 1_000_000 : ts
-    }
-
-    private struct SessionAvatarView: View {
-        let talkerId: Int
-        let name: String?
-        let face: String?
-        var isSystemBox = false
-
-        var body: some View {
-            if let urlString = face, !urlString.isEmpty {
-                AvatarImage(urlString: urlString, size: 48)
-            } else {
-                fallbackCircle
-                    .frame(width: 48, height: 48)
-                    .clipShape(Circle())
-            }
-        }
-
-        private var fallbackCircle: some View {
-            Circle()
-                .fill(isSystemBox ? Color.biliAccent.opacity(0.15) : AppFill.inset)
-                .overlay {
-                    Image(systemName: isSystemBox ? "bell.badge.fill" : "person.fill")
-                        .font(.callout)
-                        .foregroundStyle(isSystemBox ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.secondary))
-                }
-        }
     }
 }
 
@@ -556,30 +409,6 @@ private struct MessageTabDestinationView: View {
     }
 }
 
-private struct MessageUnreadBadge: View {
-    let count: Int
-
-    var body: some View {
-        Text("\(count)")
-            .appFont(.overlayBadge, monospacedDigit: true)
-            .fontWeight(.bold)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .frame(minWidth: 20)
-            .background(Color.biliAccent, in: Capsule())
-    }
-}
-
-private struct MessageSelectionHighlight: View {
-    let isSelected: Bool
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-            .fill(isSelected ? Color.biliAccent.opacity(0.14) : Color.clear)
-    }
-}
-
 // MARK: - Reply List
 
 private struct ReplyListView: View {
@@ -588,58 +417,52 @@ private struct ReplyListView: View {
     let coordinator: AppCoordinator
 
     var body: some View {
-        MessageNotificationScrollView(
-            page: viewModel.replyPage,
-            emptyTitle: "No Replies",
+        let page = viewModel.replyPage
+        let rows = page.items.map { item -> UIKitMessageNotificationRowModel in
+            let quote = item.item?.targetReplyContent ?? item.item?.title
+            return UIKitMessageNotificationRowModel(
+                id: String(describing: item.id),
+                avatarURL: item.user?.avatarURL,
+                hasAvatarSlot: true,
+                avatarUID: item.user?.mid,
+                title: item.user?.displayName ?? "",
+                timeText: item.replyTime.map { FormatUtils.timeAgo(from: $0) },
+                bodyText: item.item?.sourceContent ?? String(localized: "replied to you"),
+                bodyIsSecondary: false,
+                bodyLineLimit: 3,
+                quoteText: (quote ?? "").isEmpty ? nil : quote,
+                actionLabel: nil,
+                isInteractive: true
+            )
+        }
+        UIKitMessageNotificationTableView(
+            items: rows,
+            isLoading: page.isLoading,
+            isRefreshing: page.isRefreshing,
+            hasMore: page.hasMore,
+            attempted: page.attempted,
+            loaded: page.loaded,
+            failureMessage: page.failure?.message,
+            emptyTitle: String(localized: "No Replies"),
             emptyIcon: "arrowshape.turn.up.left",
-            refresh: { await viewModel.refreshReplies() },
-            loadMore: { await viewModel.loadMoreReplies() },
-            retry: { failure in
-                if let failure { await viewModel.retryReplies(failure) } else { await viewModel.loadReplies() }
+            onSelectRow: { index in
+                guard index < page.items.count else { return }
+                navigateToSource(page.items[index])
             },
-            row: { item in
-                replyRow(item).onTapGesture { navigateToSource(item) }
+            onTapAvatar: { mid in
+                coordinator.navigate(to: .userSpace(mid))
+            },
+            onRefresh: { await viewModel.refreshReplies() },
+            onLoadMore: { await viewModel.loadMoreReplies() },
+            onRetry: {
+                if let failure = page.failure {
+                    await viewModel.retryReplies(failure)
+                } else {
+                    await viewModel.loadReplies()
+                }
             }
         )
         .task { await viewModel.loadReplies() }
-    }
-
-    private func replyRow(_ item: ReplyMessageResult.ReplyMsgItem) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            AvatarImage(urlString: item.user?.avatarURL ?? "", size: 42)
-                .onTapGesture {
-                    if let mid = item.user?.mid {
-                        coordinator.navigate(to: .userSpace(mid))
-                    }
-                }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(item.user?.displayName ?? "")
-                        .appFont(.messageTitle)
-                        .fontWeight(.semibold)
-                    Spacer()
-                    if let t = item.replyTime {
-                        Text(FormatUtils.timeAgo(from: t))
-                            .appFont(.messageMeta)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                Text(item.item?.sourceContent ?? String(localized: "replied to you"))
-                    .appFont(.messageBody)
-                    .foregroundStyle(.primary)
-                    .lineLimit(3)
-
-                if let title = item.item?.targetReplyContent ?? item.item?.title, !title.isEmpty {
-                    MessageNotificationQuote(title: title)
-                }
-            }
-        }
-        .padding(.vertical, 12)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .messageRowDivider(inset: 54)
     }
 
     private func navigateToSource(_ item: ReplyMessageResult.ReplyMsgItem) {
@@ -671,57 +494,52 @@ private struct AtListView: View {
     let coordinator: AppCoordinator
 
     var body: some View {
-        MessageNotificationScrollView(
-            page: viewModel.atPage,
-            emptyTitle: "No Mentions",
+        let page = viewModel.atPage
+        let rows = page.items.map { item -> UIKitMessageNotificationRowModel in
+            let quote = item.item?.title
+            return UIKitMessageNotificationRowModel(
+                id: String(describing: item.id),
+                avatarURL: item.user?.avatarURL,
+                hasAvatarSlot: true,
+                avatarUID: item.user?.mid,
+                title: item.user?.displayName ?? "",
+                timeText: item.atTime.map { FormatUtils.timeAgo(from: $0) },
+                bodyText: item.item?.sourceContent ?? String(localized: "mentioned you"),
+                bodyIsSecondary: false,
+                bodyLineLimit: 3,
+                quoteText: (quote ?? "").isEmpty ? nil : quote,
+                actionLabel: nil,
+                isInteractive: true
+            )
+        }
+        UIKitMessageNotificationTableView(
+            items: rows,
+            isLoading: page.isLoading,
+            isRefreshing: page.isRefreshing,
+            hasMore: page.hasMore,
+            attempted: page.attempted,
+            loaded: page.loaded,
+            failureMessage: page.failure?.message,
+            emptyTitle: String(localized: "No Mentions"),
             emptyIcon: "at",
-            refresh: { await viewModel.refreshAt() },
-            loadMore: { await viewModel.loadMoreAt() },
-            retry: { failure in
-                if let failure { await viewModel.retryAt(failure) } else { await viewModel.loadAt() }
+            onSelectRow: { index in
+                guard index < page.items.count else { return }
+                navigateToSource(page.items[index])
             },
-            row: { item in
-                atRow(item).onTapGesture { navigateToSource(item) }
+            onTapAvatar: { mid in
+                coordinator.navigate(to: .userSpace(mid))
+            },
+            onRefresh: { await viewModel.refreshAt() },
+            onLoadMore: { await viewModel.loadMoreAt() },
+            onRetry: {
+                if let failure = page.failure {
+                    await viewModel.retryAt(failure)
+                } else {
+                    await viewModel.loadAt()
+                }
             }
         )
         .task { await viewModel.loadAt() }
-    }
-
-    private func atRow(_ item: AtMessageResult.AtMsgItem) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            AvatarImage(urlString: item.user?.avatarURL ?? "", size: 42)
-                .onTapGesture {
-                    if let mid = item.user?.mid {
-                        coordinator.navigate(to: .userSpace(mid))
-                    }
-                }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(item.user?.displayName ?? "")
-                        .appFont(.messageTitle)
-                        .fontWeight(.semibold)
-                    Spacer()
-                    if let t = item.atTime {
-                        Text(FormatUtils.timeAgo(from: t))
-                            .appFont(.messageMeta)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                Text(item.item?.sourceContent ?? String(localized: "mentioned you"))
-                    .appFont(.messageBody)
-                    .lineLimit(3)
-
-                if let title = item.item?.title, !title.isEmpty {
-                    MessageNotificationQuote(title: title)
-                }
-            }
-        }
-        .padding(.vertical, 12)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .messageRowDivider(inset: 54)
     }
 
     private func navigateToSource(_ item: AtMessageResult.AtMsgItem) {
@@ -753,66 +571,57 @@ private struct LikeListView: View {
     let coordinator: AppCoordinator
 
     var body: some View {
-        MessageNotificationScrollView(
-            page: viewModel.likePage,
-            emptyTitle: "No Likes",
+        let page = viewModel.likePage
+        let rows = page.items.map { item -> UIKitMessageNotificationRowModel in
+            let firstUser = item.users?.first
+            let names = (item.users ?? []).prefix(3).map { $0.displayName }
+            let extra = (item.counts ?? 0) - names.count
+            let titleText = names.joined(separator: ", ") + (extra > 0 ? " +\(extra)" : "")
+            let quote = item.item?.title ?? item.item?.desc
+            let business = item.item?.business ?? String(localized: "content")
+            return UIKitMessageNotificationRowModel(
+                id: String(describing: item.id),
+                avatarURL: firstUser?.avatarURL,
+                hasAvatarSlot: true,
+                avatarUID: firstUser?.mid,
+                title: titleText,
+                timeText: item.likeTime.map { FormatUtils.timeAgo(from: $0) },
+                bodyText: String(localized: "liked your \(business)"),
+                bodyIsSecondary: true,
+                bodyLineLimit: 2,
+                quoteText: (quote ?? "").isEmpty ? nil : quote,
+                actionLabel: nil,
+                isInteractive: true
+            )
+        }
+        UIKitMessageNotificationTableView(
+            items: rows,
+            isLoading: page.isLoading,
+            isRefreshing: page.isRefreshing,
+            hasMore: page.hasMore,
+            attempted: page.attempted,
+            loaded: page.loaded,
+            failureMessage: page.failure?.message,
+            emptyTitle: String(localized: "No Likes"),
             emptyIcon: "heart",
-            refresh: { await viewModel.refreshLikes() },
-            loadMore: { await viewModel.loadMoreLikes() },
-            retry: { failure in
-                if let failure { await viewModel.retryLikes(failure) } else { await viewModel.loadLikes() }
+            onSelectRow: { index in
+                guard index < page.items.count else { return }
+                navigateToSource(page.items[index])
             },
-            row: { item in
-                likeRow(item).onTapGesture { navigateToSource(item) }
+            onTapAvatar: { mid in
+                coordinator.navigate(to: .userSpace(mid))
+            },
+            onRefresh: { await viewModel.refreshLikes() },
+            onLoadMore: { await viewModel.loadMoreLikes() },
+            onRetry: {
+                if let failure = page.failure {
+                    await viewModel.retryLikes(failure)
+                } else {
+                    await viewModel.loadLikes()
+                }
             }
         )
         .task { await viewModel.loadLikes() }
-    }
-
-    private func likeRow(_ item: LikeMessageResult.LikeMsgItem) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            let firstUser = item.users?.first
-            AvatarImage(urlString: firstUser?.avatarURL ?? "", size: 42)
-                .onTapGesture {
-                    if let mid = firstUser?.mid {
-                        coordinator.navigate(to: .userSpace(mid))
-                    }
-                }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    likeUserNames(item)
-                    Spacer()
-                    if let t = item.likeTime {
-                        Text(FormatUtils.timeAgo(from: t))
-                            .appFont(.messageMeta)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                Text("liked your \(item.item?.business ?? String(localized: "content"))")
-                    .appFont(.messageBody)
-                    .foregroundStyle(.secondary)
-
-                if let title = item.item?.title ?? item.item?.desc, !title.isEmpty {
-                    MessageNotificationQuote(title: title)
-                }
-            }
-        }
-        .padding(.vertical, 12)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .messageRowDivider(inset: 54)
-    }
-
-    private func likeUserNames(_ item: LikeMessageResult.LikeMsgItem) -> some View {
-        let names = (item.users ?? []).prefix(3).map { $0.displayName }
-        let extra = (item.counts ?? 0) - names.count
-        let text = names.joined(separator: ", ") + (extra > 0 ? " +\(extra)" : "")
-        return Text(text)
-            .font(.subheadline)
-            .fontWeight(.semibold)
-            .lineLimit(1)
     }
 
     private func navigateToSource(_ item: LikeMessageResult.LikeMsgItem) {
@@ -839,155 +648,53 @@ private struct SystemListView: View {
     let coordinator: AppCoordinator
 
     var body: some View {
-        MessageNotificationScrollView(
-            page: viewModel.systemPage,
-            emptyTitle: "No Notifications",
+        let page = viewModel.systemPage
+        let rows = page.items.map { item -> UIKitMessageNotificationRowModel in
+            UIKitMessageNotificationRowModel(
+                id: String(describing: item.id),
+                avatarURL: item.avatarURL,
+                hasAvatarSlot: true,
+                avatarUID: nil,
+                fallbackIcon: "bell.badge.fill",
+                fallbackTint: .systemPurple,
+                title: item.displayTitle,
+                timeText: item.timestampText,
+                bodyText: item.displayContent.isEmpty ? nil : item.displayContent,
+                bodyIsSecondary: true,
+                bodyLineLimit: 5,
+                quoteText: nil,
+                actionLabel: item.actionURL != nil
+                    ? (item.linkLabel ?? String(localized: "View Details"))
+                    : nil,
+                isInteractive: item.actionURL != nil
+            )
+        }
+        UIKitMessageNotificationTableView(
+            items: rows,
+            isLoading: page.isLoading,
+            isRefreshing: page.isRefreshing,
+            hasMore: page.hasMore,
+            attempted: page.attempted,
+            loaded: page.loaded,
+            failureMessage: page.failure?.message,
+            emptyTitle: String(localized: "No Notifications"),
             emptyIcon: "bell.slash",
-            refresh: { await viewModel.refreshSystem() },
-            loadMore: { await viewModel.loadMoreSystem() },
-            retry: { failure in
-                if let failure { await viewModel.retrySystem(failure) } else { await viewModel.loadSystem() }
+            onSelectRow: { index in
+                guard index < page.items.count, let url = page.items[index].actionURL else { return }
+                coordinator.handle(url: url, context: linkContext)
             },
-            row: { item in
-                systemRow(item)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if let url = item.actionURL {
-                            coordinator.handle(url: url, context: linkContext)
-                        }
-                    }
+            onTapAvatar: { _ in },
+            onRefresh: { await viewModel.refreshSystem() },
+            onLoadMore: { await viewModel.loadMoreSystem() },
+            onRetry: {
+                if let failure = page.failure {
+                    await viewModel.retrySystem(failure)
+                } else {
+                    await viewModel.loadSystem()
+                }
             }
         )
         .task { await viewModel.loadSystem() }
-    }
-
-    private func systemRow(_ item: SystemNotifyResult.SystemNotifyItem) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            if let avatar = item.avatarURL {
-                AvatarImage(urlString: avatar, size: 42)
-            } else {
-                Circle()
-                    .fill(Color.purple.opacity(0.15))
-                    .frame(width: 42, height: 42)
-                    .overlay {
-                        Image(systemName: "bell.badge.fill")
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.purple)
-                    }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(item.displayTitle)
-                        .appFont(.messageTitle)
-                        .fontWeight(.semibold)
-                    Spacer()
-                    if let timeText = item.timestampText {
-                        Text(timeText)
-                            .appFont(.messageMeta)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                if !item.displayContent.isEmpty {
-                    Text(item.displayContent)
-                        .appFont(.messageBody)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(5)
-                }
-
-                if item.actionURL != nil {
-                    HStack(spacing: AppSpacing.xs) {
-                        Text(item.linkLabel ?? String(localized: "View Details"))
-                        Image(systemName: "chevron.right")
-                    }
-                    .appFont(.messageMeta)
-                    .foregroundStyle(Color.biliAccent)
-                }
-            }
-        }
-        .padding(.vertical, 12)
-        .frame(minHeight: 44)
-        .messageRowDivider(inset: 54)
-    }
-}
-
-private struct MessageNotificationScrollView<Item: Identifiable, Row: View>: View {
-    let page: MessageCenterViewModel.PageSnapshot<Item>
-    let emptyTitle: LocalizedStringKey
-    let emptyIcon: String
-    let refresh: @MainActor () async -> Void
-    let loadMore: @MainActor () async -> Void
-    let retry: @MainActor (MessageCenterViewModel.PageFailure?) async -> Void
-    @ViewBuilder let row: (Item) -> Row
-
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(page.items) { item in
-                    row(item)
-                        .onAppear {
-                            if item.id == page.items.last?.id {
-                                Task { await loadMore() }
-                            }
-                        }
-                }
-                if !page.items.isEmpty {
-                    MessagePageFooter(
-                        isLoading: page.isLoading && !page.isRefreshing,
-                        failure: page.failure,
-                        hasMore: page.hasMore,
-                        loadMore: { Task { await loadMore() } },
-                        retry: { pageFailure in Task { await retry(pageFailure) } }
-                    )
-                }
-            }
-            .padding(.horizontal, sizeClass == .regular ? AppSpacing.xl : AppSpacing.l)
-            .padding(.vertical, AppSpacing.m)
-            .frame(maxWidth: ReadableWidth.feed)
-            .frame(maxWidth: .infinity)
-        }
-        .refreshable { await refresh() }
-        .overlay {
-            if page.items.isEmpty && (page.isLoading || !page.attempted) {
-                ProgressView()
-            } else if page.items.isEmpty, !page.loaded {
-                MessageLoadFailureView(message: page.failure?.message) {
-                    Task { await retry(page.failure) }
-                }
-            } else if page.items.isEmpty {
-                ContentUnavailableView(emptyTitle, systemImage: emptyIcon)
-            }
-        }
-    }
-}
-
-private struct MessageNotificationQuote: View {
-    let title: String
-
-    var body: some View {
-        Text(title)
-            .appFont(.messageMeta)
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                AppFill.nested,
-                in: RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
-            )
-    }
-}
-
-private extension View {
-    func messageRowDivider(inset: CGFloat) -> some View {
-        overlay(alignment: .bottom) {
-            Divider()
-                .opacity(0.35)
-                .padding(.leading, inset)
-        }
     }
 }
 
@@ -1003,38 +710,6 @@ struct MessageLoadFailureView: View {
         } actions: {
             Button("Retry", action: retry)
                 .buttonStyle(.borderedProminent)
-                .frame(minHeight: 44)
-        }
-    }
-}
-
-private struct MessagePageFooter: View {
-    let isLoading: Bool
-    let failure: MessageCenterViewModel.PageFailure?
-    let hasMore: Bool
-    let loadMore: () -> Void
-    let retry: (MessageCenterViewModel.PageFailure) -> Void
-
-    var body: some View {
-        if isLoading {
-            ProgressView()
-                .frame(maxWidth: .infinity, minHeight: 44)
-        } else if let failure {
-            VStack(spacing: 8) {
-                Label("Load Failed", systemImage: "exclamationmark.triangle")
-                    .appFont(.messageTitle)
-                Text(failure.message)
-                    .appFont(.messageMeta)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                Button("Retry") { retry(failure) }
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-        } else if hasMore {
-            Button("More", action: loadMore)
                 .frame(minHeight: 44)
         }
     }

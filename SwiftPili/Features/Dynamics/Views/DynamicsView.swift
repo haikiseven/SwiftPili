@@ -8,14 +8,12 @@ private struct MomentComposeSession: Identifiable {
 
 private enum DynamicsPrimaryTab: String, Hashable, Sendable {
     case all
-    case bangumi
     case article
 
     init(selection: DynamicFeedSelection) {
         switch selection {
-        case .category(.bangumi): self = .bangumi
         case .category(.article): self = .article
-        case .category(.all), .people: self = .all
+        case .category(.all), .category(.bangumi), .people: self = .all
         }
     }
 }
@@ -45,8 +43,6 @@ struct DynamicsView: View {
                 return .people(authorMID: mid)
             }
             return .category(.all)
-        case .bangumi:
-            return .category(.bangumi)
         case .article:
             return .category(.article)
         }
@@ -241,12 +237,17 @@ struct DynamicsView: View {
     }
 
     private func selectAllTabAuthor(_ authorMID: Int?) {
-        allTabAuthorMID = authorMID
+        let resolvedMID: Int? = if let authorMID, allTabAuthorMID == authorMID {
+            nil
+        } else {
+            authorMID
+        }
+        allTabAuthorMID = resolvedMID
         if !visitedTabs.contains(.all) {
             visitedTabs.append(.all)
         }
-        let target: DynamicFeedSelection = if let authorMID {
-            .people(authorMID: authorMID)
+        let target: DynamicFeedSelection = if let resolvedMID {
+            .people(authorMID: resolvedMID)
         } else {
             .category(.all)
         }
@@ -341,7 +342,7 @@ private final class DynamicsTabCache {
                 people: peopleCatalog.recentPeople,
                 selectedMID: activeMID,
                 selectedPerson: selectedPerson,
-                viewingPersonName: selectedPerson?.displayName,
+                viewingPersonName: nil,
                 isLoading: peopleCatalog.isLoadingRecent,
                 hasLoaded: peopleCatalog.recentHasLoaded,
                 hasMore: peopleCatalog.recentHasMore,
@@ -498,58 +499,17 @@ private struct DynamicsFeedTabView: View, Equatable {
             onLike: { item in
                 Task { await viewModel.toggleLike(for: item) }
             },
-            makePeopleHeader: { state in
-                AnyView(peopleHeaderView(for: state))
-            },
-            makeFeedbackView: { state in
-                AnyView(feedbackView(for: state))
-            }
-        )
-    }
-
-    private func peopleHeaderView(for state: DynamicsPeopleHeaderState) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DynamicsFollowingPeopleRail(
-                people: state.people,
-                selectedMID: state.selectedMID,
-                selectedPerson: state.selectedPerson,
-                isLoading: state.isLoading,
-                hasLoaded: state.hasLoaded,
-                hasMore: state.hasMore,
-                failure: state.failure,
-                usesAccessibilityLayout: state.usesAccessibilityLayout,
+            peopleHeaderActions: UIKitDynamicsPeopleHeaderActions(
                 onSelectAll: { onSelectAuthor(nil) },
                 onSelect: { onSelectAuthor($0.mid) },
                 onMore: onMoreFollowing,
                 onLoadMore: { Task { await peopleCatalog.loadMoreRecentPeople() } },
                 onRetry: { Task { await peopleCatalog.loadMoreRecentPeople() } }
-            )
-
-            if let viewingName = state.viewingPersonName {
-                HStack(spacing: 8) {
-                    Text("Viewing \(viewingName)'s dynamics")
-                        .appFont(.messageMeta)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Button {
-                        onSelectAuthor(nil)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                            Text("All")
-                                .font(.caption.weight(.medium))
-                        }
-                        .foregroundStyle(Color.biliAccent)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(AppFill.card, in: Capsule())
+            ),
+            makeFeedbackView: { state in
+                AnyView(feedbackView(for: state))
             }
-        }
+        )
     }
 
     @ViewBuilder
@@ -593,7 +553,7 @@ private struct DynamicsFeedTabView: View, Equatable {
         case .category(.bangumi):
             ContentUnavailableView(
                 "No Anime Updates",
-                systemImage: "sparkles.tv",
+                systemImage: "play.square.stack",
                 description: Text("Follow some anime and their updates will appear here.")
             )
         case .category(.article):
@@ -642,11 +602,6 @@ private struct DynamicsTopHeaderBar: View, Equatable {
                 label: Text(DynamicsViewModel.FeedFilter.all.title),
                 isSelected: activeTab == .all
             ) { onSelectTab(.all) },
-            .init(
-                id: "bangumi",
-                label: Text(DynamicsViewModel.FeedFilter.bangumi.title),
-                isSelected: activeTab == .bangumi
-            ) { onSelectTab(.bangumi) },
             .init(
                 id: "article",
                 label: Text(DynamicsViewModel.FeedFilter.article.title),

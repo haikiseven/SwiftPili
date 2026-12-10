@@ -29,6 +29,7 @@ struct ChatView: View {
 private struct ChatConversationView: View {
     @AppMotion private var motion
     @Environment(AppCoordinator.self) private var coordinator
+    @Environment(\.contentLinkContext) private var linkContext
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var viewModel: ChatViewModel
@@ -57,55 +58,32 @@ private struct ChatConversationView: View {
 
     var body: some View {
         ZStack {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        if !viewModel.messages.isEmpty {
-                            historyFeedback
-                        }
-                        if viewModel.hasMore {
-                            Button(action: viewModel.loadOlder) {
-                                if viewModel.isLoadingOlder {
-                                    ProgressView()
-                                } else {
-                                    Text("Load earlier messages")
-                                        .appFont(.messageMeta)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .frame(minHeight: 44)
-                            .disabled(viewModel.isReading)
-                        }
-                        ForEach(viewModel.displayRows) { row in
-                            ChatMessageRow(
-                                message: row.message,
-                                previousTimestamp: row.previousTimestamp,
-                                talkerID: viewModel.talkerId,
-                                face: face,
-                                myUID: viewModel.myUID,
-                                bubbleMaxWidth: bubbleMaxWidth,
-                                onRecall: {
-                                    Task { await viewModel.recallMessage(row.message) }
-                                }
-                            )
-                            .id(row.id)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: ReadableWidth.feed)
-                    .frame(maxWidth: .infinity)
+            UIKitChatTableView(
+                rows: viewModel.displayRows,
+                rowsRevision: viewModel.rowsRevision,
+                talkerID: viewModel.talkerId,
+                face: face,
+                myUID: viewModel.myUID,
+                bubbleMaxWidth: bubbleMaxWidth,
+                hasMore: viewModel.hasMore,
+                isLoadingOlder: viewModel.isLoadingOlder,
+                isReading: viewModel.isReading,
+                loadedOnce: viewModel.loadedOnce,
+                historyFailure: viewModel.historyFailure,
+                scrollTargetID: viewModel.scrollTargetID,
+                animateScroll: !motion.reducesGeometry,
+                onLoadOlder: viewModel.loadOlder,
+                onRetryHistory: viewModel.retryHistory,
+                onOpenUser: { uid in
+                    coordinator.navigate(to: .userSpace(uid))
+                },
+                onOpenURL: { url in
+                    coordinator.handle(url: url, context: linkContext)
+                },
+                onRecall: { message in
+                    Task { await viewModel.recallMessage(message) }
                 }
-                .defaultScrollAnchor(.bottom)
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: viewModel.scrollTargetID) { _, targetID in
-                    if let targetID {
-                        withAnimation(motion.animation(normal: .easeOut(duration: 0.2))) {
-                            proxy.scrollTo(targetID, anchor: .bottom)
-                        }
-                    }
-                }
-            }
+            )
             .overlay {
                 if !viewModel.isAuthenticated {
                     ContentUnavailableView(

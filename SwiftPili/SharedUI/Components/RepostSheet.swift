@@ -46,7 +46,7 @@ struct RepostSheet: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppFill.inset, in: RoundedRectangle(cornerRadius: AppRadius.control))
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: AppRadius.control))
 
                 Spacer()
             }
