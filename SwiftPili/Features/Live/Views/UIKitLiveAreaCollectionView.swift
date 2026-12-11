@@ -98,7 +98,7 @@ private final class UIKitLiveAreaIconView: UIView {
 
         imageView.kf.setImage(with: url, options: options) { [weak self] result in
             guard let self, self.currentPic == pic else { return }
-            if case .failure = result {
+            if case .failure(let error) = result, !error.isTaskCancelled {
                 self.hasFailed = true
                 self.isHidden = true
                 onFailure?()
@@ -222,6 +222,13 @@ final class LiveAreaGridViewController: UIViewController,
     private var lastLayoutWidth: CGFloat = 0
     private var desiredBottomSafeAreaInset: CGFloat = 0
     private var failedIconKeys: Set<String> = []
+
+    private var sectionUsesPillMode: Bool {
+        !items.contains { item in
+            let key = "\(item.parentID)-\(item.areaID)"
+            return !failedIconKeys.contains(key) && (item.pic?.isEmpty == false)
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -385,13 +392,8 @@ final class LiveAreaGridViewController: UIViewController,
             let availableWidth = max(environment.container.effectiveContentSize.width - horizontalInset * 2, minimumWidth)
             let columns = max(1, Int(floor((availableWidth + spacing) / (minimumWidth + spacing))))
 
-            let hasAnyIcon = self.items.contains { item in
-                let key = "\(item.parentID)-\(item.areaID)"
-                return !self.failedIconKeys.contains(key) && (item.pic?.isEmpty == false)
-            }
-
             let rowHeight: CGFloat
-            if !hasAnyIcon {
+            if self.sectionUsesPillMode {
                 let pillFont = liveAreaFont(.subheadline, weight: .semibold, traitCollection: environment.traitCollection)
                 rowHeight = max(48, ceil(pillFont.lineHeight) + AppSpacing.s * 2)
             } else {
@@ -488,7 +490,8 @@ final class LiveAreaGridViewController: UIViewController,
         cell.configure(
             item: item,
             isRegularWidth: isRegularWidth,
-            iconFailed: iconPreviouslyFailed
+            iconFailed: iconPreviouslyFailed,
+            sectionUsesPillMode: sectionUsesPillMode
         ) { [weak self] in
             DispatchQueue.main.async { [weak self] in
                 guard let self,
@@ -497,7 +500,11 @@ final class LiveAreaGridViewController: UIViewController,
                       let idx = self.items.firstIndex(where: { $0.parentID == item.parentID && $0.areaID == item.areaID }),
                       idx < self.collectionView.numberOfItems(inSection: 0)
                 else { return }
-                self.collectionView.reloadItems(at: [IndexPath(item: idx, section: 0)])
+                if self.sectionUsesPillMode {
+                    self.collectionView.reloadData()
+                } else {
+                    self.collectionView.reloadItems(at: [IndexPath(item: idx, section: 0)])
+                }
                 self.collectionView.collectionViewLayout.invalidateLayout()
             }
         }
@@ -707,7 +714,7 @@ private final class LiveAreaGridTileCell: UICollectionViewCell {
     private var pillModeMinHeightConstraint: NSLayoutConstraint!
     private var iconModeConstraints: [NSLayoutConstraint] = []
     private var pillModeConstraints: [NSLayoutConstraint] = []
-    private var showsIconMode = true
+    private var usesCapsuleRadius = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -807,13 +814,15 @@ private final class LiveAreaGridTileCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        usesCapsuleRadius = false
         iconView.reset()
         cardBackground.transform = .identity
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        cardBackground.layer.cornerRadius = showsIconMode ? AppRadius.card : cardBackground.bounds.height / 2
+        let shouldUseCapsule = usesCapsuleRadius && cardBackground.bounds.height <= 64
+        cardBackground.layer.cornerRadius = shouldUseCapsule ? cardBackground.bounds.height / 2 : AppRadius.card
     }
 
     override var isHighlighted: Bool {
@@ -836,11 +845,12 @@ private final class LiveAreaGridTileCell: UICollectionViewCell {
         item: UIKitLiveAreaGridItem,
         isRegularWidth: Bool,
         iconFailed: Bool,
+        sectionUsesPillMode: Bool,
         onIconFailure: @escaping () -> Void
     ) {
         let accent = UIColor.biliAccent
         let hasIcon = !iconFailed && (item.pic?.isEmpty == false)
-        showsIconMode = hasIcon
+        usesCapsuleRadius = !hasIcon && sectionUsesPillMode
 
         cardBackground.backgroundColor = item.isSelected
             ? accent.withAlphaComponent(0.14)
@@ -882,6 +892,9 @@ private final class LiveAreaGridTileCell: UICollectionViewCell {
                 traitCollection: traitCollection
             )
             pillModeCheckmark.tintColor = accent
+            if !usesCapsuleRadius {
+                cardBackground.layer.cornerRadius = AppRadius.card
+            }
             setNeedsLayout()
         }
 

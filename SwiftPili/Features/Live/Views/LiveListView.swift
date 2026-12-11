@@ -45,13 +45,14 @@ struct LiveListView: View {
                             coordinator.navigate(to: .liveRoom(roomID, zoom: .none))
                         }
                     )
+                    .appAmbientBrowseBackground()
                     .opacity(isSelected ? 1 : 0)
                     .allowsHitTesting(isSelected)
                     .accessibilityHidden(!isSelected)
                     .zIndex(isSelected ? 1 : 0)
+                    .animation(.easeOut(duration: 0.16), value: isSelected)
                 }
             }
-            .transaction(value: viewModel.section) { $0.animation = nil }
         }
         .appAmbientBrowseBackground()
         .navigationTitle("Live")
@@ -438,7 +439,7 @@ private struct LiveTopHeaderBar: View, Equatable {
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 10) {
-                SectionTabBar(items: topTabItems, isScrollable: true, enablesSelectionHaptic: true, itemSpacing: 18)
+                SectionTabBar(items: topTabItems, isScrollable: true, enablesSelectionHaptic: true, itemSpacing: 22, prominent: true)
 
                 if showsAllTagsButton {
                     AppTopBarCircleButton(
@@ -448,59 +449,62 @@ private struct LiveTopHeaderBar: View, Equatable {
                     )
                 }
             }
-            .padding(.horizontal, AppSpacing.m)
-            .padding(.vertical, 6)
+            .padding(.horizontal, AppSpacing.l)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
 
             if let parent = activeParent, !parent.list.isEmpty {
-                subAreaStrip(for: parent)
+                subAreaContextBar(for: parent)
                     .transaction(value: activeParent?.id) { $0.animation = nil }
             }
         }
     }
 
-    private func subAreaStrip(for parent: LiveParentArea) -> some View {
-        UnifiedSingleRowFilterBar(
-            horizontalInset: AppSpacing.l,
-            scrollTargetID: activeSubAreaID,
-            selectionHapticTrigger: subTagPicks
-        ) {
-            subAreaChip(
-                id: 0,
-                title: String(localized: "All"),
-                isSelected: activeSubAreaID == 0
-            ) {
-                onSelectSection(.area(parentID: parent.id, areaID: 0, name: parent.name))
-            }
-            ForEach(parent.list) { sub in
-                subAreaChip(
-                    id: sub.id,
-                    title: sub.name,
-                    isSelected: activeSubAreaID == sub.id
-                ) {
-                    onSelectSection(.area(parentID: parent.id, areaID: sub.id, name: sub.name))
+    private func subAreaContextBar(for parent: LiveParentArea) -> some View {
+        let activeSub = parent.list.first { $0.id == activeSubAreaID }
+        let activeTitle = activeSub?.name ?? String(localized: "All")
+        return HStack(spacing: 12) {
+            Menu {
+                Button {
+                    guard activeSubAreaID != 0 else { return }
+                    subTagPicks &+= 1
+                    onSelectSection(.area(parentID: parent.id, areaID: 0, name: parent.name))
+                } label: {
+                    if activeSubAreaID == 0 {
+                        Label(String(localized: "All"), systemImage: "checkmark")
+                    } else {
+                        Text(String(localized: "All"))
+                    }
                 }
+                ForEach(parent.list) { sub in
+                    Button {
+                        guard activeSubAreaID != sub.id else { return }
+                        subTagPicks &+= 1
+                        onSelectSection(.area(parentID: parent.id, areaID: sub.id, name: sub.name))
+                    } label: {
+                        if activeSubAreaID == sub.id {
+                            Label(sub.name, systemImage: "checkmark")
+                        } else {
+                            Text(sub.name)
+                        }
+                    }
+                }
+            } label: {
+                UnifiedFilterChipLabel(
+                    title: activeTitle,
+                    showsChevron: true,
+                    isSelected: activeSubAreaID != 0
+                )
             }
-        }
-    }
+            .buttonStyle(.appControl)
 
-    private func subAreaChip(
-        id: Int,
-        title: String,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            guard !isSelected else { return }
-            subTagPicks &+= 1
-            action()
-        } label: {
-            UnifiedFilterChipLabel(
-                title: title,
-                isSelected: isSelected
-            )
+            Spacer(minLength: 8)
         }
-        .buttonStyle(.appControl)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .id(id)
+        .padding(.horizontal, AppSpacing.l)
+        .frame(height: 36)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.14)
+        }
+        .sensoryFeedback(.selection, trigger: subTagPicks)
     }
 }

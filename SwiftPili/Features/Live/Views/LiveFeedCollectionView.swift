@@ -169,6 +169,7 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
         guard itemsChanged || presentationChanged || skeletonChanged else { return }
 
         let previousCount = items.count
+        let previousIDs = items.map(\.id)
         let previousByID = itemByID
 
         if itemsChanged {
@@ -184,8 +185,15 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
         if items.count != previousCount {
             resetPaginationGate()
         }
-        if presentationChanged {
+        let isDatasetReplaced = itemsChanged && (
+            previousIDs.isEmpty
+            || items.count < previousIDs.count
+            || !zip(previousIDs, items).allSatisfy { $0 == $1.id }
+        )
+        if presentationChanged || isDatasetReplaced {
             prefetchCoordinator.cancelAll()
+        }
+        if presentationChanged {
             collectionView.collectionViewLayout.invalidateLayout()
         }
 
@@ -345,9 +353,17 @@ private extension LiveFeedCollectionViewController {
                 for: .narrowCardMeta,
                 traitCollection: traitCollection
             )
+            let titleLineHeight = max(
+                ceil(titleFont.lineHeight),
+                ceil(("中文" as NSString).size(withAttributes: [.font: titleFont]).height)
+            )
+            let metaLineHeight = max(
+                ceil(metaFont.lineHeight),
+                ceil(("中文" as NSString).size(withAttributes: [.font: metaFont]).height)
+            )
             let exactRowHeight = max(
                 60,
-                coverHeight + 6 + ceil(titleFont.lineHeight) + 5 + ceil(metaFont.lineHeight) + 2
+                coverHeight + 8 + titleLineHeight + 5 + metaLineHeight + 2
             )
             itemSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0 / CGFloat(count)),

@@ -2,9 +2,9 @@ import SwiftUI
 import UIKit
 
 /// Pure UIKit high-frequency live chat list (`UITableView`) for both standard
-/// and immersive live room layouts. Eliminates SwiftUI `LazyVStack` /
-/// `ScrollViewReader` churn under rapid danmaku/chat bursts and preserves
-/// scroll position when the user scrolls up to read history.
+/// and immersive live room layouts. Uses inline rich-text `UILabel` rendering
+/// with cached medal attachments for natural full-width wrapping, zero
+/// baseline/compression glitches, and reliable bottom pinning.
 struct UIKitLiveChatTableView: UIViewControllerRepresentable {
     enum Mode: Equatable {
         case standard(isWide: Bool)
@@ -16,13 +16,15 @@ struct UIKitLiveChatTableView: UIViewControllerRepresentable {
     let onSelectUser: (Int) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appSurface) private var appSurface
 
     func makeUIViewController(context: Context) -> LiveChatTableViewController {
         LiveChatTableViewController(mode: mode)
     }
 
     func updateUIViewController(_ controller: LiveChatTableViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        let isDark = mode == .immersive || appSurface == .cinematic || colorScheme == .dark
+        controller.overrideUserInterfaceStyle = isDark ? .dark : .light
         controller.update(messages: messages, mode: mode, onSelectUser: onSelectUser)
     }
 }
@@ -59,6 +61,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 
     private var isPinnedToBottom = true
     private var hasPerformedInitialScroll = false
+    private var lastTableBoundsWidth: CGFloat = 0
     private var lastTableBoundsHeight: CGFloat = 0
     private var lastSignature: (count: Int, firstID: UUID?, lastID: UUID?) = (0, nil, nil)
 
@@ -86,7 +89,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         tableView.keyboardDismissMode = .interactive
         tableView.contentInsetAdjustmentBehavior = .never
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 30
+        tableView.estimatedRowHeight = 32
         tableView.sectionHeaderTopPadding = 0
         tableView.dataSource = self
         tableView.delegate = self
@@ -109,7 +112,10 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
             tableView.bottomAnchor.constraint(equalTo: tableContainer.bottomAnchor),
         ])
 
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+        registerForTraitChanges([
+            UITraitPreferredContentSizeCategory.self,
+            UITraitUserInterfaceStyle.self,
+        ]) { (self: Self, _) in
             self.emptyStateView.refreshFonts()
             UIView.performWithoutAnimation {
                 self.tableView.reloadData()
@@ -126,10 +132,25 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         super.viewDidLayoutSubviews()
         updateTopFadeMaskLayout()
 
+        let currentWidth = tableView.bounds.width
         let currentHeight = tableView.bounds.height
+        let boundsWidthChanged = lastTableBoundsWidth > 0 && abs(currentWidth - lastTableBoundsWidth) > 0.5
         let boundsHeightChanged = abs(currentHeight - lastTableBoundsHeight) > 0.5
+        if currentWidth > 0 {
+            lastTableBoundsWidth = currentWidth
+        }
         if boundsHeightChanged {
             lastTableBoundsHeight = currentHeight
+        }
+
+        if boundsWidthChanged, !messages.isEmpty {
+            UIView.performWithoutAnimation {
+                tableView.reloadData()
+                if isPinnedToBottom {
+                    scrollToBottomIfNeeded()
+                }
+            }
+            return
         }
 
         if !messages.isEmpty, currentHeight > 0 {
@@ -162,7 +183,6 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 
         guard dataChanged || modeChanged else { return }
 
-        // Capture visible anchor if the user scrolled up to read history.
         let preservedAnchor: (id: UUID, offsetY: CGFloat)? = {
             guard !isPinnedToBottom, !self.messages.isEmpty,
                   let topIndex = tableView.indexPathsForVisibleRows?.first,
@@ -180,8 +200,14 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
            tableView.window != nil,
            tableView.numberOfRows(inSection: 0) == oldMessages.count
         {
+            let shouldAnimateIncoming = diff.deletions.isEmpty
+                && !diff.insertions.isEmpty
+                && diff.insertions.count <= 6
+                && isPinnedToBottom
+                && !UIAccessibility.isReduceMotionEnabled
+
             UIView.performWithoutAnimation {
-                tableView.performBatchUpdates {
+                tableView.performBatchUpdates({
                     self.messages = messages
                     if !diff.deletions.isEmpty {
                         tableView.deleteRows(at: diff.deletions, with: .none)
@@ -189,19 +215,36 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
                     if !diff.insertions.isEmpty {
                         tableView.insertRows(at: diff.insertions, with: .none)
                     }
-                }
-                updateEmptyState()
-                if isPinnedToBottom {
-                    if tableView.bounds.height > 0 {
-                        hasPerformedInitialScroll = true
-                        scrollToBottomIfNeeded()
+                }, completion: { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.updateEmptyState()
+                        if self.isPinnedToBottom {
+                            if self.tableView.bounds.height > 0 {
+                                self.hasPerformedInitialScroll = true
+                                self.scrollToBottomIfNeeded(animated: shouldAnimateIncoming)
+                                if shouldAnimateIncoming {
+                                    for indexPath in diff.insertions {
+                                        guard let cell = self.tableView.cellForRow(at: indexPath) else { continue }
+                                        cell.contentView.alpha = 0
+                                        UIView.animate(
+                                            withDuration: 0.22,
+                                            delay: 0,
+                                            options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+                                        ) {
+                                            cell.contentView.alpha = 1
+                                        }
+                                    }
+                                }
+                            }
+                        } else if !diff.deletions.isEmpty,
+                                  let anchor = preservedAnchor,
+                                  let newRow = self.messages.firstIndex(where: { $0.id == anchor.id })
+                        {
+                            self.restoreAnchor(row: newRow, offsetY: anchor.offsetY)
+                        }
                     }
-                } else if !diff.deletions.isEmpty,
-                          let anchor = preservedAnchor,
-                          let newRow = self.messages.firstIndex(where: { $0.id == anchor.id })
-                {
-                    restoreAnchor(row: newRow, offsetY: anchor.offsetY)
-                }
+                })
             }
             return
         }
@@ -229,8 +272,6 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         let insertions: [IndexPath]
     }
 
-    /// Detects append-only and ring-buffer (prefix eviction + suffix append) updates
-    /// so incoming danmaku never reloads visible cells or cancels in-flight taps.
     private static func incrementalDiff(
         from oldMessages: [ChatMessage],
         to newMessages: [ChatMessage]
@@ -274,7 +315,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
     private func applyModeStyling() {
         switch mode {
         case .standard(let isWide):
-            let vInset: CGFloat = isWide ? 8 : 4
+            let vInset: CGFloat = isWide ? 8 : 6
             tableView.contentInset = UIEdgeInsets(top: vInset, left: 0, bottom: vInset, right: 0)
             tableView.showsVerticalScrollIndicator = true
             CATransaction.begin()
@@ -283,7 +324,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
             CATransaction.commit()
             topFadeMaskLayer = nil
         case .immersive:
-            tableView.contentInset = UIEdgeInsets(top: 12, left: 0, bottom: 4, right: 0)
+            tableView.contentInset = UIEdgeInsets(top: 12, left: 0, bottom: 6, right: 0)
             tableView.showsVerticalScrollIndicator = false
             let mask = topFadeMaskLayer ?? CAGradientLayer()
             CATransaction.begin()
@@ -308,30 +349,39 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         }
     }
 
-    private func scrollToBottomIfNeeded() {
+    private func scrollToBottomIfNeeded(animated: Bool = false) {
         guard !messages.isEmpty, tableView.bounds.height > 0 else { return }
-        let lastIndex = IndexPath(row: messages.count - 1, section: 0)
+        let rowCount = tableView.numberOfRows(inSection: 0)
+        guard rowCount > 0 else { return }
+        let lastIndex = IndexPath(row: rowCount - 1, section: 0)
 
-        tableView.layoutIfNeeded()
-        let initialMaxY = max(
-            -tableView.adjustedContentInset.top,
-            tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height
-        )
-        if abs(tableView.contentOffset.y - initialMaxY) > 0.5 {
-            tableView.setContentOffset(CGPoint(x: 0, y: initialMaxY), animated: false)
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            tableView.layoutIfNeeded()
+            let settledMaxY = max(
+                -tableView.adjustedContentInset.top,
+                tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height
+            )
+            if abs(tableView.contentOffset.y - settledMaxY) > 0.5 {
+                UIView.animate(
+                    withDuration: 0.22,
+                    delay: 0,
+                    options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+                ) {
+                    self.tableView.setContentOffset(CGPoint(x: 0, y: settledMaxY), animated: false)
+                }
+            }
+            return
         }
 
-        // Re-layout after jumping so self-sized tall messages & SuperChat cards at the
-        // bottom compute their true heights and are never clipped below the viewport.
+        tableView.scrollToRow(at: lastIndex, at: .bottom, animated: false)
         tableView.layoutIfNeeded()
+
         let settledMaxY = max(
             -tableView.adjustedContentInset.top,
             tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height
         )
         if abs(tableView.contentOffset.y - settledMaxY) > 0.5 {
             tableView.setContentOffset(CGPoint(x: 0, y: settledMaxY), animated: false)
-        } else if tableView.indexPathsForVisibleRows?.contains(lastIndex) != true {
-            tableView.scrollToRow(at: lastIndex, at: .bottom, animated: false)
         }
     }
 
@@ -396,14 +446,14 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
     }
 }
 
-// MARK: - Shared Helpers
+// MARK: - Shared Typography & Inline Badge Rendering
 
 @MainActor
 private enum LiveChatTypography {
     static func immersiveTextShadow() -> NSShadow {
         let shadow = NSShadow()
-        shadow.shadowColor = UIColor.black.withAlphaComponent(0.85)
-        shadow.shadowBlurRadius = 2.0
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.88)
+        shadow.shadowBlurRadius = 2.5
         shadow.shadowOffset = CGSize(width: 0, height: 1)
         return shadow
     }
@@ -411,6 +461,14 @@ private enum LiveChatTypography {
     static func scaledSystemFont(textStyle: UIFont.TextStyle, weight: UIFont.Weight) -> UIFont {
         let base = UIFont.preferredFont(forTextStyle: textStyle)
         return UIFont.systemFont(ofSize: base.pointSize, weight: weight)
+    }
+
+    static func messageFont() -> UIFont {
+        UIFont.preferredFont(forTextStyle: .subheadline)
+    }
+
+    static func senderFont() -> UIFont {
+        scaledSystemFont(textStyle: .subheadline, weight: .semibold)
     }
 
     static func footnoteItalicFont() -> UIFont {
@@ -434,25 +492,154 @@ private enum LiveChatTypography {
         UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 10, weight: .bold))
     }
 
-    static func attributedString(
-        _ text: String,
-        font: UIFont,
-        color: UIColor,
-        shadow: NSShadow?
-    ) -> NSAttributedString {
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: color,
-        ]
-        if let shadow {
-            attrs[.shadow] = shadow
-        }
-        return NSAttributedString(string: text, attributes: attrs)
+    static func paragraphStyle(lineSpacing: CGFloat = 2.5) -> NSParagraphStyle {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = lineSpacing
+        p.lineBreakMode = .byWordWrapping
+        return p
+    }
+
+    static func immersiveAccentColor() -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        UIColor.biliAccent.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return UIColor(
+            red: r + (1 - r) * 0.28,
+            green: g + (1 - g) * 0.28,
+            blue: b + (1 - b) * 0.28,
+            alpha: a
+        )
     }
 }
 
-/// Zero-inset `UILabel`-backed tap control that aligns identically on `.firstBaseline`
-/// with adjacent `UILabel`s without `UIButton(type: .system)`'s vertical padding bloat.
+@MainActor
+private enum LiveChatInlineBadgeCache {
+    private struct MedalKey: Hashable {
+        let name: String
+        let level: Int
+        let color: Int
+        let pointSizeTenths: Int
+        let scaleTenths: Int
+    }
+
+    private struct PriceKey: Hashable {
+        let price: Int
+        let colorHex: UInt32
+        let pointSizeTenths: Int
+        let scaleTenths: Int
+    }
+
+    private static var medalCache: [MedalKey: UIImage] = [:]
+    private static var priceCache: [PriceKey: UIImage] = [:]
+
+    static func medalImage(name: String, level: Int, color: Int?, scale: CGFloat) -> UIImage {
+        let nameFont = LiveChatTypography.medalNameFont()
+        let levelFont = LiveChatTypography.medalLevelFont()
+        let colorKey = color ?? -1
+        let key = MedalKey(
+            name: name,
+            level: level,
+            color: colorKey,
+            pointSizeTenths: Int((nameFont.pointSize * 10).rounded()),
+            scaleTenths: Int((max(1, scale) * 10).rounded())
+        )
+        if let cached = medalCache[key] { return cached }
+
+        let bgColor: UIColor = if let color {
+            UIColor(
+                red: CGFloat((color >> 16) & 0xFF) / 255.0,
+                green: CGFloat((color >> 8) & 0xFF) / 255.0,
+                blue: CGFloat(color & 0xFF) / 255.0,
+                alpha: 0.92
+            )
+        } else {
+            .secondaryLabel
+        }
+
+        let nameAttr = NSAttributedString(
+            string: name,
+            attributes: [.font: nameFont, .foregroundColor: UIColor.white]
+        )
+        let levelAttr = NSAttributedString(
+            string: "\(level)",
+            attributes: [.font: levelFont, .foregroundColor: UIColor.white]
+        )
+        let nameSize = nameAttr.size()
+        let levelSize = levelAttr.size()
+        let hPad: CGFloat = 5
+        let gap: CGFloat = 3
+        let vPad: CGFloat = 1.5
+        let width = ceil(hPad * 2 + nameSize.width + gap + levelSize.width)
+        let height = ceil(max(nameSize.height, levelSize.height) + vPad * 2)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1, scale)
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
+            let rect = CGRect(x: 0, y: 0, width: width, height: height)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: AppRadius.badge)
+            bgColor.setFill()
+            path.fill()
+
+            let nameY = (height - nameSize.height) * 0.5
+            let levelY = (height - levelSize.height) * 0.5
+            nameAttr.draw(at: CGPoint(x: hPad, y: nameY))
+            levelAttr.draw(at: CGPoint(x: hPad + nameSize.width + gap, y: levelY))
+        }
+
+        if medalCache.count >= 256 { medalCache.removeAll(keepingCapacity: true) }
+        medalCache[key] = image
+        return image
+    }
+
+    static func superChatPriceImage(price: Int, accent: UIColor, scale: CGFloat) -> UIImage {
+        let font = LiveChatTypography.superChatBadgeFont()
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        accent.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let hex = (UInt32((r * 255).rounded()) << 16) | (UInt32((g * 255).rounded()) << 8) | UInt32((b * 255).rounded())
+        let key = PriceKey(
+            price: price,
+            colorHex: hex,
+            pointSizeTenths: Int((font.pointSize * 10).rounded()),
+            scaleTenths: Int((max(1, scale) * 10).rounded())
+        )
+        if let cached = priceCache[key] { return cached }
+
+        let attr = NSAttributedString(
+            string: "SC ¥\(price)",
+            attributes: [.font: font, .foregroundColor: UIColor.white]
+        )
+        let textSize = attr.size()
+        let hPad: CGFloat = 6
+        let vPad: CGFloat = 2
+        let width = ceil(textSize.width + hPad * 2)
+        let height = ceil(textSize.height + vPad * 2)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1, scale)
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
+            let rect = CGRect(x: 0, y: 0, width: width, height: height)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: AppRadius.badge)
+            accent.setFill()
+            path.fill()
+            attr.draw(at: CGPoint(x: hPad, y: (height - textSize.height) * 0.5))
+        }
+
+        if priceCache.count >= 64 { priceCache.removeAll(keepingCapacity: true) }
+        priceCache[key] = image
+        return image
+    }
+
+    static func centeredAttachment(image: UIImage, relativeTo font: UIFont) -> NSAttributedString {
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        let yOffset = ((font.capHeight - image.size.height) * 0.5).rounded()
+        attachment.bounds = CGRect(x: 0, y: yOffset, width: image.size.width, height: image.size.height)
+        return NSAttributedString(attachment: attachment)
+    }
+}
+
+/// Zero-inset `UILabel`-backed tap control for standard SuperChat headers.
 @MainActor
 private final class LiveChatSenderButton: UIControl {
     private let titleLabel = UILabel()
@@ -496,31 +683,22 @@ private final class LiveChatSenderButton: UIControl {
         return bounds.insetBy(dx: -4, dy: -6).contains(point)
     }
 
-    func configure(text: String, font: UIFont, color: UIColor, shadow: NSShadow?, isEnabled: Bool) {
+    func configure(text: String, font: UIFont, color: UIColor, isEnabled: Bool) {
         self.isEnabled = isEnabled
         self.alpha = 1.0
         accessibilityTraits = isEnabled ? .button : .staticText
-        if let shadow {
-            titleLabel.attributedText = LiveChatTypography.attributedString(
-                text,
-                font: font,
-                color: color,
-                shadow: shadow
-            )
-        } else {
-            titleLabel.attributedText = nil
-            titleLabel.font = font
-            titleLabel.textColor = color
-            titleLabel.text = text
-        }
+        titleLabel.font = font
+        titleLabel.textColor = color
+        titleLabel.text = text
     }
 }
 
-/// Self-rounding capsule container so badges are never square on frame 1.
+/// Self-rounding badge container for standard SuperChat price tag.
 @MainActor
-private final class CapsuleBadgeContainer: UIView {
+private final class SuperChatBadgeContainer: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
+        layer.cornerRadius = AppRadius.badge
         layer.cornerCurve = .continuous
         clipsToBounds = true
     }
@@ -528,11 +706,6 @@ private final class CapsuleBadgeContainer: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
     }
 }
 
@@ -587,97 +760,58 @@ private final class LiveChatEmptyStateView: UIView {
     }
 }
 
-// MARK: - Medal Pill View
+// MARK: - Inline Text Hit-Test Helper
 
 @MainActor
-private final class LiveChatMedalPillView: UIView {
-    private let nameLabel = UILabel()
-    private let levelLabel = UILabel()
-    private let stack = UIStackView()
+private enum LiveChatLabelHitTest {
+    static func isPoint(_ point: CGPoint, inCharacterRange range: NSRange, of label: UILabel) -> Bool {
+        guard range.location != NSNotFound,
+              range.length > 0,
+              let attributed = label.attributedText,
+              attributed.length >= range.location + range.length,
+              label.bounds.width > 1,
+              label.bounds.height > 1
+        else { return false }
 
-    override var forFirstBaselineLayout: UIView { nameLabel }
-    override var forLastBaselineLayout: UIView { nameLabel }
+        let storage = NSTextStorage(attributedString: attributed)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.maximumNumberOfLines = label.numberOfLines
+        container.lineBreakMode = label.lineBreakMode
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        layer.cornerRadius = AppRadius.badge
-        layer.cornerCurve = .continuous
-        clipsToBounds = true
+        let usedRect = manager.usedRect(for: container)
+        let yOffset = max(0, (label.bounds.height - usedRect.height) * 0.5)
+        let adjusted = CGPoint(x: point.x, y: point.y - yOffset)
+        guard usedRect.insetBy(dx: -4, dy: -4).contains(adjusted) else { return false }
 
-        nameLabel.font = LiveChatTypography.medalNameFont()
-        nameLabel.adjustsFontForContentSizeCategory = true
-        nameLabel.textColor = .white
-        nameLabel.numberOfLines = 1
-        nameLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        nameLabel.setContentHuggingPriority(.required, for: .horizontal)
+        let glyphIndex = manager.glyphIndex(for: adjusted, in: container)
+        guard glyphIndex < manager.numberOfGlyphs else { return false }
+        let glyphRect = manager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
+        guard glyphRect.insetBy(dx: -4, dy: -4).contains(adjusted) else { return false }
 
-        levelLabel.font = LiveChatTypography.medalLevelFont()
-        levelLabel.adjustsFontForContentSizeCategory = true
-        levelLabel.textColor = .white
-        levelLabel.numberOfLines = 1
-        levelLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        levelLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.spacing = 2
-        stack.addArrangedSubview(nameLabel)
-        stack.addArrangedSubview(levelLabel)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 1.5),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1.5),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-        ])
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        setContentHuggingPriority(.required, for: .horizontal)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func configure(name: String, level: Int, color: Int?) {
-        nameLabel.font = LiveChatTypography.medalNameFont()
-        levelLabel.font = LiveChatTypography.medalLevelFont()
-        nameLabel.text = name
-        levelLabel.text = "\(level)"
-        if let color {
-            backgroundColor = UIColor(
-                red: CGFloat((color >> 16) & 0xFF) / 255.0,
-                green: CGFloat((color >> 8) & 0xFF) / 255.0,
-                blue: CGFloat(color & 0xFF) / 255.0,
-                alpha: 1
-            )
-        } else {
-            backgroundColor = .secondaryLabel
-        }
+        let charIndex = manager.characterIndexForGlyph(at: glyphIndex)
+        return NSLocationInRange(charIndex, range)
     }
 }
 
-// MARK: - Normal & System Message Cell
+// MARK: - Normal & System Message Cell (Inline Rich-Text Flow)
 
 @MainActor
 private final class LiveChatMessageCell: UITableViewCell {
     static let reuseIdentifier = "LiveChatMessageCell"
 
-    private let systemIcon = UIImageView()
-    private let medalView = LiveChatMedalPillView()
-    private let senderButton = LiveChatSenderButton()
-    private let messageLabel = UILabel()
-    private let rowStack = UIStackView()
-
+    private let contentLabel = UILabel()
     private var leadingConstraint: NSLayoutConstraint!
     private var trailingConstraint: NSLayoutConstraint!
     private var topConstraint: NSLayoutConstraint!
     private var bottomConstraint: NSLayoutConstraint!
-    private var senderMaxWidthConstraint: NSLayoutConstraint!
 
     private var currentUID: Int = 0
+    private var tappableSenderRange = NSRange(location: NSNotFound, length: 0)
     private var onSelectUser: ((Int) -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -686,45 +820,26 @@ private final class LiveChatMessageCell: UITableViewCell {
         contentView.backgroundColor = .clear
         selectionStyle = .none
 
-        systemIcon.image = UIImage(
-            systemName: "info.circle.fill",
-            withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)
-        )
-        systemIcon.contentMode = .scaleAspectFit
-        systemIcon.setContentHuggingPriority(.required, for: .horizontal)
-        systemIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        contentLabel.numberOfLines = 0
+        contentLabel.lineBreakMode = .byTruncatingTail
+        contentLabel.adjustsFontForContentSizeCategory = true
+        contentLabel.isUserInteractionEnabled = true
+        contentLabel.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(contentLabel)
 
-        senderButton.setContentHuggingPriority(.required, for: .horizontal)
-        senderButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        senderButton.addTarget(self, action: #selector(handleSenderTap), for: .touchUpInside)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleLabelTap(_:)))
+        contentLabel.addGestureRecognizer(tap)
 
-        messageLabel.font = .preferredFont(forTextStyle: .callout)
-        messageLabel.adjustsFontForContentSizeCategory = true
-        messageLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        messageLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        rowStack.axis = .horizontal
-        rowStack.alignment = .firstBaseline
-        rowStack.spacing = 7
-        rowStack.addArrangedSubview(systemIcon)
-        rowStack.addArrangedSubview(medalView)
-        rowStack.addArrangedSubview(senderButton)
-        rowStack.addArrangedSubview(messageLabel)
-        rowStack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(rowStack)
-
-        leadingConstraint = rowStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14)
-        trailingConstraint = rowStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14)
-        topConstraint = rowStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4)
-        bottomConstraint = rowStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
-        senderMaxWidthConstraint = senderButton.widthAnchor.constraint(lessThanOrEqualToConstant: 130)
+        leadingConstraint = contentLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14)
+        trailingConstraint = contentLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14)
+        topConstraint = contentLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4)
+        bottomConstraint = contentLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
 
         NSLayoutConstraint.activate([
             leadingConstraint,
             trailingConstraint,
             topConstraint,
             bottomConstraint,
-            senderMaxWidthConstraint,
         ])
     }
 
@@ -735,9 +850,11 @@ private final class LiveChatMessageCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        contentView.layer.removeAllAnimations()
+        contentView.alpha = 1.0
         onSelectUser = nil
         currentUID = 0
-        senderButton.alpha = 1.0
+        tappableSenderRange = NSRange(location: NSNotFound, length: 0)
     }
 
     func configure(
@@ -766,91 +883,85 @@ private final class LiveChatMessageCell: UITableViewCell {
             bottomConstraint.constant = -3
         }
 
-        let textShadow = isImmersive ? LiveChatTypography.immersiveTextShadow() : nil
-        senderMaxWidthConstraint.constant = UIFontMetrics(forTextStyle: .callout).scaledValue(for: 130)
+        let shadow = isImmersive ? LiveChatTypography.immersiveTextShadow() : nil
+        let scale = max(1, traitCollection.displayScale)
+        let result = NSMutableAttributedString()
+        let paragraph = LiveChatTypography.paragraphStyle(lineSpacing: isImmersive ? 2 : 2.5)
 
         if message.isSystem {
-            systemIcon.isHidden = false
-            medalView.isHidden = true
-            senderButton.isHidden = true
-            systemIcon.image = UIImage(
-                systemName: "info.circle.fill",
-                withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)
-            )
-            systemIcon.tintColor = isImmersive ? UIColor.white.withAlphaComponent(0.85) : .secondaryLabel
-
+            tappableSenderRange = NSRange(location: NSNotFound, length: 0)
+            contentLabel.numberOfLines = 0
             let font = LiveChatTypography.footnoteItalicFont()
             let color: UIColor = isImmersive ? UIColor.white.withAlphaComponent(0.88) : .secondaryLabel
-            messageLabel.numberOfLines = 0
-            if let textShadow {
-                messageLabel.attributedText = LiveChatTypography.attributedString(
-                    message.text,
-                    font: font,
-                    color: color,
-                    shadow: textShadow
-                )
-            } else {
-                messageLabel.attributedText = nil
-                messageLabel.font = font
-                messageLabel.textColor = color
-                messageLabel.text = message.text
-            }
-        } else {
-            systemIcon.isHidden = true
-            if let name = message.medalName, let level = message.medalLevel {
-                medalView.isHidden = false
-                medalView.configure(name: name, level: level, color: message.medalColor)
-            } else {
-                medalView.isHidden = true
-            }
 
-            senderButton.isHidden = false
-            let senderColor = isImmersive ? Self.immersiveAccentColor() : .biliAccent
-            senderButton.configure(
-                text: message.uname,
-                font: LiveChatTypography.scaledSystemFont(textStyle: .callout, weight: .semibold),
-                color: senderColor,
-                shadow: textShadow,
-                isEnabled: message.uid > 0
-            )
-            senderButton.accessibilityLabel = message.uid > 0
-                ? String(localized: "Open \(message.uname)'s profile")
-                : message.uname
-
-            let msgFont = UIFont.preferredFont(forTextStyle: .callout)
-            let msgColor: UIColor = isImmersive ? .white : .label
-            messageLabel.numberOfLines = isImmersive ? 2 : 0
-            if let textShadow {
-                messageLabel.attributedText = LiveChatTypography.attributedString(
-                    message.text,
-                    font: msgFont,
-                    color: msgColor,
-                    shadow: textShadow
-                )
-            } else {
-                messageLabel.attributedText = nil
-                messageLabel.font = msgFont
-                messageLabel.textColor = msgColor
-                messageLabel.text = message.text
+            let iconConfig = UIImage.SymbolConfiguration(font: font)
+            if let icon = UIImage(systemName: "info.circle.fill", withConfiguration: iconConfig)?
+                .withTintColor(color, renderingMode: .alwaysOriginal)
+            {
+                result.append(LiveChatInlineBadgeCache.centeredAttachment(image: icon, relativeTo: font))
+                result.append(NSAttributedString(string: "  ", attributes: [.font: font]))
             }
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: paragraph,
+            ]
+            if let shadow { attrs[.shadow] = shadow }
+            result.append(NSAttributedString(string: message.text, attributes: attrs))
+            contentLabel.attributedText = result
+            contentLabel.accessibilityLabel = message.text
+            return
         }
+
+        contentLabel.numberOfLines = isImmersive ? 3 : 0
+        let senderFont = LiveChatTypography.senderFont()
+        let msgFont = LiveChatTypography.messageFont()
+        let senderColor = isImmersive ? LiveChatTypography.immersiveAccentColor() : .biliAccent
+        let msgColor: UIColor = isImmersive ? .white : .label
+
+        if let name = message.medalName, !name.isEmpty, let level = message.medalLevel {
+            let badgeImage = LiveChatInlineBadgeCache.medalImage(
+                name: name,
+                level: level,
+                color: message.medalColor,
+                scale: scale
+            )
+            result.append(LiveChatInlineBadgeCache.centeredAttachment(image: badgeImage, relativeTo: senderFont))
+            result.append(NSAttributedString(string: " ", attributes: [.font: senderFont]))
+        }
+
+        let senderStart = result.length
+        var senderAttrs: [NSAttributedString.Key: Any] = [
+            .font: senderFont,
+            .foregroundColor: senderColor,
+            .paragraphStyle: paragraph,
+        ]
+        if let shadow { senderAttrs[.shadow] = shadow }
+        let senderDisplay = message.uname.isEmpty ? "" : "\(message.uname): "
+        result.append(NSAttributedString(string: senderDisplay, attributes: senderAttrs))
+        tappableSenderRange = message.uid > 0 && !message.uname.isEmpty
+            ? NSRange(location: senderStart, length: (message.uname as NSString).length)
+            : NSRange(location: NSNotFound, length: 0)
+
+        var msgAttrs: [NSAttributedString.Key: Any] = [
+            .font: msgFont,
+            .foregroundColor: msgColor,
+            .paragraphStyle: paragraph,
+        ]
+        if let shadow { msgAttrs[.shadow] = shadow }
+        result.append(NSAttributedString(string: message.text, attributes: msgAttrs))
+        result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
+
+        contentLabel.attributedText = result
+        contentLabel.accessibilityLabel = message.uname.isEmpty ? message.text : "\(message.uname): \(message.text)"
     }
 
-    @objc private func handleSenderTap() {
-        guard currentUID > 0 else { return }
-        onSelectUser?(currentUID)
-    }
-
-    private static func immersiveAccentColor() -> UIColor {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-        UIColor.biliAccent.getRed(&r, green: &g, blue: &b, alpha: &a)
-        // Mix 25% toward white to match SwiftUI `Color.biliAccent.mix(with: .white, by: 0.25)`
-        return UIColor(
-            red: r + (1 - r) * 0.25,
-            green: g + (1 - g) * 0.25,
-            blue: b + (1 - b) * 0.25,
-            alpha: a
-        )
+    @objc private func handleLabelTap(_ gesture: UITapGestureRecognizer) {
+        guard currentUID > 0, tappableSenderRange.location != NSNotFound else { return }
+        let point = gesture.location(in: contentLabel)
+        if LiveChatLabelHitTest.isPoint(point, inCharacterRange: tappableSenderRange, of: contentLabel) {
+            onSelectUser?(currentUID)
+        }
     }
 }
 
@@ -862,27 +973,23 @@ private final class LiveChatSuperChatCell: UITableViewCell {
 
     private let cardView = UIView()
 
-    // Standard hierarchy (built once)
+    // Standard hierarchy
     private let standardContainer = UIStackView()
     private let standardHeader = UIStackView()
-    private let standardBadgeContainer = CapsuleBadgeContainer()
+    private let standardBadgeContainer = SuperChatBadgeContainer()
     private let standardBadgeLabel = UILabel()
     private let standardSenderButton = LiveChatSenderButton()
     private let standardBodyLabel = UILabel()
 
-    // Immersive hierarchy (built once)
-    private let immersiveContainer = UIView()
-    private let immersiveBadgeContainer = CapsuleBadgeContainer()
-    private let immersiveBadgeLabel = UILabel()
-    private let immersiveSenderButton = LiveChatSenderButton()
-    private let immersiveBodyLabel = UILabel()
+    // Immersive hierarchy (inline flowing label inside compact card)
+    private let immersiveLabel = UILabel()
+    private var immersiveSenderRange = NSRange(location: NSNotFound, length: 0)
 
     private var leadingConstraint: NSLayoutConstraint!
     private var topConstraint: NSLayoutConstraint!
     private var bottomConstraint: NSLayoutConstraint!
     private var standardTrailingConstraint: NSLayoutConstraint!
     private var immersiveTrailingConstraint: NSLayoutConstraint!
-    private var immersiveSenderMaxWidthConstraint: NSLayoutConstraint!
 
     private var standardConstraints: [NSLayoutConstraint] = []
     private var immersiveConstraints: [NSLayoutConstraint] = []
@@ -901,14 +1008,14 @@ private final class LiveChatSuperChatCell: UITableViewCell {
         cardView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardView)
 
-        // MARK: Standard hierarchy
+        // Standard hierarchy
         Self.configureBadge(container: standardBadgeContainer, label: standardBadgeLabel)
 
         standardSenderButton.setContentHuggingPriority(.required, for: .horizontal)
         standardSenderButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         standardSenderButton.addTarget(self, action: #selector(handleSenderTap), for: .touchUpInside)
 
-        standardBodyLabel.font = .preferredFont(forTextStyle: .callout)
+        standardBodyLabel.font = LiveChatTypography.messageFont()
         standardBodyLabel.adjustsFontForContentSizeCategory = true
         standardBodyLabel.numberOfLines = 0
         standardBodyLabel.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -931,55 +1038,16 @@ private final class LiveChatSuperChatCell: UITableViewCell {
         standardContainer.addArrangedSubview(standardBodyLabel)
         cardView.addSubview(standardContainer)
 
-        // MARK: Immersive hierarchy
-        Self.configureBadge(container: immersiveBadgeContainer, label: immersiveBadgeLabel)
-        immersiveBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        // Immersive hierarchy
+        immersiveLabel.numberOfLines = 3
+        immersiveLabel.lineBreakMode = .byTruncatingTail
+        immersiveLabel.adjustsFontForContentSizeCategory = true
+        immersiveLabel.isUserInteractionEnabled = true
+        immersiveLabel.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(immersiveLabel)
 
-        immersiveSenderButton.translatesAutoresizingMaskIntoConstraints = false
-        immersiveSenderButton.setContentHuggingPriority(.required, for: .horizontal)
-        immersiveSenderButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        immersiveSenderButton.addTarget(self, action: #selector(handleSenderTap), for: .touchUpInside)
-
-        immersiveBodyLabel.font = .preferredFont(forTextStyle: .callout)
-        immersiveBodyLabel.adjustsFontForContentSizeCategory = true
-        immersiveBodyLabel.numberOfLines = 2
-        immersiveBodyLabel.translatesAutoresizingMaskIntoConstraints = false
-        immersiveBodyLabel.setContentHuggingPriority(.required, for: .horizontal)
-        immersiveBodyLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        immersiveBodyLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-
-        immersiveContainer.backgroundColor = .clear
-        immersiveContainer.translatesAutoresizingMaskIntoConstraints = false
-        immersiveContainer.addSubview(immersiveBadgeContainer)
-        immersiveContainer.addSubview(immersiveSenderButton)
-        immersiveContainer.addSubview(immersiveBodyLabel)
-        cardView.addSubview(immersiveContainer)
-
-        immersiveSenderMaxWidthConstraint = immersiveSenderButton.widthAnchor.constraint(lessThanOrEqualToConstant: 120)
-        let bodyTopPin = immersiveBodyLabel.topAnchor.constraint(equalTo: immersiveContainer.topAnchor)
-        bodyTopPin.priority = UILayoutPriority(999)
-        let bodyBottomPin = immersiveBodyLabel.bottomAnchor.constraint(equalTo: immersiveContainer.bottomAnchor)
-        bodyBottomPin.priority = UILayoutPriority(999)
-
-        NSLayoutConstraint.activate([
-            immersiveBadgeContainer.leadingAnchor.constraint(equalTo: immersiveContainer.leadingAnchor),
-            immersiveBadgeContainer.centerYAnchor.constraint(equalTo: immersiveSenderButton.centerYAnchor),
-            immersiveBadgeContainer.topAnchor.constraint(greaterThanOrEqualTo: immersiveContainer.topAnchor),
-            immersiveBadgeContainer.bottomAnchor.constraint(lessThanOrEqualTo: immersiveContainer.bottomAnchor),
-
-            immersiveSenderButton.leadingAnchor.constraint(equalTo: immersiveBadgeContainer.trailingAnchor, constant: 6),
-            immersiveSenderButton.firstBaselineAnchor.constraint(equalTo: immersiveBodyLabel.firstBaselineAnchor),
-            immersiveSenderButton.topAnchor.constraint(greaterThanOrEqualTo: immersiveContainer.topAnchor),
-            immersiveSenderButton.bottomAnchor.constraint(lessThanOrEqualTo: immersiveContainer.bottomAnchor),
-            immersiveSenderMaxWidthConstraint,
-
-            immersiveBodyLabel.leadingAnchor.constraint(equalTo: immersiveSenderButton.trailingAnchor, constant: 6),
-            immersiveBodyLabel.trailingAnchor.constraint(equalTo: immersiveContainer.trailingAnchor),
-            immersiveBodyLabel.topAnchor.constraint(greaterThanOrEqualTo: immersiveContainer.topAnchor),
-            immersiveBodyLabel.bottomAnchor.constraint(lessThanOrEqualTo: immersiveContainer.bottomAnchor),
-            bodyTopPin,
-            bodyBottomPin,
-        ])
+        let immersiveTap = UITapGestureRecognizer(target: self, action: #selector(handleImmersiveTap(_:)))
+        immersiveLabel.addGestureRecognizer(immersiveTap)
 
         leadingConstraint = cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14)
         topConstraint = cardView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4)
@@ -997,10 +1065,10 @@ private final class LiveChatSuperChatCell: UITableViewCell {
 
         immersiveConstraints = [
             immersiveTrailingConstraint,
-            immersiveContainer.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 5),
-            immersiveContainer.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -5),
-            immersiveContainer.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 8),
-            immersiveContainer.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -8),
+            immersiveLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 6),
+            immersiveLabel.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -6),
+            immersiveLabel.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 8),
+            immersiveLabel.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -8),
         ]
 
         NSLayoutConstraint.activate([
@@ -1008,7 +1076,7 @@ private final class LiveChatSuperChatCell: UITableViewCell {
             topConstraint,
             bottomConstraint,
         ])
-        immersiveContainer.isHidden = true
+        immersiveLabel.isHidden = true
         activeIsImmersive = false
         NSLayoutConstraint.activate(standardConstraints)
     }
@@ -1020,13 +1088,15 @@ private final class LiveChatSuperChatCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        contentView.layer.removeAllAnimations()
+        contentView.alpha = 1.0
         onSelectUser = nil
         currentUID = 0
         standardSenderButton.alpha = 1.0
-        immersiveSenderButton.alpha = 1.0
+        immersiveSenderRange = NSRange(location: NSNotFound, length: 0)
     }
 
-    private static func configureBadge(container: CapsuleBadgeContainer, label: UILabel) {
+    private static func configureBadge(container: SuperChatBadgeContainer, label: UILabel) {
         container.setContentHuggingPriority(.required, for: .horizontal)
         container.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -1068,7 +1138,7 @@ private final class LiveChatSuperChatCell: UITableViewCell {
             if activeIsImmersive != false {
                 activeIsImmersive = false
                 NSLayoutConstraint.deactivate(immersiveConstraints)
-                immersiveContainer.isHidden = true
+                immersiveLabel.isHidden = true
                 standardContainer.isHidden = false
                 NSLayoutConstraint.activate(standardConstraints)
             }
@@ -1093,22 +1163,26 @@ private final class LiveChatSuperChatCell: UITableViewCell {
                 text: message.uname,
                 font: LiveChatTypography.scaledSystemFont(textStyle: .caption1, weight: .semibold),
                 color: accent,
-                shadow: nil,
                 isEnabled: message.uid > 0
             )
             standardSenderButton.accessibilityLabel = senderAccessibilityLabel
 
-            standardBodyLabel.attributedText = nil
-            standardBodyLabel.font = .preferredFont(forTextStyle: .callout)
-            standardBodyLabel.textColor = .label
-            standardBodyLabel.text = message.text
+            let paragraph = LiveChatTypography.paragraphStyle(lineSpacing: 2.5)
+            standardBodyLabel.attributedText = NSAttributedString(
+                string: message.text,
+                attributes: [
+                    .font: LiveChatTypography.messageFont(),
+                    .foregroundColor: UIColor.label,
+                    .paragraphStyle: paragraph,
+                ]
+            )
 
         case .immersive:
             if activeIsImmersive != true {
                 activeIsImmersive = true
                 NSLayoutConstraint.deactivate(standardConstraints)
                 standardContainer.isHidden = true
-                immersiveContainer.isHidden = false
+                immersiveLabel.isHidden = false
                 NSLayoutConstraint.activate(immersiveConstraints)
             }
 
@@ -1116,38 +1190,63 @@ private final class LiveChatSuperChatCell: UITableViewCell {
             immersiveTrailingConstraint.constant = -12
             topConstraint.constant = 3
             bottomConstraint.constant = -3
-            immersiveSenderMaxWidthConstraint.constant = UIFontMetrics(forTextStyle: .callout).scaledValue(for: 120)
 
-            cardView.backgroundColor = accent.withAlphaComponent(0.42)
-            cardView.layer.cornerRadius = 8
-            cardView.layer.borderWidth = 0
-            cardView.layer.borderColor = nil
+            cardView.backgroundColor = accent.withAlphaComponent(0.46)
+            cardView.layer.cornerRadius = 10
+            cardView.layer.borderWidth = 0.5
+            cardView.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
 
-            immersiveBadgeContainer.backgroundColor = accent
-            immersiveBadgeLabel.font = badgeFont
-            immersiveBadgeLabel.text = badgeText
+            let shadow = LiveChatTypography.immersiveTextShadow()
+            let senderFont = LiveChatTypography.senderFont()
+            let msgFont = LiveChatTypography.messageFont()
+            let paragraph = LiveChatTypography.paragraphStyle(lineSpacing: 2)
+            let scale = max(1, traitCollection.displayScale)
 
-            let textShadow = LiveChatTypography.immersiveTextShadow()
-            immersiveSenderButton.configure(
-                text: message.uname,
-                font: LiveChatTypography.scaledSystemFont(textStyle: .callout, weight: .semibold),
-                color: .white,
-                shadow: textShadow,
-                isEnabled: message.uid > 0
-            )
-            immersiveSenderButton.accessibilityLabel = senderAccessibilityLabel
+            let result = NSMutableAttributedString()
+            let badgeImage = LiveChatInlineBadgeCache.superChatPriceImage(price: price, accent: accent, scale: scale)
+            result.append(LiveChatInlineBadgeCache.centeredAttachment(image: badgeImage, relativeTo: senderFont))
+            result.append(NSAttributedString(string: " ", attributes: [.font: senderFont]))
 
-            immersiveBodyLabel.attributedText = LiveChatTypography.attributedString(
-                message.text,
-                font: .preferredFont(forTextStyle: .callout),
-                color: .white,
-                shadow: textShadow
-            )
+            let senderStart = result.length
+            let senderDisplay = message.uname.isEmpty ? "" : "\(message.uname): "
+            result.append(NSAttributedString(
+                string: senderDisplay,
+                attributes: [
+                    .font: senderFont,
+                    .foregroundColor: UIColor.white,
+                    .shadow: shadow,
+                    .paragraphStyle: paragraph,
+                ]
+            ))
+            immersiveSenderRange = message.uid > 0 && !message.uname.isEmpty
+                ? NSRange(location: senderStart, length: (message.uname as NSString).length)
+                : NSRange(location: NSNotFound, length: 0)
+
+            result.append(NSAttributedString(
+                string: message.text,
+                attributes: [
+                    .font: msgFont,
+                    .foregroundColor: UIColor.white,
+                    .shadow: shadow,
+                    .paragraphStyle: paragraph,
+                ]
+            ))
+            result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
+            immersiveLabel.attributedText = result
+            immersiveLabel.accessibilityLabel = "\(badgeText) \(message.uname): \(message.text)"
         }
     }
 
     @objc private func handleSenderTap() {
         guard currentUID > 0 else { return }
         onSelectUser?(currentUID)
+    }
+
+    @objc private func handleImmersiveTap(_ gesture: UITapGestureRecognizer) {
+        guard currentUID > 0, immersiveSenderRange.location != NSNotFound else { return }
+        let point = gesture.location(in: immersiveLabel)
+        if LiveChatLabelHitTest.isPoint(point, inCharacterRange: immersiveSenderRange, of: immersiveLabel) {
+            onSelectUser?(currentUID)
+        }
     }
 }

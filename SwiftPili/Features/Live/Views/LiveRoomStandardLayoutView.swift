@@ -231,6 +231,7 @@ struct LiveRoomStandardCompanionView: View {
                             LiveStandardChatView(viewModel: viewModel, isWide: false)
                         }
                     }
+                    .clipped()
 
                 if !isRoomOffline && AuthManager.shared.isLoggedIn {
                     LiveDanmakuInputBar(

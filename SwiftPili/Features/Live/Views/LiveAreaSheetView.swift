@@ -72,7 +72,7 @@ struct LiveAreaSheet: View {
                     categoryBrowser
                 }
             }
-            .transaction(value: trimmedQuery.isEmpty) { $0.animation = nil }
+            .animation(.easeOut(duration: 0.16), value: trimmedQuery.isEmpty)
             .navigationTitle("All Tags")
             .navigationBarTitleDisplayMode(.inline)
             .appAmbientBrowseBackground()
