@@ -98,8 +98,8 @@ final class UIKitRankBadgeView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         gradientLayer.frame = bounds
-        layer.cornerRadius = bounds.height / 2
-        gradientLayer.cornerRadius = bounds.height / 2
+        layer.cornerRadius = AppRadius.badge
+        gradientLayer.cornerRadius = AppRadius.badge
         CATransaction.commit()
     }
 }

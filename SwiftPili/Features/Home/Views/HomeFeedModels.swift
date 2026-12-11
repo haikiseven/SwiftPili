@@ -116,7 +116,7 @@ enum HomeFeedCellKey: Hashable, Sendable {
 }
 
 enum HomeHeroLayoutMetrics {
-    static let heroToFeedSpacing: CGFloat = 12
+    static let heroToFeedSpacing: CGFloat = AppSpacing.heroToFeed
     static let heroWideCoverFraction: CGFloat = 0.62
     static let heroWideTextFraction: CGFloat = 0.42
 

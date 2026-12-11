@@ -61,40 +61,33 @@ struct SearchFilterBar: View {
     private var filters: some View {
         switch viewModel.selectedType {
         case .all, .video:
-            HStack(spacing: 8) {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(SearchVideoOrder.allCases, id: \.self) { option in
-                                let isSelected = option == viewModel.videoOrder
-                                Button {
-                                    guard !isSelected else { return }
-                                    selectionPicks &+= 1
-                                    if let req = viewModel.prepareFilterChange(videoOrder: option) {
-                                        onRunRequest(req)
-                                    }
-                                } label: {
-                                    UnifiedFilterChipLabel(
-                                        title: option.localizedTitle,
-                                        isSelected: isSelected
-                                    )
-                                }
-                                .buttonStyle(.appControl)
-                                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                                .id(option)
+            HStack(spacing: 12) {
+                Menu {
+                    ForEach(SearchVideoOrder.allCases, id: \.self) { option in
+                        Button {
+                            guard option != viewModel.videoOrder else { return }
+                            selectionPicks &+= 1
+                            if let req = viewModel.prepareFilterChange(videoOrder: option) {
+                                onRunRequest(req)
+                            }
+                        } label: {
+                            if option == viewModel.videoOrder {
+                                Label(option.localizedTitle, systemImage: "checkmark")
+                            } else {
+                                Text(option.localizedTitle)
                             }
                         }
-                        .padding(.leading, UnifiedFilterBarMetrics.horizontalInset)
-                        .padding(.trailing, 4)
-                        .frame(minHeight: UnifiedFilterBarMetrics.barHeight)
                     }
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .onChange(of: viewModel.videoOrder) { _, target in
-                        withAnimation(motion.animation(normal: .spring(AppTransitionMotion.contentSpring))) {
-                            proxy.scrollTo(target, anchor: .center)
-                        }
-                    }
+                } label: {
+                    UnifiedFilterChipLabel(
+                        title: viewModel.videoOrder.localizedTitle,
+                        showsChevron: true,
+                        isSelected: viewModel.videoOrder != .totalrank
+                    )
                 }
+                .buttonStyle(.appControl)
+
+                Spacer(minLength: 8)
 
                 Button {
                     showVideoFilterSheet = true
@@ -107,54 +100,74 @@ struct SearchFilterBar: View {
                     )
                 }
                 .buttonStyle(.appControl)
-                .padding(.trailing, UnifiedFilterBarMetrics.horizontalInset)
                 .accessibilityLabel(Text("Filters"))
             }
-            .frame(height: UnifiedFilterBarMetrics.barHeight)
+            .padding(.horizontal, UnifiedFilterBarMetrics.horizontalInset)
+            .frame(height: 38)
 
         case .user:
-            UnifiedSingleRowFilterBar(scrollTargetID: AnyHashable(viewModel.userOrder)) {
-                ForEach(SearchUserOrder.allCases, id: \.self) { option in
-                    let isSelected = option == viewModel.userOrder
-                    Button {
-                        guard !isSelected else { return }
-                        selectionPicks &+= 1
-                        if let req = viewModel.prepareFilterChange(userOrder: option) {
-                            onRunRequest(req)
+            HStack(spacing: 12) {
+                Menu {
+                    ForEach(SearchUserOrder.allCases, id: \.self) { option in
+                        Button {
+                            guard option != viewModel.userOrder else { return }
+                            selectionPicks &+= 1
+                            if let req = viewModel.prepareFilterChange(userOrder: option) {
+                                onRunRequest(req)
+                            }
+                        } label: {
+                            if option == viewModel.userOrder {
+                                Label(option.localizedTitle, systemImage: "checkmark")
+                            } else {
+                                Text(option.localizedTitle)
+                            }
                         }
-                    } label: {
-                        UnifiedFilterChipLabel(
-                            title: option.localizedTitle,
-                            isSelected: isSelected
-                        )
                     }
-                    .buttonStyle(.appControl)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    .id(AnyHashable(option))
+                } label: {
+                    UnifiedFilterChipLabel(
+                        title: viewModel.userOrder.localizedTitle,
+                        showsChevron: true,
+                        isSelected: viewModel.userOrder != .defaultOrder
+                    )
                 }
+                .buttonStyle(.appControl)
+
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, UnifiedFilterBarMetrics.horizontalInset)
+            .frame(height: 38)
 
         case .article:
-            UnifiedSingleRowFilterBar(scrollTargetID: AnyHashable(viewModel.articleOrder)) {
-                ForEach(SearchArticleOrder.allCases, id: \.self) { option in
-                    let isSelected = option == viewModel.articleOrder
-                    Button {
-                        guard !isSelected else { return }
-                        selectionPicks &+= 1
-                        if let req = viewModel.prepareFilterChange(articleOrder: option) {
-                            onRunRequest(req)
+            HStack(spacing: 12) {
+                Menu {
+                    ForEach(SearchArticleOrder.allCases, id: \.self) { option in
+                        Button {
+                            guard option != viewModel.articleOrder else { return }
+                            selectionPicks &+= 1
+                            if let req = viewModel.prepareFilterChange(articleOrder: option) {
+                                onRunRequest(req)
+                            }
+                        } label: {
+                            if option == viewModel.articleOrder {
+                                Label(option.localizedTitle, systemImage: "checkmark")
+                            } else {
+                                Text(option.localizedTitle)
+                            }
                         }
-                    } label: {
-                        UnifiedFilterChipLabel(
-                            title: option.localizedTitle,
-                            isSelected: isSelected
-                        )
                     }
-                    .buttonStyle(.appControl)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    .id(AnyHashable(option))
+                } label: {
+                    UnifiedFilterChipLabel(
+                        title: viewModel.articleOrder.localizedTitle,
+                        showsChevron: true,
+                        isSelected: viewModel.articleOrder != .totalrank
+                    )
                 }
+                .buttonStyle(.appControl)
+
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, UnifiedFilterBarMetrics.horizontalInset)
+            .frame(height: 38)
 
         case .bangumi, .mediaFT, .liveRoom:
             EmptyView()
@@ -202,7 +215,8 @@ private struct SearchVideoFilterSheet: View {
                                 } label: {
                                     UnifiedFilterChipLabel(
                                         title: option.localizedTitle,
-                                        isSelected: duration == option
+                                        isSelected: duration == option,
+                                        surface: .sheetOption
                                     )
                                 }
                                 .buttonStyle(.appControl)
@@ -218,7 +232,8 @@ private struct SearchVideoFilterSheet: View {
                                 } label: {
                                     UnifiedFilterChipLabel(
                                         title: option.localizedTitle,
-                                        isSelected: publishTime == option
+                                        isSelected: publishTime == option,
+                                        surface: .sheetOption
                                     )
                                 }
                                 .buttonStyle(.appControl)
@@ -234,7 +249,8 @@ private struct SearchVideoFilterSheet: View {
                                 } label: {
                                     UnifiedFilterChipLabel(
                                         title: option.localizedTitle,
-                                        isSelected: partition == option
+                                        isSelected: partition == option,
+                                        surface: .sheetOption
                                     )
                                 }
                                 .buttonStyle(.appControl)

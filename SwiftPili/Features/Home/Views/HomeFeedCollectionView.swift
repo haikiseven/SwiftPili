@@ -234,6 +234,8 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         }
 
         let previousItems = itemByID
+        let previousOrderedIDs = orderedItemIDs
+        let previousSectionCounts = balancedSections.map(\.items.count)
         let previousOrderedCount = orderedItemIDs.count
 
         if sectionsChanged {
@@ -247,15 +249,40 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         heroBadge = config.heroBadge
         topInset = config.topInset
 
+        var didCancelPrefetch = false
         if layoutChanged || presentationChanged || topInsetChanged {
             if layoutChanged || presentationChanged {
                 prefetchCoordinator.cancelAll()
+                didCancelPrefetch = true
             }
             collectionView.collectionViewLayout.invalidateLayout()
         }
 
         if sectionsChanged || layoutChanged {
             rebuildIndexCaches()
+        }
+        if sectionsChanged && !didCancelPrefetch {
+            let isAppendOnly: Bool = {
+                guard !previousOrderedIDs.isEmpty,
+                      orderedItemIDs.count >= previousOrderedIDs.count,
+                      orderedItemIDs.starts(with: previousOrderedIDs),
+                      balancedSections.count >= previousSectionCounts.count else {
+                    return false
+                }
+                for index in previousSectionCounts.indices {
+                    let oldCount = previousSectionCounts[index]
+                    let newCount = balancedSections[index].items.count
+                    if index < previousSectionCounts.count - 1 {
+                        if newCount != oldCount { return false }
+                    } else if newCount < oldCount {
+                        return false
+                    }
+                }
+                return true
+            }()
+            if !isAppendOnly {
+                prefetchCoordinator.cancelAll()
+            }
         }
         if orderedItemIDs.count != previousOrderedCount {
             resetPaginationGate()

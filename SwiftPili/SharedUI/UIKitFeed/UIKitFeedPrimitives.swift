@@ -2,13 +2,15 @@ import os
 import UIKit
 
 enum UIKitFeedLayoutMetrics {
-    static let horizontalInset: CGFloat = AppSpacing.l
-    static let topInset: CGFloat = AppSpacing.s
-    static let bottomInset: CGFloat = AppSpacing.l
-    static let gridColumnSpacing: CGFloat = 12
-    static let gridRowSpacing: CGFloat = 12
-    static let listRowSpacing: CGFloat = 12
-    static let hairlineAlpha: CGFloat = 0.10
+    static let horizontalInset: CGFloat = AppSpacing.inset
+    static let topInset: CGFloat = 14
+    static let subBarTopInset: CGFloat = 12
+    static let bottomInset: CGFloat = AppSpacing.xl
+    static let gridColumnSpacing: CGFloat = AppSpacing.column
+    static let gridRowSpacing: CGFloat = AppSpacing.row
+    static let listRowSpacing: CGFloat = 18
+    static let sectionSpacing: CGFloat = AppSpacing.section
+    static let hairlineAlpha: CGFloat = 0.065
     static let hairlineWidth: CGFloat = 0.5
 }
 
@@ -158,17 +160,20 @@ final class UIKitCoverBoxView: UIView {
             gradient.isHidden = false
             gradient.colors = [
                 UIColor.clear.cgColor,
-                UIColor.black.withAlphaComponent(0.55).cgColor,
+                UIColor.black.withAlphaComponent(0.14).cgColor,
+                UIColor.black.withAlphaComponent(0.52).cgColor,
             ]
-            gradient.locations = [0.0, 1.0]
+            gradient.locations = [0.0, 0.42, 1.0]
         case .heroOverlay:
             let gradient = ensureScrimLayer()
             gradient.isHidden = false
             gradient.colors = [
                 UIColor.clear.cgColor,
-                UIColor.black.withAlphaComponent(0.80).cgColor,
+                UIColor.black.withAlphaComponent(0.08).cgColor,
+                UIColor.black.withAlphaComponent(0.50).cgColor,
+                UIColor.black.withAlphaComponent(0.86).cgColor,
             ]
-            gradient.locations = [0.45, 1.0]
+            gradient.locations = [0.0, 0.36, 0.68, 1.0]
         }
         setNeedsLayout()
     }
@@ -195,9 +200,9 @@ final class UIKitCoverBoxView: UIView {
         case .cardBottom:
             CGRect(
                 x: 0,
-                y: bounds.height - min(34, bounds.height),
+                y: bounds.height - min(44, bounds.height),
                 width: bounds.width,
-                height: min(34, bounds.height)
+                height: min(44, bounds.height)
             )
         case .heroOverlay:
             bounds

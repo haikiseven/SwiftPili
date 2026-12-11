@@ -18,7 +18,8 @@ struct SectionTabBar<ID: Hashable>: View {
     let items: [Item]
     var isScrollable = false
     var enablesSelectionHaptic = false
-    var itemSpacing: CGFloat = 20
+    var itemSpacing: CGFloat = 22
+    var prominent = false
 
     @AppMotion private var motion
     @State private var userPicks = 0
@@ -28,12 +29,14 @@ struct SectionTabBar<ID: Hashable>: View {
         items: [Item],
         isScrollable: Bool = false,
         enablesSelectionHaptic: Bool = false,
-        itemSpacing: CGFloat = 20
+        itemSpacing: CGFloat = 22,
+        prominent: Bool = false
     ) {
         self.items = items
         self.isScrollable = isScrollable
         self.enablesSelectionHaptic = enablesSelectionHaptic
         self.itemSpacing = itemSpacing
+        self.prominent = prominent
     }
 
     init(
@@ -100,7 +103,6 @@ struct SectionTabBar<ID: Hashable>: View {
                     .animation(motion.animation(normal: .snappy(duration: 0.2, extraBounce: 0)), value: activeID)
             }
         }
-        .padding(.horizontal, 4)
     }
 
     private func tabButton(_ item: Item) -> some View {
@@ -109,20 +111,22 @@ struct SectionTabBar<ID: Hashable>: View {
             if enablesSelectionHaptic { userPicks &+= 1 }
             item.action()
         } label: {
+            let activeFont: Font = prominent ? .title3.weight(.bold) : .callout.weight(.bold)
+            let inactiveFont: Font = prominent ? .callout.weight(.medium) : .callout.weight(.medium)
             item.label
-                .font(.callout.weight(.bold))
+                .font(activeFont)
                 .lineLimit(1)
                 .hidden()
                 .overlay {
                     item.label
-                        .font(.callout.weight(item.isSelected ? .bold : .medium))
+                        .font(item.isSelected ? activeFont : inactiveFont)
                         .foregroundStyle(item.isSelected ? Color.primary : Color.secondary)
                         .lineLimit(1)
                 }
                 .frame(minHeight: AppTopBarCircleButton.visualDiameter)
                 .overlay(alignment: .bottom) {
                     Color.clear
-                        .frame(width: 18, height: 3)
+                        .frame(width: 20, height: 2.5)
                         .matchedGeometryEffect(id: item.id, in: indicator)
                         .padding(.bottom, 3)
                 }

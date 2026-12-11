@@ -19,6 +19,7 @@ struct PGCPosterItemData: Identifiable, Equatable, Sendable {
 @MainActor
 private struct PGCFeedConfiguration {
     let followedTitle: String
+    let catalogTitle: String
     let followedItems: [PGCFollowedPosterData]
     let followedRevision: UInt64?
     let items: [PGCPosterItemData]
@@ -43,6 +44,7 @@ private enum PGCCellKey: Hashable, Sendable {
 
 struct PGCFeedCollectionView: View {
     let followedTitle: String
+    var catalogTitle: String = ""
     let followedItems: [PGCFollowedPosterData]
     var followedRevision: UInt64? = nil
     let items: [PGCPosterItemData]
@@ -59,6 +61,7 @@ struct PGCFeedCollectionView: View {
     var body: some View {
         let config = PGCFeedConfiguration(
             followedTitle: followedTitle,
+            catalogTitle: catalogTitle,
             followedItems: followedItems,
             followedRevision: followedRevision,
             items: items,
@@ -90,6 +93,7 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
     private var dataSource: UICollectionViewDiffableDataSource<PGCSectionKey, PGCCellKey>?
     private var currentSections: [PGCSectionKey] = []
     private var followedTitle = ""
+    private var catalogTitle = ""
     private var followedItems: [PGCFollowedPosterData] = []
     private var lastFollowedRevision: UInt64?
     private var followedByID: [Int: PGCFollowedPosterData] = [:]
@@ -169,7 +173,9 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
         } else {
             followedListChanged = config.followedItems != followedItems
         }
-        let followedChanged = followedListChanged || config.followedTitle != followedTitle
+        let followedChanged = followedListChanged
+            || config.followedTitle != followedTitle
+            || config.catalogTitle != catalogTitle
 
         let itemsChanged: Bool
         if let incomingRev = config.itemsRevision, let currentRev = lastItemsRevision,
@@ -184,10 +190,13 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
         guard followedChanged || itemsChanged || placeholderChanged else { return }
 
         let previousCount = items.count
+        let previousFollowedIDs = followedItems.map(\.id)
+        let previousItemIDs = items.map(\.id)
         let previousFollowed = followedByID
         let previousItems = itemByID
 
         followedTitle = config.followedTitle
+        catalogTitle = config.catalogTitle
         lastFollowedRevision = config.followedRevision
         if followedListChanged {
             followedItems = config.followedItems
@@ -206,6 +215,21 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
 
         if items.count != previousCount {
             resetPaginationGate()
+        }
+
+        let followedSectionToggled = previousFollowedIDs.isEmpty != followedItems.isEmpty
+        let followedReplaced = followedListChanged && (
+            previousFollowedIDs.isEmpty
+            || followedItems.count < previousFollowedIDs.count
+            || !zip(previousFollowedIDs, followedItems).allSatisfy { $0 == $1.id }
+        )
+        let itemsReplaced = itemsChanged && (
+            previousItemIDs.isEmpty
+            || items.count < previousItemIDs.count
+            || !zip(previousItemIDs, items).allSatisfy { $0 == $1.id }
+        )
+        if followedSectionToggled || followedReplaced || itemsReplaced {
+            prefetchCoordinator.cancelAll()
         }
 
         if isViewLoaded {
@@ -288,15 +312,33 @@ private extension PGCFeedCollectionViewController {
         )
         let headerReg = UICollectionView.SupplementaryRegistration<UIKitFeedSectionHeaderView>(
             elementKind: UICollectionView.elementKindSectionHeader
-        ) { [weak self] view, _, _ in
+        ) { [weak self] view, _, indexPath in
             guard let self else { return }
-            view.configure(
-                title: followedTitle,
-                showsDivider: false,
-                textStyle: .headline,
-                weight: .semibold,
-                color: .label
-            )
+            let sectionKey = indexPath.section < currentSections.count ? currentSections[indexPath.section] : nil
+            switch sectionKey {
+            case .followedRail:
+                view.configure(
+                    title: followedTitle,
+                    showsDivider: false,
+                    textStyle: .title3,
+                    weight: .bold,
+                    color: .label,
+                    topPadding: 14,
+                    bottomPadding: 10
+                )
+            case .posters, .skeletonPosters:
+                view.configure(
+                    title: catalogTitle,
+                    showsDivider: true,
+                    textStyle: .title3,
+                    weight: .bold,
+                    color: .label,
+                    topPadding: 14,
+                    bottomPadding: 10
+                )
+            case nil:
+                view.configure(title: followedTitle, showsDivider: false)
+            }
         }
 
         let source = UICollectionViewDiffableDataSource<PGCSectionKey, PGCCellKey>(
@@ -377,15 +419,15 @@ private extension PGCFeedCollectionViewController {
         section.orthogonalScrollingBehavior = .continuous
         section.interGroupSpacing = UIKitFeedLayoutMetrics.gridColumnSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
-            top: 2,
+            top: 0,
             leading: UIKitFeedLayoutMetrics.horizontalInset,
-            bottom: 4,
+            bottom: 10,
             trailing: UIKitFeedLayoutMetrics.horizontalInset
         )
 
         let headerSize = NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1.0),
-            heightDimension: .estimated(38)
+            heightDimension: .estimated(48)
         )
         let header = NSCollectionLayoutBoundarySupplementaryItem(
             layoutSize: headerSize,
@@ -420,14 +462,27 @@ private extension PGCFeedCollectionViewController {
         )
         group.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing)
 
+        let showsCatalogHeader = !followedItems.isEmpty && !catalogTitle.isEmpty
         let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = 16
+        section.interGroupSpacing = UIKitFeedLayoutMetrics.gridRowSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
-            top: UIKitFeedLayoutMetrics.horizontalInset,
+            top: showsCatalogHeader ? 4 : UIKitFeedLayoutMetrics.subBarTopInset,
             leading: UIKitFeedLayoutMetrics.horizontalInset,
-            bottom: UIKitFeedLayoutMetrics.horizontalInset,
+            bottom: UIKitFeedLayoutMetrics.bottomInset,
             trailing: UIKitFeedLayoutMetrics.horizontalInset
         )
+        if showsCatalogHeader {
+            let headerSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0),
+                heightDimension: .estimated(56)
+            )
+            let header = NSCollectionLayoutBoundarySupplementaryItem(
+                layoutSize: headerSize,
+                elementKind: UICollectionView.elementKindSectionHeader,
+                alignment: .top
+            )
+            section.boundarySupplementaryItems = [header]
+        }
         return section
     }
 

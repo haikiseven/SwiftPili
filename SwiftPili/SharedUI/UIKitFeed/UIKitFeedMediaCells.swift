@@ -79,10 +79,10 @@ final class UIKitLiveGridCell: UICollectionViewCell {
             statusBadge.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor, constant: 6),
             onlineBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -6),
             onlineBadge.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -6),
-            titleLabel.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: 6),
+            titleLabel.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: 7),
             titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 5),
+            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
             metaLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             metaLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             metaLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
@@ -118,7 +118,7 @@ final class UIKitLiveGridCell: UICollectionViewCell {
         titleLabel.text = model.title
         titleLabel.font = UIKitFeedFont.font(
             for: .narrowCardTitle,
-            weight: .medium,
+            weight: .semibold,
             traitCollection: traits
         )
 
@@ -135,8 +135,25 @@ final class UIKitLiveGridCell: UICollectionViewCell {
         accessibilityLabel = parts.joined(separator: ", ")
     }
 
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            let targetAlpha: CGFloat = isHighlighted ? 0.82 : 1.0
+            let duration: TimeInterval = isHighlighted ? 0.08 : 0.18
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.contentView.alpha = targetAlpha
+            }
+        }
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
+        contentView.layer.removeAllAnimations()
+        contentView.alpha = 1.0
         coverBox.resetCover()
         coverBox.imageView.alpha = 1.0
         if !statusBadge.isHidden { statusBadge.isHidden = true }
@@ -181,7 +198,7 @@ final class UIKitPosterCardCell: UICollectionViewCell {
         accessibilityTraits = .button
 
         coverBox.translatesAutoresizingMaskIntoConstraints = false
-        coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
+        coverBox.configureStyle(cornerRadius: AppRadius.control, scrim: .none, showsBorder: true)
         contentView.addSubview(coverBox)
 
         badgeView.translatesAutoresizingMaskIntoConstraints = false
@@ -212,12 +229,12 @@ final class UIKitPosterCardCell: UICollectionViewCell {
             coverBox.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             coverBox.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             coverHeight,
-            badgeView.topAnchor.constraint(equalTo: coverBox.topAnchor, constant: 4),
-            badgeView.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -4),
-            titleLabel.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: 4),
+            badgeView.topAnchor.constraint(equalTo: coverBox.topAnchor, constant: 6),
+            badgeView.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -6),
+            titleLabel.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: 6),
             titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
+            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             metaLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             metaLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             metaLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
@@ -244,14 +261,17 @@ final class UIKitPosterCardCell: UICollectionViewCell {
         let traits = traitCollection
         badgeView.configurePill(
             text: model.badge,
-            backgroundColor: UIColor(AccentStore.shared.badgeFill),
+            backgroundColor: UIColor.black.withAlphaComponent(0.68),
+            textColor: UIColor.white.withAlphaComponent(0.95),
             traitCollection: traits
         )
+        badgeView.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+        badgeView.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
 
         titleLabel.text = model.title
         titleLabel.font = UIKitFeedFont.font(
             for: model.titleRole,
-            weight: model.titleRole == .cardTitle ? .medium : nil,
+            weight: model.titleRole == .cardTitle ? .semibold : .medium,
             traitCollection: traits
         )
 
@@ -266,8 +286,25 @@ final class UIKitPosterCardCell: UICollectionViewCell {
         accessibilityLabel = parts.joined(separator: ", ")
     }
 
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            let targetAlpha: CGFloat = isHighlighted ? 0.82 : 1.0
+            let duration: TimeInterval = isHighlighted ? 0.08 : 0.18
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.contentView.alpha = targetAlpha
+            }
+        }
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
+        contentView.layer.removeAllAnimations()
+        contentView.alpha = 1.0
         coverBox.resetCover()
         if !badgeView.isHidden { badgeView.isHidden = true }
     }

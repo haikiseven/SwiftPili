@@ -101,8 +101,9 @@ struct HomeView: View {
                     }
                 }
             }
-            .padding(.horizontal, AppSpacing.m)
-            .padding(.vertical, 6)
+            .padding(.horizontal, AppSpacing.l)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
         }
     }
 
@@ -131,14 +132,15 @@ struct HomeView: View {
                         viewModel: viewModel,
                         coordinator: coordinator
                     )
+                    .appAmbientBrowseBackground()
                     .opacity(isSelected ? 1 : 0)
                     .allowsHitTesting(isSelected)
                     .accessibilityHidden(!isSelected)
                     .zIndex(isSelected ? 1 : 0)
+                    .animation(.easeOut(duration: 0.16), value: isSelected)
                 }
             }
         }
-        .transaction(value: selectedSection) { $0.animation = nil }
     }
 }
 
@@ -370,7 +372,7 @@ private struct RecommendedListView: View {
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
-                        topInset: AppSpacing.xs,
+                        topInset: UIKitFeedLayoutMetrics.topInset,
                         isActive: renderKey.isActive,
                         isHomeTabSelected: renderKey.isHomeTabSelected,
                         scrollToTopTick: renderKey.scrollToTopTick,
@@ -653,6 +655,10 @@ private struct PopularListView: View {
             }
         }
         .padding(.trailing, trailingAccessoriesActive ? UIKitFeedLayoutMetrics.horizontalInset : 0)
+        .padding(.vertical, 2)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.14)
+        }
     }
 
     private var trailingAccessoriesActive: Bool {
@@ -690,7 +696,7 @@ private struct PopularListView: View {
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
@@ -701,8 +707,8 @@ private struct PopularListView: View {
     private func inlinePlayAllButton(accessibilityIdentifier: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: "play.circle")
-                .font(.system(size: 18, weight: .regular))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(Color.biliAccent)
                 .frame(width: 30, height: 30)
                 .contentShape(Rectangle())
         }
@@ -747,14 +753,15 @@ private struct PopularListView: View {
                 if visitedSubTabs.contains(tab) {
                     let isTabVisible = selectedSubTab == tab
                     popularSubTabView(tab, isTabSelected: isSelected && isTabVisible)
+                        .appAmbientBrowseBackground()
                         .opacity(isTabVisible ? 1 : 0)
                         .allowsHitTesting(isTabVisible)
                         .accessibilityHidden(!isTabVisible)
                         .zIndex(isTabVisible ? 1 : 0)
+                        .animation(.easeOut(duration: 0.16), value: isTabVisible)
                 }
             }
         }
-        .transaction(value: selectedSubTab) { $0.animation = nil }
     }
 
     @ViewBuilder
@@ -808,7 +815,7 @@ private struct PopularListView: View {
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
-                        topInset: AppSpacing.xs,
+                        topInset: UIKitFeedLayoutMetrics.subBarTopInset,
                         isActive: renderKey.isActive,
                         isHomeTabSelected: renderKey.isHomeTabSelected,
                         scrollToTopTick: renderKey.scrollToTopTick,
@@ -885,7 +892,7 @@ private struct WeeklySeriesListView: View {
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
-                        topInset: AppSpacing.xs,
+                        topInset: UIKitFeedLayoutMetrics.subBarTopInset,
                         isActive: renderKey.isActive,
                         isHomeTabSelected: renderKey.isHomeTabSelected,
                         scrollToTopTick: renderKey.scrollToTopTick,
@@ -957,7 +964,7 @@ private struct MustWatchClassicsListView: View {
                         placeholderCount: placeholderCount,
                         placeholderLabel: String(format: String(localized: "Loading %@"), title),
                         heroBadge: title,
-                        topInset: AppSpacing.xs,
+                        topInset: UIKitFeedLayoutMetrics.subBarTopInset,
                         isActive: renderKey.isActive,
                         isHomeTabSelected: renderKey.isHomeTabSelected,
                         scrollToTopTick: renderKey.scrollToTopTick,
@@ -1128,18 +1135,40 @@ private struct RankingListView: View {
         )
 
         VStack(spacing: 0) {
-            UIKitPillBar(
-                entries: HomeRankingPartition.allCases.map {
-                    .init(id: $0, title: $0.label)
-                },
-                selection: viewModel.selectedRankingPartition,
-                style: .filterChip,
-                horizontalInset: UIKitFeedLayoutMetrics.horizontalInset,
-                verticalInset: 3
-            ) { partition in
-                guard viewModel.selectedRankingPartition != partition else { return }
-                partitionPickCount &+= 1
-                Task { await viewModel.selectRankingPartition(partition) }
+            HStack(spacing: 12) {
+                Menu {
+                    ForEach(HomeRankingPartition.allCases, id: \.self) { partition in
+                        Button {
+                            guard viewModel.selectedRankingPartition != partition else { return }
+                            partitionPickCount &+= 1
+                            Task { await viewModel.selectRankingPartition(partition) }
+                        } label: {
+                            if viewModel.selectedRankingPartition == partition {
+                                Label(partition.label, systemImage: "checkmark")
+                            } else {
+                                Text(partition.label)
+                            }
+                        }
+                    }
+                } label: {
+                    UnifiedFilterChipLabel(
+                        title: viewModel.selectedRankingPartition.label,
+                        showsChevron: true,
+                        isSelected: viewModel.selectedRankingPartition != .all
+                    )
+                }
+                .buttonStyle(.appControl)
+
+                Spacer(minLength: 8)
+
+                Text(verbatim: "TOP 100")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Color.biliAccent)
+            }
+            .padding(.horizontal, UIKitFeedLayoutMetrics.horizontalInset)
+            .frame(height: 38)
+            .overlay(alignment: .bottom) {
+                Divider().opacity(0.14)
             }
             .sensoryFeedback(.selection, trigger: partitionPickCount)
 
@@ -1158,7 +1187,7 @@ private struct RankingListView: View {
                             placeholderCount: placeholderCount,
                             placeholderLabel: String(format: String(localized: "Loading %@"), title),
                             heroBadge: viewModel.selectedRankingPartition.label,
-                            topInset: AppSpacing.xs,
+                            topInset: UIKitFeedLayoutMetrics.subBarTopInset,
                             isActive: renderKey.isActive,
                             isHomeTabSelected: renderKey.isHomeTabSelected,
                             scrollToTopTick: renderKey.scrollToTopTick,
@@ -1365,6 +1394,8 @@ private struct PGCListView: View {
                             )
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .appAmbientBrowseBackground()
                     .opacity(isVisible ? 1 : 0)
                     .allowsHitTesting(isVisible)
                     .accessibilityHidden(!isVisible)
@@ -1372,7 +1403,7 @@ private struct PGCListView: View {
                 }
             }
         }
-        .transaction(value: animeSubTab) { $0.animation = nil }
+        .animation(.easeOut(duration: 0.16), value: animeSubTab)
     }
 
     private var pgcCatalogFeed: some View {
@@ -1417,19 +1448,25 @@ private struct PGCListView: View {
                     }
                 )
             } else {
-                UnifiedSingleRowFilterBar {
+                HStack(spacing: 12) {
                     UnifiedFilterChipLabel(
                         title: String(localized: "Sort"),
                         showsChevron: true,
                         isSelected: false
                     )
                     .opacity(0.45)
+                    Spacer(minLength: 8)
                     UnifiedFilterChipLabel(
                         title: String(localized: "Filters"),
                         leadingSystemImage: "slider.horizontal.3",
                         isSelected: false
                     )
                     .opacity(0.45)
+                }
+                .padding(.horizontal, UIKitFeedLayoutMetrics.horizontalInset)
+                .frame(height: 38)
+                .overlay(alignment: .bottom) {
+                    Divider().opacity(0.14)
                 }
                 .allowsHitTesting(false)
             }
@@ -1446,6 +1483,7 @@ private struct PGCListView: View {
                     EquatablePGCFeedHost(key: renderKey) {
                         PGCFeedCollectionView(
                             followedTitle: followedTitle,
+                            catalogTitle: pgcTitle,
                             followedItems: snap.followedItems,
                             followedRevision: snap.followedRevision,
                             items: snap.items,

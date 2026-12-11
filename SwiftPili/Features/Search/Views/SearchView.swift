@@ -42,7 +42,7 @@ struct SearchView: View {
                         )
                     }
                 }
-                .transaction(value: viewModel.hasSearched) { $0.animation = nil }
+                .animation(.easeOut(duration: 0.16), value: viewModel.hasSearched)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
                 SearchSuggestionsHost(
@@ -157,7 +157,7 @@ private struct SearchResultsContainer: View {
                 },
                 selection: viewModel.selectedType,
                 style: .sectionTabs,
-                horizontalInset: 12,
+                horizontalInset: AppSpacing.l,
                 verticalInset: 0
             ) { type in
                 guard viewModel.selectedType != type else { return }

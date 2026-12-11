@@ -136,6 +136,7 @@ private final class PillButton: UIButton {
         let titleColor: UIColor
         let subtitleColor: UIColor
         let showsCapsule: Bool
+        let cornerRadius: CGFloat?
         let capsuleFillColor: UIColor
         let capsuleBorderColor: UIColor
         let horizontalPadding: CGFloat
@@ -152,6 +153,7 @@ private final class PillButton: UIButton {
     private let pillSubtitleLabel = UILabel()
 
     private var showsCapsule = false
+    private var explicitCornerRadius: CGFloat?
     private var borderColor: UIColor = .clear
 
     private var stackLeading: NSLayoutConstraint!
@@ -236,7 +238,7 @@ private final class PillButton: UIButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         if showsCapsule {
-            let radius = capsuleView.bounds.height * 0.5
+            let radius = explicitCornerRadius ?? (capsuleView.bounds.height * 0.5)
             if abs(capsuleView.layer.cornerRadius - radius) > 0.25 {
                 capsuleView.layer.cornerRadius = radius
             }
@@ -245,6 +247,7 @@ private final class PillButton: UIButton {
 
     func apply(_ appearance: Appearance, animated: Bool) {
         showsCapsule = appearance.showsCapsule
+        explicitCornerRadius = appearance.cornerRadius
         borderColor = appearance.capsuleBorderColor
 
         stackLeading.constant = appearance.horizontalPadding
@@ -264,24 +267,30 @@ private final class PillButton: UIButton {
         let resolvedBorderCG = appearance.capsuleBorderColor.resolvedColor(with: traitCollection).cgColor
         let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
 
-        if shouldAnimate && appearance.showsCapsule {
-            let fromBorder = capsuleView.layer.presentation()?.borderColor ?? capsuleView.layer.borderColor
-            if fromBorder != resolvedBorderCG {
-                let borderAnim = CABasicAnimation(keyPath: "borderColor")
-                borderAnim.fromValue = fromBorder
-                borderAnim.toValue = resolvedBorderCG
-                borderAnim.duration = 0.18
-                borderAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                capsuleView.layer.add(borderAnim, forKey: "pillBorderColor")
-            }
-            capsuleView.layer.borderColor = resolvedBorderCG
+        if shouldAnimate {
+            if appearance.showsCapsule {
+                let fromBorder = capsuleView.layer.presentation()?.borderColor ?? capsuleView.layer.borderColor
+                if fromBorder != resolvedBorderCG {
+                    let borderAnim = CABasicAnimation(keyPath: "borderColor")
+                    borderAnim.fromValue = fromBorder
+                    borderAnim.toValue = resolvedBorderCG
+                    borderAnim.duration = 0.18
+                    borderAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    capsuleView.layer.add(borderAnim, forKey: "pillBorderColor")
+                }
+                capsuleView.layer.borderColor = resolvedBorderCG
 
-            UIView.animate(
-                withDuration: 0.18,
-                delay: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction]
-            ) {
-                self.capsuleView.backgroundColor = appearance.capsuleFillColor
+                UIView.animate(
+                    withDuration: 0.18,
+                    delay: 0,
+                    options: [.beginFromCurrentState, .allowUserInteraction]
+                ) {
+                    self.capsuleView.backgroundColor = appearance.capsuleFillColor
+                }
+            } else {
+                capsuleView.layer.removeAnimation(forKey: "pillBorderColor")
+                capsuleView.backgroundColor = .clear
+                capsuleView.layer.borderColor = nil
             }
 
             UIView.transition(
@@ -325,8 +334,12 @@ private final class PillButton: UIButton {
             : appearance.title
         accessibilityTraits = appearance.isActive ? [.button, .selected] : [.button]
 
-        if appearance.showsCapsule, capsuleView.bounds.height > 0 {
-            capsuleView.layer.cornerRadius = capsuleView.bounds.height * 0.5
+        if appearance.showsCapsule {
+            if let explicit = appearance.cornerRadius {
+                capsuleView.layer.cornerRadius = explicit
+            } else if capsuleView.bounds.height > 0 {
+                capsuleView.layer.cornerRadius = capsuleView.bounds.height * 0.5
+            }
         }
     }
 
@@ -368,6 +381,7 @@ final class PillBarView<Item: Hashable>: UIView {
 
     private var hasPositionedIndicator = false
     private var isAnimatingIndicator = false
+    private var suppressesLayoutIndicatorSync = false
     private var indicatorAnimationToken: UInt64 = 0
     private var hasCenteredInitialSelection = false
     private var pendingCenterIndex: Int?
@@ -389,7 +403,7 @@ final class PillBarView<Item: Hashable>: UIView {
         contentHost.translatesAutoresizingMaskIntoConstraints = false
         contentHost.onDidLayout = { [weak self] in
             guard let self else { return }
-            if self.currentStyle == .sectionTabs, !self.isAnimatingIndicator {
+            if self.usesIndicator, !self.isAnimatingIndicator, !self.suppressesLayoutIndicatorSync {
                 self.updateIndicatorFrame(animated: false)
             }
             if let pendingIndex = self.pendingCenterIndex, self.scrollView.bounds.width > 1 {
@@ -454,10 +468,14 @@ final class PillBarView<Item: Hashable>: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var usesIndicator: Bool {
+        currentStyle == .sectionTabs || currentStyle == .compact
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 1, bounds.height > 1 else { return }
-        if currentStyle == .sectionTabs, !isAnimatingIndicator {
+        if usesIndicator, !isAnimatingIndicator, !suppressesLayoutIndicatorSync {
             updateIndicatorFrame(animated: false)
         }
         if let pendingIndex = pendingCenterIndex {
@@ -474,13 +492,13 @@ final class PillBarView<Item: Hashable>: UIView {
         let hPad: CGFloat
         switch currentStyle {
         case .sectionTabs:
-            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .callout).pointSize, weight: .bold)
+            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
             hPad = 0
         case .compact:
             titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
-            hPad = 12
+            hPad = 4
         case .filterChip:
-            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .semibold)
+            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold)
             hPad = UnifiedFilterBarMetrics.chipHorizontalPadding
         }
         var totalWidth: CGFloat = horizontalInsets
@@ -505,11 +523,11 @@ final class PillBarView<Item: Hashable>: UIView {
         let baselineButtonHeight: CGFloat
         switch style {
         case .sectionTabs:
-            let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .callout).pointSize, weight: .bold)
+            let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
             baselineButtonHeight = max(AppTopBarCircleButton.visualDiameter, ceil(font.lineHeight * 1.22) + subtitleExtra + 14)
         case .compact:
             let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
-            baselineButtonHeight = max(32, ceil(font.lineHeight * 1.2) + subtitleExtra + 10)
+            baselineButtonHeight = max(34, ceil(font.lineHeight * 1.2) + subtitleExtra + 14)
         case .filterChip:
             let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold)
             baselineButtonHeight = max(32, ceil(font.lineHeight * 1.2) + subtitleExtra + UnifiedFilterBarMetrics.chipVerticalPadding * 2)
@@ -559,12 +577,12 @@ final class PillBarView<Item: Hashable>: UIView {
         onSelect: @escaping (Item) -> Void
     ) {
         self.onSelect = onSelect
-        let effectiveHInset = style == .sectionTabs ? (horizontalInset + 4) : horizontalInset
+        let effectiveHInset = horizontalInset
         stackLeading.constant = effectiveHInset
         stackTrailing.constant = -effectiveHInset
         stackTop.constant = verticalInset
         stackBottom.constant = -verticalInset
-        stackView.spacing = style == .sectionTabs ? 20 : (style == .filterChip ? UnifiedFilterBarMetrics.itemSpacing : AppSpacing.s)
+        stackView.spacing = style == .sectionTabs ? 22 : (style == .compact ? 20 : UnifiedFilterBarMetrics.itemSpacing)
 
         let entriesChanged = entries != renderedEntries
         let selectionChanged = selection != currentSelection
@@ -598,7 +616,7 @@ final class PillBarView<Item: Hashable>: UIView {
             applyStyles(animated: false)
             invalidateIntrinsicContentSize()
         } else if selectionChanged {
-            applyStyles(animated: currentStyle != .sectionTabs)
+            applyStyles(animated: true)
             if visualEnvironmentChanged {
                 invalidateIntrinsicContentSize()
             }
@@ -607,10 +625,12 @@ final class PillBarView<Item: Hashable>: UIView {
             invalidateIntrinsicContentSize()
         }
 
-        if currentStyle == .sectionTabs,
+        if usesIndicator,
            entriesChanged || selectionChanged || styleChanged || visualEnvironmentChanged {
             setNeedsLayout()
             if bounds.width > 1, bounds.height > 1 {
+                suppressesLayoutIndicatorSync = true
+                defer { suppressesLayoutIndicatorSync = false }
                 layoutIfNeeded()
                 updateIndicatorFrame(animated: selectionChanged && hasPositionedIndicator)
             }
@@ -690,19 +710,19 @@ final class PillBarView<Item: Hashable>: UIView {
     }
 
     private func applyStyles(animated: Bool) {
-        let isDark = traitCollection.userInterfaceStyle == .dark
         let accent = UIColor.biliAccent
         let badgeFill = UIColor(AccentStore.shared.badgeFill)
         let subtitleFont = UIFont.preferredFont(forTextStyle: .caption2)
 
-        indicatorView.isHidden = currentStyle != .sectionTabs
+        indicatorView.isHidden = !usesIndicator
         indicatorView.backgroundColor = badgeFill
 
         switch currentStyle {
         case .sectionTabs:
-            let baseSize = UIFont.preferredFont(forTextStyle: .callout).pointSize
-            let boldFont = UIFont.systemFont(ofSize: baseSize, weight: .bold)
-            let mediumFont = UIFont.systemFont(ofSize: baseSize, weight: .medium)
+            let activeSize = UIFont.preferredFont(forTextStyle: .title3).pointSize
+            let inactiveSize = UIFont.preferredFont(forTextStyle: .callout).pointSize
+            let boldFont = UIFont.systemFont(ofSize: activeSize, weight: .bold)
+            let mediumFont = UIFont.systemFont(ofSize: inactiveSize, weight: .medium)
 
             for (index, button) in buttons.enumerated() {
                 guard renderedEntries.indices.contains(index) else { continue }
@@ -721,6 +741,7 @@ final class PillBarView<Item: Hashable>: UIView {
                         titleColor: active ? .label : .secondaryLabel,
                         subtitleColor: .secondaryLabel,
                         showsCapsule: false,
+                        cornerRadius: nil,
                         capsuleFillColor: .clear,
                         capsuleBorderColor: .clear,
                         horizontalPadding: 0,
@@ -739,49 +760,40 @@ final class PillBarView<Item: Hashable>: UIView {
             let textStyle: UIFont.TextStyle = isFilterChip ? .footnote : .subheadline
             let baseSize = UIFont.preferredFont(forTextStyle: textStyle).pointSize
             let semiboldFont = UIFont.systemFont(ofSize: baseSize, weight: .semibold)
-            let mediumFont = UIFont.systemFont(ofSize: baseSize, weight: .medium)
-            let hPad: CGFloat = isFilterChip ? UnifiedFilterBarMetrics.chipHorizontalPadding : 12
-            let vPad: CGFloat = isFilterChip ? UnifiedFilterBarMetrics.chipVerticalPadding : 5
-            let minHeight: CGFloat = 32
+            let inactiveFont = UIFont.systemFont(ofSize: baseSize, weight: isFilterChip ? .regular : .medium)
+            let hPad: CGFloat = isFilterChip ? UnifiedFilterBarMetrics.chipHorizontalPadding : 4
+            let topPad: CGFloat = isFilterChip ? UnifiedFilterBarMetrics.chipVerticalPadding : 4
+            let bottomPad: CGFloat = isFilterChip ? UnifiedFilterBarMetrics.chipVerticalPadding : 10
+            let minHeight: CGFloat = isFilterChip ? 32 : 34
 
             for (index, button) in buttons.enumerated() {
                 guard renderedEntries.indices.contains(index) else { continue }
                 let entry = renderedEntries[index]
                 let active = entry.id == currentSelection
+                let hasSubtitle = !(entry.subtitle?.isEmpty ?? true)
 
                 let semiboldWidth = ceil((entry.title as NSString).size(withAttributes: [.font: semiboldFont]).width)
 
-                let titleColor: UIColor
-                let subtitleColor: UIColor
-                let fillColor: UIColor
-                if isFilterChip {
-                    titleColor = active ? accent : .secondaryLabel
-                    subtitleColor = active ? accent.withAlphaComponent(0.82) : .tertiaryLabel
-                    fillColor = active
-                        ? accent.withAlphaComponent(isDark ? 0.20 : 0.11)
-                        : .clear
-                } else {
-                    titleColor = active ? .white : .secondaryLabel
-                    subtitleColor = active ? UIColor.white.withAlphaComponent(0.85) : .tertiaryLabel
-                    fillColor = active ? badgeFill : .clear
-                }
-
-                let borderColor: UIColor = .clear
+                let titleColor: UIColor = active
+                    ? accent
+                    : (hasSubtitle ? .label : .secondaryLabel)
+                let subtitleColor: UIColor = active ? accent : .tertiaryLabel
 
                 button.apply(
                     PillButton.Appearance(
                         title: entry.title,
                         subtitle: entry.subtitle,
-                        titleFont: active ? semiboldFont : mediumFont,
-                        subtitleFont: subtitleFont,
+                        titleFont: active ? semiboldFont : inactiveFont,
+                        subtitleFont: active ? UIFont.systemFont(ofSize: subtitleFont.pointSize, weight: .semibold) : subtitleFont,
                         titleColor: titleColor,
                         subtitleColor: subtitleColor,
-                        showsCapsule: true,
-                        capsuleFillColor: fillColor,
-                        capsuleBorderColor: borderColor,
+                        showsCapsule: false,
+                        cornerRadius: nil,
+                        capsuleFillColor: .clear,
+                        capsuleBorderColor: .clear,
                         horizontalPadding: hPad,
-                        topPadding: vPad,
-                        bottomPadding: vPad,
+                        topPadding: topPad,
+                        bottomPadding: bottomPad,
                         minWidth: semiboldWidth + hPad * 2,
                         minHeight: minHeight,
                         isActive: active
@@ -793,7 +805,7 @@ final class PillBarView<Item: Hashable>: UIView {
     }
 
     private func updateIndicatorFrame(animated: Bool) {
-        guard currentStyle == .sectionTabs,
+        guard usesIndicator,
               let index = renderedEntries.firstIndex(where: { $0.id == currentSelection }),
               buttons.indices.contains(index)
         else {
@@ -806,14 +818,30 @@ final class PillBarView<Item: Hashable>: UIView {
         guard button.bounds.width > 0 else { return }
         hasPositionedIndicator = true
         let frameInHost = button.convert(button.bounds, to: contentHost)
-        let indicatorWidth: CGFloat = 18
-        let indicatorHeight: CGFloat = 3
+        let hasSubtitle = !(renderedEntries[index].subtitle?.isEmpty ?? true)
+        let indicatorWidth: CGFloat
+        let indicatorHeight: CGFloat
+        let bottomMargin: CGFloat
+        if currentStyle == .sectionTabs {
+            indicatorWidth = min(max(frameInHost.width * 0.56, 16), 24)
+            indicatorHeight = 2.5
+            bottomMargin = 3
+        } else if hasSubtitle {
+            indicatorWidth = 4.5
+            indicatorHeight = 4.5
+            bottomMargin = 2
+        } else {
+            indicatorWidth = 14
+            indicatorHeight = 2
+            bottomMargin = 3
+        }
         let targetFrame = CGRect(
             x: frameInHost.midX - indicatorWidth / 2,
-            y: frameInHost.maxY - 3 - indicatorHeight,
+            y: frameInHost.maxY - bottomMargin - indicatorHeight,
             width: indicatorWidth,
             height: indicatorHeight
         )
+        indicatorView.layer.cornerRadius = indicatorHeight * 0.5
         indicatorView.isHidden = false
         indicatorAnimationToken &+= 1
         let token = indicatorAnimationToken

@@ -27,6 +27,8 @@ final class UIKitGridVideoCell: UICollectionViewCell {
     private let titleSlotView = UIView()
     private let titleLabel = UILabel()
     private let ownerLabel = UILabel()
+    private let editorialNoteRow = UIStackView()
+    private let editorialAccentBar = UIView()
     private let editorialNoteLabel = UILabel()
 
     private struct TraitKey: Equatable {
@@ -64,7 +66,7 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         coverBox.translatesAutoresizingMaskIntoConstraints = false
         coverBox.configureStyle(
             cornerRadius: VideoCardMetrics.cornerRadius,
-            scrim: .none,
+            scrim: .cardBottom,
             showsBorder: true
         )
         contentView.addSubview(coverBox)
@@ -133,16 +135,30 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         ownerLabel.adjustsFontForContentSizeCategory = true
         ownerLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
+        editorialNoteRow.axis = .horizontal
+        editorialNoteRow.alignment = .fill
+        editorialNoteRow.spacing = 5
+        editorialNoteRow.isHidden = true
+
+        editorialAccentBar.translatesAutoresizingMaskIntoConstraints = false
+        editorialAccentBar.layer.cornerRadius = 1
+        NSLayoutConstraint.activate([
+            editorialAccentBar.widthAnchor.constraint(equalToConstant: 2),
+        ])
+
         editorialNoteLabel.numberOfLines = 2
         editorialNoteLabel.lineBreakMode = .byTruncatingTail
         editorialNoteLabel.textColor = .secondaryLabel
         editorialNoteLabel.adjustsFontForContentSizeCategory = true
         editorialNoteLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        editorialNoteLabel.isHidden = true
+
+        editorialNoteRow.addArrangedSubview(editorialAccentBar)
+        editorialNoteRow.addArrangedSubview(editorialNoteLabel)
 
         textStack.addArrangedSubview(titleSlotView)
         textStack.addArrangedSubview(ownerLabel)
-        textStack.addArrangedSubview(editorialNoteLabel)
+        textStack.addArrangedSubview(editorialNoteRow)
+        textStack.setCustomSpacing(6, after: ownerLabel)
 
         let coverHeight = coverBox.heightAnchor.constraint(equalToConstant: 112)
         coverHeightConstraint = coverHeight
@@ -163,9 +179,9 @@ final class UIKitGridVideoCell: UICollectionViewCell {
             titleLabel.trailingAnchor.constraint(equalTo: titleSlotView.trailingAnchor),
             titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: titleSlotView.bottomAnchor),
             minSlotHeight,
-            textStack.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: 6),
-            textStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
-            textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
+            textStack.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: 7),
+            textStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 1),
+            textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -1),
             textStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
         ])
     }
@@ -205,7 +221,7 @@ final class UIKitGridVideoCell: UICollectionViewCell {
             viewsLabel.font = badgeFont
             durationLabel.font = badgeFont
 
-            let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .medium, traitCollection: traits)
+            let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .semibold, traitCollection: traits)
             titleLabel.font = titleFont
             let slotHeight = ceil(titleFont.lineHeight * 2)
             if abs(lastAppliedTitleSlotHeight - slotHeight) > 0.5 {
@@ -223,10 +239,12 @@ final class UIKitGridVideoCell: UICollectionViewCell {
             if let normalizedBadge {
                 achievementBadgeView.configurePill(
                     text: normalizedBadge,
-                    backgroundColor: UIColor(AccentStore.shared.semanticAccent),
-                    textColor: .white,
+                    backgroundColor: UIColor.black.withAlphaComponent(0.68),
+                    textColor: UIColor.white.withAlphaComponent(0.95),
                     traitCollection: traits
                 )
+                achievementBadgeView.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+                achievementBadgeView.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
             } else {
                 achievementBadgeView.isHidden = true
             }
@@ -267,8 +285,11 @@ final class UIKitGridVideoCell: UICollectionViewCell {
 
         let trimmedNote = model.editorialNote?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasNote = trimmedNote.map { !$0.isEmpty } ?? false
-        if editorialNoteLabel.isHidden != !hasNote {
-            editorialNoteLabel.isHidden = !hasNote
+        if editorialNoteRow.isHidden != !hasNote {
+            editorialNoteRow.isHidden = !hasNote
+        }
+        if hasNote {
+            editorialAccentBar.backgroundColor = UIColor(AccentStore.shared.semanticAccent).withAlphaComponent(0.75)
         }
         editorialNoteLabel.text = hasNote ? trimmedNote : nil
 
@@ -320,5 +341,9 @@ final class UIKitGridVideoCell: UICollectionViewCell {
         if !achievementBadgeView.isHidden {
             achievementBadgeView.isHidden = true
         }
+        if !editorialNoteRow.isHidden {
+            editorialNoteRow.isHidden = true
+        }
+        editorialNoteLabel.text = nil
     }
 }

@@ -467,19 +467,22 @@ struct PGCIndexFilterBar: View {
     }
 
     var body: some View {
-        UnifiedSingleRowFilterBar {
+        HStack(spacing: 14) {
             if !condition.order.isEmpty {
                 orderMenu
-            }
-            ForEach(quickGroups) { group in
-                filterGroupMenu(group)
-            }
-            if !condition.usableFilterGroups.isEmpty {
-                allFiltersButton
             }
             if !selection.isDefault {
                 resetButton
             }
+            Spacer(minLength: 8)
+            if !condition.usableFilterGroups.isEmpty {
+                allFiltersButton
+            }
+        }
+        .padding(.horizontal, UIKitFeedLayoutMetrics.horizontalInset)
+        .frame(height: 38)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.14)
         }
         .sheet(isPresented: $showAllFiltersSheet) {
             PGCIndexFilterSheet(
@@ -767,23 +770,12 @@ struct PGCIndexFilterSheet: View {
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let tint = AccentStore.shared.semanticAccent
-        return Button(action: action) {
-            Text(title)
-                .font(.caption.weight(isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(
-                    isSelected ? AccentStore.shared.badgeFill : AppFill.inset,
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        AppStroke.chipBorder(isSelected: isSelected, tint: tint, colorScheme: colorScheme),
-                        lineWidth: AppStroke.hairlineWidth
-                    )
-                )
+        Button(action: action) {
+            UnifiedFilterChipLabel(
+                title: title,
+                isSelected: isSelected,
+                surface: .sheetOption
+            )
         }
         .buttonStyle(.appControl)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

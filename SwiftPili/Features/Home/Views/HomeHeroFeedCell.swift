@@ -8,14 +8,14 @@ final class HomeHeroFeedCell: UICollectionViewCell {
     private let coverBox = UIKitCoverBoxView()
     private let textStack = UIStackView()
     private let eyebrowRow = UIStackView()
+    private let eyebrowDot = UIView()
     private let crownIcon = UIImageView(image: UIImage(systemName: "crown.fill"))
     private let eyebrowLabel = UILabel()
     private let titleLabel = UILabel()
     private let editorialNoteLabel = UILabel()
     private let narrowMetaRow = UIStackView()
     private let metaLineView = UIKitMetaLineView()
-    private let narrowDurationLabel = UILabel()
-    private let wideDurationBadge = UIKitDurationBadge(
+    private let topDurationBadge = UIKitDurationBadge(
         isCapsule: true,
         horizontalPadding: 7,
         verticalPadding: 3
@@ -30,6 +30,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
     private var wideCoverHeightConstraint: NSLayoutConstraint?
     private var wideTextWidthConstraint: NSLayoutConstraint?
     private var isWideMode: Bool?
+    private var lastShadowBounds: CGRect = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -49,20 +50,20 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         coverBox.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(coverBox)
 
-        wideDurationBadge.translatesAutoresizingMaskIntoConstraints = false
-        coverBox.addSubview(wideDurationBadge)
+        topDurationBadge.translatesAutoresizingMaskIntoConstraints = false
+        coverBox.addSubview(topDurationBadge)
         NSLayoutConstraint.activate([
-            wideDurationBadge.topAnchor.constraint(equalTo: coverBox.topAnchor, constant: 10),
-            wideDurationBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -10),
+            topDurationBadge.topAnchor.constraint(equalTo: coverBox.topAnchor, constant: 12),
+            topDurationBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -12),
         ])
 
         wideFadeOverlay.startPoint = CGPoint(x: 0.0, y: 0.5)
         wideFadeOverlay.endPoint = CGPoint(x: 1.0, y: 0.5)
         wideFadeOverlay.isHidden = true
         coverBox.layer.insertSublayer(wideFadeOverlay, above: coverBox.imageView.layer)
-        updateWideFadeOverlayColors()
+        updateSurfaceAppearance()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-            self.updateWideFadeOverlayColors()
+            self.updateSurfaceAppearance()
         }
 
         textStack.translatesAutoresizingMaskIntoConstraints = false
@@ -72,11 +73,18 @@ final class HomeHeroFeedCell: UICollectionViewCell {
 
         eyebrowRow.axis = .horizontal
         eyebrowRow.alignment = .center
-        eyebrowRow.spacing = 4
+        eyebrowRow.spacing = 5
+        eyebrowDot.translatesAutoresizingMaskIntoConstraints = false
+        eyebrowDot.layer.cornerRadius = 2.5
+        NSLayoutConstraint.activate([
+            eyebrowDot.widthAnchor.constraint(equalToConstant: 5),
+            eyebrowDot.heightAnchor.constraint(equalToConstant: 5),
+        ])
         crownIcon.contentMode = .scaleAspectFit
         crownIcon.isHidden = true
         eyebrowLabel.numberOfLines = 1
         eyebrowLabel.adjustsFontForContentSizeCategory = true
+        eyebrowRow.addArrangedSubview(eyebrowDot)
         eyebrowRow.addArrangedSubview(crownIcon)
         eyebrowRow.addArrangedSubview(eyebrowLabel)
 
@@ -92,12 +100,6 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         narrowMetaRow.alignment = .center
         narrowMetaRow.spacing = 8
         narrowMetaRow.addArrangedSubview(metaLineView)
-
-        narrowDurationLabel.numberOfLines = 1
-        narrowDurationLabel.adjustsFontForContentSizeCategory = true
-        narrowDurationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        narrowDurationLabel.setContentHuggingPriority(.required, for: .horizontal)
-        narrowMetaRow.addArrangedSubview(narrowDurationLabel)
 
         textStack.addArrangedSubview(eyebrowRow)
         textStack.addArrangedSubview(titleLabel)
@@ -118,10 +120,10 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             coverBox.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             coverBox.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             narrowHeight,
-            textStack.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor, constant: 14),
-            textStack.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -14),
-            textStack.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -12),
-            textStack.topAnchor.constraint(greaterThanOrEqualTo: coverBox.topAnchor, constant: 12),
+            textStack.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor, constant: 18),
+            textStack.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -18),
+            textStack.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -16),
+            textStack.topAnchor.constraint(greaterThanOrEqualTo: coverBox.topAnchor, constant: 16),
             narrowMetaRow.widthAnchor.constraint(equalTo: textStack.widthAnchor),
         ]
 
@@ -197,20 +199,22 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             coverBox.configureStyle(cornerRadius: AppRadius.panel, scrim: .none, showsBorder: false)
             wideFadeOverlay.isHidden = false
             textStack.spacing = 10
+            textStack.setCustomSpacing(6, after: eyebrowRow)
+            textStack.setCustomSpacing(8, after: titleLabel)
             titleLabel.numberOfLines = 3
-            narrowDurationLabel.isHidden = true
             playCueView.isHidden = false
-            wideDurationBadge.isHidden = false
         } else {
             NSLayoutConstraint.deactivate(wideConstraints)
             NSLayoutConstraint.activate(narrowConstraints)
             coverBox.configureStyle(cornerRadius: AppRadius.panel, scrim: .heroOverlay, showsBorder: true)
             wideFadeOverlay.isHidden = true
-            textStack.spacing = 5
+            textStack.spacing = 6
+            textStack.setCustomSpacing(4, after: eyebrowRow)
+            textStack.setCustomSpacing(7, after: titleLabel)
             titleLabel.numberOfLines = 2
             playCueView.isHidden = true
-            wideDurationBadge.isHidden = true
         }
+        updateSurfaceAppearance()
     }
 
     private func configureText(item: HomeFeedItemData, badgeText: String, isWide: Bool) {
@@ -227,7 +231,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             titleLabel.textColor = .label
         } else {
             titleLabel.font = UIKitFeedFont.systemFont(
-                textStyle: .headline,
+                textStyle: .title3,
                 weight: .bold,
                 traitCollection: traits
             )
@@ -278,6 +282,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
 
         if let rank {
             let gold = UIColor(red: 1.00, green: 0.84, blue: 0.25, alpha: 1.0)
+            eyebrowDot.isHidden = true
             crownIcon.isHidden = false
             crownIcon.tintColor = gold
             crownIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: eyebrowFont)
@@ -285,10 +290,12 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             eyebrowLabel.textColor = gold
         } else {
             crownIcon.isHidden = true
+            eyebrowDot.isHidden = false
+            eyebrowDot.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
             eyebrowLabel.text = badgeText
             eyebrowLabel.textColor = isWide
                 ? UIColor(AccentStore.shared.semanticAccent)
-                : UIColor.white.withAlphaComponent(0.90)
+                : UIColor.white.withAlphaComponent(0.92)
         }
     }
 
@@ -299,17 +306,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             monospacedDigit: true,
             traitCollection: traits
         )
-        if isWide {
-            wideDurationBadge.configure(duration: duration, font: badgeFont)
-        } else {
-            let hasDuration = duration > 0
-            narrowDurationLabel.isHidden = !hasDuration
-            if hasDuration {
-                narrowDurationLabel.text = FormatUtils.duration(duration)
-                narrowDurationLabel.font = badgeFont
-                narrowDurationLabel.textColor = UIColor.white.withAlphaComponent(0.92)
-            }
-        }
+        topDurationBadge.configure(duration: duration, font: badgeFont)
     }
 
     private func updateAccessibility(item: HomeFeedItemData, badgeText: String) {
@@ -324,7 +321,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         accessibilityLabel = parts.joined(separator: ", ")
     }
 
-    private func updateWideFadeOverlayColors() {
+    private func updateSurfaceAppearance() {
         let background = UIColor.systemBackground.resolvedColor(with: traitCollection)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -333,6 +330,25 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             background.withAlphaComponent(0).cgColor,
         ]
         CATransaction.commit()
+
+        let showsNarrowLightShadow = (isWideMode == false) && (traitCollection.userInterfaceStyle != .dark)
+        if showsNarrowLightShadow {
+            contentView.layer.shadowColor = UIColor.black.cgColor
+            contentView.layer.shadowOpacity = 0.14
+            contentView.layer.shadowRadius = 16
+            contentView.layer.shadowOffset = CGSize(width: 0, height: 6)
+            if coverBox.bounds.width > 0, coverBox.bounds.height > 0 {
+                lastShadowBounds = coverBox.frame
+                contentView.layer.shadowPath = UIBezierPath(
+                    roundedRect: coverBox.frame,
+                    cornerRadius: AppRadius.panel
+                ).cgPath
+            }
+        } else {
+            contentView.layer.shadowOpacity = 0
+            contentView.layer.shadowPath = nil
+            lastShadowBounds = .zero
+        }
     }
 
     override func layoutSubviews() {
@@ -350,18 +366,44 @@ final class HomeHeroFeedCell: UICollectionViewCell {
                 wideFadeOverlay.frame = targetFrame
                 CATransaction.commit()
             }
+        } else if contentView.layer.shadowOpacity > 0, lastShadowBounds != coverBox.frame {
+            lastShadowBounds = coverBox.frame
+            contentView.layer.shadowPath = UIBezierPath(
+                roundedRect: coverBox.frame,
+                cornerRadius: AppRadius.panel
+            ).cgPath
+        }
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            let targetAlpha: CGFloat = isHighlighted ? 0.86 : 1.0
+            if UIAccessibility.isReduceMotionEnabled {
+                contentView.alpha = targetAlpha
+                return
+            }
+            UIView.animate(
+                withDuration: isHighlighted ? 0.08 : 0.18,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.contentView.alpha = targetAlpha
+            }
         }
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        contentView.layer.removeAllAnimations()
+        contentView.alpha = 1.0
         coverBox.resetCover()
+        eyebrowDot.isHidden = true
         crownIcon.isHidden = true
         titleLabel.text = nil
         editorialNoteLabel.text = nil
         editorialNoteLabel.isHidden = true
         eyebrowLabel.text = nil
-        narrowDurationLabel.text = nil
+        topDurationBadge.isHidden = true
         accessibilityLabel = nil
     }
 }

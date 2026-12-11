@@ -83,6 +83,13 @@ private struct BangumiScheduleCollectionRepresentable: UIViewControllerRepresent
             onRefresh: onRefresh
         )
     }
+
+    static func dismantleUIViewController(
+        _ uiViewController: BangumiScheduleCollectionController,
+        coordinator: ()
+    ) {
+        uiViewController.tearDown()
+    }
 }
 
 @MainActor
@@ -144,6 +151,12 @@ final class BangumiScheduleCollectionController: UIViewController,
 
     deinit {
         refreshTask?.cancel()
+    }
+
+    func tearDown() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        prefetchCoordinator.cancelAll()
     }
 
     override func viewSafeAreaInsetsDidChange() {

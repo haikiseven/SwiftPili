@@ -177,7 +177,7 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         horizontalConstraints = [
             coverBox.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             coverBox.topAnchor.constraint(equalTo: contentView.topAnchor),
-            titleLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+            titleLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
             titleLabel.leadingAnchor.constraint(
                 equalTo: coverBox.trailingAnchor,
                 constant: RowGeometry.coverToTextSpacing
@@ -185,8 +185,8 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
             horizontalTrailing,
             textStack.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
-            textStack.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 4),
-            textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            textStack.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 6),
+            textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
         ]
 
         libraryVerticalConstraints = [
@@ -239,7 +239,7 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         titleLabel.text = model.title
         titleLabel.font = UIKitFeedFont.font(
             for: model.style == .feed ? .rowTitle : .libraryRowTitle,
-            weight: .medium,
+            weight: .semibold,
             traitCollection: traits
         )
         configureSubtitleAndFooter(model, traits: traits)
@@ -251,8 +251,8 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
     private func applyStyleIfNeeded(_ style: RowStyle) {
         guard activeStyle != style else { return }
         activeStyle = style
-        let radius = style == .feed ? VideoCardMetrics.cornerRadius : AppRadius.thumbnail
-        coverBox.configureStyle(cornerRadius: radius, scrim: .none, showsBorder: true)
+        let radius = style == .feed ? VideoCardMetrics.cornerRadius : AppRadius.control
+        coverBox.configureStyle(cornerRadius: radius, scrim: .cardBottom, showsBorder: true)
         contentView.backgroundColor = .clear
         contentView.layer.cornerRadius = 0
         contentView.layer.borderWidth = 0
@@ -290,16 +290,17 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
             rankBadge.isHidden = true
             if let badge = model.statusBadge, !badge.isEmpty {
                 let bgColor: UIColor = switch model.statusBadgeStyle {
-                case .neutral: UIColor.black.withAlphaComponent(0.72)
+                case .neutral, .accent: UIColor.black.withAlphaComponent(0.68)
                 case .warning: UIColor.systemRed.withAlphaComponent(0.84)
-                case .accent: UIColor(AccentStore.shared.semanticAccent)
                 }
                 statusBadgeView.configurePill(
                     text: badge,
                     backgroundColor: bgColor,
-                    textColor: .white,
+                    textColor: UIColor.white.withAlphaComponent(0.95),
                     traitCollection: traits
                 )
+                statusBadgeView.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+                statusBadgeView.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
             } else {
                 statusBadgeView.isHidden = true
             }
@@ -404,8 +405,27 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         accessibilityLabel = parts.joined(separator: ", ")
     }
 
+    override var isHighlighted: Bool {
+        didSet {
+            let targetAlpha: CGFloat = isHighlighted ? 0.82 : 1.0
+            if UIAccessibility.isReduceMotionEnabled {
+                contentView.alpha = targetAlpha
+                return
+            }
+            UIView.animate(
+                withDuration: isHighlighted ? 0.08 : 0.18,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.contentView.alpha = targetAlpha
+            }
+        }
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
+        contentView.layer.removeAllAnimations()
+        contentView.alpha = 1.0
         coverBox.resetCover()
         if coverBox.imageView.alpha != 1.0 {
             coverBox.imageView.alpha = 1.0

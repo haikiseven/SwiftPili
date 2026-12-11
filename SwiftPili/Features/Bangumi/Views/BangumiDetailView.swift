@@ -963,7 +963,8 @@ struct BangumiDetailView: View {
                         mainEpisodes: mainEpisodes,
                         extraSections: extraSections,
                         selectedEpisodeId: viewModel.selectedEpisodeId,
-                        horizontalInset: inset
+                        horizontalInset: inset,
+                        onBatchDownload: playableDownloadItems.isEmpty ? nil : { offerBatchDownload() }
                     ) { episode in
                         Task { await viewModel.selectEpisode(episode) }
                     }
@@ -1718,9 +1719,12 @@ private struct BangumiEpisodesSelectorView: View {
     let extraSections: [BangumiViewModel.ExtraSection]
     let selectedEpisodeId: Int?
     let horizontalInset: CGFloat
+    let onBatchDownload: (() -> Void)?
     let onSelectEpisode: (PGCSeasonInfo.Episode) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showSheet = false
+    @State private var pendingBatchDownload = false
     @State private var episodePicks = 0
 
     private var sectionGroups: [BangumiEpisodeSectionGroup] {
@@ -1760,22 +1764,59 @@ private struct BangumiEpisodesSelectorView: View {
         if let active = activeLocation {
             let badgeText = "\(active.index + 1)/\(active.group.episodes.count)"
             let badgeMeta = active.episode.badge?.trimmingCharacters(in: .whitespacesAndNewlines)
-            VideoDetailDockedEpisodeBar(
-                iconName: "rectangle.stack.fill",
-                sectionTitle: Text(active.group.title),
-                progressBadge: badgeText,
-                durationText: (badgeMeta?.isEmpty == false) ? badgeMeta : nil,
-                currentItemTitle: active.episode.displayTitle
-            ) {
-                showSheet = true
+            HStack(spacing: 8) {
+                VideoDetailDockedEpisodeBar(
+                    iconName: "rectangle.stack.fill",
+                    sectionTitle: Text(active.group.title),
+                    progressBadge: badgeText,
+                    durationText: (badgeMeta?.isEmpty == false) ? badgeMeta : nil,
+                    currentItemTitle: active.episode.displayTitle
+                ) {
+                    showSheet = true
+                }
+
+                if let onBatchDownload {
+                    let shape = RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
+                    Button(action: onBatchDownload) {
+                        VStack(spacing: 3) {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text("Download")
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Color.biliAccent)
+                        .padding(.horizontal, 12)
+                        .frame(maxHeight: .infinity)
+                        .background(AppFill.card, in: shape)
+                        .overlay {
+                            shape.strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth)
+                        }
+                        .contentShape(shape)
+                    }
+                    .buttonStyle(.appControl)
+                    .accessibilityIdentifier("bangumi.batchDownload")
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, horizontalInset)
             .appSelectionHaptic(userPicks: episodePicks)
-            .sheet(isPresented: $showSheet) {
+            .sheet(
+                isPresented: $showSheet,
+                onDismiss: {
+                    if pendingBatchDownload {
+                        pendingBatchDownload = false
+                        onBatchDownload?()
+                    }
+                }
+            ) {
                 BangumiEpisodesSheet(
                     sectionGroups: sectionGroups,
                     initialSectionID: active.group.id,
-                    selectedEpisodeId: selectedEpisodeId
+                    selectedEpisodeId: selectedEpisodeId,
+                    onBatchDownload: onBatchDownload == nil ? nil : {
+                        pendingBatchDownload = true
+                    }
                 ) { episode in
                     guard episode.id != selectedEpisodeId else { return }
                     episodePicks &+= 1
@@ -1790,6 +1831,7 @@ private struct BangumiEpisodesSelectorView: View {
 private struct BangumiEpisodesSheet: View {
     let sectionGroups: [BangumiEpisodeSectionGroup]
     let selectedEpisodeId: Int?
+    let onBatchDownload: (() -> Void)?
     let onSelectEpisode: (PGCSeasonInfo.Episode) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -1803,10 +1845,12 @@ private struct BangumiEpisodesSheet: View {
         sectionGroups: [BangumiEpisodeSectionGroup],
         initialSectionID: String,
         selectedEpisodeId: Int?,
+        onBatchDownload: (() -> Void)? = nil,
         onSelectEpisode: @escaping (PGCSeasonInfo.Episode) -> Void
     ) {
         self.sectionGroups = sectionGroups
         self.selectedEpisodeId = selectedEpisodeId
+        self.onBatchDownload = onBatchDownload
         self.onSelectEpisode = onSelectEpisode
         _selectedSectionID = State(initialValue: initialSectionID)
     }
@@ -1860,13 +1904,22 @@ private struct BangumiEpisodesSheet: View {
             .navigationTitle(Text(activeGroup?.title ?? String(localized: "Episodes")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         displayModeRaw = displayMode.next.rawValue
                     } label: {
                         Image(systemName: displayMode.toggleIconName)
                     }
                     .accessibilityLabel(Text(displayMode.toggleAccessibilityLabel))
+
+                    if let onBatchDownload {
+                        Button {
+                            onBatchDownload()
+                            dismiss()
+                        } label: {
+                            Label("Download", systemImage: "arrow.down.circle")
+                        }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

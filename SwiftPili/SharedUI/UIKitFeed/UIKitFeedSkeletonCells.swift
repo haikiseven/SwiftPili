@@ -4,8 +4,10 @@ import UIKit
 final class UIKitFeedSectionHeaderView: UICollectionReusableView {
     private let divider = UIView()
     private let label = UILabel()
+    private var dividerTopConstraint: NSLayoutConstraint?
     private var labelTopToDivider: NSLayoutConstraint?
     private var labelTopToSuperview: NSLayoutConstraint?
+    private var labelBottomConstraint: NSLayoutConstraint?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -20,7 +22,7 @@ final class UIKitFeedSectionHeaderView: UICollectionReusableView {
         backgroundColor = .clear
 
         divider.translatesAutoresizingMaskIntoConstraints = false
-        divider.backgroundColor = .separator
+        divider.backgroundColor = UIColor.separator.withAlphaComponent(0.32)
         addSubview(divider)
 
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -28,20 +30,24 @@ final class UIKitFeedSectionHeaderView: UICollectionReusableView {
         label.adjustsFontForContentSizeCategory = true
         addSubview(label)
 
-        let topToDivider = label.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8)
+        let divTop = divider.topAnchor.constraint(equalTo: topAnchor, constant: 8)
+        let topToDivider = label.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 10)
         let topToSuperview = label.topAnchor.constraint(equalTo: topAnchor, constant: 8)
+        let bottom = label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        dividerTopConstraint = divTop
         labelTopToDivider = topToDivider
         labelTopToSuperview = topToSuperview
+        labelBottomConstraint = bottom
 
         NSLayoutConstraint.activate([
-            divider.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            divTop,
             divider.leadingAnchor.constraint(equalTo: leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: trailingAnchor),
             divider.heightAnchor.constraint(equalToConstant: UIKitFeedLayoutMetrics.hairlineWidth),
             topToDivider,
             label.leadingAnchor.constraint(equalTo: leadingAnchor),
             label.trailingAnchor.constraint(equalTo: trailingAnchor),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            bottom,
         ])
     }
 
@@ -50,9 +56,15 @@ final class UIKitFeedSectionHeaderView: UICollectionReusableView {
         showsDivider: Bool = true,
         textStyle: AppTextStyle = .footnote,
         weight: UIFont.Weight? = nil,
-        color: UIColor = .secondaryLabel
+        color: UIColor = .secondaryLabel,
+        topPadding: CGFloat = 8,
+        bottomPadding: CGFloat = 8
     ) {
         divider.isHidden = !showsDivider
+        dividerTopConstraint?.constant = topPadding
+        labelTopToDivider?.constant = showsDivider ? 14 : 8
+        labelTopToSuperview?.constant = topPadding
+        labelBottomConstraint?.constant = -bottomPadding
         labelTopToDivider?.isActive = showsDivider
         labelTopToSuperview?.isActive = !showsDivider
         label.text = title

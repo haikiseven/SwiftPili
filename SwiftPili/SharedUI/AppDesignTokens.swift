@@ -14,6 +14,16 @@ enum AppSpacing {
     static let m: CGFloat = 12
     static let l: CGFloat = 16
     static let xl: CGFloat = 24
+
+    // Semantic proximity-driven rhythm tokens
+    static let micro: CGFloat = 4
+    static let tight: CGFloat = 6
+    static let element: CGFloat = 8
+    static let column: CGFloat = 12
+    static let inset: CGFloat = 16
+    static let row: CGFloat = 20
+    static let heroToFeed: CGFloat = 24
+    static let section: CGFloat = 26
 }
 
 enum AppFill {
