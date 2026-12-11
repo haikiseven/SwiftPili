@@ -112,6 +112,8 @@ class UIKitBaseCollectionViewController: UIViewController,
         let view = UICollectionView(frame: .zero, collectionViewLayout: makeCollectionLayout())
         view.backgroundColor = .clear
         view.alwaysBounceVertical = true
+        view.delaysContentTouches = true
+        view.canCancelContentTouches = true
         view.keyboardDismissMode = .onDrag
         view.delegate = self
         return view
@@ -133,6 +135,7 @@ class UIKitBaseCollectionViewController: UIViewController,
     private var activeRefreshToken: UUID?
     private var refreshTask: Task<Void, Never>?
     private var pendingScrollToTopAfterRefresh = false
+    private var pendingBottomSafeAreaSync = false
     private var refreshScrollGeneration: UInt64 = 0
     private var refreshScrollTask: Task<Void, Never>?
     private var lastPaginationKey: AnyHashable?
@@ -323,6 +326,16 @@ class UIKitBaseCollectionViewController: UIViewController,
         cancelPendingRefreshScrollToTop()
     }
 
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            flushPendingBottomSafeAreaSyncIfIdle()
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        flushPendingBottomSafeAreaSyncIfIdle()
+    }
+
     // MARK: - Private Helpers
 
     private func syncRefreshControlAttachment() {
@@ -407,8 +420,21 @@ class UIKitBaseCollectionViewController: UIViewController,
     private func syncBottomSafeAreaIfNeeded() {
         let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
         let desiredAdditional = max(0, externalBottomSafeAreaInset - naturalBottom)
-        guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else { return }
+        guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else {
+            pendingBottomSafeAreaSync = false
+            return
+        }
+        if isViewLoaded, (collectionView.isDragging || collectionView.isDecelerating) {
+            pendingBottomSafeAreaSync = true
+            return
+        }
+        pendingBottomSafeAreaSync = false
         additionalSafeAreaInsets.bottom = desiredAdditional
+    }
+
+    private func flushPendingBottomSafeAreaSyncIfIdle() {
+        guard pendingBottomSafeAreaSync else { return }
+        syncBottomSafeAreaIfNeeded()
     }
 
     private func registerTraitObservers() {

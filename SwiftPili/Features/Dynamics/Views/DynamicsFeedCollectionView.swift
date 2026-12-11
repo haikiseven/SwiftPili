@@ -140,6 +140,7 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
     private var itemIndexByID: [String: Int] = [:]
     private var orderedItemIDs: [String] = []
     private var interactionStore: MomentInteractionStore?
+    private var likeObserverToken: UUID?
     private var peopleHeader: DynamicsPeopleHeaderState?
     private var inlineFeedback: DynamicsEmptyFeedbackState = .none
     private var placeholderCount = 0
@@ -184,19 +185,30 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
     override func viewDidLoad() {
         super.viewDidLoad()
         collectionView.prefetchDataSource = self
+        DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
         configureDataSource()
         applySnapshot()
+    }
+
+    override func tearDown() {
+        if let token = likeObserverToken {
+            interactionStore?.removeLikeObserver(token)
+            likeObserverToken = nil
+        }
+        super.tearDown()
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
         guard abs(newWidth - lastReconfiguredWidth) > 0.5 else { return }
         prefetchCoordinator.cancelAll()
         lastReconfiguredWidth = newWidth
+        DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
         waterfallLayout.invalidateLayout()
     }
 
     override func traitsDidChange() {
         framesCache.removeAll(keepingCapacity: true)
+        DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
         if peopleHeader != nil {
             applySnapshot(reconfigureKeys: [.peopleHeader])
         }
@@ -215,9 +227,15 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
               let cellKey = dataSource?.itemIdentifier(for: indexPath),
               case .item(let id) = cellKey,
               let index = itemIndexByID[id] else { return }
+        if items.count >= 8,
+           !collectionView.isDragging,
+           !collectionView.isDecelerating,
+           collectionView.contentOffset.y <= restingTopContentOffsetY + 24 {
+            return
+        }
         let key = PaginationKey(count: items.count, lastID: orderedItemIDs.last)
         triggerNearEndPaginationIfNeeded(
-            index: index, totalCount: items.count, key: key, thresholdOffset: 6,
+            index: index, totalCount: items.count, key: key, thresholdOffset: 4,
             action: { [weak self] in self?.actions?.onNearEndAppear() }
         )
     }
@@ -229,7 +247,21 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
     ) {
         actions = view.actions
         onOpenURL = newOpenURL
-        interactionStore = view.interactionStore
+        if interactionStore !== view.interactionStore {
+            if let token = likeObserverToken {
+                interactionStore?.removeLikeObserver(token)
+                likeObserverToken = nil
+            }
+            interactionStore = view.interactionStore
+            likeObserverToken = view.interactionStore.addLikeObserver { [weak self] changedID in
+                guard let self else { return }
+                for cell in self.collectionView.visibleCells {
+                    if let card = cell as? UIKitDynamicWaterfallCardCell, card.displayedItemID == changedID {
+                        card.refreshLikeStateFromStore()
+                    }
+                }
+            }
+        }
 
         let itemsChanged: Bool
         if let incomingRev = view.itemsRevision, let currentRev = lastItemsRevision,
@@ -283,8 +315,10 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
         var reconfigure = Set<DynamicsCellKey>()
         if peopleChanged, peopleHeader != nil { reconfigure.insert(.peopleHeader) }
         if itemsChanged {
-            for fingerprint in fingerprints where previousFingerprints[fingerprint.stableID] != fingerprint {
-                reconfigure.insert(.item(fingerprint.stableID))
+            for fingerprint in fingerprints {
+                if let previous = previousFingerprints[fingerprint.stableID], previous != fingerprint {
+                    reconfigure.insert(.item(fingerprint.stableID))
+                }
             }
         }
         let switchedFeedDataset = itemsChanged && orderedItemIDs.first != previousFirstID && previousCount > 0
@@ -338,13 +372,23 @@ private extension DynamicsFeedCollectionViewController {
         summary: DynamicsWaterfallSummary,
         columnWidth: CGFloat
     ) -> DynamicsWaterfallMetrics.LayoutFrames {
+        let widthBucket = Int((columnWidth * 2).rounded())
+        let sizeCategory = traitCollection.preferredContentSizeCategory
         let key = LayoutCacheKey(
             id: id,
-            widthBucket: Int((columnWidth * 2).rounded()),
-            sizeCategory: traitCollection.preferredContentSizeCategory
+            widthBucket: widthBucket,
+            sizeCategory: sizeCategory
         )
         if let cached = framesCache[key] {
             return cached
+        }
+        if let prewarmed = DynamicsWaterfallPrewarmCache.frames(
+            for: id,
+            widthBucket: widthBucket,
+            sizeCategory: sizeCategory
+        ) {
+            framesCache[key] = prewarmed
+            return prewarmed
         }
         let computed = DynamicsWaterfallMetrics.computeLayout(
             summary: summary,
@@ -361,13 +405,20 @@ private extension DynamicsFeedCollectionViewController {
         var summariesMap: [String: DynamicsWaterfallSummary] = [:]
         var indexMap: [String: Int] = [:]
         var fingerprintMap: [String: DynamicsItemFingerprint] = [:]
+        ids.reserveCapacity(items.count)
+        itemsMap.reserveCapacity(items.count)
+        summariesMap.reserveCapacity(items.count)
+        indexMap.reserveCapacity(items.count)
+        fingerprintMap.reserveCapacity(items.count)
 
         for (offset, item) in items.enumerated() {
             let id = fingerprints[offset].stableID
             guard itemsMap[id] == nil else { continue }
             ids.append(id)
             itemsMap[id] = item
-            summariesMap[id] = summaryByID[id] ?? DynamicsWaterfallSummary.extract(from: item)
+            summariesMap[id] = summaryByID[id]
+                ?? DynamicsWaterfallPrewarmCache.summary(for: id)
+                ?? DynamicsWaterfallSummary.extract(from: item)
             indexMap[id] = offset
             fingerprintMap[id] = fingerprints[offset]
         }
@@ -527,7 +578,7 @@ private extension DynamicsFeedCollectionViewController {
             let targets = Array(reconfigureKeys.intersection(existing).intersection(valid))
             if !targets.isEmpty { snapshot.reconfigureItems(targets) }
         }
-        lastReconfiguredWidth = collectionView.bounds.width > 1 ? collectionView.bounds.width : currentContentWidth
+        lastReconfiguredWidth = currentContentWidth
         currentSections = snapshot.sectionIdentifiers
         dataSource.apply(snapshot, animatingDifferences: false)
     }

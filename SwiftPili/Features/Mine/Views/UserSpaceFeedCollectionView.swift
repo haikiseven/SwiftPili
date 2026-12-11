@@ -59,6 +59,8 @@ private final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionVi
     private var isHeaderExpanded = false
     private var isUpdatingHeaderExpansion = false
     private var geometryTask: Task<Void, Never>?
+    private weak var observedInteractionStore: MomentInteractionStore?
+    private var likeObserverToken: UUID?
 
     override var layoutHorizontalInset: CGFloat {
         let width = isViewLoaded && collectionView.bounds.width > 1
@@ -136,7 +138,16 @@ private final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionVi
         waterfallFramesCache.removeAll(keepingCapacity: true)
         scheduleGeometryReconfigure()
     }
-    override func tearDown() { geometryTask?.cancel(); geometryTask = nil; super.tearDown() }
+    override func tearDown() {
+        if let token = likeObserverToken {
+            observedInteractionStore?.removeLikeObserver(token)
+            likeObserverToken = nil
+        }
+        observedInteractionStore = nil
+        geometryTask?.cancel()
+        geometryTask = nil
+        super.tearDown()
+    }
 
     func update(
         mid: Int, viewModel: UserSpaceViewModel, trigger newTrigger: UserSpaceFeedTrigger, actions: UserSpaceFeedActions
@@ -145,6 +156,21 @@ private final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionVi
             isHeaderExpanded = false
         }
         self.mid = mid; self.viewModel = viewModel; self.actions = actions
+        if observedInteractionStore !== actions.interactionStore {
+            if let token = likeObserverToken {
+                observedInteractionStore?.removeLikeObserver(token)
+                likeObserverToken = nil
+            }
+            observedInteractionStore = actions.interactionStore
+            likeObserverToken = actions.interactionStore.addLikeObserver { [weak self] changedID in
+                guard let self else { return }
+                for cell in self.collectionView.visibleCells {
+                    if let card = cell as? UIKitDynamicWaterfallCardCell, card.displayedItemID == changedID {
+                        card.refreshLikeStateFromStore()
+                    }
+                }
+            }
+        }
         let oldTrigger = trigger
         guard oldTrigger != newTrigger else { return }
         trigger = newTrigger
@@ -530,13 +556,23 @@ private extension UserSpaceFeedCollectionViewController {
         columnWidth: CGFloat,
         traits: UITraitCollection
     ) -> DynamicsWaterfallMetrics.LayoutFrames {
+        let widthBucket = Int((columnWidth * 2).rounded())
+        let sizeCategory = traits.preferredContentSizeCategory
         let key = WaterfallLayoutCacheKey(
             id: id,
-            widthBucket: Int((columnWidth * 2).rounded()),
-            sizeCategory: traits.preferredContentSizeCategory
+            widthBucket: widthBucket,
+            sizeCategory: sizeCategory
         )
         if let cached = waterfallFramesCache[key] {
             return cached
+        }
+        if let prewarmed = DynamicsWaterfallPrewarmCache.frames(
+            for: id,
+            widthBucket: widthBucket,
+            sizeCategory: sizeCategory
+        ) {
+            waterfallFramesCache[key] = prewarmed
+            return prewarmed
         }
         let computed = DynamicsWaterfallMetrics.computeLayout(
             summary: summary,

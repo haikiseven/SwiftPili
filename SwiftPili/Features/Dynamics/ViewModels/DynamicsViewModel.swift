@@ -179,6 +179,7 @@ final class DynamicsViewModel {
                 hostMID: requestedSelection.authorMID,
                 offset: requestedOffset
             )
+            await DynamicsWaterfallPrewarmCache.prewarm(result.items ?? [])
             guard publishFeedResult(
                 result,
                 request: request,
@@ -235,6 +236,7 @@ final class DynamicsViewModel {
 
         do {
             let result = try await fetchFirstFeedPage(for: requestedSelection)
+            await DynamicsWaterfallPrewarmCache.prewarm(result.items ?? [])
             guard publishFeedResult(
                 result,
                 request: request,

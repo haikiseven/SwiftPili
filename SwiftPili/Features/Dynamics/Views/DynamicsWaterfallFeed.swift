@@ -39,7 +39,9 @@ struct DynamicsWaterfallSummary: Sendable {
     static func clampAspectRatio(width: Int?, height: Int?, fallback: CGFloat = 1.0) -> CGFloat {
         guard let w = width, let h = height, w > 0, h > 0 else { return fallback }
         let ratio = CGFloat(h) / CGFloat(w)
-        return min(max(ratio, 0.65), 1.35)
+        let clamped = min(max(ratio, 0.65), 1.35)
+        // Quantize to 0.05 buckets so Kingfisher DownsamplingImageProcessor options cache stays hot
+        return (clamped * 20).rounded() / 20
     }
 
     static func extract(from item: DynamicFeedResult.DynamicItem) -> DynamicsWaterfallSummary {
@@ -274,18 +276,18 @@ struct DynamicsWaterfallSummary: Sendable {
 
 @MainActor
 enum DynamicsWaterfallMetrics {
-    static let horizontalPadding: CGFloat = 11
-    static let topTextPaddingWithCover: CGFloat = 10
-    static let topTextPaddingWithoutCover: CGFloat = 13
-    static let bottomPadding: CGFloat = 11
-    static let textSpacing: CGFloat = 5
-    static let footerTopSpacing: CGFloat = 10
-    static let footerHeight: CGFloat = 22
-    static let pollPillHeight: CGFloat = 24
-    static let avatarSize: CGFloat = 20
-    static let cardCornerRadius: CGFloat = 14
+    nonisolated static let horizontalPadding: CGFloat = 11
+    nonisolated static let topTextPaddingWithCover: CGFloat = 10
+    nonisolated static let topTextPaddingWithoutCover: CGFloat = 13
+    nonisolated static let bottomPadding: CGFloat = 11
+    nonisolated static let textSpacing: CGFloat = 5
+    nonisolated static let footerTopSpacing: CGFloat = 10
+    nonisolated static let footerHeight: CGFloat = 22
+    nonisolated static let pollPillHeight: CGFloat = 24
+    nonisolated static let avatarSize: CGFloat = 20
+    nonisolated static let cardCornerRadius: CGFloat = 14
 
-    struct LayoutFrames {
+    struct LayoutFrames: Sendable {
         let totalHeight: CGFloat
         let coverFrame: CGRect
         let repostFrame: CGRect
@@ -295,6 +297,28 @@ enum DynamicsWaterfallMetrics {
         let footerFrame: CGRect
         let headlineLines: Int
         let bodyLines: Int
+    }
+
+    struct FontMetrics: Sendable {
+        let columnWidth: CGFloat
+        let widthBucket: Int
+        let sizeCategory: UIContentSizeCategory
+        let headlineFont: UIFont
+        let bodyFontWithHeadline: UIFont
+        let bodyFontWithoutHeadline: UIFont
+        let repostFont: UIFont
+    }
+
+    static func captureFontMetrics(columnWidth: CGFloat, traits: UITraitCollection) -> FontMetrics {
+        FontMetrics(
+            columnWidth: columnWidth,
+            widthBucket: Int((columnWidth * 2).rounded()),
+            sizeCategory: traits.preferredContentSizeCategory,
+            headlineFont: headlineFont(traits: traits),
+            bodyFontWithHeadline: bodyFont(hasHeadline: true, traits: traits),
+            bodyFontWithoutHeadline: bodyFont(hasHeadline: false, traits: traits),
+            repostFont: repostFont(traits: traits)
+        )
     }
 
     static func headlineFont(traits: UITraitCollection) -> UIFont {
@@ -318,7 +342,17 @@ enum DynamicsWaterfallMetrics {
         columnWidth: CGFloat,
         traits: UITraitCollection
     ) -> LayoutFrames {
-        let width = max(60, columnWidth)
+        computeLayout(
+            summary: summary,
+            metrics: captureFontMetrics(columnWidth: columnWidth, traits: traits)
+        )
+    }
+
+    nonisolated static func computeLayout(
+        summary: DynamicsWaterfallSummary,
+        metrics: FontMetrics
+    ) -> LayoutFrames {
+        let width = max(60, metrics.columnWidth)
         let innerWidth = max(20, width - horizontalPadding * 2)
         let hasCover = summary.coverURL != nil
         let coverHeight = hasCover ? (width * summary.coverAspectRatio).rounded() : 0
@@ -329,8 +363,7 @@ enum DynamicsWaterfallMetrics {
 
         var repostFrame: CGRect = .zero
         if let repost = summary.repostHeader, !repost.isEmpty {
-            let font = repostFont(traits: traits)
-            let h = ceil(font.lineHeight)
+            let h = ceil(metrics.repostFont.lineHeight)
             repostFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: h)
             y += h + 4
             addedTextBlock = true
@@ -340,8 +373,12 @@ enum DynamicsWaterfallMetrics {
         var headlineFrame: CGRect = .zero
         let hasHeadline = summary.headlineText != nil
         if let headline = summary.headlineText, !headline.isEmpty {
-            let font = headlineFont(traits: traits)
-            let h = measuredTextHeight(text: headline, font: font, width: innerWidth, maxLines: headlineLines)
+            let h = measuredTextHeight(
+                text: headline,
+                font: metrics.headlineFont,
+                width: innerWidth,
+                maxLines: headlineLines
+            )
             headlineFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: h)
             y += h
             addedTextBlock = true
@@ -357,7 +394,7 @@ enum DynamicsWaterfallMetrics {
         var bodyFrame: CGRect = .zero
         if let body = summary.bodyText, !body.isEmpty {
             if hasHeadline { y += textSpacing }
-            let font = bodyFont(hasHeadline: hasHeadline, traits: traits)
+            let font = hasHeadline ? metrics.bodyFontWithHeadline : metrics.bodyFontWithoutHeadline
             let h = measuredTextHeight(text: body, font: font, width: innerWidth, maxLines: bodyLines)
             bodyFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: h)
             y += h
@@ -389,7 +426,7 @@ enum DynamicsWaterfallMetrics {
         )
     }
 
-    private static func measuredTextHeight(
+    private nonisolated static func measuredTextHeight(
         text: String,
         font: UIFont,
         width: CGFloat,
@@ -403,6 +440,174 @@ enum DynamicsWaterfallMetrics {
             context: nil
         )
         return min(maxHeight, max(ceil(font.lineHeight), ceil(rect.height)))
+    }
+}
+
+@MainActor
+enum DynamicsWaterfallPrewarmCache {
+    struct FrameKey: Hashable, Sendable {
+        let id: String
+        let widthBucket: Int
+        let sizeCategory: UIContentSizeCategory
+    }
+
+    private static let maxSummaries = 240
+    private static let maxFrames = 240
+    private static var summaries: [String: DynamicsWaterfallSummary] = [:]
+    private static var summaryOrder: [String] = []
+    private static var frames: [FrameKey: DynamicsWaterfallMetrics.LayoutFrames] = [:]
+    private static var frameOrder: [FrameKey] = []
+    private static var activeMetrics: DynamicsWaterfallMetrics.FontMetrics?
+
+    static func recordActiveMetrics(columnWidth: CGFloat, traits: UITraitCollection) {
+        guard columnWidth > 60 else { return }
+        let bucket = Int((columnWidth * 2).rounded())
+        if let current = activeMetrics,
+           current.widthBucket == bucket,
+           current.sizeCategory == traits.preferredContentSizeCategory {
+            return
+        }
+        activeMetrics = DynamicsWaterfallMetrics.captureFontMetrics(columnWidth: columnWidth, traits: traits)
+    }
+
+    static func summary(for id: String) -> DynamicsWaterfallSummary? {
+        summaries[id]
+    }
+
+    static func frames(
+        for id: String,
+        widthBucket: Int,
+        sizeCategory: UIContentSizeCategory
+    ) -> DynamicsWaterfallMetrics.LayoutFrames? {
+        frames[FrameKey(id: id, widthBucket: widthBucket, sizeCategory: sizeCategory)]
+    }
+
+    static func prewarm(_ items: [DynamicFeedResult.DynamicItem]) async {
+        guard !items.isEmpty else { return }
+        let metrics = activeMetrics
+        let existingKeys = Set(summaries.keys)
+        let missing = items.filter { !existingKeys.contains(DynamicsViewModel.stableItemID($0)) }
+        guard !missing.isEmpty else { return }
+
+        let computed = await Task.detached(priority: .userInitiated) {
+            var newSummaries: [(String, DynamicsWaterfallSummary)] = []
+            var newFrames: [(FrameKey, DynamicsWaterfallMetrics.LayoutFrames)] = []
+            newSummaries.reserveCapacity(missing.count)
+            if metrics != nil { newFrames.reserveCapacity(missing.count) }
+            var seen: Set<String> = []
+            for item in missing {
+                let id = DynamicsViewModel.stableItemID(item)
+                guard seen.insert(id).inserted else { continue }
+                let summary = DynamicsWaterfallSummary.extract(from: item)
+                newSummaries.append((id, summary))
+                if let metrics {
+                    let key = FrameKey(id: id, widthBucket: metrics.widthBucket, sizeCategory: metrics.sizeCategory)
+                    newFrames.append((key, DynamicsWaterfallMetrics.computeLayout(summary: summary, metrics: metrics)))
+                }
+            }
+            return (newSummaries, newFrames)
+        }.value
+
+        for (id, summary) in computed.0 {
+            if summaries[id] == nil {
+                summaryOrder.append(id)
+            }
+            summaries[id] = summary
+        }
+        if summaryOrder.count > maxSummaries {
+            let dropCount = summaryOrder.count - maxSummaries
+            for oldID in summaryOrder.prefix(dropCount) {
+                summaries.removeValue(forKey: oldID)
+            }
+            summaryOrder.removeFirst(dropCount)
+        }
+
+        for (key, layout) in computed.1 {
+            if frames[key] == nil {
+                frameOrder.append(key)
+            }
+            frames[key] = layout
+        }
+        if frameOrder.count > maxFrames {
+            let dropCount = frameOrder.count - maxFrames
+            for oldKey in frameOrder.prefix(dropCount) {
+                frames.removeValue(forKey: oldKey)
+            }
+            frameOrder.removeFirst(dropCount)
+        }
+    }
+}
+
+// MARK: - Pure Frame-Based Like Control (Zero UIButton.Configuration / Auto Layout)
+
+@MainActor
+private final class WaterfallLikeControl: UIControl {
+    private static let symbolConfig = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+    private static let heartOutlineImage = UIImage(systemName: "heart", withConfiguration: symbolConfig)?
+        .withRenderingMode(.alwaysTemplate)
+    private static let heartFilledImage = UIImage(systemName: "heart.fill", withConfiguration: symbolConfig)?
+        .withRenderingMode(.alwaysTemplate)
+    private static let regularFont = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    private static let semiboldFont = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+
+    private let iconView = UIImageView()
+    private let countLabel = UILabel()
+    private(set) var requiredWidth: CGFloat = 38
+    private var hasCountText = false
+    private var textWidth: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        countLabel.numberOfLines = 1
+        countLabel.textAlignment = .left
+        countLabel.isUserInteractionEnabled = false
+        addSubview(countLabel)
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(liked: Bool, count: Int, color: UIColor) {
+        iconView.image = liked ? Self.heartFilledImage : Self.heartOutlineImage
+        iconView.tintColor = color
+        if count > 0 {
+            let text = FormatUtils.viewCount(count)
+            let font = liked ? Self.semiboldFont : Self.regularFont
+            countLabel.isHidden = false
+            countLabel.font = font
+            countLabel.textColor = color
+            countLabel.text = text
+            let measured = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+            hasCountText = true
+            textWidth = measured
+            requiredWidth = min(76, max(38, 4 + 13 + 3 + measured))
+        } else {
+            countLabel.isHidden = true
+            countLabel.text = nil
+            hasCountText = false
+            textWidth = 0
+            requiredWidth = 38
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = bounds.height
+        let iconSize: CGFloat = 13
+        if hasCountText {
+            let contentW = iconSize + 3 + textWidth
+            let startX = max(0, bounds.width - contentW)
+            iconView.frame = CGRect(x: startX, y: (h - iconSize) / 2, width: iconSize, height: iconSize)
+            countLabel.frame = CGRect(x: startX + iconSize + 3, y: 0, width: textWidth, height: h)
+        } else {
+            iconView.frame = CGRect(x: bounds.width - iconSize, y: (h - iconSize) / 2, width: iconSize, height: iconSize)
+        }
     }
 }
 
@@ -442,7 +647,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private let authorControl = UIControl()
     private let avatarView = UIImageView()
     private let authorNameLabel = UILabel()
-    private let likeButton = UIButton(type: .custom)
+    private let likeButton = WaterfallLikeControl()
 
     private struct SurfaceStyleKey: Equatable {
         let style: UIUserInterfaceStyle
@@ -459,7 +664,14 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     }
 
     private static let durationFont = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-    private static let likeSymbolConfig = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+    private static let topBadgeFont = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+    private static let playSymbolImage = UIImage(
+        systemName: "play.fill",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+    )
+    private static let photoStackImage = UIImage(systemName: "photo.on.rectangle")
+    private static let pollChartImage = UIImage(systemName: "chart.bar.xaxis")
+    private static let avatarPlaceholderImage = UIImage(systemName: "person.crop.circle.fill")
 
     private var activeCoverRequest: UIKitCoverPipeline.CoverRequest?
     private var activeAvatarRequest: UIKitCoverPipeline.CoverRequest?
@@ -467,12 +679,11 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private var currentItem: DynamicFeedResult.DynamicItem?
     private var currentSummary: DynamicsWaterfallSummary?
     private var currentFrames: DynamicsWaterfallMetrics.LayoutFrames?
-    private var lastShadowBounds: CGRect = .zero
     private var lastAppliedWidth: CGFloat = 0
     private var lastSurfaceStyleKey: SurfaceStyleKey?
     private var lastRenderedLikeState: LikeRenderKey?
     private var durationBadgeSize: CGSize = .zero
-    private var observationToken = UUID()
+    private var topBadgeTextWidth: CGFloat = 0
     private var actions = Actions()
 
     override init(frame: CGRect) {
@@ -490,6 +701,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 
         platter.layer.cornerRadius = DynamicsWaterfallMetrics.cardCornerRadius
         platter.layer.cornerCurve = .continuous
+        platter.layer.allowsGroupOpacity = false
         platter.clipsToBounds = true
         contentView.addSubview(platter)
 
@@ -515,7 +727,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         topBadgeView.addSubview(topBadgeIcon)
 
         topBadgeLabel.textColor = .white
-        topBadgeLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        topBadgeLabel.font = Self.topBadgeFont
         topBadgeView.addSubview(topBadgeLabel)
 
         directPlayButton.backgroundColor = UIColor.black.withAlphaComponent(0.58)
@@ -523,8 +735,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         directPlayButton.layer.cornerCurve = .continuous
         directPlayButton.layer.borderWidth = 0.5
         directPlayButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        let playSymbol = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
-        directPlayButton.setImage(UIImage(systemName: "play.fill", withConfiguration: playSymbol), for: .normal)
+        directPlayButton.setImage(Self.playSymbolImage, for: .normal)
         directPlayButton.tintColor = .white
         directPlayButton.isHidden = true
         directPlayButton.accessibilityLabel = String(localized: "Play Video")
@@ -552,7 +763,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         pollBadge.isHidden = true
         platter.addSubview(pollBadge)
 
-        pollIcon.image = UIImage(systemName: "chart.bar.xaxis")
+        pollIcon.image = Self.pollChartImage
         pollIcon.contentMode = .scaleAspectFit
         pollBadge.addSubview(pollIcon)
 
@@ -579,7 +790,6 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         authorControl.addSubview(authorNameLabel)
 
         likeButton.addTarget(self, action: #selector(handleLikeTap), for: .touchUpInside)
-        likeButton.contentHorizontalAlignment = .trailing
         platter.addSubview(likeButton)
 
         registerForTraitChanges([
@@ -611,24 +821,27 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         self.lastAppliedWidth = columnWidth
         self.interactionStore = interactionStore
         self.actions = actions
-        self.observationToken = UUID()
 
         applySurfaceColors()
         applyTypography(summary: summary)
         configureCoverAndBadges(summary: summary, coverSize: frames.coverFrame.size)
         configureAuthor(summary: summary)
         refreshLikeAppearance()
-        if interactionStore != nil {
-            observeLikeState(token: observationToken)
-        }
         setNeedsLayout()
+    }
+
+    var displayedItemID: String? { currentItem?.id }
+
+    func refreshLikeStateFromStore() {
+        if refreshLikeAppearance() {
+            setNeedsLayout()
+        }
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         platter.layer.removeAllAnimations()
         platter.alpha = 1.0
-        observationToken = UUID()
         UIKitCoverPipeline.cancel(on: coverImageView, activeRequest: &activeCoverRequest)
         UIKitCoverPipeline.cancel(on: avatarView, activeRequest: &activeAvatarRequest)
         coverImageView.image = nil
@@ -643,13 +856,6 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     override func layoutSubviews() {
         super.layoutSubviews()
         platter.frame = contentView.bounds
-        if contentView.layer.shadowOpacity > 0, lastShadowBounds != contentView.bounds {
-            lastShadowBounds = contentView.bounds
-            contentView.layer.shadowPath = UIBezierPath(
-                roundedRect: contentView.bounds,
-                cornerRadius: DynamicsWaterfallMetrics.cardCornerRadius
-            ).cgPath
-        }
         guard let summary = currentSummary else { return }
 
         let width = platter.bounds.width
@@ -687,8 +893,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         }
 
         let footer = frames.footerFrame
-        let likeSize = likeButton.sizeThatFits(CGSize(width: 80, height: 32))
-        let likeWidth = min(76, max(38, ceil(likeSize.width)))
+        let likeWidth = likeButton.requiredWidth
         likeButton.frame = CGRect(
             x: footer.maxX - likeWidth,
             y: footer.midY - 16,
@@ -765,28 +970,16 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         lastSurfaceStyleKey = styleKey
 
         let isDark = styleKey.style == .dark
+        contentView.layer.shadowOpacity = 0
+        contentView.layer.shadowPath = nil
         if isDark {
             platter.backgroundColor = UIColor(white: 0.12, alpha: 1.0)
             platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
             platter.layer.borderColor = UIColor.white.withAlphaComponent(0.08).cgColor
-            contentView.layer.shadowOpacity = 0
-            contentView.layer.shadowPath = nil
-            lastShadowBounds = .zero
         } else {
             platter.backgroundColor = .systemBackground
             platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
-            platter.layer.borderColor = UIColor.black.withAlphaComponent(0.05).cgColor
-            contentView.layer.shadowColor = UIColor.black.cgColor
-            contentView.layer.shadowOpacity = 0.075
-            contentView.layer.shadowRadius = 9
-            contentView.layer.shadowOffset = CGSize(width: 0, height: 3)
-            if contentView.bounds.width > 0, contentView.bounds.height > 0 {
-                lastShadowBounds = contentView.bounds
-                contentView.layer.shadowPath = UIBezierPath(
-                    roundedRect: contentView.bounds,
-                    cornerRadius: DynamicsWaterfallMetrics.cardCornerRadius
-                ).cgPath
-            }
+            platter.layer.borderColor = UIColor.black.withAlphaComponent(0.065).cgColor
         }
         avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.30).cgColor
         let accent = UIColor(accentStore.semanticAccent)
@@ -869,15 +1062,18 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
             switch badge {
             case .videoPlay:
                 topBadgeView.isHidden = true
+                topBadgeTextWidth = 0
                 directPlayButton.isHidden = actions.onDirectMediaPlay == nil
             case .photoCount(let count):
                 directPlayButton.isHidden = true
                 topBadgeView.isHidden = false
                 topBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.62)
                 topBadgeIcon.isHidden = false
-                topBadgeIcon.image = UIImage(systemName: "photo.on.rectangle")
+                topBadgeIcon.image = Self.photoStackImage
                 topBadgeLabel.isHidden = false
-                topBadgeLabel.text = "\(count)"
+                let text = "\(count)"
+                topBadgeLabel.text = text
+                topBadgeTextWidth = ceil((text as NSString).size(withAttributes: [.font: Self.topBadgeFont]).width)
             case .label(let text, let isAccent):
                 directPlayButton.isHidden = true
                 topBadgeView.isHidden = false
@@ -887,9 +1083,11 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
                 topBadgeIcon.isHidden = true
                 topBadgeLabel.isHidden = false
                 topBadgeLabel.text = text
+                topBadgeTextWidth = ceil((text as NSString).size(withAttributes: [.font: Self.topBadgeFont]).width)
             }
         } else {
             topBadgeView.isHidden = true
+            topBadgeTextWidth = 0
             directPlayButton.isHidden = true
         }
     }
@@ -917,17 +1115,13 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 
         if !topBadgeView.isHidden {
             if topBadgeIcon.isHidden {
-                let textW = ceil((topBadgeLabel.text as NSString?)?.size(
-                    withAttributes: [.font: topBadgeLabel.font as Any]
-                ).width ?? 18)
+                let textW = topBadgeTextWidth > 0 ? topBadgeTextWidth : 18
                 let badgeW = textW + 10
                 topBadgeView.layer.cornerRadius = 5
                 topBadgeView.frame = CGRect(x: coverFrame.maxX - badgeW - 6, y: 6, width: badgeW, height: 18)
                 topBadgeLabel.frame = CGRect(x: 5, y: 0, width: textW, height: 18)
             } else {
-                let textW = ceil((topBadgeLabel.text as NSString?)?.size(
-                    withAttributes: [.font: topBadgeLabel.font as Any]
-                ).width ?? 12)
+                let textW = topBadgeTextWidth > 0 ? topBadgeTextWidth : 12
                 let badgeW = 18 + textW + 7
                 topBadgeView.layer.cornerRadius = 6
                 topBadgeView.frame = CGRect(x: coverFrame.maxX - badgeW - 6, y: 6, width: badgeW, height: 19)
@@ -951,12 +1145,12 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
                 to: avatarView,
                 request: req,
                 activeRequest: &activeAvatarRequest,
-                placeholderImage: UIImage(systemName: "person.crop.circle.fill")
+                placeholderImage: Self.avatarPlaceholderImage
             )
             avatarView.tintColor = .tertiaryLabel
         } else {
             UIKitCoverPipeline.cancel(on: avatarView, activeRequest: &activeAvatarRequest)
-            avatarView.image = UIImage(systemName: "person.crop.circle.fill")
+            avatarView.image = Self.avatarPlaceholderImage
             avatarView.tintColor = .tertiaryLabel
         }
     }
@@ -984,56 +1178,12 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 
         let accent = UIColor(accentStore.semanticAccent)
         let color: UIColor = state.liked ? accent : .secondaryLabel
-        let image = UIImage(
-            systemName: state.liked ? "heart.fill" : "heart",
-            withConfiguration: Self.likeSymbolConfig
-        )
-        var config = UIButton.Configuration.plain()
-        config.image = image
-        config.imagePlacement = .leading
-        config.imagePadding = 3
-        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 0)
-        config.baseForegroundColor = color
-        if state.count > 0 {
-            let font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: state.liked ? .semibold : .regular)
-            config.attributedTitle = AttributedString(
-                FormatUtils.viewCount(state.count),
-                attributes: AttributeContainer([.font: font, .foregroundColor: color])
-            )
-        }
-        likeButton.configuration = config
+        likeButton.configure(liked: state.liked, count: state.count, color: color)
         likeButton.accessibilityLabel = String(localized: "Like")
         return true
     }
 
-    private func observeLikeState(token: UUID) {
-        guard token == observationToken, let store = interactionStore, let item = currentItem else { return }
-        withObservationTracking {
-            _ = store.likeState(for: item)
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.observationToken == token else { return }
-                if self.refreshLikeAppearance() {
-                    self.setNeedsLayout()
-                }
-                self.observeLikeState(token: token)
-            }
-        }
-    }
-
     // MARK: - Actions & Context Menu
-
-    private func setPressHighlight(_ pressed: Bool) {
-        let targetAlpha: CGFloat = pressed ? 0.86 : 1.0
-        guard abs(platter.alpha - targetAlpha) > 0.01 else { return }
-        UIView.animate(
-            withDuration: pressed ? 0.08 : 0.18,
-            delay: 0,
-            options: [.beginFromCurrentState, .allowUserInteraction]
-        ) {
-            self.platter.alpha = targetAlpha
-        }
-    }
 
     private func isTouchInsideControl(_ touch: UITouch) -> Bool {
         var view = touch.view
@@ -1042,23 +1192,6 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
             view = current.superview
         }
         return false
-    }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesBegan(touches, with: event)
-        if let touch = touches.first, !isTouchInsideControl(touch) {
-            setPressHighlight(true)
-        }
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesEnded(touches, with: event)
-        setPressHighlight(false)
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesCancelled(touches, with: event)
-        setPressHighlight(false)
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

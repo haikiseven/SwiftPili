@@ -205,8 +205,9 @@ extension UserSpaceViewModel {
 
         do {
             let result = try await MessageAPI.getUserDynamics(mid: mid, offset: requestedOffset)
-            guard !Task.isCancelled, loadGeneration == generation else { return }
             let fresh = result.items ?? []
+            await DynamicsWaterfallPrewarmCache.prewarm(fresh)
+            guard !Task.isCancelled, loadGeneration == generation else { return }
             if replaceExisting {
                 userDynamics = fresh
             } else {
