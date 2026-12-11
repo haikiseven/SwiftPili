@@ -11,10 +11,12 @@ struct UserSpaceStatsBar: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            statsRow(spacing: AppSpacing.xl)
-            statsRow(spacing: AppSpacing.l)
-            statsRow(spacing: AppSpacing.m)
+            statsRow(spacing: 28)
+            statsRow(spacing: 22)
+            statsRow(spacing: 16)
         }
+        .padding(.top, 4)
+        .padding(.bottom, 2)
     }
 
     private func statsRow(spacing: CGFloat) -> some View {
@@ -33,8 +35,7 @@ struct UserSpaceStatsBar: View {
     private func statItem(count: Int?, label: LocalizedStringKey, action: (() -> Void)? = nil) -> some View {
         let content = VStack(alignment: .leading, spacing: 2) {
             Text(FormatUtils.viewCount(count ?? 0))
-                .appFont(.messageTitle, monospacedDigit: true)
-                .fontWeight(.semibold)
+                .font(.title3.weight(.bold).monospacedDigit())
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)
                 .redacted(reason: count == nil && isLoading ? .placeholder : [])
@@ -63,14 +64,13 @@ struct UserSpaceSectionHeader: View {
 
     var body: some View {
         Button(action: onSeeMore) {
-            HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(title)
-                    .appFont(.sectionTitle)
-                    .fontWeight(.bold)
+                    .font(.title3.weight(.bold))
                     .foregroundStyle(Color.primary)
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.biliAccent)
                     .accessibilityHidden(true)
                 Spacer(minLength: AppSpacing.s)
                 if let count, count > 0 {

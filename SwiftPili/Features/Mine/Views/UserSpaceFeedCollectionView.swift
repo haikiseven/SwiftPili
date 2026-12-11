@@ -10,7 +10,9 @@ struct UserSpaceFeedCollectionView: View {
     var body: some View {
         let presentation = CoverPresentationStore.shared.presentation
         let trigger = UserSpaceFeedTrigger(
-            viewModel: viewModel, headerIdentityKey: headerIdentityKey, coverPresentation: presentation
+            viewModel: viewModel,
+            headerIdentityKey: headerIdentityKey,
+            coverPresentation: presentation
         )
         UIKitCollectionHost(
             onRefresh: actions.onRefresh,
@@ -54,6 +56,8 @@ private final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionVi
     private var waterfallFramesCache: [WaterfallLayoutCacheKey: DynamicsWaterfallMetrics.LayoutFrames] = [:]
     private var dynamicIndexByID: [String: Int] = [:]
     private var lastInlineTitleVisible = false
+    private var isHeaderExpanded = false
+    private var isUpdatingHeaderExpansion = false
     private var geometryTask: Task<Void, Never>?
 
     override var layoutHorizontalInset: CGFloat {
@@ -137,27 +141,85 @@ private final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionVi
     func update(
         mid: Int, viewModel: UserSpaceViewModel, trigger newTrigger: UserSpaceFeedTrigger, actions: UserSpaceFeedActions
     ) {
+        if self.mid != mid {
+            isHeaderExpanded = false
+        }
         self.mid = mid; self.viewModel = viewModel; self.actions = actions
         let oldTrigger = trigger
         guard oldTrigger != newTrigger else { return }
         trigger = newTrigger
         rebuildCaches(previous: oldTrigger)
-        if oldTrigger?.selectedTab != newTrigger.selectedTab
+        let tabChanged = oldTrigger?.selectedTab != newTrigger.selectedTab
+        let presentationChanged = oldTrigger != nil && oldTrigger?.coverPresentation != newTrigger.coverPresentation
+        if tabChanged
             || oldTrigger?.showsArticles != newTrigger.showsArticles
             || oldTrigger?.dynamicFilter != newTrigger.dynamicFilter {
             resetPaginationGate()
             prefetchCoordinator.cancelAll()
         }
-        if let oldTrigger, oldTrigger.coverPresentation != newTrigger.coverPresentation {
+        if presentationChanged {
             prefetchCoordinator.cancelAll()
-            collectionView.collectionViewLayout.invalidateLayout()
         }
         guard isViewLoaded else { return }
+        let headerChanged = oldTrigger?.headerIdentityKey != newTrigger.headerIdentityKey
         applySnapshot(
-            reconfigureHeader: oldTrigger?.headerIdentityKey != newTrigger.headerIdentityKey,
-            reconfigureGrid: oldTrigger?.coverPresentation != newTrigger.coverPresentation,
-            reconfigureDynamicFilter: oldTrigger?.dynamicFilter != newTrigger.dynamicFilter
+            reconfigureHeader: headerChanged,
+            reconfigureGrid: presentationChanged,
+            reconfigureDynamicFilter: oldTrigger?.dynamicFilter != newTrigger.dynamicFilter,
+            invalidateLayout: tabChanged || presentationChanged
         )
+    }
+
+    private func handleToggleHeaderExpanded() {
+        guard let dataSource else { return }
+        isHeaderExpanded.toggle()
+
+        if let bioPath = dataSource.indexPath(for: .profileBio),
+           let bioCell = collectionView.cellForItem(at: bioPath) as? UIKitUserSpaceBioCell {
+            bioCell.setExpanded(isHeaderExpanded, animated: true)
+        }
+
+        let restingTop = restingTopContentOffsetY
+        let savedOffset = collectionView.contentOffset
+        let wasAtTop = abs(savedOffset.y - restingTop) < 8.0
+        let targetX = savedOffset.x
+
+        var snapshot = dataSource.snapshot()
+        let hasMetadata = isHeaderExpanded && actions?.makeMetadataModel(layoutHorizontalInset) != nil
+        let currentlyHasMetadata = snapshot.indexOfItem(.profileMetadata) != nil
+
+        if hasMetadata && !currentlyHasMetadata {
+            if snapshot.indexOfItem(.profileBio) != nil {
+                snapshot.insertItems([.profileMetadata], afterItem: .profileBio)
+            }
+        } else if !hasMetadata && currentlyHasMetadata {
+            snapshot.deleteItems([.profileMetadata])
+        }
+
+        currentSectionItems[.profileHeader] = snapshot.itemIdentifiers(inSection: .profileHeader)
+        isUpdatingHeaderExpansion = true
+
+        let pinOffset = {
+            let currentTop = self.restingTopContentOffsetY
+            let targetY = wasAtTop ? currentTop : savedOffset.y
+            if abs(self.collectionView.contentOffset.y - targetY) > 0.5 {
+                self.collectionView.setContentOffset(CGPoint(x: targetX, y: targetY), animated: false)
+            }
+        }
+
+        let shouldAnimate = !UIAccessibility.isReduceMotionEnabled
+        dataSource.apply(snapshot, animatingDifferences: shouldAnimate) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                UIView.performWithoutAnimation {
+                    pinOffset()
+                }
+                self.isUpdatingHeaderExpansion = false
+            }
+        }
+        UIView.performWithoutAnimation {
+            pinOffset()
+        }
     }
 
     override func shouldSelectItem(at indexPath: IndexPath) -> Bool {
@@ -220,6 +282,7 @@ private final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionVi
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !isUpdatingHeaderExpansion else { return }
         let passed = scrollView.contentOffset.y + scrollView.adjustedContentInset.top > 88
         guard passed != lastInlineTitleVisible else { return }
         lastInlineTitleVisible = passed
@@ -237,6 +300,8 @@ private final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionVi
 
 private extension UserSpaceFeedCollectionViewController {
     struct CellRegistrations {
+        let profileBio: UICollectionView.CellRegistration<UIKitUserSpaceBioCell, UIKitUserSpaceBioModel>
+        let profileMetadata: UICollectionView.CellRegistration<UIKitUserSpaceMetadataCell, UIKitUserSpaceMetadataModel>
         let hosted: UICollectionView.CellRegistration<UICollectionViewCell, AnyView>
         let dynamicFilter: UICollectionView.CellRegistration<UserSpaceDynamicFilterCell, UserSpaceDynamicFilter>
         let paginationSpinner: UICollectionView.CellRegistration<UserSpacePaginationSpinnerCell, Void>
@@ -313,6 +378,16 @@ private extension UserSpaceFeedCollectionViewController {
 
     func makeCellRegistrations() -> CellRegistrations {
         typealias GridSk = UICollectionView.CellRegistration<UIKitGridSkeletonCell, UserSpaceCellKey.SkeletonKind>
+        let profileBio = UICollectionView.CellRegistration<UIKitUserSpaceBioCell, UIKitUserSpaceBioModel> {
+            [weak self] cell, _, model in
+            cell.configure(model: model, animated: false) { [weak self] in
+                self?.handleToggleHeaderExpanded()
+            }
+        }
+        let profileMetadata = UICollectionView.CellRegistration<UIKitUserSpaceMetadataCell, UIKitUserSpaceMetadataModel> {
+            cell, _, model in
+            cell.configure(model: model)
+        }
         let hosted = UICollectionView.CellRegistration<UICollectionViewCell, AnyView> { cell, _, content in
             cell.backgroundColor = .clear
             cell.contentView.backgroundColor = .clear
@@ -370,6 +445,8 @@ private extension UserSpaceFeedCollectionViewController {
             )
         }
         return CellRegistrations(
+            profileBio: profileBio,
+            profileMetadata: profileMetadata,
             hosted: hosted, dynamicFilter: dynamicFilter, paginationSpinner: paginationSpinner,
             videoGrid: videoGrid, posterGrid: posterGrid, dynamicCard: dynamicCard,
             skeleton: skeleton, rowSkeleton: rowSkeleton, dynamicSkeleton: dynamicSkeleton
@@ -390,6 +467,12 @@ private extension UserSpaceFeedCollectionViewController {
         in collection: UICollectionView, at indexPath: IndexPath, for key: UserSpaceCellKey, regs: CellRegistrations
     ) -> UICollectionViewCell? {
         switch key {
+        case .profileBio:
+            guard let model = actions?.makeBioModel(layoutHorizontalInset, isHeaderExpanded) else { return nil }
+            return collection.dequeueConfiguredReusableCell(using: regs.profileBio, for: indexPath, item: model)
+        case .profileMetadata:
+            guard let model = actions?.makeMetadataModel(layoutHorizontalInset) else { return nil }
+            return collection.dequeueConfiguredReusableCell(using: regs.profileMetadata, for: indexPath, item: model)
         case .video(let id):
             guard let model = videoEntries[id]?.0 else { return nil }
             return collection.dequeueConfiguredReusableCell(using: regs.videoGrid, for: indexPath, item: model)
@@ -469,7 +552,11 @@ private extension UserSpaceFeedCollectionViewController {
         summary: DynamicsWaterfallSummary
     ) -> UIKitDynamicWaterfallCardCell.Actions {
         let openPost: (() -> Void)? = summary.postID.map { postID in
-            { [weak self] in self?.actions?.onNavigate(.momentDetail(postID)) }
+            { [weak self] in
+                guard let self else { return }
+                MomentDetailSeedCache.seed(item, likeState: actions?.interactionStore.likeState(for: item))
+                actions?.onNavigate(.momentDetail(postID))
+            }
         }
         let directMediaPlay: (() -> Void)? = switch summary.primaryTarget {
         case .video(let target):
@@ -486,6 +573,7 @@ private extension UserSpaceFeedCollectionViewController {
         let cardTap: () -> Void = { [weak self] in
             guard let self else { return }
             if let postID = summary.postID {
+                MomentDetailSeedCache.seed(item, likeState: actions?.interactionStore.likeState(for: item))
                 actions?.onNavigate(.momentDetail(postID))
             } else if let directMediaPlay {
                 directMediaPlay()
@@ -496,6 +584,9 @@ private extension UserSpaceFeedCollectionViewController {
         let openProfile: ((Int) -> Void)? = if let authorMID = summary.authorMID, authorMID != mid {
             { [weak self] profileMid in
                 guard let self, profileMid != self.mid else { return }
+                if let author = item.modules?.moduleAuthor, author.mid == profileMid {
+                    UserSpaceSeedCache.seedProfile(mid: profileMid, name: author.name, face: author.face)
+                }
                 self.actions?.onNavigate(.userSpace(profileMid))
             }
         } else {
@@ -529,7 +620,8 @@ private extension UserSpaceFeedCollectionViewController {
     func hostedView(for key: UserSpaceCellKey) -> AnyView? {
         guard let actions else { return nil }
         switch key {
-        case .profileHeader: return actions.makeProfileHeader(layoutHorizontalInset)
+        case .profileIdentity: return actions.makeProfileIdentity(layoutHorizontalInset)
+        case .profileStatsAndTabs: return actions.makeProfileStatsAndTabs(layoutHorizontalInset)
         case .submissionFilter: return actions.makeSubmissionFilter()
         case .shelfHeader(let kind): return actions.makeShelfHeader(kind)
         case .favoriteFolder(let id, let div):
@@ -549,7 +641,7 @@ private extension UserSpaceFeedCollectionViewController {
     ) -> NSCollectionLayoutSection {
         let bottom = isLast ? UIKitFeedLayoutMetrics.bottomInset : 0
         switch key {
-        case .profileHeader: return layoutSection(est: 240, insetH: 0, bottom: AppSpacing.m)
+        case .profileHeader: return layoutSection(est: 64, insetH: 0, bottom: AppSpacing.m, spacing: 0)
         case .submissionFilter: return layoutSection(est: 44, insetH: hInset, bottom: AppSpacing.s)
         case .dynamicFilter:
             let side = DynamicsWaterfallCollectionLayout.horizontalInset
@@ -560,25 +652,26 @@ private extension UserSpaceFeedCollectionViewController {
             let est = activePresentation.height(forWidth: max(1, videoColWidth)) + 68
             return layoutSection(
                 count: count, est: max(80, est), insetH: hInset,
-                bottom: key == .shelfVideos ? AppSpacing.xl : bottom, spacing: UIKitFeedLayoutMetrics.gridRowSpacing
+                bottom: key == .shelfVideos ? AppSpacing.section : bottom, spacing: UIKitFeedLayoutMetrics.gridRowSpacing
             )
         case .posterGrid:
             let count = max(1, FeedColumnPolicy.pgcPosterColumnCount(availableWidth: contentWidth))
             let est = max(80, (max(1, posterColWidth) * 4 / 3).rounded() + 58)
-            return layoutSection(count: count, est: est, insetH: hInset, bottom: bottom, spacing: 16)
+            return layoutSection(
+                count: count, est: est, insetH: hInset, bottom: bottom, spacing: UIKitFeedLayoutMetrics.gridRowSpacing
+            )
         case .shelfMoments:
             return makeDynamicWaterfallSection(
                 for: key,
                 effectiveWidth: effectiveWidth,
                 traitCollection: traitCollection,
                 top: 0,
-                bottom: AppSpacing.xl
+                bottom: AppSpacing.section
             )
         case .shelfFavorites: return layoutSection(est: 180, insetH: 0, bottom: bottom)
-        case .list:
-            if viewModel.selectedTab == .favorite {
-                return layoutSection(est: 180, insetH: 0, top: 0, bottom: bottom, spacing: 0)
-            }
+        case .favoriteList:
+            return layoutSection(est: 180, insetH: 0, top: 0, bottom: bottom, spacing: 0)
+        case .dynamicWaterfall:
             return makeDynamicWaterfallSection(
                 for: key,
                 effectiveWidth: effectiveWidth,
@@ -683,17 +776,23 @@ private extension UserSpaceFeedCollectionViewController {
         reconfigureHeader: Bool = false,
         reconfigureGrid: Bool = false,
         reconfigureDynamicFilter: Bool = false,
-        reconfigureAll: Bool = false
+        reconfigureAll: Bool = false,
+        invalidateLayout: Bool = false
     ) {
         guard let dataSource else { return }
         var snapshot = NSDiffableDataSourceSnapshot<UserSpaceSectionKey, UserSpaceCellKey>()
+        var headerKeys: [UserSpaceCellKey] = [.profileIdentity, .profileBio]
+        if isHeaderExpanded, actions?.makeMetadataModel(layoutHorizontalInset) != nil {
+            headerKeys.append(.profileMetadata)
+        }
+        headerKeys.append(.profileStatsAndTabs)
         snapshot.appendSections([.profileHeader])
-        snapshot.appendItems([.profileHeader], toSection: .profileHeader)
+        snapshot.appendItems(headerKeys, toSection: .profileHeader)
         let activeTrigger = trigger ?? UserSpaceFeedTrigger(
             viewModel: viewModel, headerIdentityKey: "", coverPresentation: activePresentation
         )
         var seen = Set(snapshot.itemIdentifiers)
-        var sectionItems: [UserSpaceSectionKey: [UserSpaceCellKey]] = [.profileHeader: [.profileHeader]]
+        var sectionItems: [UserSpaceSectionKey: [UserSpaceCellKey]] = [.profileHeader: headerKeys]
         for (section, keys) in activeTrigger.buildSections(
             viewModel: viewModel, videoCols: videoCols, posterCols: posterCols
         ) {
@@ -703,28 +802,37 @@ private extension UserSpaceFeedCollectionViewController {
             snapshot.appendItems(unique, toSection: section)
             sectionItems[section] = unique
         }
-        if reconfigureAll {
-            snapshot.reconfigureItems(snapshot.itemIdentifiers)
-        } else {
-            var targets: [UserSpaceCellKey] = reconfigureHeader ? [.profileHeader] : []
-            if reconfigureDynamicFilter, snapshot.indexOfItem(.dynamicFilter) != nil {
-                targets.append(.dynamicFilter)
+        let hasCustomGroup = sectionItems[.shelfMoments] != nil || sectionItems[.dynamicWaterfall] != nil
+        let customGroupChanged = currentSectionItems[.shelfMoments] != sectionItems[.shelfMoments]
+            || currentSectionItems[.dynamicWaterfall] != sectionItems[.dynamicWaterfall]
+        let useReloadData = customGroupChanged || (reconfigureAll && hasCustomGroup)
+        if !useReloadData {
+            if reconfigureAll {
+                snapshot.reconfigureItems(snapshot.itemIdentifiers)
+            } else {
+                var targets: [UserSpaceCellKey] = reconfigureHeader ? headerKeys : []
+                if reconfigureDynamicFilter, snapshot.indexOfItem(.dynamicFilter) != nil {
+                    targets.append(.dynamicFilter)
+                }
+                if reconfigureGrid {
+                    targets.append(contentsOf: snapshot.itemIdentifiers.filter {
+                        if case .video = $0 { return true }
+                        if case .skeleton(let kind, _) = $0 { return kind == .video || kind == .poster }
+                        return false
+                    })
+                }
+                if !targets.isEmpty { snapshot.reconfigureItems(targets) }
             }
-            if reconfigureGrid {
-                targets.append(contentsOf: snapshot.itemIdentifiers.filter {
-                    if case .video = $0 { return true }
-                    if case .skeleton(let kind, _) = $0 { return kind == .video || kind == .poster }
-                    return false
-                })
-            }
-            if !targets.isEmpty { snapshot.reconfigureItems(targets) }
         }
         currentSections = snapshot.sectionIdentifiers
         currentSectionItems = sectionItems
         lastReconfiguredWidth = currentContentWidth
-        dataSource.apply(snapshot, animatingDifferences: false)
-        if sectionItems[.shelfMoments] != nil
-            || (sectionItems[.list] != nil && viewModel.selectedTab == .dynamic) {
+        if useReloadData {
+            dataSource.applySnapshotUsingReloadData(snapshot)
+        } else {
+            dataSource.apply(snapshot, animatingDifferences: false)
+        }
+        if invalidateLayout {
             collectionView.collectionViewLayout.invalidateLayout()
         }
     }
@@ -789,22 +897,24 @@ private extension UserSpaceFeedCollectionViewController {
 
 @MainActor
 private final class UserSpaceDynamicFilterCell: UICollectionViewCell {
-    private let pillBar = PillBarView<UserSpaceDynamicFilter>()
+    private let menuButton = UIButton(type: .system)
     private var heightConstraint: NSLayoutConstraint!
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         contentView.backgroundColor = .clear
-        pillBar.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(pillBar)
-        heightConstraint = pillBar.heightAnchor.constraint(equalToConstant: 32)
+        menuButton.translatesAutoresizingMaskIntoConstraints = false
+        menuButton.showsMenuAsPrimaryAction = true
+        menuButton.contentHorizontalAlignment = .leading
+        contentView.addSubview(menuButton)
+        heightConstraint = menuButton.heightAnchor.constraint(equalToConstant: 36)
         heightConstraint.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
-            pillBar.topAnchor.constraint(equalTo: contentView.topAnchor),
-            pillBar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            pillBar.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            pillBar.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            menuButton.topAnchor.constraint(equalTo: contentView.topAnchor),
+            menuButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            menuButton.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor),
+            menuButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             heightConstraint,
         ])
     }
@@ -813,18 +923,33 @@ private final class UserSpaceDynamicFilterCell: UICollectionViewCell {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(selection: UserSpaceDynamicFilter, onSelect: @escaping (UserSpaceDynamicFilter) -> Void) {
-        let entries = UserSpaceDynamicFilter.allCases.map {
-            UIKitPillBar<UserSpaceDynamicFilter>.Entry(id: $0, title: $0.title)
-        }
-        pillBar.configure(
-            entries: entries,
-            selection: selection,
-            style: .filterChip,
-            horizontalInset: 0,
-            verticalInset: 2,
-            onSelect: onSelect
+        let isFiltered = selection != .all
+        let font = UIKitFeedFont.systemFont(
+            textStyle: .footnote,
+            weight: isFiltered ? .semibold : .medium,
+            traitCollection: traitCollection
         )
-        heightConstraint.constant = pillBar.intrinsicBarHeight(for: .filterChip, verticalInset: 2)
+        var config = UIButton.Configuration.plain()
+        config.attributedTitle = AttributedString(selection.title, attributes: AttributeContainer([.font: font]))
+        config.image = UIImage(
+            systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        )
+        config.imagePlacement = .trailing
+        config.imagePadding = 5
+        config.baseForegroundColor = isFiltered ? UIColor.biliAccent : .secondaryLabel
+        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 8)
+        menuButton.configuration = config
+        menuButton.menu = UIMenu(children: UserSpaceDynamicFilter.allCases.map { filter in
+            UIAction(
+                title: filter.title,
+                state: filter == selection ? .on : .off
+            ) { _ in
+                guard filter != selection else { return }
+                onSelect(filter)
+            }
+        })
+        heightConstraint.constant = max(36, ceil(font.lineHeight) + 14)
     }
 }
 

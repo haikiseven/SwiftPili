@@ -11,7 +11,7 @@ struct MineHistorySection: View {
                 HStack(spacing: 8) {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.subheadline)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     Text("No Watch History")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -28,8 +28,11 @@ struct MineHistorySection: View {
                 }
             }
         } header: {
-            HStack {
+            HStack(alignment: .firstTextBaseline) {
                 Text("Recent History")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
                 Spacer()
                 Button {
                     coordinator.navigate(to: .history)
@@ -45,11 +48,12 @@ struct MineHistorySection: View {
                 }
                 .buttonStyle(.plain)
             }
+            .padding(.bottom, 2)
         }
         .listRowBackground(AppFill.card)
     }
 
-    private static let coverWidth: CGFloat = 104
+    private static let coverWidth: CGFloat = 112
 
     private func historyRow(_ item: HistoryResult.HistoryItem) -> some View {
         let coverHeight = CoverPresentationStore.shared.presentation.height(forWidth: Self.coverWidth)
@@ -61,7 +65,7 @@ struct MineHistorySection: View {
         return HStack(alignment: .top, spacing: RowGeometry.coverToTextSpacing) {
             ZStack(alignment: .bottomTrailing) {
                 VideoCoverImage(sources: HistoryItemRouting.coverSources(for: item), width: Self.coverWidth)
-                    .videoCoverFrame(cornerRadius: AppRadius.thumbnail)
+                    .videoCoverFrame(cornerRadius: AppRadius.control)
 
                 if let progressFraction {
                     CoverWatchProgressBar(
@@ -89,7 +93,7 @@ struct MineHistorySection: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
                     .appFont(.messageTitle)
-                    .fontWeight(.medium)
+                    .fontWeight(.semibold)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -99,6 +103,7 @@ struct MineHistorySection: View {
                 HStack(spacing: 8) {
                     if !item.attribution.isEmpty {
                         Text(item.attribution)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     if !item.attribution.isEmpty, item.viewAt > 0 {
@@ -106,15 +111,15 @@ struct MineHistorySection: View {
                     }
                     if item.viewAt > 0 {
                         Text(FormatUtils.timeAgo(from: item.viewAt))
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .appFont(.messageMeta)
-                .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, minHeight: coverHeight, alignment: .leading)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 }

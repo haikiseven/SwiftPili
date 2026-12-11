@@ -5,14 +5,15 @@ enum UserSpaceSectionKey: Hashable, Sendable {
     case profileHeader, submissionFilter, dynamicFilter
     case shelfHeader(UserSpaceShelfKind)
     case shelfVideos, shelfMoments, shelfFavorites
-    case videoGrid, posterGrid, list, footer
+    case videoGrid, posterGrid, dynamicWaterfall, favoriteList, footer
 }
 
 enum UserSpaceShelfKind: Hashable, Sendable { case submissions, moments, favorites }
 
 enum UserSpaceCellKey: Hashable, Sendable {
     enum SkeletonKind: Hashable, Sendable { case video, poster, row, dynamic }
-    case profileHeader, submissionFilter, dynamicFilter
+    case profileIdentity, profileBio, profileMetadata, profileStatsAndTabs
+    case submissionFilter, dynamicFilter
     case shelfHeader(UserSpaceShelfKind)
     case video(String), dynamic(String)
     case bangumi(Int)
@@ -44,7 +45,10 @@ struct UserSpaceFeedActions {
     let onDeleteDynamic: (DynamicFeedResult.DynamicItem) -> Void
     let isOwnProfile: Bool
     let interactionStore: MomentInteractionStore
-    let makeProfileHeader: (CGFloat) -> AnyView
+    let makeProfileIdentity: (CGFloat) -> AnyView
+    let makeProfileStatsAndTabs: (CGFloat) -> AnyView
+    let makeBioModel: (CGFloat, Bool) -> UIKitUserSpaceBioModel
+    let makeMetadataModel: (CGFloat) -> UIKitUserSpaceMetadataModel?
     let makeSubmissionFilter: () -> AnyView
     let makeShelfHeader: (UserSpaceShelfKind) -> AnyView
     let makeFavoriteRow: (FavoriteFolderResult.FavoriteFolder, CGFloat, Bool) -> AnyView
@@ -62,7 +66,11 @@ struct UserSpaceFeedTrigger: Equatable {
     let coverPresentation: CoverPresentation
 
     @MainActor
-    init(viewModel: UserSpaceViewModel, headerIdentityKey: String, coverPresentation: CoverPresentation) {
+    init(
+        viewModel: UserSpaceViewModel,
+        headerIdentityKey: String,
+        coverPresentation: CoverPresentation
+    ) {
         self.headerIdentityKey = headerIdentityKey
         selectedTab = viewModel.selectedTab
         showsArticles = viewModel.showsArticles
@@ -167,7 +175,7 @@ struct UserSpaceFeedTrigger: Equatable {
             let filtered = viewModel.filteredDynamics
             let isFilteredEmpty = viewModel.dynamicFilter != .all && filtered.isEmpty && !viewModel.userDynamics.isEmpty
             return TabSpec(
-                section: .list, keys: filtered.map { .dynamic(DynamicsViewModel.stableItemID($0)) },
+                section: .dynamicWaterfall, keys: filtered.map { .dynamic(DynamicsViewModel.stableItemID($0)) },
                 skeletonKeys: (0..<6).map { .skeleton(.dynamic, $0) }, isLoading: viewModel.isLoadingDynamics,
                 attempted: viewModel.attemptedDynamics, failed: viewModel.dynamicsLoadFailed, allowsSpinner: true,
                 failedKind: .dynamicsFailed, emptyKind: isFilteredEmpty ? .dynamicsFilterEmpty : .dynamicsEmpty
@@ -188,7 +196,7 @@ struct UserSpaceFeedTrigger: Equatable {
             )
         case .favorite:
             return TabSpec(
-                section: .list, keys: viewModel.userFavorites.map { .favoriteFolder(id: $0.id, showsDivider: true) },
+                section: .favoriteList, keys: viewModel.userFavorites.map { .favoriteFolder(id: $0.id, showsDivider: true) },
                 skeletonKeys: (0..<3).map { .skeleton(.row, $0) }, isLoading: viewModel.isLoadingFavorites,
                 attempted: viewModel.attemptedFavorites, failed: viewModel.favoritesLoadFailed,
                 failedKind: .favoritesFailed, emptyKind: .favoritesEmpty
@@ -276,7 +284,7 @@ struct UserSpaceView: View {
     }
 
     let mid: Int
-    @State private var viewModel = UserSpaceViewModel()
+    @State private var viewModel: UserSpaceViewModel
     @State private var relation = UserSpaceRelationModel()
     @State private var showBlockConfirm = false
     @State private var showsInlineTitle = false
@@ -289,6 +297,11 @@ struct UserSpaceView: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.contentLinkContext) private var contentLinkContext
     @Environment(\.openURL) private var openURL
+
+    init(mid: Int) {
+        self.mid = mid
+        _viewModel = State(initialValue: UserSpaceViewModel(initialMid: mid))
+    }
 
     private var isOwnProfile: Bool { AuthManager.shared.dedeUserID.flatMap(Int.init) == mid }
     private var showsRelationControls: Bool { AuthManager.shared.isLoggedIn && !relation.isLoading && !isOwnProfile }
@@ -308,7 +321,10 @@ struct UserSpaceView: View {
                 }
             } else {
                 UserSpaceFeedCollectionView(
-                    mid: mid, viewModel: viewModel, headerIdentityKey: headerIdentityKey, actions: makeFeedActions()
+                    mid: mid,
+                    viewModel: viewModel,
+                    headerIdentityKey: headerIdentityKey,
+                    actions: makeFeedActions()
                 )
             }
         }
@@ -373,7 +389,14 @@ struct UserSpaceView: View {
         .biliHandoffActivity(handoffTarget)
     }
     private var headerIdentityKey: String {
-        "\(mid):\(viewModel.userInfo != nil):\(showsRelationControls):\(relation.isBlocked):\(relation.isFollowing):\(isLocallyBlocked)"
+        let info = viewModel.userInfo
+        let seed = viewModel.seedProfile
+        let following = viewModel.relationStat?.following ?? info?.cardFollowing ?? -1
+        let followers = viewModel.relationStat?.follower ?? info?.cardFollowers ?? -1
+        let likes = viewModel.upStat?.likes ?? info?.cardLikes ?? -1
+        let views = viewModel.upStat?.archive?.view ?? -1
+        let tabsKey = viewModel.visibleTabs.map(\.rawValue).joined(separator: ",")
+        return "\(mid):\(info != nil):\(info?.name ?? seed?.name ?? ""):\(info?.face ?? seed?.face ?? ""):\(showsRelationControls):\(relation.isBlocked):\(relation.isFollowing):\(relation.isFollowingInFlight):\(isLocallyBlocked):\(following):\(followers):\(likes):\(views):\(viewModel.isLoadingStats):\(viewModel.selectedTab.rawValue):\(tabsKey)"
     }
     private var moreMenu: some View {
         Menu {
@@ -454,7 +477,8 @@ private extension UserSpaceView {
         case .video where viewModel.showsArticles: await viewModel.loadArticlesIfNeeded(mid: mid)
         case .video: await viewModel.loadVideosIfNeeded(mid: mid)
         case .favorite: await viewModel.loadFavoritesIfNeeded(mid: mid)
-        case .home, .coins, .likes, .bangumi: break
+        case .coins, .likes, .bangumi: await viewModel.loadPrivacyGatedTabIfNeeded(viewModel.selectedTab, mid: mid)
+        case .home: break
         }
     }
 
@@ -480,7 +504,14 @@ private extension UserSpaceView {
             onDeleteDynamic: { deleteDynamicTarget = $0 },
             isOwnProfile: isOwnProfile,
             interactionStore: interactions,
-            makeProfileHeader: { inset in hostedSwiftUI { profileHeaderView(horizontalInset: inset) } },
+            makeProfileIdentity: { inset in
+                hostedSwiftUI { profileIdentityView(horizontalInset: inset) }
+            },
+            makeProfileStatsAndTabs: { inset in
+                hostedSwiftUI { profileStatsAndTabsView(horizontalInset: inset) }
+            },
+            makeBioModel: { inset, expanded in makeBioModel(horizontalInset: inset, isExpanded: expanded) },
+            makeMetadataModel: { inset in makeMetadataModel(horizontalInset: inset) },
             makeSubmissionFilter: {
                 hostedSwiftUI {
                     UserSpaceSubmissionFilter(
@@ -515,16 +546,79 @@ private extension UserSpaceView {
         )
     }
 
-    func profileHeaderView(horizontalInset: CGFloat) -> some View {
-        UserSpaceHostedHeaderView(
+    func profileIdentityView(horizontalInset: CGFloat) -> some View {
+        UserSpaceProfileHeader(
+            mid: mid, userInfo: viewModel.userInfo, seedProfile: viewModel.seedProfile,
+            showsRelationControls: showsRelationControls,
+            isBlockedUser: relation.isBlocked, isLocallyBlocked: !isOwnProfile && isLocallyBlocked,
+            isFollowing: relation.isFollowing,
+            followInFlight: relation.isFollowingInFlight || BlocklistManager.shared.isMutating(mid: mid),
+            blockInFlight: BlocklistManager.shared.isMutating(mid: mid), accentColor: .biliAccent,
+            following: viewModel.relationStat?.following ?? viewModel.userInfo?.cardFollowing,
+            followers: viewModel.relationStat?.follower ?? viewModel.userInfo?.cardFollowers,
+            likes: viewModel.upStat?.likes ?? viewModel.userInfo?.cardLikes,
+            views: viewModel.upStat?.archive?.view, isLoadingStats: viewModel.isLoadingStats,
+            horizontalPadding: horizontalInset,
+            sectionMode: .identityOnly,
+            onToggleFollow: { relation.toggleFollow(mid: mid) },
+            onUnblock: { relation.setBlocked(false, mid: mid) },
+            onUnblockLocally: { toggleLocalBlock(blocked: false) },
+            onOpenLiveRoom: { roomId in coordinator.navigate(to: .liveRoom(roomId)) },
+            onTapAvatar: { faceURL in
+                if let url = URL(string: faceURL.httpsURL) {
+                    previewImages = ImagePreviewItem(urls: [url], index: 0)
+                }
+            },
+            openFollowing: { coordinator.navigate(to: .following(mid: mid)) },
+            openFollowers: { coordinator.navigate(to: .followers(mid: mid)) }
+        )
+    }
+
+    func profileStatsAndTabsView(horizontalInset: CGFloat) -> some View {
+        UserSpaceHostedStatsAndTabsView(
             mid: mid, viewModel: viewModel, relation: relation,
             showsRelationControls: showsRelationControls,
             isLocallyBlocked: !isOwnProfile && isLocallyBlocked,
             horizontalInset: horizontalInset,
-            onUnblockLocally: { toggleLocalBlock(blocked: false) },
-            onOpenLiveRoom: { roomId in coordinator.navigate(to: .liveRoom(roomId)) },
             openFollowing: { coordinator.navigate(to: .following(mid: mid)) },
             openFollowers: { coordinator.navigate(to: .followers(mid: mid)) }
+        )
+    }
+
+    func makeBioModel(horizontalInset: CGFloat, isExpanded: Bool) -> UIKitUserSpaceBioModel {
+        let info = viewModel.userInfo
+        let trimmed = info?.sign?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return UIKitUserSpaceBioModel(
+            isPlaceholder: info == nil,
+            sign: trimmed?.isEmpty == false ? trimmed : nil,
+            isExpanded: isExpanded,
+            horizontalInset: horizontalInset
+        )
+    }
+
+    func makeMetadataModel(horizontalInset: CGFloat) -> UIKitUserSpaceMetadataModel? {
+        guard let info = viewModel.userInfo else { return nil }
+        var metaParts = ["UID \(mid)"]
+        if let level = info.level {
+            metaParts.append("Lv.\(level)")
+        }
+        if let vip = info.vip, vip.status == 1,
+           let label = vip.label?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !label.isEmpty {
+            metaParts.append(label)
+        }
+        if let ipLocation = info.ipLocation?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ipLocation.isEmpty {
+            metaParts.append("IP \(ipLocation)")
+        }
+        if let birthday = info.birthday?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !birthday.isEmpty, birthday != "0000-00-00" {
+            metaParts.append(birthday)
+        }
+        return UIKitUserSpaceMetadataModel(
+            mid: mid,
+            summary: metaParts.joined(separator: "  "),
+            horizontalInset: horizontalInset
         )
     }
 
@@ -556,6 +650,7 @@ private extension UserSpaceView {
 
     func openComment(for item: DynamicFeedResult.DynamicItem) {
         guard let postID = item.idStr, !postID.isEmpty else { commentTarget = item; return }
+        MomentDetailSeedCache.seed(item, likeState: interactions.likeState(for: item))
         coordinator.navigate(to: .momentDetail(postID))
     }
 
@@ -583,15 +678,13 @@ private extension UserSpaceView {
     }
 }
 
-private struct UserSpaceHostedHeaderView: View {
+private struct UserSpaceHostedStatsAndTabsView: View {
     let mid: Int
     @Bindable var viewModel: UserSpaceViewModel
     let relation: UserSpaceRelationModel
     let showsRelationControls: Bool
     let isLocallyBlocked: Bool
     let horizontalInset: CGFloat
-    let onUnblockLocally: () -> Void
-    let onOpenLiveRoom: (Int) -> Void
     let openFollowing, openFollowers: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.m) {
@@ -606,10 +699,9 @@ private struct UserSpaceHostedHeaderView: View {
                 likes: viewModel.upStat?.likes ?? viewModel.userInfo?.cardLikes,
                 views: viewModel.upStat?.archive?.view, isLoadingStats: viewModel.isLoadingStats,
                 horizontalPadding: horizontalInset,
+                sectionMode: .statsOnly,
                 onToggleFollow: { relation.toggleFollow(mid: mid) },
                 onUnblock: { relation.setBlocked(false, mid: mid) },
-                onUnblockLocally: onUnblockLocally,
-                onOpenLiveRoom: onOpenLiveRoom,
                 openFollowing: openFollowing, openFollowers: openFollowers
             )
             UserSpaceTabSelector(

@@ -83,6 +83,9 @@ struct FollowingListView: View {
                     }
                 },
                 onSelectUser: { userMid in
+                    if let user = viewModel.item(withMid: userMid) {
+                        UserSpaceSeedCache.seedProfile(mid: userMid, name: user.uname, face: user.face)
+                    }
                     coordinator.navigate(to: .userSpace(userMid))
                 },
                 onGroupTap: { userMid in

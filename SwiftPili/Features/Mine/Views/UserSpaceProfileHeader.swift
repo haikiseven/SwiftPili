@@ -1,8 +1,16 @@
 import SwiftUI
+import UIKit
 
 struct UserSpaceProfileHeader: View {
+    enum SectionMode {
+        case full
+        case identityOnly
+        case statsOnly
+    }
+
     let mid: Int
     let userInfo: UserInfo?
+    var seedProfile: UserSpaceSeedCache.ProfileSeed? = nil
     let showsRelationControls: Bool
     let isBlockedUser: Bool
     var isLocallyBlocked: Bool = false
@@ -16,36 +24,79 @@ struct UserSpaceProfileHeader: View {
     let views: Int?
     let isLoadingStats: Bool
     var horizontalPadding: CGFloat = AppSpacing.l
+    var sectionMode: SectionMode = .full
+    var isDetailsExpanded: Bool = false
+    var onToggleDetailsExpanded: (() -> Void)? = nil
     let onToggleFollow: () -> Void
     let onUnblock: () -> Void
     var onUnblockLocally: (() -> Void)?
     var onOpenLiveRoom: ((Int) -> Void)?
+    var onTapAvatar: ((String) -> Void)?
     let openFollowing: () -> Void
     let openFollowers: () -> Void
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @AppMotion private var motion
-    @State private var isDetailsExpanded = false
+    @State private var localDetailsExpanded = false
+
+    private var effectiveDetailsExpanded: Bool {
+        onToggleDetailsExpanded != nil ? isDetailsExpanded : localDetailsExpanded
+    }
 
     private var avatarSize: CGFloat {
         sizeClass == .regular ? 80 : 72
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.m) {
-            identityRow
+        switch sectionMode {
+        case .full:
+            VStack(alignment: .leading, spacing: 14) {
+                identityRow
 
-            bioAndMetadataSection
-                .frame(maxWidth: ReadableWidth.feed, alignment: .leading)
+                bioAndMetadataSection
+                    .frame(maxWidth: ReadableWidth.feed, alignment: .leading)
 
-            if showsRelationControls, isBlockedUser {
-                blockedBanner
+                if showsRelationControls, isBlockedUser {
+                    blockedBanner
+                }
+
+                if isLocallyBlocked {
+                    locallyBlockedBanner
+                }
+
+                UserSpaceStatsBar(
+                    following: following,
+                    followers: followers,
+                    likes: likes,
+                    views: views,
+                    isLoading: isLoadingStats,
+                    openFollowing: openFollowing,
+                    openFollowers: openFollowers
+                )
             }
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
 
-            if isLocallyBlocked {
-                locallyBlockedBanner
+        case .identityOnly:
+            VStack(alignment: .leading, spacing: 14) {
+                identityRow
+
+                if showsRelationControls, isBlockedUser {
+                    blockedBanner
+                }
+
+                if isLocallyBlocked {
+                    locallyBlockedBanner
+                }
             }
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
 
+        case .statsOnly:
             UserSpaceStatsBar(
                 following: following,
                 followers: followers,
@@ -55,10 +106,11 @@ struct UserSpaceProfileHeader: View {
                 openFollowing: openFollowing,
                 openFollowers: openFollowers
             )
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(.horizontal, horizontalPadding)
-        .padding(.top, AppSpacing.s)
-        .padding(.bottom, AppSpacing.xs)
     }
 
     private var identityRow: some View {
@@ -101,13 +153,14 @@ struct UserSpaceProfileHeader: View {
                             Image(systemName: "dot.radiowaves.left.and.right")
                                 .font(.caption2.weight(.semibold))
                             Text(live.title?.isEmpty == false ? (live.title ?? "") : String(localized: "Live Now"))
-                                .font(.caption.weight(.medium))
+                                .font(.caption.weight(.semibold))
                                 .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .bold))
+                                .opacity(0.65)
                         }
                         .foregroundStyle(.biliAccent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.biliAccent.opacity(0.12), in: Capsule())
+                        .padding(.top, 1)
                     }
                     .buttonStyle(.plain)
                 }
@@ -128,15 +181,40 @@ struct UserSpaceProfileHeader: View {
         } else {
             let liveRoom = userInfo?.liveRoom
             let roomID = liveRoom?.isLive == true ? liveRoom?.activeRoomId : nil
+            let faceURL = effectiveFace?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasFace = faceURL?.isEmpty == false
             let avatar = avatarImage(isLive: roomID != nil)
 
-            if let roomID, let onOpenLiveRoom {
+            if let faceURL, hasFace, let onTapAvatar {
+                Button {
+                    onTapAvatar(faceURL)
+                } label: {
+                    avatar
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.appControl)
+                .contextMenu {
+                    if let roomID, let onOpenLiveRoom {
+                        Button {
+                            onOpenLiveRoom(roomID)
+                        } label: {
+                            Label("Live Now", systemImage: "dot.radiowaves.left.and.right")
+                        }
+                    }
+                    Button {
+                        onTapAvatar(faceURL)
+                    } label: {
+                        Label("Preview", systemImage: "photo")
+                    }
+                }
+                .accessibilityLabel(Text(verbatim: profileName))
+            } else if let roomID, let onOpenLiveRoom {
                 Button {
                     onOpenLiveRoom(roomID)
                 } label: {
                     avatar
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.appControl)
             } else {
                 avatar
             }
@@ -144,12 +222,12 @@ struct UserSpaceProfileHeader: View {
     }
 
     private func avatarImage(isLive: Bool) -> some View {
-        AvatarImage(urlString: userInfo?.face, size: avatarSize)
+        AvatarImage(urlString: effectiveFace, size: avatarSize)
             .overlay {
                 Circle()
                     .strokeBorder(
-                        isLive ? Color.biliAccent : Color.primary.opacity(0.08),
-                        lineWidth: isLive ? 2.5 : 0.5
+                        isLive ? Color.biliAccent : accentColor.opacity(0.24),
+                        lineWidth: isLive ? 2.5 : 1.0
                     )
             }
             .overlay(alignment: .bottom) {
@@ -200,29 +278,35 @@ struct UserSpaceProfileHeader: View {
                         .appFont(.rowMeta)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
-                        .lineLimit(isDetailsExpanded ? nil : 2)
+                        .lineLimit(effectiveDetailsExpanded ? nil : 2)
                 }
 
-                if isDetailsExpanded, let summary = secondaryMetadataSummary {
+                if effectiveDetailsExpanded, let summary = secondaryMetadataSummary {
                     Text(verbatim: summary)
                         .appFont(.cardMeta, monospacedDigit: true)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .padding(.top, 2)
                 }
 
                 Button {
-                    withAnimation(motion.animation(normal: .snappy(duration: 0.22, extraBounce: 0))) {
-                        isDetailsExpanded.toggle()
+                    if let onToggleDetailsExpanded {
+                        onToggleDetailsExpanded()
+                    } else {
+                        var tx = Transaction()
+                        tx.animation = nil
+                        withTransaction(tx) {
+                            localDetailsExpanded.toggle()
+                        }
                     }
                 } label: {
                     HStack(spacing: AppSpacing.xs) {
-                        Text(isDetailsExpanded ? "Show Less" : "Show More")
-                            .contentTransition(.interpolate)
+                        Text(effectiveDetailsExpanded ? "Show Less" : "Show More")
                         Image(systemName: "chevron.down")
                             .font(.caption2.weight(.semibold))
                             .imageScale(.small)
-                            .appDisclosureRotation(isExpanded: isDetailsExpanded)
+                            .appDisclosureRotation(isExpanded: effectiveDetailsExpanded)
+                            .animation(motion.animation(normal: .snappy(duration: 0.20, extraBounce: 0)), value: effectiveDetailsExpanded)
                             .accessibilityHidden(true)
                     }
                     .appFont(.cardMeta)
@@ -234,7 +318,6 @@ struct UserSpaceProfileHeader: View {
                 .buttonStyle(.appControl)
                 .padding(.vertical, -AppSpacing.s)
             }
-            .clipped()
         }
     }
 
@@ -309,10 +392,22 @@ struct UserSpaceProfileHeader: View {
         )
     }
 
-    private var isProfilePlaceholder: Bool { userInfo == nil }
+    private var effectiveName: String? {
+        if let name = userInfo?.name, !name.isEmpty { return name }
+        if let seedName = seedProfile?.name, !seedName.isEmpty { return seedName }
+        return nil
+    }
+
+    private var effectiveFace: String? {
+        if let face = userInfo?.face, !face.isEmpty { return face }
+        if let seedFace = seedProfile?.face, !seedFace.isEmpty { return seedFace }
+        return nil
+    }
+
+    private var isProfilePlaceholder: Bool { effectiveName == nil }
 
     private var profileName: String {
-        userInfo?.name ?? "Placeholder name"
+        effectiveName ?? "Placeholder name"
     }
 
     private var verificationTier: OfficialVerificationTier? {
@@ -348,5 +443,279 @@ struct UserSpaceProfileHeader: View {
             parts.append(birthday)
         }
         return parts.joined(separator: "  ")
+    }
+}
+
+
+// MARK: - Pure UIKit Expandable Bio & Metadata Cells (Atomic Insert/Delete, Zero Visual Drift)
+
+@MainActor
+struct UIKitUserSpaceBioModel: Equatable {
+    let isPlaceholder: Bool
+    let sign: String?
+    let isExpanded: Bool
+    let horizontalInset: CGFloat
+}
+
+@MainActor
+struct UIKitUserSpaceMetadataModel: Equatable {
+    let mid: Int
+    let summary: String
+    let horizontalInset: CGFloat
+}
+
+@MainActor
+final class UIKitUserSpaceBioCell: UICollectionViewCell {
+    static let reuseIdentifier = "UIKitUserSpaceBioCell"
+
+    private let stack = UIStackView()
+    private let signLabel = UILabel()
+    private let toggleRow = UIStackView()
+    private let toggleButton = UIButton(type: .custom)
+    private let toggleTitleLabel = UILabel()
+    private let toggleChevronView = UIImageView()
+    private let placeholderRow = UIStackView()
+
+    private var leadingConstraint: NSLayoutConstraint!
+    private var trailingConstraint: NSLayoutConstraint!
+    private var onToggle: (() -> Void)?
+    private var currentModel: UIKitUserSpaceBioModel?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        signLabel.textColor = .secondaryLabel
+        signLabel.numberOfLines = 2
+        signLabel.lineBreakMode = .byTruncatingTail
+        signLabel.contentMode = .topLeft
+        signLabel.adjustsFontForContentSizeCategory = true
+
+        toggleTitleLabel.numberOfLines = 1
+        toggleTitleLabel.adjustsFontForContentSizeCategory = true
+        toggleTitleLabel.isUserInteractionEnabled = false
+
+        toggleChevronView.image = UIImage(
+            systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2, scale: .small)
+                .applying(UIImage.SymbolConfiguration(weight: .semibold))
+        )
+        toggleChevronView.contentMode = .scaleAspectFit
+        toggleChevronView.isUserInteractionEnabled = false
+
+        let inner = UIStackView(arrangedSubviews: [toggleTitleLabel, toggleChevronView])
+        inner.axis = .horizontal
+        inner.alignment = .center
+        inner.spacing = AppSpacing.xs
+        inner.isUserInteractionEnabled = false
+        inner.translatesAutoresizingMaskIntoConstraints = false
+
+        toggleButton.addSubview(inner)
+        toggleButton.addTarget(self, action: #selector(handleToggle), for: .touchUpInside)
+        toggleButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            toggleButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
+            inner.leadingAnchor.constraint(equalTo: toggleButton.leadingAnchor),
+            inner.trailingAnchor.constraint(equalTo: toggleButton.trailingAnchor),
+            inner.topAnchor.constraint(equalTo: toggleButton.topAnchor, constant: 2),
+            inner.bottomAnchor.constraint(equalTo: toggleButton.bottomAnchor, constant: -2),
+        ])
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+        toggleRow.axis = .horizontal
+        toggleRow.alignment = .center
+        toggleRow.addArrangedSubview(toggleButton)
+        toggleRow.addArrangedSubview(spacer)
+
+        let bar = UIView()
+        bar.backgroundColor = .tertiarySystemFill
+        bar.layer.cornerRadius = 6
+        bar.layer.cornerCurve = .continuous
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.heightAnchor.constraint(equalToConstant: 14),
+            bar.widthAnchor.constraint(equalToConstant: 210),
+        ])
+        placeholderRow.axis = .horizontal
+        placeholderRow.addArrangedSubview(bar)
+        placeholderRow.addArrangedSubview(UIView())
+        placeholderRow.isHidden = true
+
+        stack.axis = .vertical
+        stack.alignment = .fill
+        stack.spacing = AppSpacing.xs
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(signLabel)
+        stack.addArrangedSubview(toggleRow)
+        stack.addArrangedSubview(placeholderRow)
+        contentView.addSubview(stack)
+
+        leadingConstraint = stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
+        trailingConstraint = stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
+        let bottom = stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        bottom.priority = UILayoutPriority(999)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor),
+            bottom,
+            leadingConstraint,
+            trailingConstraint,
+        ])
+
+        registerForTraitChanges([
+            UITraitUserInterfaceStyle.self,
+            UITraitPreferredContentSizeCategory.self,
+        ]) { (self: UIKitUserSpaceBioCell, _) in
+            if let model = self.currentModel, let onToggle = self.onToggle {
+                self.configure(model: model, animated: false, onToggle: onToggle)
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        UIView.performWithoutAnimation {
+            super.layoutSubviews()
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        onToggle = nil
+        currentModel = nil
+        toggleChevronView.layer.removeAllAnimations()
+        toggleChevronView.transform = .identity
+    }
+
+    func configure(model: UIKitUserSpaceBioModel, animated: Bool = false, onToggle: @escaping () -> Void) {
+        let prevExpanded = currentModel?.isExpanded
+        currentModel = model
+        self.onToggle = onToggle
+
+        leadingConstraint.constant = model.horizontalInset
+        trailingConstraint.constant = -model.horizontalInset
+
+        let traits = traitCollection
+        let accent = UIColor(AccentStore.shared.semanticAccent)
+        signLabel.font = UIKitFeedFont.font(for: .rowMeta, traitCollection: traits)
+        toggleTitleLabel.font = UIKitFeedFont.font(for: .cardMeta, weight: .medium, traitCollection: traits)
+        toggleTitleLabel.textColor = accent
+        toggleChevronView.tintColor = accent
+
+        if model.isPlaceholder {
+            signLabel.isHidden = true
+            toggleRow.isHidden = true
+            placeholderRow.isHidden = false
+            return
+        }
+
+        placeholderRow.isHidden = true
+        let hasSign = model.sign.map { !$0.isEmpty } ?? false
+        signLabel.isHidden = !hasSign
+        signLabel.text = model.sign
+        toggleRow.isHidden = false
+        applyExpanded(model.isExpanded, animated: animated && prevExpanded != nil && prevExpanded != model.isExpanded)
+    }
+
+    func setExpanded(_ expanded: Bool, animated: Bool) {
+        if let model = currentModel {
+            currentModel = UIKitUserSpaceBioModel(
+                isPlaceholder: model.isPlaceholder,
+                sign: model.sign,
+                isExpanded: expanded,
+                horizontalInset: model.horizontalInset
+            )
+        }
+        applyExpanded(expanded, animated: animated)
+    }
+
+    private func applyExpanded(_ expanded: Bool, animated: Bool) {
+        signLabel.numberOfLines = expanded ? 0 : 2
+        toggleTitleLabel.text = expanded ? String(localized: "Show Less") : String(localized: "Show More")
+        let target = expanded ? CGAffineTransform(rotationAngle: .pi) : .identity
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.20,
+                delay: 0,
+                usingSpringWithDamping: 0.86,
+                initialSpringVelocity: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.toggleChevronView.transform = target
+            }
+        } else {
+            toggleChevronView.transform = target
+        }
+    }
+
+    @objc private func handleToggle() {
+        onToggle?()
+    }
+}
+
+@MainActor
+final class UIKitUserSpaceMetadataCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
+    static let reuseIdentifier = "UIKitUserSpaceMetadataCell"
+
+    private let label = UILabel()
+    private var leadingConstraint: NSLayoutConstraint!
+    private var trailingConstraint: NSLayoutConstraint!
+    private var currentModel: UIKitUserSpaceMetadataModel?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        label.textColor = .secondaryLabel
+        label.numberOfLines = 0
+        label.contentMode = .topLeft
+        label.adjustsFontForContentSizeCategory = true
+        label.isUserInteractionEnabled = true
+        label.addInteraction(UIContextMenuInteraction(delegate: self))
+        label.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(label)
+
+        leadingConstraint = label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
+        trailingConstraint = label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
+        let bottom = label.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2)
+        bottom.priority = UILayoutPriority(999)
+
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
+            bottom,
+            leadingConstraint,
+            trailingConstraint,
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(model: UIKitUserSpaceMetadataModel) {
+        currentModel = model
+        leadingConstraint.constant = model.horizontalInset
+        trailingConstraint.constant = -model.horizontalInset
+        label.font = UIKitFeedFont.font(for: .cardMeta, monospacedDigit: true, traitCollection: traitCollection)
+        label.text = model.summary
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard let mid = currentModel?.mid else { return nil }
+        let uid = String(mid)
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            UIMenu(children: [
+                UIAction(title: String(localized: "Copy UID"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = uid
+                }
+            ])
+        }
     }
 }

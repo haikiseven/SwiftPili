@@ -280,11 +280,11 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
             return
         }
 
-        var reconfigure: [DynamicsCellKey] = []
-        if peopleChanged, peopleHeader != nil { reconfigure.append(.peopleHeader) }
+        var reconfigure = Set<DynamicsCellKey>()
+        if peopleChanged, peopleHeader != nil { reconfigure.insert(.peopleHeader) }
         if itemsChanged {
             for fingerprint in fingerprints where previousFingerprints[fingerprint.stableID] != fingerprint {
-                reconfigure.append(.item(fingerprint.stableID))
+                reconfigure.insert(.item(fingerprint.stableID))
             }
         }
         let switchedFeedDataset = itemsChanged && orderedItemIDs.first != previousFirstID && previousCount > 0
@@ -456,7 +456,11 @@ private extension DynamicsFeedCollectionViewController {
         summary: DynamicsWaterfallSummary
     ) -> UIKitDynamicWaterfallCardCell.Actions {
         let openPost: (() -> Void)? = summary.postID.map { postID in
-            { [weak self] in self?.actions?.onOpenPost(postID) }
+            { [weak self] in
+                guard let self else { return }
+                MomentDetailSeedCache.seed(item, likeState: interactionStore?.likeState(for: item))
+                actions?.onOpenPost(postID)
+            }
         }
         let directMediaPlay: (() -> Void)? = switch summary.primaryTarget {
         case .video(let target):
@@ -473,6 +477,7 @@ private extension DynamicsFeedCollectionViewController {
         let cardTap: () -> Void = { [weak self] in
             guard let self else { return }
             if let postID = summary.postID {
+                MomentDetailSeedCache.seed(item, likeState: interactionStore?.likeState(for: item))
                 actions?.onOpenPost(postID)
             } else if let directMediaPlay {
                 directMediaPlay()
@@ -484,13 +489,18 @@ private extension DynamicsFeedCollectionViewController {
             onCardTap: cardTap,
             onDirectMediaPlay: directMediaPlay,
             onOpenPost: openPost,
-            onOpenProfile: { [weak self] mid in self?.actions?.onOpenProfile(mid) },
+            onOpenProfile: { [weak self] mid in
+                if let author = item.modules?.moduleAuthor, author.mid == mid {
+                    UserSpaceSeedCache.seedProfile(mid: mid, name: author.name, face: author.face)
+                }
+                self?.actions?.onOpenProfile(mid)
+            },
             onRepost: { [weak self] in self?.actions?.onRepost(item) },
             onLike: { [weak self] in self?.actions?.onLike(item) }
         )
     }
 
-    func applySnapshot(reconfigureKeys: [DynamicsCellKey] = []) {
+    func applySnapshot(reconfigureKeys: Set<DynamicsCellKey> = []) {
         guard let dataSource else { return }
         var snapshot = NSDiffableDataSourceSnapshot<DynamicsSectionKey, DynamicsCellKey>()
         if peopleHeader != nil {
@@ -512,8 +522,9 @@ private extension DynamicsFeedCollectionViewController {
             snapshot.appendItems((0..<placeholderCount).map { .skeleton($0) }, toSection: .skeletons)
         }
         if !reconfigureKeys.isEmpty {
+            let existing = Set(dataSource.snapshot().itemIdentifiers)
             let valid = Set(snapshot.itemIdentifiers)
-            let targets = reconfigureKeys.filter { valid.contains($0) }
+            let targets = Array(reconfigureKeys.intersection(existing).intersection(valid))
             if !targets.isEmpty { snapshot.reconfigureItems(targets) }
         }
         lastReconfiguredWidth = collectionView.bounds.width > 1 ? collectionView.bounds.width : currentContentWidth

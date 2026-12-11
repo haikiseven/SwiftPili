@@ -2,6 +2,147 @@ import Foundation
 import Observation
 
 @MainActor
+enum MomentDetailSeedCache {
+    struct SeedEntry {
+        let item: DynamicFeedResult.DynamicItem
+        let liked: Bool?
+        let likeCount: Int?
+        let seededAt: ContinuousClock.Instant
+        var lastAccess: ContinuousClock.Instant
+    }
+
+    struct Snapshot {
+        let dynamicId: String
+        let item: DynamicFeedResult.DynamicItem
+        let liked: Bool
+        let likeCount: Int
+        let localForwardDelta: Int
+        let isFollowingAuthor: Bool?
+        let comments: [CommentResult.CommentItem]
+        let commentTotal: Int
+        let commentsClosed: Bool
+        let commentSort: CommentSort
+        let fetchedAt: ContinuousClock.Instant
+    }
+
+    private struct SnapshotEntry {
+        var snapshot: Snapshot
+        var lastAccess: ContinuousClock.Instant
+    }
+
+    private static let maxSeeds = 24
+    private static let maxSnapshots = 8
+    private static let seedMaxAge: Duration = .seconds(300)
+    private static let snapshotMaxAge: Duration = .seconds(90)
+    private static let maxCachedComments = 40
+
+    private static var accountSession: UUID?
+    private static var seedEntries: [String: SeedEntry] = [:]
+    private static var snapshotEntries: [String: SnapshotEntry] = [:]
+
+    static func seed(
+        _ item: DynamicFeedResult.DynamicItem,
+        likeState: (liked: Bool, count: Int)? = nil
+    ) {
+        prune()
+        let now = ContinuousClock.now
+        if let id = item.idStr, !id.isEmpty {
+            seedEntries[id] = SeedEntry(
+                item: item,
+                liked: likeState?.liked,
+                likeCount: likeState?.count,
+                seededAt: now,
+                lastAccess: now
+            )
+            trimSeedsIfNeeded()
+        }
+        if let author = item.modules?.moduleAuthor, let mid = author.mid, mid > 0 {
+            UserSpaceSeedCache.seedProfile(mid: mid, name: author.name, face: author.face)
+        }
+        if let orig = item.orig?.item {
+            if let origID = orig.idStr, !origID.isEmpty, seedEntries[origID] == nil {
+                seedEntries[origID] = SeedEntry(
+                    item: orig,
+                    liked: nil,
+                    likeCount: nil,
+                    seededAt: now,
+                    lastAccess: now
+                )
+                trimSeedsIfNeeded()
+            }
+            if let origAuthor = orig.modules?.moduleAuthor, let mid = origAuthor.mid, mid > 0 {
+                UserSpaceSeedCache.seedProfile(mid: mid, name: origAuthor.name, face: origAuthor.face)
+            }
+        }
+    }
+
+    static func seedEntry(for dynamicId: String) -> SeedEntry? {
+        prune()
+        guard var entry = seedEntries[dynamicId] else { return nil }
+        entry.lastAccess = .now
+        seedEntries[dynamicId] = entry
+        return entry
+    }
+
+    static func snapshot(for dynamicId: String) -> Snapshot? {
+        prune()
+        guard var entry = snapshotEntries[dynamicId] else { return nil }
+        entry.lastAccess = .now
+        snapshotEntries[dynamicId] = entry
+        return entry.snapshot
+    }
+
+    static func store(_ snapshot: Snapshot) {
+        prune()
+        let trimmed = Snapshot(
+            dynamicId: snapshot.dynamicId,
+            item: snapshot.item,
+            liked: snapshot.liked,
+            likeCount: snapshot.likeCount,
+            localForwardDelta: snapshot.localForwardDelta,
+            isFollowingAuthor: snapshot.isFollowingAuthor,
+            comments: Array(snapshot.comments.prefix(maxCachedComments)),
+            commentTotal: snapshot.commentTotal,
+            commentsClosed: snapshot.commentsClosed,
+            commentSort: snapshot.commentSort,
+            fetchedAt: snapshot.fetchedAt
+        )
+        let now = ContinuousClock.now
+        snapshotEntries[snapshot.dynamicId] = SnapshotEntry(snapshot: trimmed, lastAccess: now)
+        if snapshotEntries.count > maxSnapshots,
+           let oldest = snapshotEntries.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key {
+            snapshotEntries[oldest] = nil
+        }
+    }
+
+    static func remove(dynamicId: String) {
+        prune()
+        seedEntries[dynamicId] = nil
+        snapshotEntries[dynamicId] = nil
+    }
+
+    private static func trimSeedsIfNeeded() {
+        while seedEntries.count > maxSeeds,
+              let oldest = seedEntries.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key {
+            seedEntries[oldest] = nil
+        }
+    }
+
+    private static func prune() {
+        let currentSession = AuthManager.shared.sessionGeneration
+        if accountSession != currentSession {
+            seedEntries.removeAll()
+            snapshotEntries.removeAll()
+            accountSession = currentSession
+            return
+        }
+        let now = ContinuousClock.now
+        seedEntries = seedEntries.filter { $0.value.seededAt.duration(to: now) <= seedMaxAge }
+        snapshotEntries = snapshotEntries.filter { $0.value.snapshot.fetchedAt.duration(to: now) <= snapshotMaxAge }
+    }
+}
+
+@MainActor
 @Observable
 final class MomentDetailViewModel {
     enum InteractionLoadFailure: Sendable, Equatable {
@@ -34,6 +175,7 @@ final class MomentDetailViewModel {
     private(set) var commentFeedback = CommentLoadFeedback()
     private(set) var commentListLineage: UUID?
     var isLoadingComments = false
+    private(set) var isAwaitingInitialComments = false
     var commentsClosed = false
     var liked = false
     var likeCount = 0
@@ -72,6 +214,15 @@ final class MomentDetailViewModel {
     @ObservationIgnored private var commentAdmission = FeedLoadAdmission()
     @ObservationIgnored private var commentLoadingToken: FeedLoadToken?
     @ObservationIgnored private var commentListSort: CommentSort = .top
+    @ObservationIgnored private var hasLocalLikeMutation = false
+    @ObservationIgnored private var hasLocalFollowMutation = false
+    @ObservationIgnored private var hydratedSnapshotFreshAt: ContinuousClock.Instant?
+
+    init(initialDynamicId: String? = nil) {
+        if let initialDynamicId {
+            hydrateFromCacheIfAvailable(dynamicId: initialDynamicId)
+        }
+    }
 
     var forwards: [DynamicForwardItem] = []
     var isLoadingForwards = false
@@ -174,11 +325,26 @@ final class MomentDetailViewModel {
     func removeComment(rpid: Int) {
         comments.removeAll { $0.rpid == rpid }
         commentTotal = max(0, commentTotal - 1)
+        storeCurrentSnapshotIfPossible()
     }
 
     func load(dynamicId: String) async {
         guard !Task.isCancelled else { return }
         guard settledDetailID != dynamicId, loadingDetailID != dynamicId else { return }
+        if item?.idStr != dynamicId {
+            hydrateFromCacheIfAvailable(dynamicId: dynamicId)
+        }
+        if let freshAt = hydratedSnapshotFreshAt,
+           item?.idStr == dynamicId,
+           !isAwaitingInitialComments,
+           freshAt.duration(to: .now) <= .seconds(15) {
+            settledDetailID = dynamicId
+            isLoading = false
+            return
+        }
+
+        let seededItem = (item?.idStr == dynamicId) ? item : nil
+        let hasHydratedComments = seededItem != nil && (!comments.isEmpty || commentsClosed)
         detailGeneration &+= 1
         let generation = detailGeneration
         loadingDetailID = dynamicId
@@ -196,8 +362,94 @@ final class MomentDetailViewModel {
         defer {
             if generation == detailGeneration {
                 isLoading = false
+                isAwaitingInitialComments = false
                 if loadingDetailID == dynamicId { loadingDetailID = nil }
             }
+        }
+
+        if let seededItem {
+            adoptCommentSource(
+                seededItem,
+                requestedID: dynamicId,
+                generation: generation,
+                preservingExistingComments: hasHydratedComments
+            )
+            let seededSource = adoptedCommentSource
+            let canStartCommentsImmediately = !hasHydratedComments && seededSource?.oid != nil
+            isAwaitingInitialComments = canStartCommentsImmediately
+            let followCheckStarted = startFollowStatusCheckIfNeeded(for: seededItem, generation: generation)
+
+            async let detailOutcome = fetchDetailOutcome(dynamicId: dynamicId)
+            let parallelCommentsTask: Task<Bool, Never>? = canStartCommentsImmediately
+                ? Task { [weak self] in
+                    guard let self else { return false }
+                    return await self.loadMoreComments()
+                }
+                : nil
+            defer { parallelCommentsTask?.cancel() }
+
+            let detailResult = await detailOutcome
+            guard generation == detailGeneration, !Task.isCancelled else {
+                parallelCommentsTask?.cancel()
+                return
+            }
+
+            switch detailResult {
+            case .success(let result):
+                guard let freshItem = result.item else {
+                    parallelCommentsTask?.cancel()
+                    if self.item == nil {
+                        error = "This moment is unavailable."
+                    }
+                    return
+                }
+                applyFetchedDetailItem(
+                    freshItem,
+                    preservingLocalMutations: true,
+                    followCheckAlreadyStarted: followCheckStarted,
+                    generation: generation
+                )
+                let freshSource = makeCommentSource(freshItem, requestedID: dynamicId)
+                if freshSource == seededSource {
+                    let commentsSettled: Bool
+                    if let parallelCommentsTask {
+                        commentsSettled = await parallelCommentsTask.value
+                    } else if hasHydratedComments || freshSource.oid == nil {
+                        commentsSettled = true
+                    } else {
+                        commentsSettled = await loadMoreComments()
+                    }
+                    guard generation == detailGeneration, !Task.isCancelled, commentsSettled else { return }
+                    settledDetailID = dynamicId
+                    storeCurrentSnapshot(for: dynamicId)
+                } else {
+                    parallelCommentsTask?.cancel()
+                    commentAdmission.supersede()
+                    commentLoadingToken = nil
+                    isLoadingComments = false
+                    adoptCommentSource(freshItem, requestedID: dynamicId, generation: generation)
+                    let commentsSettled = await loadMoreComments()
+                    guard generation == detailGeneration, !Task.isCancelled, commentsSettled else { return }
+                    settledDetailID = dynamicId
+                    storeCurrentSnapshot(for: dynamicId)
+                }
+
+            case .failure(let error):
+                guard !error.isCancellation else {
+                    parallelCommentsTask?.cancel()
+                    return
+                }
+                PlayerLog.log("[MomentDetailVM] detail refresh failed (keeping seeded item): \(error)")
+                if let parallelCommentsTask {
+                    let commentsSettled = await parallelCommentsTask.value
+                    guard generation == detailGeneration, !Task.isCancelled, commentsSettled else { return }
+                    settledDetailID = dynamicId
+                    storeCurrentSnapshot(for: dynamicId)
+                } else if hasHydratedComments {
+                    settledDetailID = dynamicId
+                }
+            }
+            return
         }
 
         do {
@@ -207,24 +459,17 @@ final class MomentDetailViewModel {
                 error = "This moment is unavailable."
                 return
             }
-            self.item = item
-            localForwardDelta = 0
-            liked = item.modules?.moduleStat?.like?.status ?? false
-            likeCount = item.modules?.moduleStat?.like?.count ?? 0
-            isFollowingAuthor = item.modules?.moduleAuthor?.following
-            if isFollowingAuthor == nil, AuthManager.shared.isLoggedIn,
-               let mid = item.modules?.moduleAuthor?.mid, mid > 0,
-               mid != AuthManager.shared.dedeUserID.flatMap(Int.init) {
-                Task { [weak self] in
-                    guard let self, let rel = try? await UserAPI.getRelation(mid: mid),
-                          self.detailGeneration == generation else { return }
-                    self.isFollowingAuthor = rel.isFollowing
-                }
-            }
+            applyFetchedDetailItem(
+                item,
+                preservingLocalMutations: false,
+                followCheckAlreadyStarted: false,
+                generation: generation
+            )
             adoptCommentSource(item, requestedID: dynamicId, generation: generation)
             let commentsSettled = await loadMoreComments()
             guard generation == detailGeneration, !Task.isCancelled, commentsSettled else { return }
             settledDetailID = dynamicId
+            storeCurrentSnapshot(for: dynamicId)
         } catch {
             guard generation == detailGeneration, !Task.isCancelled, !error.isCancellation else { return }
             self.error = "\(error)"
@@ -323,14 +568,17 @@ final class MomentDetailViewModel {
         guard let dynamicId = item?.idStr else { return }
         let wasLiked = liked
         let wasCount = likeCount
+        hasLocalLikeMutation = true
         liked.toggle()
         likeCount = max(0, likeCount + (liked ? 1 : -1))
+        storeCurrentSnapshotIfPossible()
         do {
             _ = try await DynamicAPI.likeDynamic(dynamicId: dynamicId, up: liked ? 1 : 2)
         } catch {
             PlayerLog.log("[MomentDetailVM] like failed: \(error)")
             liked = wasLiked
             likeCount = wasCount
+            storeCurrentSnapshotIfPossible()
             if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
                 AppNoticeCenter.shared.showError(String(localized: "Like failed"))
             }
@@ -347,7 +595,9 @@ extension MomentDetailViewModel {
         let wasFollowing = isFollowingAuthor ?? false
         let nextFollowing = !wasFollowing
         isTogglingFollow = true
+        hasLocalFollowMutation = true
         isFollowingAuthor = nextFollowing
+        storeCurrentSnapshotIfPossible()
         defer { isTogglingFollow = false }
         do {
             if nextFollowing {
@@ -357,6 +607,7 @@ extension MomentDetailViewModel {
             }
         } catch {
             isFollowingAuthor = wasFollowing
+            storeCurrentSnapshotIfPossible()
             if !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation {
                 AppNoticeCenter.shared.showError(String(localized: "Action failed"))
             }
@@ -376,6 +627,7 @@ extension MomentDetailViewModel {
         guard isOwnMoment, let dynamicId = item?.idStr else { return false }
         do {
             try await DynamicAPI.deleteDynamic(dynamicId: dynamicId)
+            MomentDetailSeedCache.remove(dynamicId: dynamicId)
             MomentDeletionSyncCenter.shared.publishDeleted(dynamicId: dynamicId)
             AppNoticeCenter.shared.show(String(localized: "Moment deleted"), style: .success)
             return true
@@ -393,6 +645,7 @@ extension MomentDetailViewModel {
         do {
             _ = try await DynamicAPI.repostDynamic(dynamicId: dynamicId, content: content)
             localForwardDelta += 1
+            storeCurrentSnapshotIfPossible()
             return true
         } catch {
             PlayerLog.log("[MomentDetailVM] repost failed: \(error)")
@@ -718,22 +971,163 @@ private extension MomentDetailViewModel {
         }
     }
 
-    func adoptCommentSource(
-        _ item: DynamicFeedResult.DynamicItem,
-        requestedID: String,
+    func hydrateFromCacheIfAvailable(dynamicId: String) {
+        hasLocalLikeMutation = false
+        hasLocalFollowMutation = false
+        hydratedSnapshotFreshAt = nil
+        error = nil
+        if let snapshot = MomentDetailSeedCache.snapshot(for: dynamicId) {
+            item = snapshot.item
+            liked = snapshot.liked
+            likeCount = snapshot.likeCount
+            localForwardDelta = snapshot.localForwardDelta
+            isFollowingAuthor = snapshot.isFollowingAuthor
+            commentSort = snapshot.commentSort
+            commentListSort = snapshot.commentSort
+            comments = snapshot.comments
+            commentTotal = snapshot.commentTotal
+            commentsClosed = snapshot.commentsClosed
+            page = snapshot.comments.isEmpty ? 1 : 2
+            hasMore = !snapshot.comments.isEmpty
+            commentListLineage = snapshot.comments.isEmpty ? nil : UUID()
+            commentRequestedID = dynamicId
+            adoptCommentSource(
+                snapshot.item,
+                requestedID: dynamicId,
+                generation: detailGeneration,
+                preservingExistingComments: true
+            )
+            if !snapshot.comments.isEmpty || snapshot.commentsClosed || oid == nil {
+                commentFeedback.succeeded()
+                isAwaitingInitialComments = false
+            } else {
+                isAwaitingInitialComments = true
+            }
+            hydratedSnapshotFreshAt = snapshot.fetchedAt
+            return
+        }
+        if let seed = MomentDetailSeedCache.seedEntry(for: dynamicId) {
+            item = seed.item
+            localForwardDelta = 0
+            liked = seed.liked ?? seed.item.modules?.moduleStat?.like?.status ?? false
+            likeCount = seed.likeCount ?? seed.item.modules?.moduleStat?.like?.count ?? 0
+            isFollowingAuthor = seed.item.modules?.moduleAuthor?.following
+            commentTotal = seed.item.modules?.moduleStat?.comment?.count ?? 0
+            commentRequestedID = dynamicId
+            adoptCommentSource(
+                seed.item,
+                requestedID: dynamicId,
+                generation: detailGeneration,
+                preservingExistingComments: false
+            )
+            isAwaitingInitialComments = (oid != nil)
+        }
+    }
+
+    func fetchDetailOutcome(dynamicId: String) async -> Result<DynamicDetailResult, BiliError> {
+        do {
+            let result = try await DynamicAPI.getDetail(dynamicId: dynamicId)
+            return .success(result)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func applyFetchedDetailItem(
+        _ fetchedItem: DynamicFeedResult.DynamicItem,
+        preservingLocalMutations: Bool,
+        followCheckAlreadyStarted: Bool,
         generation: UInt64
     ) {
-        let source = CommentSource(
+        item = fetchedItem
+        error = nil
+        if !preservingLocalMutations {
+            localForwardDelta = 0
+            hasLocalLikeMutation = false
+            hasLocalFollowMutation = false
+        }
+        if !preservingLocalMutations || !hasLocalLikeMutation {
+            liked = fetchedItem.modules?.moduleStat?.like?.status ?? false
+            likeCount = fetchedItem.modules?.moduleStat?.like?.count ?? 0
+        }
+        if !preservingLocalMutations || !hasLocalFollowMutation {
+            if let authorFollowing = fetchedItem.modules?.moduleAuthor?.following {
+                isFollowingAuthor = authorFollowing
+            } else if !preservingLocalMutations {
+                isFollowingAuthor = nil
+            }
+        }
+        if let author = fetchedItem.modules?.moduleAuthor, let mid = author.mid, mid > 0 {
+            UserSpaceSeedCache.seedProfile(mid: mid, name: author.name, face: author.face)
+        }
+        if !followCheckAlreadyStarted {
+            _ = startFollowStatusCheckIfNeeded(for: fetchedItem, generation: generation)
+        }
+    }
+
+    @discardableResult
+    func startFollowStatusCheckIfNeeded(
+        for targetItem: DynamicFeedResult.DynamicItem,
+        generation: UInt64
+    ) -> Bool {
+        guard isFollowingAuthor == nil, AuthManager.shared.isLoggedIn,
+              let mid = targetItem.modules?.moduleAuthor?.mid, mid > 0,
+              mid != AuthManager.shared.dedeUserID.flatMap(Int.init) else { return false }
+        Task { [weak self] in
+            guard let self, let rel = try? await UserAPI.getRelation(mid: mid),
+                  self.detailGeneration == generation, !self.hasLocalFollowMutation else { return }
+            self.isFollowingAuthor = rel.isFollowing
+            self.storeCurrentSnapshotIfPossible()
+        }
+        return true
+    }
+
+    func makeCommentSource(
+        _ item: DynamicFeedResult.DynamicItem,
+        requestedID: String
+    ) -> CommentSource {
+        CommentSource(
             dynamicID: item.idStr ?? requestedID,
             oid: item.basic?.commentIdStr.flatMap(Int.init),
             type: item.basic?.commentType ?? 17
         )
+    }
+
+    func storeCurrentSnapshotIfPossible() {
+        guard let dynamicId = item?.idStr ?? commentRequestedID, !dynamicId.isEmpty else { return }
+        storeCurrentSnapshot(for: dynamicId)
+    }
+
+    func storeCurrentSnapshot(for dynamicId: String) {
+        guard let item, (item.idStr ?? dynamicId) == dynamicId else { return }
+        MomentDetailSeedCache.store(MomentDetailSeedCache.Snapshot(
+            dynamicId: dynamicId,
+            item: item,
+            liked: liked,
+            likeCount: likeCount,
+            localForwardDelta: localForwardDelta,
+            isFollowingAuthor: isFollowingAuthor,
+            comments: comments,
+            commentTotal: commentTotal,
+            commentsClosed: commentsClosed,
+            commentSort: commentSort,
+            fetchedAt: .now
+        ))
+    }
+
+    func adoptCommentSource(
+        _ item: DynamicFeedResult.DynamicItem,
+        requestedID: String,
+        generation: UInt64,
+        preservingExistingComments: Bool = false
+    ) {
+        let source = makeCommentSource(item, requestedID: requestedID)
         if interactionDynamicID != source.dynamicID {
             resetInteractionLists(for: source.dynamicID)
         }
-        if source != adoptedCommentSource {
+        if !preservingExistingComments, source != adoptedCommentSource {
             comments = []
-            commentTotal = 0
+            commentTotal = item.modules?.moduleStat?.comment?.count ?? 0
             page = 1
             hasMore = true
             commentsClosed = false
@@ -828,7 +1222,9 @@ private extension MomentDetailViewModel {
             rows = prepared.rows
         }
         publishComments(result, rows: rows, page: request.page, sort: request.sort)
+        isAwaitingInitialComments = false
         commentFeedback.succeeded()
+        storeCurrentSnapshotIfPossible()
         return .success
     }
 

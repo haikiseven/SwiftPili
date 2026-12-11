@@ -54,19 +54,26 @@ struct DynamicsView: View {
                 activeTab: activePrimaryTab,
                 hasActiveAuthorFilter: allTabAuthorMID != nil,
                 showsComposeButton: !usesRegularChrome && AuthManager.shared.isLoggedIn,
+                showsFollowGroupMenu: AuthManager.shared.isLoggedIn
+                    && activePrimaryTab == .all
+                    && allTabAuthorMID == nil
+                    && followGroupStore.tags.contains(where: { $0.tagid != 0 }),
+                followGroupTags: followGroupStore.tags,
+                selectedFollowGroup: followGroupStore.selectedTag,
+                isLoadingFollowGroup: followGroupStore.isLoadingMembers,
                 onSelectTab: { tab in
                     selectPrimaryTab(tab)
                 },
+                onSelectFollowGroup: { tag in
+                    followGroupPickCount &+= 1
+                    Task {
+                        let mids = await followGroupStore.selectTag(tag)
+                        viewModel.activeFollowGroupMIDs = mids
+                    }
+                },
                 onCompose: beginComposeMoment
             )
-
-            if AuthManager.shared.isLoggedIn,
-               activePrimaryTab == .all,
-               allTabAuthorMID == nil,
-               followGroupStore.tags.contains(where: { $0.tagid != 0 })
-            {
-                followGroupFilterStrip
-            }
+            .sensoryFeedback(.selection, trigger: followGroupPickCount)
 
             ZStack {
                 ForEach(visitedTabs, id: \.self) { tab in
@@ -88,13 +95,14 @@ struct DynamicsView: View {
                         onCommentFallback: { commentTarget = $0 },
                         onRepost: { repostTarget = $0 }
                     )
+                    .appAmbientBrowseBackground()
                     .opacity(isSelected ? 1 : 0)
                     .allowsHitTesting(isSelected)
                     .accessibilityHidden(!isSelected)
                     .zIndex(isSelected ? 1 : 0)
+                    .animation(.easeOut(duration: 0.16), value: isSelected)
                 }
             }
-            .transaction { $0.animation = nil }
         }
         .appAmbientBrowseBackground()
         .navigationTitle("Moments")
@@ -165,53 +173,6 @@ struct DynamicsView: View {
                 allTabAuthorMID = nil
                 followGroupStore.reset()
                 viewModel.activeFollowGroupMIDs = nil
-            }
-        }
-    }
-
-    private var followGroupFilterStrip: some View {
-        let selectedTagKey = followGroupStore.selectedTag?.tagid ?? Int.min
-        return UnifiedSingleRowFilterBar(
-            scrollTargetID: AnyHashable(selectedTagKey),
-            selectionHapticTrigger: followGroupPickCount
-        ) {
-            let isAllSelected = followGroupStore.selectedTag == nil
-            Button {
-                guard !isAllSelected else { return }
-                followGroupPickCount &+= 1
-                Task {
-                    _ = await followGroupStore.selectTag(nil)
-                    viewModel.activeFollowGroupMIDs = nil
-                }
-            } label: {
-                UnifiedFilterChipLabel(
-                    title: String(localized: "All Following"),
-                    isSelected: isAllSelected
-                )
-            }
-            .buttonStyle(.appControl)
-            .id(AnyHashable(Int.min))
-
-            ForEach(followGroupStore.tags) { tag in
-                let isSelected = followGroupStore.selectedTag?.tagid == tag.tagid
-                let isSpecial = tag.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID
-                Button {
-                    guard !isSelected else { return }
-                    followGroupPickCount &+= 1
-                    Task {
-                        let mids = await followGroupStore.selectTag(tag)
-                        viewModel.activeFollowGroupMIDs = mids
-                    }
-                } label: {
-                    UnifiedFilterChipLabel(
-                        title: isSpecial ? String(localized: "Special Follow") : (tag.name ?? ""),
-                        leadingSystemImage: isSpecial ? "star.fill" : nil,
-                        isSelected: isSelected,
-                        isLoading: followGroupStore.isLoadingMembers && isSelected
-                    )
-                }
-                .buttonStyle(.appControl)
-                .id(AnyHashable(tag.tagid))
             }
         }
     }
@@ -491,6 +452,7 @@ private struct DynamicsFeedTabView: View, Equatable {
             onRepost: onRepost,
             onComment: { item in
                 if let postID = item.idStr, !postID.isEmpty {
+                    MomentDetailSeedCache.seed(item, likeState: viewModel.likeState(for: item))
                     coordinator.navigate(to: .momentDetail(postID))
                 } else {
                     onCommentFallback(item)
@@ -582,18 +544,17 @@ private struct DynamicsFeedTabView: View, Equatable {
     }
 }
 
-private struct DynamicsTopHeaderBar: View, Equatable {
+private struct DynamicsTopHeaderBar: View {
     let activeTab: DynamicsPrimaryTab
     let hasActiveAuthorFilter: Bool
     let showsComposeButton: Bool
+    let showsFollowGroupMenu: Bool
+    let followGroupTags: [RelationTag]
+    let selectedFollowGroup: RelationTag?
+    let isLoadingFollowGroup: Bool
     let onSelectTab: (DynamicsPrimaryTab) -> Void
+    let onSelectFollowGroup: (RelationTag?) -> Void
     let onCompose: () -> Void
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.activeTab == rhs.activeTab
-            && lhs.hasActiveAuthorFilter == rhs.hasActiveAuthorFilter
-            && lhs.showsComposeButton == rhs.showsComposeButton
-    }
 
     private var tabItems: [SectionTabBar<String>.Item] {
         [
@@ -610,11 +571,63 @@ private struct DynamicsTopHeaderBar: View, Equatable {
         ]
     }
 
-    var body: some View {
-        HStack(spacing: 10) {
-            SectionTabBar(items: tabItems, isScrollable: true, enablesSelectionHaptic: true)
+    private var activeGroupTitle: String {
+        guard let tag = selectedFollowGroup else {
+            return String(localized: "All Following")
+        }
+        if tag.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID {
+            return String(localized: "Special Follow")
+        }
+        return tag.name ?? String(localized: "All Following")
+    }
 
-            Spacer(minLength: 0)
+    var body: some View {
+        HStack(spacing: 12) {
+            SectionTabBar(items: tabItems, isScrollable: true, enablesSelectionHaptic: true, prominent: true)
+
+            Spacer(minLength: 8)
+
+            if showsFollowGroupMenu {
+                Menu {
+                    Button {
+                        guard selectedFollowGroup != nil else { return }
+                        onSelectFollowGroup(nil)
+                    } label: {
+                        if selectedFollowGroup == nil {
+                            Label(String(localized: "All Following"), systemImage: "checkmark")
+                        } else {
+                            Text(String(localized: "All Following"))
+                        }
+                    }
+
+                    ForEach(followGroupTags) { tag in
+                        let isSelected = selectedFollowGroup?.tagid == tag.tagid
+                        let isSpecial = tag.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID
+                        let labelText = isSpecial ? String(localized: "Special Follow") : (tag.name ?? "")
+                        Button {
+                            guard !isSelected else { return }
+                            onSelectFollowGroup(tag)
+                        } label: {
+                            if isSelected {
+                                Label(labelText, systemImage: "checkmark")
+                            } else if isSpecial {
+                                Label(labelText, systemImage: "star.fill")
+                            } else {
+                                Text(labelText)
+                            }
+                        }
+                    }
+                } label: {
+                    UnifiedFilterChipLabel(
+                        title: activeGroupTitle,
+                        leadingSystemImage: selectedFollowGroup?.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID ? "star.fill" : nil,
+                        showsChevron: true,
+                        isSelected: selectedFollowGroup != nil,
+                        isLoading: isLoadingFollowGroup
+                    )
+                }
+                .buttonStyle(.appControl)
+            }
 
             if showsComposeButton {
                 AppTopBarCircleButton(
@@ -624,8 +637,9 @@ private struct DynamicsTopHeaderBar: View, Equatable {
                 )
             }
         }
-        .padding(.horizontal, AppSpacing.m)
-        .padding(.vertical, 6)
+        .padding(.horizontal, AppSpacing.l)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

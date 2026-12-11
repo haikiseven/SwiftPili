@@ -315,7 +315,10 @@ struct DynamicCardView: View {
 
     private func quotedPostAction(_ source: DynamicFeedResult.DynamicItem) -> (() -> Void)? {
         guard let id = source.idStr, !id.isEmpty, id != item.idStr else { return nil }
-        return { coordinator.navigate(to: .momentDetail(id)) }
+        return {
+            MomentDetailSeedCache.seed(source)
+            coordinator.navigate(to: .momentDetail(id))
+        }
     }
 
     @ViewBuilder

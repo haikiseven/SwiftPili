@@ -48,7 +48,6 @@ struct UserSpaceSubmissionFilter: View {
     @State private var userPicks = 0
     @State private var isSearchFieldVisible = false
     @FocusState private var isSearchFocused: Bool
-    @Namespace private var indicator
 
     private var showsSearchField: Bool {
         !showsArticles && onSubmitSearch != nil
@@ -57,16 +56,14 @@ struct UserSpaceSubmissionFilter: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.s) {
-            HStack(spacing: AppSpacing.s) {
-                HStack(spacing: AppSpacing.s) {
-                    chip(Text("Videos"), isArticles: false, active: !showsArticles) { select(articles: false) }
-                    chip(Text("Articles"), isArticles: true, active: showsArticles) { select(articles: true) }
-                }
-                .background {
-                    Capsule()
-                        .fill(Color.biliAccent.opacity(0.14))
-                        .matchedGeometryEffect(id: showsArticles, in: indicator, isSource: false)
-                        .animation(motion.animation(normal: .snappy(duration: 0.2, extraBounce: 0)), value: showsArticles)
+            HStack(spacing: 14) {
+                HStack(spacing: 0) {
+                    chip(Text("Videos"), active: !showsArticles) { select(articles: false) }
+                    Rectangle()
+                        .fill(Color(.separator).opacity(0.55))
+                        .frame(width: AppStroke.hairlineWidth, height: 11)
+                        .padding(.horizontal, 9)
+                    chip(Text("Articles"), active: showsArticles) { select(articles: true) }
                 }
 
                 Spacer(minLength: 4)
@@ -125,13 +122,8 @@ struct UserSpaceSubmissionFilter: View {
                             Image(systemName: showsSearchField ? "xmark" : "magnifyingglass")
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(showsSearchField ? AnyShapeStyle(AccentStore.shared.semanticAccent) : AnyShapeStyle(Color.secondary))
-                                .frame(width: 30, height: 30)
-                                .background(
-                                    showsSearchField
-                                        ? AnyShapeStyle(AccentStore.shared.semanticAccent.opacity(0.14))
-                                        : AnyShapeStyle(Color.clear),
-                                    in: Circle()
-                                )
+                                .frame(width: 28, height: 32)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.appControl)
                         .accessibilityLabel(Text("Search creator's videos"))
@@ -160,16 +152,16 @@ struct UserSpaceSubmissionFilter: View {
                         .buttonStyle(.appControl)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(AppFill.inset, in: Capsule())
+                .background(AppFill.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .appSelectionHaptic(userPicks: userPicks)
     }
 
-    private func chip(_ label: Text, isArticles: Bool, active: Bool, action: @escaping () -> Void) -> some View {
+    private func chip(_ label: Text, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             label
                 .font(.footnote.weight(.semibold))
@@ -178,13 +170,11 @@ struct UserSpaceSubmissionFilter: View {
                 .overlay {
                     label
                         .font(.footnote.weight(active ? .semibold : .regular))
-                        .foregroundStyle(active ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(active ? AnyShapeStyle(AccentStore.shared.semanticAccent) : AnyShapeStyle(Color.secondary))
                         .lineLimit(1)
                 }
-                .padding(.horizontal, AppSpacing.m)
                 .padding(.vertical, 6)
-                .matchedGeometryEffect(id: isArticles, in: indicator)
-                .frame(minHeight: 44)
+                .frame(minHeight: 32)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.appControl)

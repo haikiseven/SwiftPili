@@ -274,15 +274,16 @@ struct DynamicsWaterfallSummary: Sendable {
 
 @MainActor
 enum DynamicsWaterfallMetrics {
-    static let horizontalPadding: CGFloat = 10
-    static let topTextPaddingWithCover: CGFloat = 9
-    static let topTextPaddingWithoutCover: CGFloat = 12
-    static let bottomPadding: CGFloat = 10
+    static let horizontalPadding: CGFloat = 11
+    static let topTextPaddingWithCover: CGFloat = 10
+    static let topTextPaddingWithoutCover: CGFloat = 13
+    static let bottomPadding: CGFloat = 11
     static let textSpacing: CGFloat = 5
-    static let footerTopSpacing: CGFloat = 8
+    static let footerTopSpacing: CGFloat = 10
     static let footerHeight: CGFloat = 22
     static let pollPillHeight: CGFloat = 24
     static let avatarSize: CGFloat = 20
+    static let cardCornerRadius: CGFloat = 14
 
     struct LayoutFrames {
         let totalHeight: CGFloat
@@ -424,6 +425,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 
     private let platter = UIView()
     private let coverImageView = UIImageView()
+    private var coverScrimLayer: CAGradientLayer?
     private let topBadgeView = UIView()
     private let topBadgeIcon = UIImageView()
     private let topBadgeLabel = UILabel()
@@ -465,6 +467,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private var currentItem: DynamicFeedResult.DynamicItem?
     private var currentSummary: DynamicsWaterfallSummary?
     private var currentFrames: DynamicsWaterfallMetrics.LayoutFrames?
+    private var lastShadowBounds: CGRect = .zero
     private var lastAppliedWidth: CGFloat = 0
     private var lastSurfaceStyleKey: SurfaceStyleKey?
     private var lastRenderedLikeState: LikeRenderKey?
@@ -482,8 +485,10 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private func setupViews() {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
+        contentView.clipsToBounds = false
+        clipsToBounds = false
 
-        platter.layer.cornerRadius = VideoCardMetrics.cornerRadius
+        platter.layer.cornerRadius = DynamicsWaterfallMetrics.cardCornerRadius
         platter.layer.cornerCurve = .continuous
         platter.clipsToBounds = true
         contentView.addSubview(platter)
@@ -621,6 +626,8 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        platter.layer.removeAllAnimations()
+        platter.alpha = 1.0
         observationToken = UUID()
         UIKitCoverPipeline.cancel(on: coverImageView, activeRequest: &activeCoverRequest)
         UIKitCoverPipeline.cancel(on: avatarView, activeRequest: &activeAvatarRequest)
@@ -636,6 +643,13 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     override func layoutSubviews() {
         super.layoutSubviews()
         platter.frame = contentView.bounds
+        if contentView.layer.shadowOpacity > 0, lastShadowBounds != contentView.bounds {
+            lastShadowBounds = contentView.bounds
+            contentView.layer.shadowPath = UIBezierPath(
+                roundedRect: contentView.bounds,
+                cornerRadius: DynamicsWaterfallMetrics.cardCornerRadius
+            ).cgPath
+        }
         guard let summary = currentSummary else { return }
 
         let width = platter.bounds.width
@@ -654,6 +668,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         }
 
         coverImageView.frame = frames.coverFrame
+        layoutCoverScrim(coverFrame: frames.coverFrame)
         layoutBadgesOnCover(coverFrame: frames.coverFrame)
 
         repostLabel.frame = frames.repostFrame
@@ -704,6 +719,39 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         )
     }
 
+    private func layoutCoverScrim(coverFrame: CGRect) {
+        let needsScrim = coverFrame.height > 20 && (!durationBadge.isHidden || !directPlayButton.isHidden)
+        guard needsScrim else {
+            coverScrimLayer?.isHidden = true
+            return
+        }
+        let gradient: CAGradientLayer
+        if let existing = coverScrimLayer {
+            gradient = existing
+        } else {
+            gradient = CAGradientLayer()
+            gradient.startPoint = CGPoint(x: 0.5, y: 0.0)
+            gradient.endPoint = CGPoint(x: 0.5, y: 1.0)
+            gradient.colors = [
+                UIColor.clear.cgColor,
+                UIColor.black.withAlphaComponent(0.14).cgColor,
+                UIColor.black.withAlphaComponent(0.48).cgColor,
+            ]
+            gradient.locations = [0.0, 0.45, 1.0]
+            coverImageView.layer.addSublayer(gradient)
+            coverScrimLayer = gradient
+        }
+        gradient.isHidden = false
+        let scrimH = min(44, coverFrame.height)
+        let targetFrame = CGRect(x: 0, y: coverFrame.height - scrimH, width: coverFrame.width, height: scrimH)
+        if gradient.frame != targetFrame {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            gradient.frame = targetFrame
+            CATransaction.commit()
+        }
+    }
+
     // MARK: - Subview Configuration
 
     private func applySurfaceColors() {
@@ -717,12 +765,30 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         lastSurfaceStyleKey = styleKey
 
         let isDark = styleKey.style == .dark
-        platter.backgroundColor = .secondarySystemBackground
-        platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
-        platter.layer.borderColor = isDark
-            ? UIColor.white.withAlphaComponent(0.08).cgColor
-            : UIColor.black.withAlphaComponent(0.06).cgColor
-        avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        if isDark {
+            platter.backgroundColor = UIColor(white: 0.12, alpha: 1.0)
+            platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+            platter.layer.borderColor = UIColor.white.withAlphaComponent(0.08).cgColor
+            contentView.layer.shadowOpacity = 0
+            contentView.layer.shadowPath = nil
+            lastShadowBounds = .zero
+        } else {
+            platter.backgroundColor = .systemBackground
+            platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+            platter.layer.borderColor = UIColor.black.withAlphaComponent(0.05).cgColor
+            contentView.layer.shadowColor = UIColor.black.cgColor
+            contentView.layer.shadowOpacity = 0.075
+            contentView.layer.shadowRadius = 9
+            contentView.layer.shadowOffset = CGSize(width: 0, height: 3)
+            if contentView.bounds.width > 0, contentView.bounds.height > 0 {
+                lastShadowBounds = contentView.bounds
+                contentView.layer.shadowPath = UIBezierPath(
+                    roundedRect: contentView.bounds,
+                    cornerRadius: DynamicsWaterfallMetrics.cardCornerRadius
+                ).cgPath
+            }
+        }
+        avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.30).cgColor
         let accent = UIColor(accentStore.semanticAccent)
         repostLabel.textColor = accent
         pollIcon.tintColor = accent
@@ -957,17 +1023,50 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 
     // MARK: - Actions & Context Menu
 
+    private func setPressHighlight(_ pressed: Bool) {
+        let targetAlpha: CGFloat = pressed ? 0.86 : 1.0
+        guard abs(platter.alpha - targetAlpha) > 0.01 else { return }
+        UIView.animate(
+            withDuration: pressed ? 0.08 : 0.18,
+            delay: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.platter.alpha = targetAlpha
+        }
+    }
+
+    private func isTouchInsideControl(_ touch: UITouch) -> Bool {
+        var view = touch.view
+        while let current = view, current !== platter {
+            if current is UIControl { return true }
+            view = current.superview
+        }
+        return false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        if let touch = touches.first, !isTouchInsideControl(touch) {
+            setPressHighlight(true)
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        setPressHighlight(false)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        setPressHighlight(false)
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         true
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        var view = touch.view
-        while let current = view, current !== platter {
-            if current is UIControl { return false }
-            view = current.superview
-        }
-        return true
+        !isTouchInsideControl(touch)
     }
 
     @objc private func handleCardTap() {

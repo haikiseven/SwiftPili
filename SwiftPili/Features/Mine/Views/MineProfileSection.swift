@@ -11,6 +11,7 @@ struct MineProfileSection: View {
             Group {
                 if let user = viewModel.userInfo {
                     Button {
+                        UserSpaceSeedCache.seedProfile(mid: user.mid, name: user.name, face: user.face)
                         coordinator.navigate(to: .userSpace(user.mid))
                     } label: {
                         signedInHeader(for: user)
@@ -45,7 +46,7 @@ struct MineProfileSection: View {
             if isLoggedIn {
                 MineStatsRow(viewModel: viewModel)
                     .overlay(alignment: .top) {
-                        Divider().opacity(0.6)
+                        Divider().opacity(0.20)
                     }
                     .listRowBackground(AppFill.card)
                     .listRowSeparator(.hidden)
@@ -68,7 +69,7 @@ struct MineProfileSection: View {
             .padding(.vertical, AppSpacing.xs)
         } else {
             HStack(alignment: .center, spacing: 14) {
-                AvatarImage(urlString: user.face, size: 60)
+                AvatarImage(urlString: user.face, size: 64)
                     .overlay {
                         Circle()
                             .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
@@ -80,18 +81,18 @@ struct MineProfileSection: View {
 
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Color.biliAccent)
                     .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
             .padding(.vertical, AppSpacing.xs)
         }
     }
 
     private func signedInTextSummary(for user: UserInfo) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(user.name)
-                .font(.title3.weight(.semibold))
+                .font(.title3.weight(.bold))
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)
 
@@ -129,12 +130,9 @@ struct MineProfileSection: View {
     private func badgeItems(level: Int?, vipLabel: String?, coins: Double?) -> some View {
         if let level {
             Text("LV\(level)")
-                .appFont(.overlayBadge, monospacedDigit: true)
-                .fontWeight(.semibold)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(AppFill.inset, in: Capsule())
+                .appFont(.cardMeta, monospacedDigit: true)
+                .fontWeight(.bold)
+                .foregroundStyle(Color.biliAccent)
         }
         if let vipLabel, !vipLabel.isEmpty {
             HStack(spacing: 3) {
@@ -142,12 +140,10 @@ struct MineProfileSection: View {
                     .font(.caption2)
                 Text(vipLabel)
             }
-            .appFont(.overlayBadge)
+            .appFont(.cardMeta)
             .fontWeight(.semibold)
             .foregroundStyle(Color.biliAccent)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Color.biliAccent.opacity(0.12), in: Capsule())
+            .lineLimit(1)
         }
         if let coins {
             HStack(spacing: 3) {
@@ -158,7 +154,6 @@ struct MineProfileSection: View {
                     .appFont(.cardMeta, monospacedDigit: true)
                     .foregroundStyle(.secondary)
             }
-            .padding(.leading, 2)
         }
     }
 
@@ -208,10 +203,9 @@ struct MineStatsRow: View {
         label: LocalizedStringKey,
         action: (() -> Void)? = nil
     ) -> some View {
-        let content = VStack(alignment: .center, spacing: 2) {
+        let content = VStack(alignment: .center, spacing: 3) {
             Text(FormatUtils.viewCount(count ?? 0))
-                .appFont(.messageTitle, monospacedDigit: true)
-                .fontWeight(.semibold)
+                .font(.headline.weight(.bold).monospacedDigit())
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)
             Text(label)
@@ -220,7 +214,8 @@ struct MineStatsRow: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 44, alignment: .center)
+        .padding(.vertical, 6)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 48, alignment: .center)
 
         if let action {
             Button(action: action) {
@@ -251,22 +246,27 @@ struct MineQuickAccessSection: View {
         Section {
             if items.count == 1, let item = items.first {
                 quickAccessRow(item)
-            } else if dynamicTypeSize.isAccessibilitySize || items.count > 4 {
+            } else if dynamicTypeSize.isAccessibilitySize {
                 ForEach(items, id: \.self) { item in
                     quickAccessRow(item)
                 }
             } else {
                 LazyVGrid(columns: columns, spacing: AppSpacing.s) {
                     ForEach(items, id: \.self) { item in
-                        quickButton(icon: item.icon, label: item.label) {
+                        quickButton(icon: item.icon, tint: item.iconTint, label: item.label) {
                             coordinator.navigate(to: item.route)
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
             }
         }
         .listRowBackground(AppFill.card)
+        .listRowInsets(
+            items.count > 1 && !dynamicTypeSize.isAccessibilitySize
+                ? EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
+                : nil
+        )
     }
 
     private func quickAccessRow(_ item: MineQuickAccessItem) -> some View {
@@ -282,7 +282,7 @@ struct MineQuickAccessSection: View {
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
             .contentShape(Rectangle())
         }
@@ -292,21 +292,26 @@ struct MineQuickAccessSection: View {
 
     private func quickButton(
         icon: String,
+        tint: Color,
         label: LocalizedStringKey,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 7) {
+            VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.biliAccent)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(tint)
                     .frame(width: 38, height: 38)
-                    .background(Color.biliAccent.opacity(0.11), in: Circle())
+                    .background(
+                        tint.opacity(0.13),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    )
                 Text(label)
-                    .font(.footnote.weight(.medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(Color.primary)
                     .multilineTextAlignment(.center)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.80)
             }
             .frame(maxWidth: .infinity, minHeight: 58)
             .contentShape(Rectangle())

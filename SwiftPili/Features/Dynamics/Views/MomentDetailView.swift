@@ -4,7 +4,7 @@ import UIKit
 
 struct MomentDetailView: View {
     let dynamicId: String
-    @State private var viewModel = MomentDetailViewModel()
+    @State private var viewModel: MomentDetailViewModel
     @State private var previewImages: ImagePreviewItem?
     @State private var showRepost = false
     @State private var showDeleteConfirm = false
@@ -12,6 +12,11 @@ struct MomentDetailView: View {
     @State private var composerState = MomentCommentComposerState()
     @State private var section: InteractionSection = .comments
     @State private var hasScrolledPastAuthor = false
+
+    init(dynamicId: String) {
+        self.dynamicId = dynamicId
+        _viewModel = State(initialValue: MomentDetailViewModel(initialDynamicId: dynamicId))
+    }
 
     enum InteractionSection: CaseIterable, Hashable {
         case comments, forwards, likes
@@ -143,6 +148,7 @@ struct MomentDetailView: View {
            let name = author.name, !name.isEmpty {
             Button {
                 if let mid = author.mid, mid > 0 {
+                    UserSpaceSeedCache.seedProfile(mid: mid, name: author.name, face: author.face)
                     coordinator.navigate(to: .userSpace(mid))
                 }
             } label: {
@@ -189,6 +195,7 @@ struct MomentDetailView: View {
             if let mid = viewModel.authorMid, mid > 0 {
                 Divider()
                 Button {
+                    UserSpaceSeedCache.seedProfile(mid: mid, name: viewModel.authorName, face: viewModel.authorFace)
                     coordinator.navigate(to: .userSpace(mid))
                 } label: {
                     Label("UP Space", systemImage: "person.crop.circle")
@@ -267,6 +274,7 @@ struct MomentDetailView: View {
             && !viewModel.commentsClosed && viewModel.oid != nil
             && viewModel.comments.isEmpty
             && (viewModel.isLoadingComments
+                || viewModel.isAwaitingInitialComments
                 || (!viewModel.commentFeedback.hasLoaded && viewModel.commentFeedback.failure == nil && viewModel.isLoading))
     }
 
@@ -392,8 +400,20 @@ struct MomentDetailView: View {
                 guard !viewModel.reactionsNeedContinuation else { return }
                 Task { await viewModel.loadMoreReactions() }
             },
-            onOpenPost: { id in coordinator.navigate(to: .momentDetail(id)) },
-            onOpenProfile: { mid in coordinator.navigate(to: .userSpace(mid)) },
+            onOpenPost: { id in
+                if let orig = viewModel.item?.orig?.item, orig.idStr == id {
+                    MomentDetailSeedCache.seed(orig)
+                }
+                coordinator.navigate(to: .momentDetail(id))
+            },
+            onOpenProfile: { mid in
+                if let author = viewModel.item?.modules?.moduleAuthor, author.mid == mid {
+                    UserSpaceSeedCache.seedProfile(mid: mid, name: author.name, face: author.face)
+                } else if let origAuthor = viewModel.item?.orig?.item.modules?.moduleAuthor, origAuthor.mid == mid {
+                    UserSpaceSeedCache.seedProfile(mid: mid, name: origAuthor.name, face: origAuthor.face)
+                }
+                coordinator.navigate(to: .userSpace(mid))
+            },
             onOpenVideo: { target in coordinator.navigateToVideo(target) },
             onOpenArticle: { cvid in coordinator.navigate(to: .articleReader(cvid)) },
             onOpenLiveRoom: { roomID in coordinator.navigate(to: .liveRoom(roomID)) },
@@ -414,13 +434,19 @@ struct MomentDetailView: View {
                 AnyView(MomentForwardRow(
                     forward: forward,
                     openPost: { id in coordinator.navigate(to: .momentDetail(id)) },
-                    openProfile: { mid in coordinator.navigate(to: .userSpace(mid)) }
+                    openProfile: { mid in
+                        UserSpaceSeedCache.seedProfile(mid: mid, name: forward.user.name, face: forward.user.face)
+                        coordinator.navigate(to: .userSpace(mid))
+                    }
                 ))
             },
             makeReactionRow: { entry in
                 AnyView(MomentReactionRow(
                     reaction: entry.item,
-                    openProfile: { mid in coordinator.navigate(to: .userSpace(mid)) }
+                    openProfile: { mid in
+                        UserSpaceSeedCache.seedProfile(mid: mid, name: entry.item.name, face: entry.item.face)
+                        coordinator.navigate(to: .userSpace(mid))
+                    }
                 ))
             },
             makeReactionBanner: { AnyView(reactionUnclassifiedBanner) },
@@ -557,6 +583,9 @@ struct MomentDetailView: View {
             },
             onAvatarTap: { mid in
                 guard source != nil, viewModel.readyCommentSource == source else { return }
+                if Int(comment.member.mid) == mid {
+                    UserSpaceSeedCache.seedProfile(mid: mid, name: comment.member.uname, face: comment.member.avatar)
+                }
                 coordinator.navigate(to: .userSpace(mid))
             },
             onDelete: {

@@ -2,6 +2,177 @@ import Foundation
 import Observation
 import UIKit
 
+@MainActor
+enum UserSpaceSeedCache {
+    struct ProfileSeed: Sendable, Equatable {
+        let mid: Int
+        let name: String
+        let face: String
+    }
+
+    struct ScreenSnapshot: Sendable {
+        let mid: Int
+        let userInfo: UserInfo
+        let relationStat: RelationStatResult?
+        let upStat: UpStatResult?
+        let userVideos: [UserVideoResult.UserVideoItem]
+        let totalVideoCount: Int?
+        let videosHaveMore: Bool
+        let userDynamics: [DynamicFeedResult.DynamicItem]
+        let dynamicOffset: String
+        let dynamicsHasMore: Bool
+        let userFavorites: [FavoriteFolderResult.FavoriteFolder]
+        let hiddenTabs: Set<UserSpaceTab>
+        let loadedCoins: Bool
+        let loadedLikes: Bool
+        let loadedBangumi: Bool
+        let userCoins: [SpaceArchive]
+        let userLikes: [SpaceArchive]
+        let userBangumi: [BangumiFollowResult.FollowedBangumi]
+        let fetchedAt: ContinuousClock.Instant
+    }
+
+    private struct ProfileEntry {
+        let seed: ProfileSeed
+        let seededAt: ContinuousClock.Instant
+        var lastAccess: ContinuousClock.Instant
+    }
+
+    private struct SnapshotEntry {
+        var snapshot: ScreenSnapshot
+        var lastAccess: ContinuousClock.Instant
+    }
+
+    private static let maxProfileSeeds = 48
+    private static let maxSnapshots = 6
+    private static let profileSeedMaxAge: Duration = .seconds(600)
+    private static let snapshotMaxAge: Duration = .seconds(90)
+
+    private static var accountSession: UUID?
+    private static var profileEntries: [Int: ProfileEntry] = [:]
+    private static var snapshotEntries: [Int: SnapshotEntry] = [:]
+
+    static func seedProfile(mid: Int, name: String?, face: String?) {
+        guard mid > 0 else { return }
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedFace = face?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmedName.isEmpty || !trimmedFace.isEmpty else { return }
+        prune()
+        let existing = profileEntries[mid]?.seed
+        let resolvedName = trimmedName.isEmpty ? (existing?.name ?? "") : trimmedName
+        let resolvedFace = trimmedFace.isEmpty ? (existing?.face ?? "") : trimmedFace
+        guard !resolvedName.isEmpty else { return }
+        let now = ContinuousClock.now
+        profileEntries[mid] = ProfileEntry(
+            seed: ProfileSeed(mid: mid, name: resolvedName, face: resolvedFace),
+            seededAt: now,
+            lastAccess: now
+        )
+        while profileEntries.count > maxProfileSeeds,
+              let oldest = profileEntries.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key {
+            profileEntries[oldest] = nil
+        }
+    }
+
+    static func profileSeed(for mid: Int) -> ProfileSeed? {
+        guard mid > 0 else { return nil }
+        prune()
+        guard var entry = profileEntries[mid] else { return nil }
+        entry.lastAccess = .now
+        profileEntries[mid] = entry
+        return entry.seed
+    }
+
+    static func snapshot(for mid: Int) -> ScreenSnapshot? {
+        guard mid > 0 else { return nil }
+        prune()
+        guard var entry = snapshotEntries[mid] else { return nil }
+        entry.lastAccess = .now
+        snapshotEntries[mid] = entry
+        return entry.snapshot
+    }
+
+    static func store(_ snapshot: ScreenSnapshot) {
+        prune()
+        let trimmed = ScreenSnapshot(
+            mid: snapshot.mid,
+            userInfo: snapshot.userInfo,
+            relationStat: snapshot.relationStat,
+            upStat: snapshot.upStat,
+            userVideos: Array(snapshot.userVideos.prefix(24)),
+            totalVideoCount: snapshot.totalVideoCount,
+            videosHaveMore: snapshot.videosHaveMore,
+            userDynamics: Array(snapshot.userDynamics.prefix(16)),
+            dynamicOffset: snapshot.dynamicOffset,
+            dynamicsHasMore: snapshot.dynamicsHasMore,
+            userFavorites: Array(snapshot.userFavorites.prefix(12)),
+            hiddenTabs: snapshot.hiddenTabs,
+            loadedCoins: snapshot.loadedCoins,
+            loadedLikes: snapshot.loadedLikes,
+            loadedBangumi: snapshot.loadedBangumi,
+            userCoins: Array(snapshot.userCoins.prefix(12)),
+            userLikes: Array(snapshot.userLikes.prefix(12)),
+            userBangumi: Array(snapshot.userBangumi.prefix(12)),
+            fetchedAt: snapshot.fetchedAt
+        )
+        let now = ContinuousClock.now
+        snapshotEntries[snapshot.mid] = SnapshotEntry(snapshot: trimmed, lastAccess: now)
+        seedProfile(mid: snapshot.mid, name: snapshot.userInfo.name, face: snapshot.userInfo.face)
+        while snapshotEntries.count > maxSnapshots,
+              let oldest = snapshotEntries.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key {
+            snapshotEntries[oldest] = nil
+        }
+    }
+
+    static func removeDynamic(id: String) {
+        guard !id.isEmpty else { return }
+        prune()
+        for (mid, entry) in snapshotEntries {
+            let filtered = entry.snapshot.userDynamics.filter { $0.idStr != id }
+            if filtered.count != entry.snapshot.userDynamics.count {
+                let s = entry.snapshot
+                snapshotEntries[mid] = SnapshotEntry(
+                    snapshot: ScreenSnapshot(
+                        mid: s.mid,
+                        userInfo: s.userInfo,
+                        relationStat: s.relationStat,
+                        upStat: s.upStat,
+                        userVideos: s.userVideos,
+                        totalVideoCount: s.totalVideoCount,
+                        videosHaveMore: s.videosHaveMore,
+                        userDynamics: filtered,
+                        dynamicOffset: s.dynamicOffset,
+                        dynamicsHasMore: s.dynamicsHasMore,
+                        userFavorites: s.userFavorites,
+                        hiddenTabs: s.hiddenTabs,
+                        loadedCoins: s.loadedCoins,
+                        loadedLikes: s.loadedLikes,
+                        loadedBangumi: s.loadedBangumi,
+                        userCoins: s.userCoins,
+                        userLikes: s.userLikes,
+                        userBangumi: s.userBangumi,
+                        fetchedAt: s.fetchedAt
+                    ),
+                    lastAccess: entry.lastAccess
+                )
+            }
+        }
+    }
+
+    private static func prune() {
+        let currentSession = AuthManager.shared.sessionGeneration
+        if accountSession != currentSession {
+            profileEntries.removeAll()
+            snapshotEntries.removeAll()
+            accountSession = currentSession
+            return
+        }
+        let now = ContinuousClock.now
+        profileEntries = profileEntries.filter { $0.value.seededAt.duration(to: now) <= profileSeedMaxAge }
+        snapshotEntries = snapshotEntries.filter { $0.value.snapshot.fetchedAt.duration(to: now) <= snapshotMaxAge }
+    }
+}
+
 enum UserSpaceDynamicFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
     case all
     case video
@@ -66,6 +237,7 @@ final class UserSpaceViewModel {
     var showsArticles = false
 
     private(set) var userInfo: UserInfo?
+    private(set) var seedProfile: UserSpaceSeedCache.ProfileSeed?
     private(set) var relationStat: RelationStatResult?
     private(set) var upStat: UpStatResult?
     var hiddenTabs: Set<UserSpaceTab> = []
@@ -133,15 +305,20 @@ final class UserSpaceViewModel {
     @ObservationIgnored private var activeIdentity: LoadIdentity?
     @ObservationIgnored private var settledIdentity: LoadIdentity?
     @ObservationIgnored private var loadingIdentity: LoadIdentity?
+    @ObservationIgnored private var hydratedSnapshotFetchedAt: ContinuousClock.Instant?
     @ObservationIgnored var loadGeneration: UInt64 = 0
 
-    init() {
+    init(initialMid: Int? = nil) {
         MomentDeletionSyncCenter.shared.addObserver(self) { viewModel, deletedId in
             viewModel.removeDeletedDynamic(id: deletedId)
+        }
+        if let initialMid {
+            hydrateFromCacheIfAvailable(mid: initialMid)
         }
     }
 
     func removeDeletedDynamic(id: String) {
+        UserSpaceSeedCache.removeDynamic(id: id)
         let before = userDynamics.count
         userDynamics.removeAll { $0.idStr == id }
         if userDynamics.count != before {
@@ -189,6 +366,12 @@ final class UserSpaceViewModel {
             resetState(for: identity)
         }
         guard settledIdentity != identity, loadingIdentity != identity else { return }
+        if let fetchedAt = hydratedSnapshotFetchedAt,
+           userInfo != nil,
+           fetchedAt.duration(to: .now) <= .seconds(25) {
+            settledIdentity = identity
+            return
+        }
 
         loadingIdentity = identity
         let generation = loadGeneration
@@ -200,6 +383,21 @@ final class UserSpaceViewModel {
         guard !Task.isCancelled, loadGeneration == generation, activeIdentity == identity,
               !headerLoadFailed else { return }
         settledIdentity = identity
+        storeCurrentSnapshot(for: identity.mid)
+    }
+
+    func loadPrivacyGatedTabIfNeeded(_ tab: UserSpaceTab, mid: Int) async {
+        let generation = ensureActiveIdentity(mid: mid)
+        switch tab {
+        case .coins:
+            await loadCoinsIfNeeded(mid: mid, generation: generation, force: false)
+        case .likes:
+            await loadLikesIfNeeded(mid: mid, generation: generation, force: false)
+        case .bangumi:
+            await loadBangumiIfNeeded(mid: mid, generation: generation, force: false)
+        default:
+            break
+        }
     }
 
     func refresh(mid: Int) async {
@@ -227,6 +425,7 @@ final class UserSpaceViewModel {
         guard !Task.isCancelled, loadGeneration == generation, activeIdentity == identity,
               !headerLoadFailed else { return }
         settledIdentity = identity
+        storeCurrentSnapshot(for: mid)
     }
 
     func retryHeader(mid: Int) async {
@@ -314,11 +513,14 @@ private extension UserSpaceViewModel {
             attemptedCollections = false
             isLoadingCollections = false
             userInfo = nil
+            seedProfile = UserSpaceSeedCache.profileSeed(for: identity.mid)
+            hydratedSnapshotFetchedAt = nil
             relationStat = nil
             upStat = nil
             isLoadingStats = true
             favoriteFolderPreviews = [:]
         } else {
+            hydratedSnapshotFetchedAt = nil
             isLoadingStats = (relationStat == nil && upStat == nil)
         }
 
@@ -370,14 +572,78 @@ private extension UserSpaceViewModel {
         bangumiRevision &+= 1
     }
 
+    func hydrateFromCacheIfAvailable(mid: Int) {
+        if let snapshot = UserSpaceSeedCache.snapshot(for: mid) {
+            activeIdentity = LoadIdentity.capture(mid: mid)
+            hydratedSnapshotFetchedAt = snapshot.fetchedAt
+            userInfo = snapshot.userInfo
+            seedProfile = nil
+            relationStat = snapshot.relationStat
+            upStat = snapshot.upStat
+            loadedStats = (snapshot.relationStat != nil || snapshot.upStat != nil)
+            isLoadingStats = !loadedStats
+            hiddenTabs = snapshot.hiddenTabs
+            userVideos = snapshot.userVideos
+            totalVideoCount = snapshot.totalVideoCount
+            videosHaveMore = snapshot.videosHaveMore
+            videoPage = snapshot.userVideos.isEmpty ? 1 : 2
+            attemptedVideos = true
+            userDynamics = snapshot.userDynamics
+            dynamicOffset = snapshot.dynamicOffset
+            dynamicsHasMore = snapshot.dynamicsHasMore
+            attemptedDynamics = true
+            userFavorites = snapshot.userFavorites
+            attemptedFavorites = true
+            userCoins = snapshot.userCoins
+            userLikes = snapshot.userLikes
+            userBangumi = snapshot.userBangumi
+            loadedCoins = snapshot.loadedCoins
+            loadedLikes = snapshot.loadedLikes
+            loadedBangumi = snapshot.loadedBangumi
+            videoRevision &+= 1
+            dynamicRevision &+= 1
+            favoriteRevision &+= 1
+            coinRevision &+= 1
+            likeRevision &+= 1
+            bangumiRevision &+= 1
+            return
+        }
+        seedProfile = UserSpaceSeedCache.profileSeed(for: mid)
+    }
+
+    func storeCurrentSnapshot(for mid: Int) {
+        guard let userInfo, userInfo.mid == mid else { return }
+        UserSpaceSeedCache.store(UserSpaceSeedCache.ScreenSnapshot(
+            mid: mid,
+            userInfo: userInfo,
+            relationStat: relationStat,
+            upStat: upStat,
+            userVideos: userVideos,
+            totalVideoCount: totalVideoCount,
+            videosHaveMore: videosHaveMore,
+            userDynamics: userDynamics,
+            dynamicOffset: dynamicOffset,
+            dynamicsHasMore: dynamicsHasMore,
+            userFavorites: userFavorites,
+            hiddenTabs: hiddenTabs,
+            loadedCoins: loadedCoins,
+            loadedLikes: loadedLikes,
+            loadedBangumi: loadedBangumi,
+            userCoins: userCoins,
+            userLikes: userLikes,
+            userBangumi: userBangumi,
+            fetchedAt: .now
+        ))
+    }
+
     func runInitialLoad(mid: Int, generation: UInt64) async {
-        async let userTask: () = loadUserInfoIfNeeded(mid: mid, generation: generation)
         async let statsTask: () = loadStatsIfNeeded(mid: mid, generation: generation)
         async let videosTask: () = loadVideos(mid: mid, generation: generation)
         async let dynamicsTask: () = loadDynamics(mid: mid, generation: generation)
         async let favoritesTask: () = loadFavorites(mid: mid, generation: generation)
+        await loadUserInfoIfNeeded(mid: mid, generation: generation)
         async let gatedTask: () = loadPrivacyGatedLists(mid: mid, generation: generation, force: false)
-        _ = await (userTask, statsTask, videosTask, dynamicsTask, favoritesTask, gatedTask)
+        _ = await (statsTask, videosTask, dynamicsTask, favoritesTask, gatedTask)
     }
 
     func runRefresh(mid: Int, generation: UInt64, includesArticles: Bool) async {
@@ -429,7 +695,9 @@ private extension UserSpaceViewModel {
             let loaded = try await UserAPI.getUserInfo(mid: mid)
             guard !Task.isCancelled, loadGeneration == generation else { return }
             userInfo = loaded
+            seedProfile = nil
             userInfoLoadFailed = false
+            UserSpaceSeedCache.seedProfile(mid: loaded.mid, name: loaded.name, face: loaded.face)
         } catch {
             guard loadGeneration == generation else { return }
             PlayerLog.log("[UserSpace] user info failed: \(error)")
