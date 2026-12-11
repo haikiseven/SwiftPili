@@ -586,7 +586,8 @@ final class VideoDetailCollectionViewController: UIViewController,
                     }
                 }
 
-                let wasAtRestingTop = abs(collectionView.contentOffset.y + topInset) < 2.0
+                let restingTopInset = collectionView.contentInset.top
+                let wasAtRestingTop = abs(collectionView.contentOffset.y + restingTopInset) < 2.0
                 let savedOffset = collectionView.contentOffset
 
                 isApplyingBatchUpdate = true
@@ -602,17 +603,19 @@ final class VideoDetailCollectionViewController: UIViewController,
                 }, completion: { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
-                        if wasAtRestingTop, abs(self.collectionView.contentOffset.y + self.topInset) > 0.5 {
+                        let currentTopInset = self.collectionView.contentInset.top
+                        if wasAtRestingTop, abs(self.collectionView.contentOffset.y + currentTopInset) > 0.5 {
                             UIView.performWithoutAnimation {
-                                self.collectionView.setContentOffset(CGPoint(x: savedOffset.x, y: -self.topInset), animated: false)
+                                self.collectionView.setContentOffset(CGPoint(x: savedOffset.x, y: -currentTopInset), animated: false)
                             }
                         }
                         self.isApplyingBatchUpdate = false
                     }
                 })
-                if wasAtRestingTop, abs(collectionView.contentOffset.y + topInset) > 0.5 {
+                let currentTopInset = collectionView.contentInset.top
+                if wasAtRestingTop, abs(collectionView.contentOffset.y + currentTopInset) > 0.5 {
                     UIView.performWithoutAnimation {
-                        collectionView.setContentOffset(CGPoint(x: savedOffset.x, y: -topInset), animated: false)
+                        collectionView.setContentOffset(CGPoint(x: savedOffset.x, y: -currentTopInset), animated: false)
                     }
                 }
                 return
@@ -768,14 +771,14 @@ final class VideoDetailCollectionViewController: UIViewController,
 
             case .related:
                 let count = Self.columnCount(for: containerWidth)
-                let spacing: CGFloat = 12
+                let spacing: CGFloat = UIKitFeedLayoutMetrics.gridColumnSpacing
                 let colWidth = self.cardColumnWidth(for: containerWidth)
                 let coverHeight = self.coverPresentation.height(forWidth: max(1, colWidth))
-                let titleFont = UIKitFeedFont.font(for: .cardTitle, traitCollection: self.traitCollection)
+                let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .semibold, traitCollection: self.traitCollection)
                 let ownerFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: self.traitCollection)
                 let titleSlotHeight = ceil(titleFont.lineHeight) * 2 + 2
                 let ownerHeight = ceil(ownerFont.lineHeight)
-                let exactCardHeight = max(120, ceil(coverHeight + 8 + titleSlotHeight + 6 + ownerHeight + 2))
+                let exactCardHeight = max(120, ceil(coverHeight + 7 + titleSlotHeight + 4 + ownerHeight + 2))
                 let itemSize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
                     heightDimension: .fractionalHeight(1.0)
@@ -793,10 +796,10 @@ final class VideoDetailCollectionViewController: UIViewController,
                 group.interItemSpacing = .fixed(spacing)
 
                 let layoutSection = NSCollectionLayoutSection(group: group)
-                layoutSection.interGroupSpacing = spacing
+                layoutSection.interGroupSpacing = UIKitFeedLayoutMetrics.gridRowSpacing
                 let hasItems = self.relatedItemCount > 0
                 layoutSection.contentInsets = NSDirectionalEdgeInsets(
-                    top: hasItems ? 12 : 0,
+                    top: hasItems ? 10 : 0,
                     leading: self.horizontalInset,
                     bottom: 0,
                     trailing: self.horizontalInset
@@ -804,7 +807,7 @@ final class VideoDetailCollectionViewController: UIViewController,
                 if hasItems {
                     let headerSize = NSCollectionLayoutSize(
                         widthDimension: .fractionalWidth(1.0),
-                        heightDimension: .absolute(34)
+                        heightDimension: .estimated(60)
                     )
                     let sectionHeader = NSCollectionLayoutBoundarySupplementaryItem(
                         layoutSize: headerSize,
@@ -1497,11 +1500,16 @@ final class VideoRelatedShelfViewController: UIViewController,
 @MainActor
 private final class UIKitVideoRelatedHeaderView: UICollectionReusableView {
     static let reuseIdentifier = "UIKitVideoRelatedHeaderView"
+    private let divider = UIView()
     private let titleLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+
+        divider.backgroundColor = UIColor.separator.withAlphaComponent(0.24)
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(divider)
 
         titleLabel.textColor = .label
         titleLabel.adjustsFontForContentSizeCategory = true
@@ -1509,8 +1517,12 @@ private final class UIKitVideoRelatedHeaderView: UICollectionReusableView {
         addSubview(titleLabel)
 
         NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 22),
-            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+            divider.topAnchor.constraint(equalTo: topAnchor, constant: 22),
+            divider.leadingAnchor.constraint(equalTo: leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
+            divider.heightAnchor.constraint(equalToConstant: UIKitFeedLayoutMetrics.hairlineWidth),
+            titleLabel.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 16),
+            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
             titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
@@ -1522,7 +1534,7 @@ private final class UIKitVideoRelatedHeaderView: UICollectionReusableView {
     }
 
     func configure(title: String) {
-        titleLabel.font = UIKitFeedFont.font(for: .sectionTitle, weight: .semibold, traitCollection: traitCollection)
+        titleLabel.font = UIKitFeedFont.systemFont(textStyle: .title3, weight: .bold, traitCollection: traitCollection)
         titleLabel.text = title
     }
 }

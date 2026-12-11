@@ -1208,6 +1208,9 @@ extension VideoDetailView {
         context.onTapOwner = {
             let mid = viewModel.videoInfo?.owner.mid ?? 0
             guard mid > 0 else { return }
+            if let owner = viewModel.videoInfo?.owner {
+                UserSpaceSeedCache.seedProfile(mid: owner.mid, name: owner.name, face: owner.face)
+            }
             if player.isFullscreen { player.exitFullscreen() }
             coordinator.navigate(to: .userSpace(mid))
         }

@@ -43,6 +43,7 @@ private enum VideoCommentFooterFingerprint: Hashable, Sendable {
         isLoading: Bool,
         isEmpty: Bool,
         hasMore: Bool,
+        showsMoreButton: Bool,
         sourceAid: Int?,
         sourceGeneration: UInt64?,
         receiptLineage: UUID?
@@ -64,12 +65,13 @@ private enum VideoCommentVisibleFilterCache {
         let count: Int
         let firstRpid: Int?
         let lastRpid: Int?
+        let commentRowsRevision: UInt64
         let receiptLineage: UUID?
         let upMid: Int?
         let localFilterRevision: UInt64
         let collapseFiltered: Bool
         let blocklistEnabled: Bool
-        let blockedCount: Int
+        let blockedMids: Set<Int>
         let aiEnabled: Bool
         let aiHideCompletely: Bool
         let aiRevision: Int
@@ -80,9 +82,12 @@ private enum VideoCommentVisibleFilterCache {
 
     static func resolve(
         comments: [CommentResult.CommentItem],
+        commentRowsRevision: UInt64,
         receiptLineage: UUID?,
         upMid: Int?,
         filterStore: LocalContentFilterStore,
+        blocklistEnabled: Bool,
+        blockedMids: Set<Int>,
         aiEngine: CommentAIFilterEngine
     ) -> [CommentResult.CommentItem] {
         guard !comments.isEmpty else { return [] }
@@ -92,12 +97,13 @@ private enum VideoCommentVisibleFilterCache {
             count: comments.count,
             firstRpid: comments.first?.rpid,
             lastRpid: comments.last?.rpid,
+            commentRowsRevision: commentRowsRevision,
             receiptLineage: receiptLineage,
             upMid: upMid,
             localFilterRevision: filterStore.revision,
             collapseFiltered: filterStore.collapseFilteredComments,
-            blocklistEnabled: BlocklistManager.shared.isEnabled,
-            blockedCount: BlocklistManager.shared.blockedMids.count,
+            blocklistEnabled: blocklistEnabled,
+            blockedMids: blockedMids,
             aiEnabled: aiEnabled,
             aiHideCompletely: aiHide,
             aiRevision: aiHide ? aiEngine.refinementVersion : 0
@@ -155,18 +161,23 @@ struct VideoDetailCommentList: View {
         let currentComments = model.comments
         let filterStore = LocalContentFilterStore.shared
         let aiEngine = CommentAIFilterEngine.shared
+        let blocklist = BlocklistManager.shared
+        let blockedMids = blocklist.blockedMids
         let _ = (
             filterStore.revision,
             filterStore.collapseFilteredComments,
-            BlocklistManager.shared.isEnabled,
-            BlocklistManager.shared.blockedMids.count,
+            blocklist.isEnabled,
+            blockedMids,
             aiEngine.isEnabled
         )
         let visibleComments = VideoCommentVisibleFilterCache.resolve(
             comments: currentComments,
+            commentRowsRevision: model.commentRowsRevision,
             receiptLineage: receipt?.lineage,
             upMid: model.videoInfo?.owner.mid,
             filterStore: filterStore,
+            blocklistEnabled: blocklist.isEnabled,
+            blockedMids: blockedMids,
             aiEngine: aiEngine
         )
         let footer = resolvedFooter(receipt: receipt, visibleCount: visibleComments.count)
@@ -306,6 +317,7 @@ struct VideoDetailCommentList: View {
             isLoading: isLoading,
             isEmpty: model.comments.isEmpty,
             hasMore: hasMore,
+            showsMoreButton: needsShortListMoreButton,
             sourceAid: source?.aid,
             sourceGeneration: source?.generation,
             receiptLineage: receipt?.lineage

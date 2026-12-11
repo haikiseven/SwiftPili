@@ -1634,6 +1634,11 @@ struct VideoDetailView: View {
             },
             onOpenUser: { mid in
                 guard mid > 0 else { return }
+                if let owner = viewModel.videoInfo?.owner, owner.mid == mid {
+                    UserSpaceSeedCache.seedProfile(mid: mid, name: owner.name, face: owner.face)
+                } else if let staff = viewModel.videoInfo?.staff?.first(where: { $0.mid == mid }) {
+                    UserSpaceSeedCache.seedProfile(mid: mid, name: staff.name, face: staff.face)
+                }
                 coordinator.navigate(to: .userSpace(mid))
             },
             onToggleFollow: {
@@ -1671,10 +1676,15 @@ struct VideoDetailView: View {
             onPresentFavorite: {
                 guard !favoriteRequestInFlight, !actionInFlight.contains("favorite"),
                       !actionInFlight.contains("triple") else { return }
+                let requestedID = videoID
                 Task {
                     actionInFlight.insert("favorite")
                     defer { actionInFlight.remove("favorite") }
                     await viewModel.loadFavFolders()
+                    guard !Task.isCancelled,
+                          isActiveVideoRoute,
+                          videoID == requestedID,
+                          viewModel.matchesLoadedVideo(requestedID) else { return }
                     activeSheet = .favorite
                 }
             },

@@ -554,7 +554,10 @@ struct VideoDetailOwnerRowView: View {
             author: DetailAuthor(mid: info.owner.mid, name: info.owner.name, avatarURL: info.owner.face),
             fillsWidth: fillsWidth,
             relationship: model.isFollowingUp.map { .ready(following: $0, isMutating: followRequestInFlight) } ?? .hidden,
-            onProfile: { coordinator.navigate(to: .userSpace(info.owner.mid)) },
+            onProfile: {
+                UserSpaceSeedCache.seedProfile(mid: info.owner.mid, name: info.owner.name, face: info.owner.face)
+                coordinator.navigate(to: .userSpace(info.owner.mid))
+            },
             onFollow: {
                 Task {
                     followRequestInFlight = true

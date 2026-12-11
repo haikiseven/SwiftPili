@@ -878,7 +878,7 @@ struct PortraitFullscreenCommentsSheet: View {
                 )
             }
             .padding(.horizontal, 16)
-            .padding(.top, usesRegularPadFormSheet ? 10 : 18)
+            .padding(.top, (portraitDrawer != nil || !usesRegularPadFormSheet) ? 18 : 10)
             .padding(.bottom, 8)
             Divider()
                 .opacity(0.35)
