@@ -212,14 +212,20 @@ struct BangumiFollowSyncEvent: Equatable, Sendable {
 final class BangumiFollowSyncCenter {
     static let shared = BangumiFollowSyncCenter()
 
-    private var observers: [ObjectIdentifier: (BangumiFollowSyncEvent) -> Void] = [:]
+    private struct Entry {
+        weak var owner: AnyObject?
+        let handler: @MainActor (BangumiFollowSyncEvent) -> Void
+    }
+
+    private var observers: [ObjectIdentifier: Entry] = [:]
 
     func addObserver<Owner: AnyObject>(
         _ owner: Owner,
         handler: @escaping @MainActor (Owner, BangumiFollowSyncEvent) -> Void
     ) {
+        pruneDeadObservers()
         let key = ObjectIdentifier(owner)
-        observers[key] = { [weak owner] event in
+        observers[key] = Entry(owner: owner) { [weak owner] event in
             guard let owner else { return }
             handler(owner, event)
         }
@@ -230,8 +236,14 @@ final class BangumiFollowSyncCenter {
     }
 
     func publish(_ event: BangumiFollowSyncEvent) {
-        for handler in observers.values {
+        pruneDeadObservers()
+        let activeHandlers = observers.values.map(\.handler)
+        for handler in activeHandlers {
             handler(event)
         }
+    }
+
+    private func pruneDeadObservers() {
+        observers = observers.filter { $0.value.owner != nil }
     }
 }

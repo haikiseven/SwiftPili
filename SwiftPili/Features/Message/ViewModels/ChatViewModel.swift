@@ -303,7 +303,7 @@ final class ChatViewModel {
     func sendImage(_ imageData: Data, width: Int, height: Int) async throws {
         guard let run = runID, isActive(run) else { throw CancellationError() }
         let uploaded = try await UploadAPI.uploadImage(imageData, filename: "dm_\(Int(Date().timeIntervalSince1970)).jpg")
-        guard isActive(run) else { return }
+        guard isActive(run) else { throw CancellationError() }
         let finalWidth = Int((uploaded.imageWidth ?? Double(width)).rounded())
         let finalHeight = Int((uploaded.imageHeight ?? Double(height)).rounded())
         let sizeKB = max(1.0, Double(imageData.count) / 1024.0)

@@ -27,6 +27,16 @@ enum CacheManager {
             KingfisherManager.shared.defaultOptions.append(.asyncCacheTypeCheck)
         }
 
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                UIKitCoverPipeline.invalidateOptionsCache()
+            }
+        } else {
+            Task { @MainActor in
+                UIKitCoverPipeline.invalidateOptionsCache()
+            }
+        }
+
         ImageDownloader.default.downloadTimeout = 8
     }
 

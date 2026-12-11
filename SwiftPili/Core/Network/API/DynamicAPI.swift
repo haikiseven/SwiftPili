@@ -248,14 +248,20 @@ enum MomentDraftStore {
 final class MomentDeletionSyncCenter {
     static let shared = MomentDeletionSyncCenter()
 
-    private var observers: [ObjectIdentifier: (String) -> Void] = [:]
+    private struct Entry {
+        weak var owner: AnyObject?
+        let handler: @MainActor (String) -> Void
+    }
+
+    private var observers: [ObjectIdentifier: Entry] = [:]
 
     func addObserver<Owner: AnyObject>(
         _ owner: Owner,
         handler: @escaping @MainActor (Owner, String) -> Void
     ) {
+        pruneDeadObservers()
         let key = ObjectIdentifier(owner)
-        observers[key] = { [weak owner] dynamicId in
+        observers[key] = Entry(owner: owner) { [weak owner] dynamicId in
             guard let owner else { return }
             handler(owner, dynamicId)
         }
@@ -266,8 +272,14 @@ final class MomentDeletionSyncCenter {
     }
 
     func publishDeleted(dynamicId: String) {
-        for handler in observers.values {
+        pruneDeadObservers()
+        let activeHandlers = observers.values.map(\.handler)
+        for handler in activeHandlers {
             handler(dynamicId)
         }
+    }
+
+    private func pruneDeadObservers() {
+        observers = observers.filter { $0.value.owner != nil }
     }
 }

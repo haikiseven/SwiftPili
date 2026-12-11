@@ -119,6 +119,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
     private var lastRowsRevision: UInt64?
     private var rowModelCache: [Int: (signature: RowSignature, model: RowModel)] = [:]
     private var measuredRowHeights: [Int: CGFloat] = [:]
+    private var measurementGeneration: UInt64 = 0
     private var lastHeaderState: HeaderState?
     private var lastLayoutWidth: CGFloat = 0
     private var lastBoundsHeight: CGFloat = 0
@@ -178,7 +179,12 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
         super.viewDidLayoutSubviews()
         let width = tableView.bounds.width
         if width > 0, abs(width - lastLayoutWidth) > 0.5 {
+            let hadWidth = lastLayoutWidth > 0
             lastLayoutWidth = width
+            measuredRowHeights.removeAll(keepingCapacity: true)
+            if hadWidth {
+                measurementGeneration &+= 1
+            }
             layoutTableHeaderIfNeeded()
         }
         if !hasPerformedInitialScroll, !models.isEmpty, tableView.bounds.height > 0 {
@@ -194,6 +200,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 
     private func handleContentSizeCategoryChanged() {
         measuredRowHeights.removeAll(keepingCapacity: true)
+        measurementGeneration &+= 1
         if let state = lastHeaderState {
             applyHeaderState(state, shouldLayout: true)
         }
@@ -305,11 +312,13 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
             lastRowsRevision = nil
             rowModelCache.removeAll(keepingCapacity: true)
             measuredRowHeights.removeAll(keepingCapacity: true)
+            measurementGeneration &+= 1
         }
 
         let styleChanged = oldBubbleMaxWidth != bubbleMaxWidth || oldIsRegularWidth != isRegularWidth
         if styleChanged {
             measuredRowHeights.removeAll(keepingCapacity: true)
+            measurementGeneration &+= 1
         }
         let uidChanged = oldMyUID != myUID
         let faceChanged = oldFace != face
@@ -602,6 +611,14 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
             isAnimatingScrollToBottom = false
             isProgrammaticScroll = true
             UIView.performWithoutAnimation {
+                let lastRow = models.count - 1
+                if tableView.numberOfRows(inSection: 0) > lastRow {
+                    tableView.scrollToRow(
+                        at: IndexPath(row: lastRow, section: 0),
+                        at: .bottom,
+                        animated: false
+                    )
+                }
                 tableView.layoutIfNeeded()
                 let targetY = maxOffsetY
                 if abs(targetY - tableView.contentOffset.y) > 0.5 {
@@ -658,19 +675,19 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
     }
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard indexPath.row < models.count else { return }
-        let height = cell.frame.height
-        if height > 1 {
-            measuredRowHeights[models[indexPath.row].row.id] = height
-        }
+        recordMeasuredHeight(for: cell)
     }
 
     func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard indexPath.row < models.count else { return }
-        let height = cell.frame.height
-        if height > 1 {
-            measuredRowHeights[models[indexPath.row].row.id] = height
-        }
+        recordMeasuredHeight(for: cell)
+    }
+
+    private func recordMeasuredHeight(for cell: UITableViewCell) {
+        guard let measuredCell = cell as? ChatMeasuredHeightCell,
+              let rowID = measuredCell.displayedRowID,
+              measuredCell.displayedMeasurementGeneration == measurementGeneration,
+              cell.frame.height > 1 else { return }
+        measuredRowHeights[rowID] = cell.frame.height
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -682,6 +699,8 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
             ) as? ChatSystemNoticeTableCell else {
                 return UITableViewCell()
             }
+            cell.displayedRowID = model.row.id
+            cell.displayedMeasurementGeneration = measurementGeneration
             cell.configure(
                 timestampChip: model.timestampChip,
                 text: text,
@@ -699,6 +718,8 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
         ) as? ChatMessageTableCell else {
             return UITableViewCell()
         }
+        cell.displayedRowID = model.row.id
+        cell.displayedMeasurementGeneration = measurementGeneration
         let message = model.row.message
         let isMine = message.senderUid == myUID
         let canRecall = ChatRecallPolicy.canRecall(message: message, myUID: myUID)
@@ -1085,11 +1106,20 @@ private final class ChatBubbleSurfaceView: UIView {
     }
 }
 
+@MainActor
+private protocol ChatMeasuredHeightCell: UITableViewCell {
+    var displayedRowID: Int? { get set }
+    var displayedMeasurementGeneration: UInt64 { get set }
+}
+
 // MARK: - Chat Message Bubble Cell
 
 @MainActor
-private final class ChatMessageTableCell: UITableViewCell, UIContextMenuInteractionDelegate {
+private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCell, UIContextMenuInteractionDelegate {
     static let reuseIdentifier = "ChatMessageTableCell"
+
+    var displayedRowID: Int?
+    var displayedMeasurementGeneration: UInt64 = 0
 
     private let columnContainer = UIView()
     private let rootStack = UIStackView()
@@ -1302,6 +1332,7 @@ private final class ChatMessageTableCell: UITableViewCell, UIContextMenuInteract
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        displayedRowID = nil
         UIKitCoverPipeline.cancel(on: avatarView, activeRequest: &activeAvatarRequest)
         avatarFallbackIcon.isHidden = false
         currentMediaURL = nil
@@ -1933,8 +1964,11 @@ private final class ChatRichCardView: UIView {
 // MARK: - System Notice Cell
 
 @MainActor
-private final class ChatSystemNoticeTableCell: UITableViewCell {
+private final class ChatSystemNoticeTableCell: UITableViewCell, ChatMeasuredHeightCell {
     static let reuseIdentifier = "ChatSystemNoticeTableCell"
+
+    var displayedRowID: Int?
+    var displayedMeasurementGeneration: UInt64 = 0
 
     private let stack = UIStackView()
     private let timestampWrapper = UIView()
@@ -2043,6 +2077,13 @@ private final class ChatSystemNoticeTableCell: UITableViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        displayedRowID = nil
+        actionURL = nil
+        onOpenURL = nil
     }
 
     func configure(

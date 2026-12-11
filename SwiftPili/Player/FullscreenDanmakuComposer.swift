@@ -280,9 +280,6 @@ private struct DanmakuUIKitTextField: UIViewRepresentable {
         func requestInitialFocusIfNeeded() {
             guard !hasRequestedInitialFocus, isEnabled, window != nil else { return }
             hasRequestedInitialFocus = true
-            if !isFirstResponder {
-                becomeFirstResponder()
-            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.window != nil, self.isEnabled, !self.isFirstResponder else { return }
                 self.becomeFirstResponder()

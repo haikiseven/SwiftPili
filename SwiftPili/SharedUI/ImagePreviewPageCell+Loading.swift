@@ -1,8 +1,28 @@
 import Kingfisher
+import ObjectiveC
 import UIKit
 
+private enum ImagePreviewFullRequestTokenStorage {
+    @MainActor static var key: UInt8 = 0
+}
+
 extension ImagePreviewPageCell {
+    fileprivate var fullRequestToken: UInt64 {
+        get {
+            (objc_getAssociatedObject(self, &ImagePreviewFullRequestTokenStorage.key) as? NSNumber)?.uint64Value ?? 0
+        }
+        set {
+            objc_setAssociatedObject(
+                self,
+                &ImagePreviewFullRequestTokenStorage.key,
+                NSNumber(value: newValue),
+                .OBJC_ASSOCIATION_COPY_NONATOMIC
+            )
+        }
+    }
+
     func cancelActiveLoads() {
+        fullRequestToken &+= 1
         thumbTask?.cancel()
         thumbTask = nil
         fullTask?.cancel()
@@ -152,6 +172,10 @@ private extension ImagePreviewPageCell {
         generation: UInt64,
         isResolutionUpgrade: Bool = false
     ) {
+        fullTask?.cancel()
+        fullRequestToken &+= 1
+        let token = fullRequestToken
+
         let displayScale = effectiveDisplayScale
         let options = ImagePreviewRasterPolicy.stillOptions(
             pixelEdge: pixelEdge,
@@ -162,7 +186,7 @@ private extension ImagePreviewPageCell {
         lastRequestedPixelEdge = max(lastRequestedPixelEdge, pixelEdge)
         fullTask = KingfisherManager.shared.retrieveImage(with: url, options: options) { [weak self] res in
             Task { @MainActor [weak self] in
-                guard let self, self.loadGeneration == generation else { return }
+                guard let self, self.loadGeneration == generation, self.fullRequestToken == token else { return }
                 switch res {
                 case .success(let value):
                     if isResolutionUpgrade {
@@ -206,7 +230,9 @@ private extension ImagePreviewPageCell {
     func commitResolutionUpgrade(_ value: RetrieveImageResult, generation: UInt64) {
         guard loadGeneration == generation else { return }
         if let decodedPixels = Self.validPixelSize(from: value.image) {
-            lastDecodedPixelEdge = max(lastDecodedPixelEdge, max(decodedPixels.width, decodedPixels.height))
+            let decodedMaxEdge = max(decodedPixels.width, decodedPixels.height)
+            guard decodedMaxEdge >= lastDecodedPixelEdge else { return }
+            lastDecodedPixelEdge = decodedMaxEdge
         }
         imageView.image = value.image
         imageView.alpha = 1

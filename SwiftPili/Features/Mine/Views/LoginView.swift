@@ -119,7 +119,7 @@ private struct QRLoginContent: View {
         .task { await loginVM.generateQRCode() }
         .onDisappear { loginVM.cancel() }
         .sheet(isPresented: $showCookieImport) {
-            CookieImportView(dismiss: dismiss)
+            CookieImportView(dismissLogin: dismiss)
         }
     }
 
@@ -140,7 +140,8 @@ private struct QRLoginContent: View {
 
 private struct CookieImportView: View {
     @State private var cookieString = ""
-    let dismiss: DismissAction
+    @Environment(\.dismiss) private var dismissSheet
+    let dismissLogin: DismissAction
 
     var body: some View {
         accentedBody.accentContentBoundary()
@@ -168,7 +169,7 @@ private struct CookieImportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { dismissSheet() }
                 }
             }
         }
@@ -192,7 +193,7 @@ private struct CookieImportView: View {
                 dedeUserID: dedeUserID,
                 ckMd5: cookies["DedeUserID__ckMd5"]
             )
-            dismiss()
+            dismissLogin()
         }
     }
 }

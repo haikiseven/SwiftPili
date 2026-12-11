@@ -5,7 +5,7 @@ import UIKit
 struct ChatComposerView: View {
     private static let maxStagedPhotos = 9
 
-    private struct StagedPhoto: Identifiable {
+    private struct StagedPhoto: Identifiable, Sendable {
         let id = UUID()
         let preview: UIImage
         let jpegData: Data
@@ -215,28 +215,20 @@ struct ChatComposerView: View {
         var loaded: [StagedPhoto] = []
         for item in items.prefix(slots) {
             do {
-                guard let rawData = try await item.loadTransferable(type: Data.self),
-                      let image = UIImage(data: rawData) else { continue }
-                let maxSide: CGFloat = 1600
-                let pxW = image.size.width * image.scale
-                let pxH = image.size.height * image.scale
-                let longest = max(pxW, pxH)
-                let output: UIImage
-                if longest > maxSide, longest > 0 {
-                    let ratio = maxSide / longest
-                    let size = CGSize(width: max(1, (pxW * ratio).rounded()), height: max(1, (pxH * ratio).rounded()))
-                    let format = UIGraphicsImageRendererFormat()
-                    format.scale = 1
-                    output = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-                        image.draw(in: CGRect(origin: .zero, size: size))
-                    }
-                } else {
-                    output = image
+                guard let rawData = try await item.loadTransferable(type: Data.self) else { continue }
+                try Task.checkCancellation()
+                let prepareTask = Task.detached(priority: .userInitiated) {
+                    Self.prepareStagedPhoto(from: rawData)
                 }
-                guard let jpeg = output.jpegData(compressionQuality: 0.85) else { continue }
-                let width = max(1, Int((output.size.width * output.scale).rounded()))
-                let height = max(1, Int((output.size.height * output.scale).rounded()))
-                loaded.append(StagedPhoto(preview: output, jpegData: jpeg, width: width, height: height))
+                let prepared = await withTaskCancellationHandler {
+                    await prepareTask.value
+                } onCancel: {
+                    prepareTask.cancel()
+                }
+                try Task.checkCancellation()
+                if let prepared {
+                    loaded.append(prepared)
+                }
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 sendError = error.localizedDescription
@@ -246,6 +238,56 @@ struct ChatComposerView: View {
             withAnimation(.snappy(duration: 0.2)) {
                 stagedPhotos.append(contentsOf: loaded.prefix(remainingPhotoSlots))
             }
+        }
+    }
+
+    private nonisolated static func prepareStagedPhoto(from rawData: Data) -> StagedPhoto? {
+        autoreleasepool {
+            guard !Task.isCancelled, let image = UIImage(data: rawData) else { return nil }
+            let maxSide: CGFloat = 1600
+            let pxW = image.size.width * image.scale
+            let pxH = image.size.height * image.scale
+            let longest = max(pxW, pxH)
+            let output: UIImage
+            if longest > maxSide, longest > 0 {
+                let ratio = maxSide / longest
+                let size = CGSize(
+                    width: max(1, (pxW * ratio).rounded()),
+                    height: max(1, (pxH * ratio).rounded())
+                )
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                output = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    image.draw(in: CGRect(origin: .zero, size: size))
+                }
+            } else {
+                output = image
+            }
+            guard !Task.isCancelled, let jpeg = output.jpegData(compressionQuality: 0.85) else { return nil }
+            let width = max(1, Int((output.size.width * output.scale).rounded()))
+            let height = max(1, Int((output.size.height * output.scale).rounded()))
+
+            let previewMaxSide: CGFloat = 136
+            let outW = output.size.width * output.scale
+            let outH = output.size.height * output.scale
+            let outLongest = max(outW, outH)
+            let preview: UIImage
+            if outLongest > previewMaxSide, outLongest > 0 {
+                let previewRatio = previewMaxSide / outLongest
+                let previewSize = CGSize(
+                    width: max(1, (outW * previewRatio).rounded()),
+                    height: max(1, (outH * previewRatio).rounded())
+                )
+                let previewFormat = UIGraphicsImageRendererFormat()
+                previewFormat.scale = 1
+                preview = UIGraphicsImageRenderer(size: previewSize, format: previewFormat).image { _ in
+                    output.draw(in: CGRect(origin: .zero, size: previewSize))
+                }
+            } else {
+                preview = output
+            }
+            guard !Task.isCancelled else { return nil }
+            return StagedPhoto(preview: preview, jpegData: jpeg, width: width, height: height)
         }
     }
 }

@@ -112,6 +112,11 @@ enum UIKitCoverPipeline {
     @MainActor private static var optionsCache: [OptionsCacheKey: KingfisherOptionsInfo] = [:]
 
     @MainActor
+    static func invalidateOptionsCache() {
+        optionsCache.removeAll(keepingCapacity: true)
+    }
+
+    @MainActor
     static func options(for request: CoverRequest) -> KingfisherOptionsInfo {
         let key = OptionsCacheKey(
             widthPoints: Int(request.requestBox.width.rounded()),

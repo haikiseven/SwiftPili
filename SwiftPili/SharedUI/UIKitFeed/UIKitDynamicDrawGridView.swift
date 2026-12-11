@@ -182,7 +182,7 @@ final class UIKitDynamicDrawGridView: UIView {
         }
         return UIKitCoverPipeline.request(
             urlString: item.url.absoluteString, drawnBox: box, displayMode: cropped ? .fill : .entire,
-            requestsServerCrop: commentLayout ? cropped && !item.isLongImage : !isSingle, scale: scale
+            requestsServerCrop: (commentLayout ? cropped : !isSingle) && !item.isLongImage, scale: scale
         )
     }
 

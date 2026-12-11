@@ -370,6 +370,7 @@ struct PlayerView: View {
         subtitlePanelPresented = false
         playlistPanelPresented = false
         showSponsorBlock = false
+        showCommentsSheet = false
         landscapeEnhancementPresentation = nil
         landscapeEqualizerPresentation = nil
         syncSettingsHoldIfOwner()
@@ -1255,6 +1256,10 @@ struct PlayerView: View {
         let withComments = withSheets
             .onChange(of: portraitCommentContext?.aid) { _, _ in
                 showCommentsSheet = false
+                syncSettingsHoldIfOwner()
+            }
+            .onChange(of: showCommentsSheet) { _, _ in
+                syncSettingsHoldIfOwner()
             }
         return applyPanelExclusivityListeners(to: withComments)
     }
@@ -1266,6 +1271,7 @@ struct PlayerView: View {
                     subtitlePanelPresented = false
                     playlistPanelPresented = false
                     showSponsorBlock = false
+                    showCommentsSheet = false
                     landscapeEnhancementPresentation = nil
                     landscapeEqualizerPresentation = nil
                 }
@@ -1276,6 +1282,7 @@ struct PlayerView: View {
                     danmakuPanelPresented = false
                     playlistPanelPresented = false
                     showSponsorBlock = false
+                    showCommentsSheet = false
                     landscapeEnhancementPresentation = nil
                     landscapeEqualizerPresentation = nil
                 }
@@ -1286,6 +1293,7 @@ struct PlayerView: View {
                     danmakuPanelPresented = false
                     subtitlePanelPresented = false
                     showSponsorBlock = false
+                    showCommentsSheet = false
                     landscapeEnhancementPresentation = nil
                     landscapeEqualizerPresentation = nil
                 }
@@ -1296,6 +1304,7 @@ struct PlayerView: View {
                     danmakuPanelPresented = false
                     subtitlePanelPresented = false
                     playlistPanelPresented = false
+                    showCommentsSheet = false
                     landscapeEnhancementPresentation = nil
                     landscapeEqualizerPresentation = nil
                 }
@@ -1308,6 +1317,7 @@ struct PlayerView: View {
                     subtitlePanelPresented = false
                     playlistPanelPresented = false
                     showSponsorBlock = false
+                    showCommentsSheet = false
                     landscapeEqualizerPresentation = nil
                 }
                 syncSettingsHoldIfOwner()
@@ -1318,6 +1328,7 @@ struct PlayerView: View {
                     subtitlePanelPresented = false
                     playlistPanelPresented = false
                     showSponsorBlock = false
+                    showCommentsSheet = false
                     landscapeEnhancementPresentation = nil
                 }
                 syncSettingsHoldIfOwner()
