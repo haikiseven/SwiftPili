@@ -43,6 +43,7 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
     private var hasLoaded = false
     private var loadError: String?
     private var isLoading = false
+    private var loadGeneration: UInt64 = 0
     private var searchDebounceTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
 
@@ -87,6 +88,8 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
         if accountChanged || activeQuery != trimmed || !hasLoaded {
             scheduleSearch(trimmed, immediate: activeQuery == nil || trimmed.isEmpty)
         } else {
+            searchDebounceTask?.cancel()
+            searchDebounceTask = nil
             updatePresentationState(animated: false)
         }
     }
@@ -95,13 +98,21 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
         guard !isHidden, account != nil else { return }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         updateTitle(for: trimmed)
-        guard activeQuery != trimmed else { return }
+        if activeQuery == trimmed {
+            if searchDebounceTask != nil {
+                searchDebounceTask?.cancel()
+                searchDebounceTask = nil
+                updatePresentationState(animated: false)
+            }
+            return
+        }
         scheduleSearch(trimmed, immediate: trimmed.isEmpty)
     }
 
     func close() {
         searchDebounceTask?.cancel()
         searchDebounceTask = nil
+        loadGeneration &+= 1
         loadTask?.cancel()
         loadTask = nil
         isLoading = false
@@ -286,6 +297,7 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
 
     private func scheduleSearch(_ query: String, immediate: Bool) {
         searchDebounceTask?.cancel()
+        searchDebounceTask = nil
         if immediate {
             resetAndLoad(query: query)
             return
@@ -294,11 +306,15 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
         searchDebounceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled, let self, !self.isHidden else { return }
+            self.searchDebounceTask = nil
             self.resetAndLoad(query: query)
         }
     }
 
     private func resetAndLoad(query: String) {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+        loadGeneration &+= 1
         loadTask?.cancel()
         loadTask = nil
         isLoading = false
@@ -326,7 +342,16 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
         loadError = nil
         updatePresentationState(animated: false)
 
+        loadGeneration &+= 1
+        let generation = loadGeneration
         loadTask = Task { [weak self] in
+            defer {
+                if let self, self.loadGeneration == generation {
+                    self.isLoading = false
+                    self.loadTask = nil
+                    self.updatePresentationState(animated: true)
+                }
+            }
             do {
                 let result: FollowingResult
                 if queryToLoad.isEmpty {
@@ -339,7 +364,7 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
                         ps: Self.pageSize
                     )
                 }
-                guard let self, !Task.isCancelled, !self.isHidden,
+                guard let self, !Task.isCancelled, self.loadGeneration == generation, !self.isHidden,
                       self.lifetimeIsCurrent, self.activeQuery == queryToLoad else { return }
                 let incoming = result.list ?? []
                 if replacingExisting || pageToLoad == 1 {
@@ -358,19 +383,13 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
                 let totalAllowsMore = result.total.map { pageToLoad * Self.pageSize < $0 }
                     ?? (incoming.count == Self.pageSize)
                 self.hasMore = !incoming.isEmpty && totalAllowsMore && self.nextPage <= Self.maximumPage
-                self.isLoading = false
-                self.loadTask = nil
                 self.tableView.reloadData()
-                self.updatePresentationState(animated: true)
             } catch {
-                guard let self, !Task.isCancelled, !self.isHidden,
+                guard let self, !Task.isCancelled, self.loadGeneration == generation, !self.isHidden,
                       self.lifetimeIsCurrent, self.activeQuery == queryToLoad else { return }
-                self.isLoading = false
-                self.loadTask = nil
                 if !(error is CancellationError), (error as? BiliError)?.isCancellation != true {
                     self.loadError = error.localizedDescription
                 }
-                self.updatePresentationState(animated: true)
             }
         }
     }

@@ -118,8 +118,8 @@ final class CommentComposerDockSlot {
         coordinator?.overlayController?.beginModalPicker()
     }
 
-    func endModalPicker() {
-        coordinator?.overlayController?.endModalPicker()
+    func endModalPicker(resumeKeyboard: Bool = true) {
+        coordinator?.overlayController?.endModalPicker(resumeKeyboard: resumeKeyboard)
     }
 
     func showEmotePanel(_ emoteView: CommentEmotePanelView) {
@@ -223,7 +223,7 @@ struct CommentKeyboardAccessoryPresenter: UIViewRepresentable {
             super.didMoveToWindow()
             if window == nil {
                 if overlayController?.mode != .modalPicker {
-                    dismissOverlay(animated: false)
+                    dismissOverlay(animated: false, force: true)
                 }
             } else {
                 dockSlot.coordinator = self
@@ -269,10 +269,11 @@ struct CommentKeyboardAccessoryPresenter: UIViewRepresentable {
         }
 
         func tearDown() {
+            isPresented = false
             if dockSlot.coordinator === self {
                 dockSlot.coordinator = nil
             }
-            dismissOverlay(animated: false)
+            dismissOverlay(animated: false, force: true)
         }
 
         private func presentOverlayIfNeeded() {
@@ -310,15 +311,18 @@ struct CommentKeyboardAccessoryPresenter: UIViewRepresentable {
             controller.prepareForKeyboardPresentation()
         }
 
-        private func dismissOverlay(animated: Bool) {
+        private func dismissOverlay(animated: Bool, force: Bool = false) {
             guard let controller = overlayController else { return }
             controller.dismissOverlay(animated: animated) { [weak self, weak controller] in
-                guard let self, let controller, self.overlayController === controller, !self.isPresented else {
+                guard let controller else { return }
+                if !force {
+                    guard let self, self.overlayController === controller, !self.isPresented else {
+                        return
+                    }
+                } else if let self, self.overlayController !== controller {
                     return
                 }
-                if controller.presentingViewController != nil {
-                    controller.dismiss(animated: false)
-                }
+                controller.presentingViewController?.dismiss(animated: false)
             }
         }
 
@@ -421,6 +425,7 @@ final class CommentComposerOverlayController: UIViewController {
     private var modalResumeGraceUntil: CFTimeInterval = 0
     private var lastKnownKeyboardEndFrameInScreen: CGRect?
     private var fallbackTask: Task<Void, Never>?
+    private var transitionGeneration: UInt64 = 0
     private nonisolated(unsafe) var keyboardTokens: [NSObjectProtocol] = []
 
     override var childForStatusBarStyle: UIViewController? { presentingViewController }
@@ -615,6 +620,7 @@ final class CommentComposerOverlayController: UIViewController {
         }
         if case .emote = mode { return }
 
+        transitionGeneration &+= 1
         mode = .awaitingKeyboard
         panel.isHidden = false
         panel.isUserInteractionEnabled = true
@@ -651,6 +657,8 @@ final class CommentComposerOverlayController: UIViewController {
 
     func dismissOverlay(animated: Bool, completion: @escaping @MainActor () -> Void) {
         cancelFallback()
+        transitionGeneration &+= 1
+        let generation = transitionGeneration
         mode = .hidden
         mountedPanel?.endEditing(true)
         mountedPanel?.isUserInteractionEnabled = false
@@ -682,10 +690,11 @@ final class CommentComposerOverlayController: UIViewController {
             if emoteVisible {
                 self.mountedEmoteView?.alpha = 0
             }
-        } completion: { _ in
+        } completion: { [weak self, weak panel] _ in
             MainActor.assumeIsolated {
-                panel.transform = .identity
-                panel.isHidden = true
+                guard let self, self.mode == .hidden, self.transitionGeneration == generation else { return }
+                panel?.transform = .identity
+                panel?.isHidden = true
                 self.keyboardBackdrop.transform = .identity
                 self.setBackdropHeight(0)
                 self.mountedEmoteView?.isHidden = true
@@ -698,6 +707,7 @@ final class CommentComposerOverlayController: UIViewController {
 
     func beginModalPicker() {
         cancelFallback()
+        transitionGeneration &+= 1
         mode = .modalPicker
         setBackdropHeight(0)
         mountedEmoteView?.alpha = 0
@@ -709,9 +719,13 @@ final class CommentComposerOverlayController: UIViewController {
         panel.isHidden = true
     }
 
-    func endModalPicker() {
-        modalResumeGraceUntil = CACurrentMediaTime() + CommentKeyboardAccessoryPolicy.modalResumeHideGraceSeconds
+    func endModalPicker(resumeKeyboard: Bool = true) {
+        cancelFallback()
+        transitionGeneration &+= 1
+        guard mode == .modalPicker else { return }
         mode = .hidden
+        guard resumeKeyboard else { return }
+        modalResumeGraceUntil = CACurrentMediaTime() + CommentKeyboardAccessoryPolicy.modalResumeHideGraceSeconds
         prepareForKeyboardPresentation()
     }
 
@@ -734,6 +748,7 @@ final class CommentComposerOverlayController: UIViewController {
             view.bounds.height - view.safeAreaInsets.top - CommentKeyboardAccessoryPolicy.minimumPanelClearanceFromTop
         )
         let targetHeight = max(216, min(rawHeight, maxAllowed))
+        transitionGeneration &+= 1
         mode = .emote(height: targetHeight)
         setBackdropHeight(targetHeight + view.safeAreaInsets.bottom)
 
@@ -868,6 +883,7 @@ final class CommentComposerOverlayController: UIViewController {
     private func revealPanel(forKeyboardHeight height: CGFloat, duration: TimeInterval, curve: Int?) {
         guard let panel = mountedPanel, let panelBottomConstraint else { return }
         cancelFallback()
+        transitionGeneration &+= 1
         mode = .keyboard(height: height)
 
         let inset = max(height, view.safeAreaInsets.bottom)

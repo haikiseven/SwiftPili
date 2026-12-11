@@ -30,29 +30,46 @@ struct CommentSortBar: UIViewRepresentable {
 
 final class CommentSortControl: UIView {
     private let segments = UIStackView()
-    private let track = UIView()
-    private let indicator = UIView()
+    private let divider = UIView()
     private let menu = UIButton(type: .system)
     private let feedback = UISelectionFeedbackGenerator()
     private var selection: CommentSort = .top
     private var cinematic = false
     private var onSelect: ((CommentSort) -> Void)?
+    private var buttons: [UIButton] = []
     private var usesMenu: Bool { traitCollection.preferredContentSizeCategory.isAccessibilityCategory }
 
     init() {
         super.init(frame: .zero)
-        segments.spacing = 2
-        addSubview(track)
-        addSubview(indicator)
+        segments.axis = .horizontal
+        segments.alignment = .center
+        segments.spacing = 0
         addSubview(segments)
         addSubview(menu)
+
         menu.showsMenuAsPrimaryAction = true
         menu.accessibilityLabel = String(localized: "Comment Sort")
-        for sort in CommentSort.allCases {
+
+        divider.isUserInteractionEnabled = false
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            divider.widthAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            divider.heightAnchor.constraint(equalToConstant: 11),
+        ])
+
+        for (index, sort) in CommentSort.allCases.enumerated() {
+            if index > 0 {
+                segments.addArrangedSubview(divider)
+            }
             let button = UIButton(type: .system, primaryAction: UIAction { [weak self] _ in self?.select(sort) })
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            buttons.append(button)
             segments.addArrangedSubview(button)
         }
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: CommentSortControl, _) in self.render() }
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) { (self: CommentSortControl, _) in
+            self.render()
+        }
         render()
     }
 
@@ -65,11 +82,16 @@ final class CommentSortControl: UIView {
         guard didChangeSelection || self.cinematic != cinematic else { return }
         self.selection = selection
         self.cinematic = cinematic
-        render()
         if didChangeSelection && window != nil && !usesMenu && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.layoutIfNeeded()
+            UIView.transition(
+                with: segments,
+                duration: 0.16,
+                options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.render()
             }
+        } else {
+            render()
         }
     }
 
@@ -80,19 +102,29 @@ final class CommentSortControl: UIView {
     }
 
     private func render() {
-        track.backgroundColor = cinematic ? UIColor.white.withAlphaComponent(0.08) : .quaternarySystemFill
-        indicator.backgroundColor = cinematic ? UIColor.white.withAlphaComponent(0.18) : .secondarySystemGroupedBackground
-        for (sort, view) in zip(CommentSort.allCases, segments.arrangedSubviews) {
-            guard let button = view as? UIButton else { continue }
-            let font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .semibold, traitCollection: traitCollection)
-            let textFont = sort == selection ? font : UIFont.systemFont(ofSize: font.pointSize, weight: .medium)
+        divider.backgroundColor = cinematic
+            ? UIColor.white.withAlphaComponent(0.24)
+            : UIColor.separator.withAlphaComponent(0.55)
+
+        let baseFont = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .semibold, traitCollection: traitCollection)
+        let activeColor: UIColor = cinematic ? .white : .label
+        let inactiveColor: UIColor = cinematic
+            ? UIColor.white.withAlphaComponent(0.54)
+            : .secondaryLabel
+
+        for (index, (sort, button)) in zip(CommentSort.allCases, buttons).enumerated() {
+            let isSelected = sort == selection
+            let textFont = isSelected ? baseFont : UIFont.systemFont(ofSize: baseFont.pointSize, weight: .regular)
             var configuration = UIButton.Configuration.plain()
             configuration.attributedTitle = AttributedString(sort.label, attributes: AttributeContainer([.font: textFont]))
-            configuration.baseForegroundColor = sort == selection ? .label : .secondaryLabel
+            configuration.baseForegroundColor = isSelected ? activeColor : inactiveColor
             configuration.titleLineBreakMode = .byTruncatingTail
-            configuration.contentInsets = .init(top: 3, leading: 12, bottom: 3, trailing: 12)
+            let leading: CGFloat = index == 0 ? 4 : 9
+            let trailing: CGFloat = index == CommentSort.allCases.count - 1 ? 2 : 9
+            configuration.contentInsets = .init(top: 6, leading: leading, bottom: 6, trailing: trailing)
             button.configuration = configuration
-            if sort == selection { button.accessibilityTraits.insert(.selected) }
+            button.updateConfiguration()
+            if isSelected { button.accessibilityTraits.insert(.selected) }
             else { button.accessibilityTraits.remove(.selected) }
         }
         if usesMenu {
@@ -104,8 +136,6 @@ final class CommentSortControl: UIView {
             })
         }
         menu.isHidden = !usesMenu
-        track.isHidden = usesMenu
-        indicator.isHidden = usesMenu
         segments.isHidden = usesMenu
         invalidateIntrinsicContentSize()
         setNeedsLayout()
@@ -115,21 +145,13 @@ final class CommentSortControl: UIView {
         if usesMenu {
             return CGSize(width: menu.intrinsicContentSize.width, height: max(44, menu.intrinsicContentSize.height))
         }
-        let font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .semibold, traitCollection: traitCollection)
-        let widths = CommentSort.allCases.map { ceil(($0.label as NSString).size(withAttributes: [.font: font]).width) + 24 }
-        return CGSize(width: widths.reduce(0, +) + 7, height: max(31, ceil(font.lineHeight) + 11))
+        let fitted = segments.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        return CGSize(width: ceil(fitted.width), height: max(32, ceil(fitted.height)))
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         menu.frame = bounds
-        track.frame = bounds
-        track.layer.cornerRadius = bounds.height / 2
-        segments.frame = bounds.insetBy(dx: 2.5, dy: 2.5)
-        segments.layoutIfNeeded()
-        if let index = CommentSort.allCases.firstIndex(of: selection) {
-            indicator.frame = segments.convert(segments.arrangedSubviews[index].frame, to: self)
-            indicator.layer.cornerRadius = indicator.bounds.height / 2
-        }
+        segments.frame = bounds
     }
 }

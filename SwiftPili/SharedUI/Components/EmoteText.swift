@@ -125,18 +125,23 @@ extension UIFont {
 }
 
 extension UIImage {
-    @MainActor private static var commentEmoteBoxCache: [Int: UIImage] = [:]
+    @MainActor private static let commentEmoteBoxCache = NSMapTable<UIImage, NSMutableDictionary>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: [.strongMemory]
+    )
 
     @MainActor
     func fittedInCommentEmoteBox(side: CGFloat) -> UIImage {
+        guard size.width > 0, size.height > 0, side > 0,
+              size.width.isFinite, size.height.isFinite, side.isFinite else {
+            return self
+        }
         if abs(size.width - side) < 0.5 && abs(size.height - side) < 0.5 {
             return self
         }
-        var hasher = Hasher()
-        hasher.combine(ObjectIdentifier(self))
-        hasher.combine(Int((side * 10).rounded()))
-        let cacheKey = hasher.finalize()
-        if let cached = Self.commentEmoteBoxCache[cacheKey] {
+        let sideKey = NSNumber(value: Int((side * 10).rounded()))
+        if let perImage = Self.commentEmoteBoxCache.object(forKey: self),
+           let cached = perImage[sideKey] as? UIImage {
             return cached
         }
         let ratio = side / max(size.width, size.height)
@@ -149,10 +154,17 @@ extension UIImage {
         let rendered = UIGraphicsImageRenderer(size: box, format: format).image { _ in
             draw(in: CGRect(x: (side - width) / 2, y: (side - height) / 2, width: width, height: height))
         }
-        if Self.commentEmoteBoxCache.count >= 256 {
-            Self.commentEmoteBoxCache.removeAll(keepingCapacity: true)
+        let perImage: NSMutableDictionary
+        if let existing = Self.commentEmoteBoxCache.object(forKey: self) {
+            perImage = existing
+        } else {
+            perImage = NSMutableDictionary()
+            Self.commentEmoteBoxCache.setObject(perImage, forKey: self)
         }
-        Self.commentEmoteBoxCache[cacheKey] = rendered
+        if perImage.count >= 8 {
+            perImage.removeAllObjects()
+        }
+        perImage[sideKey] = rendered
         return rendered
     }
 }

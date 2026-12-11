@@ -78,6 +78,7 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
     private var packages: [Package] = []
     private var selectedIndex = 0
     private var hasLoaded = false
+    private var loadGeneration: UInt64 = 0
     private var loadTask: Task<Void, Never>?
     private var loadError: String?
 
@@ -146,6 +147,7 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
     }
 
     func cancelLoading() {
+        loadGeneration &+= 1
         loadTask?.cancel()
         loadTask = nil
     }
@@ -328,11 +330,18 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
         loadError = nil
         updateFeedback()
 
+        loadGeneration &+= 1
+        let generation = loadGeneration
         loadTask = Task { [weak self] in
+            defer {
+                if let self, self.loadGeneration == generation {
+                    self.loadTask = nil
+                    self.updateFeedback()
+                }
+            }
             do {
                 let panel = try await CommentAPI.getEmotePanel()
-                guard let self, !Task.isCancelled, self.lifetimeIsCurrent else { return }
-                self.loadTask = nil
+                guard let self, !Task.isCancelled, self.loadGeneration == generation, self.lifetimeIsCurrent else { return }
                 if let received = panel.packages {
                     let nonEmpty = received.filter { !($0.emote ?? []).isEmpty }
                     self.packages = nonEmpty
@@ -346,14 +355,11 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
                 } else {
                     self.loadError = String(localized: "Could not load stickers")
                 }
-                self.updateFeedback()
             } catch {
-                guard let self, !Task.isCancelled, self.lifetimeIsCurrent else { return }
-                self.loadTask = nil
+                guard let self, !Task.isCancelled, self.loadGeneration == generation, self.lifetimeIsCurrent else { return }
                 if !(error is CancellationError), (error as? BiliError)?.isCancellation != true {
                     self.loadError = error.localizedDescription
                 }
-                self.updateFeedback()
             }
         }
         updateFeedback()

@@ -69,6 +69,7 @@ struct CommentComposerBar: View {
             uploadScope: uploadScope,
             isInteractionCurrent: isInteractionCurrent,
             savedSelection: selection?.wrappedValue,
+            readPictures: { pictures },
             onTextChange: { value in
                 guard isInteractionCurrent(), uploadScope?.isCurrent() ?? true, text != value else { return }
                 text = value
@@ -129,6 +130,7 @@ struct CommentComposerPanelConfiguration {
     let uploadScope: CommentComposerUploadScope?
     let isInteractionCurrent: () -> Bool
     let savedSelection: NSRange?
+    let readPictures: () -> [ComposedPicture]
     let onTextChange: (String) -> Void
     let onPicturesChange: ([ComposedPicture]) -> Void
     let onSelectionChange: (NSRange) -> Void
@@ -222,6 +224,8 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     private var isSynchronizingText = false
     private var savedSelection: NSRange?
     private var legacyIsUploading = false
+    private var legacyUploadTask: Task<Void, Never>?
+    private var legacyUploadID: UUID?
 
     private var emotePanelView: CommentEmotePanelView?
     private var emoteLoadTasks: [String: Task<Void, Never>] = [:]
@@ -292,6 +296,7 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     }
 
     deinit {
+        legacyUploadTask?.cancel()
         if let windowKeyObserver {
             NotificationCenter.default.removeObserver(windowKeyObserver)
         }
@@ -735,7 +740,8 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     }
 
     private func handleContextChange(_ next: CommentComposerPanelConfiguration) {
-        cancelModals()
+        cancelLegacyUpload()
+        cancelModals(resumeKeyboard: next.autoFocusOnAppear)
         closeMentionTray()
         dismissedMentionLocation = nil
         cancelEmoteLoads()
@@ -773,7 +779,7 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
 
     private var canSend: Bool {
         guard let config, canInteract else { return false }
-        let hasText = !config.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !currentPlainText().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return (hasText || !config.pictures.isEmpty)
             && !isUploading
             && !config.isCoolingDown
@@ -882,6 +888,7 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     }
 
     func tearDown() {
+        cancelLegacyUpload()
         dismissInput()
         cancelEmoteLoads()
         emotePanelView?.cancelLoading()
@@ -1200,30 +1207,104 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         config.onPicturesChange(updated)
     }
 
+    @MainActor
+    private final class UploadPictureTarget {
+        private let read: () -> [ComposedPicture]
+        private let write: ([ComposedPicture]) -> Void
+        private let isStillCurrent: () -> Bool
+
+        init(
+            read: @escaping () -> [ComposedPicture],
+            write: @escaping ([ComposedPicture]) -> Void,
+            isStillCurrent: @escaping () -> Bool
+        ) {
+            self.read = read
+            self.write = write
+            self.isStillCurrent = isStillCurrent
+        }
+
+        var count: Int { read().count }
+        var canContinue: Bool { isStillCurrent() }
+
+        func append(_ picture: ComposedPicture) {
+            var updated = read()
+            guard updated.count < 9 else { return }
+            updated.append(picture)
+            write(updated)
+        }
+    }
+
+    private func syncPhotoStrip() {
+        photoStrip.update(
+            pictures: config?.pictures ?? [],
+            isUploading: isUploading,
+            isEnabled: canInteract
+        )
+        updateEditorTopSpacing()
+    }
+
+    private func cancelLegacyUpload() {
+        legacyUploadID = nil
+        legacyUploadTask?.cancel()
+        legacyUploadTask = nil
+        if legacyIsUploading {
+            legacyIsUploading = false
+            syncPhotoStrip()
+            updateToolbarButtons()
+        }
+    }
+
     private func startPhotoUpload(_ results: [PHPickerResult], origin: CommentComposerUploadOwner.Context?) {
         guard let config, config.isInteractionCurrent(), !isUploading else { return }
+        let providers = results.map { CommentUploadImage.SendableProvider($0.itemProvider) }
+        let target = UploadPictureTarget(
+            read: config.readPictures,
+            write: config.onPicturesChange,
+            isStillCurrent: config.isInteractionCurrent
+        )
         if let scope = config.uploadScope {
             guard let origin, let batch = scope.prepare(origin: origin) else { return }
             let task = Task { @MainActor [weak self] in
                 defer {
                     scope.owner.finish(batch)
+                    self?.syncPhotoStrip()
                     self?.updateToolbarButtons()
                 }
-                await self?.uploadProviders(results.map(\.itemProvider), admitted: { scope.admits(batch) }) { message in
+                await Self.uploadProviders(
+                    providers,
+                    target: target,
+                    admitted: { scope.admits(batch) }
+                ) { message in
                     scope.owner.setError(message, for: batch)
                     self?.presentErrorAlert(message)
                 }
             }
             scope.owner.attach(task, to: batch)
         } else {
+            legacyUploadTask?.cancel()
+            let uploadID = UUID()
+            legacyUploadID = uploadID
             legacyIsUploading = true
+            syncPhotoStrip()
             updateToolbarButtons()
-            Task { @MainActor [weak self] in
+            legacyUploadTask = Task { @MainActor [weak self] in
                 defer {
-                    self?.legacyIsUploading = false
-                    self?.updateToolbarButtons()
+                    if let self, self.legacyUploadID == uploadID {
+                        self.legacyUploadID = nil
+                        self.legacyUploadTask = nil
+                        self.legacyIsUploading = false
+                        self.syncPhotoStrip()
+                        self.updateToolbarButtons()
+                    }
                 }
-                await self?.uploadProviders(results.map(\.itemProvider), admitted: { self?.config?.isInteractionCurrent() == true }) { message in
+                await Self.uploadProviders(
+                    providers,
+                    target: target,
+                    admitted: { [weak self] in
+                        guard let self, self.legacyUploadID == uploadID else { return false }
+                        return target.canContinue
+                    }
+                ) { message in
                     self?.presentErrorAlert(message)
                 }
             }
@@ -1231,27 +1312,26 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         updateToolbarButtons()
     }
 
-    private func uploadProviders(
-        _ providers: [NSItemProvider],
+    private static func uploadProviders(
+        _ providers: [CommentUploadImage.SendableProvider],
+        target: UploadPictureTarget,
         admitted: () -> Bool,
         onError: (String) -> Void
     ) async {
         for provider in providers {
-            guard !Task.isCancelled, admitted(), (config?.pictures.count ?? 0) < 9 else { return }
+            guard !Task.isCancelled, admitted(), target.count < 9 else { return }
             do {
-                let data = try await CommentUploadImage.read(CommentUploadImage.SendableProvider(provider))
+                let data = try await CommentUploadImage.read(provider)
                 guard !Task.isCancelled, admitted() else { return }
                 let prepared = try await CommentUploadImage.prepare(data)
                 guard !Task.isCancelled, admitted() else { return }
                 let result = try await UploadAPI.uploadImage(prepared.data)
-                guard !Task.isCancelled, admitted(), let current = config?.pictures, current.count < 9 else { return }
-                var updated = current
-                updated.append(ComposedPicture(
+                guard !Task.isCancelled, admitted(), target.count < 9 else { return }
+                target.append(ComposedPicture(
                     imgSrc: result.imageUrl,
                     width: result.imageWidth ?? prepared.width,
                     height: result.imageHeight ?? prepared.height
                 ))
-                config?.onPicturesChange(updated)
             } catch {
                 guard !Task.isCancelled, admitted(),
                       !(error is CancellationError),
@@ -1274,11 +1354,15 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         presenter.present(alert, animated: true)
     }
 
-    private func cancelModals() {
+    private func cancelModals(resumeKeyboard: Bool = false) {
+        let hadModal = activePhotoPicker != nil || activeModalSession != nil
         activePhotoPicker?.cancel()
         activePhotoPicker = nil
         activeModalSession?.cancel()
         activeModalSession = nil
+        if hadModal {
+            dockSlot?.endModalPicker(resumeKeyboard: resumeKeyboard)
+        }
     }
 
     private func captureAccountReceipt() -> CommentEditingPickerReceipt {
@@ -1434,10 +1518,7 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         if clamped.length > 0 {
             deleteRange = clamped
         } else if clamped.location > 0 {
-            let endUTF16 = String.Index(utf16Offset: clamped.location, in: current)
-            let prevCharStart = current.index(before: endUTF16)
-            let startOffset = prevCharStart.utf16Offset(in: current)
-            deleteRange = NSRange(location: startOffset, length: clamped.location - startOffset)
+            deleteRange = ns.rangeOfComposedCharacterSequence(at: clamped.location - 1)
         } else {
             return
         }
@@ -1626,7 +1707,11 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         }
         applyRichFormattingIfNeeded()
         updateTextViewHeight()
-        publishTextChange()
+        if textView.markedTextRange != nil {
+            updateToolbarButtons()
+        } else {
+            publishTextChange()
+        }
         syncMentionTrayWithCaret()
     }
 

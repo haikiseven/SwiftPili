@@ -348,7 +348,7 @@ private extension UIKitCommentFeedViewController {
         case .footer, .skeleton: isItem = false; nativeItem = nil
         }
         if let nativeItem, let row = nativeItem.makeNativeRow?() {
-            let gap: CGFloat = config.itemSpacing <= 10 ? 8 : 10
+            let gap: CGFloat = config.itemSpacing <= 10 ? 10 : 14
             let usesDividers = isItem && config.showsItemDividers
             let divider = usesDividers && nativeItem.id != orderedItemIDs.last
             cell.contentConfiguration = NativeCommentCellConfiguration(
@@ -357,7 +357,14 @@ private extension UIKitCommentFeedViewController {
                     if let action = self?.hostEnvironment.openURL { action(url) }
                     else { UIApplication.shared.open(url) }
                 },
-                openProfile: { [weak self] mid in self?.hostEnvironment.coordinator?.navigate(to: .userSpace(mid)) },
+                openProfile: { [weak self] mid in
+                    if Int(row.comment.member.mid) == mid {
+                        UserSpaceSeedCache.seedProfile(
+                            mid: mid, name: row.comment.member.uname, face: row.comment.member.avatar
+                        )
+                    }
+                    self?.hostEnvironment.coordinator?.navigate(to: .userSpace(mid))
+                },
                 highlighted: config.highlightedItemID == nativeItem.id,
                 divider: divider, dividerInset: config.dividerLeadingInset,
                 topInset: usesDividers && nativeItem.id != orderedItemIDs.first ? gap : 0,

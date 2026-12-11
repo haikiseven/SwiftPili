@@ -209,13 +209,13 @@ extension CommentThreadHeader {
         row.alignment = .firstBaseline
         let divider = UIView()
         divider.backgroundColor = .separator
-        divider.alpha = 0.45
+        divider.alpha = 0.24
         divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
         let stack = UIStackView(arrangedSubviews: [divider, row])
         stack.axis = .vertical
         stack.spacing = 12
         stack.isLayoutMarginsRelativeArrangement = true
-        stack.directionalLayoutMargins = .init(top: 4, leading: 0, bottom: 4, trailing: 0)
+        stack.directionalLayoutMargins = .init(top: 6, leading: 0, bottom: 6, trailing: 0)
         return stack
     }
 }

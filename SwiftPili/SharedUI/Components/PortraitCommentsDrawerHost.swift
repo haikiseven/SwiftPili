@@ -262,14 +262,12 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         new.drawerController.host = self
         applyInterfaceStyle(new.interfaceStyle)
 
-        // If the underlying video changed while closed (e.g. vertical swipe to another video),
+        // If the underlying video changed (e.g. vertical swipe or episode switch),
         // evict the stale hosted view so the new video gets a fresh comment drawer.
+        var evictedForContentChange = false
         if let mountedKey = mountedContentKey, mountedKey != new.contentKey {
-            if !new.isPresented {
-                evictHost()
-            } else {
-                evictHost()
-            }
+            evictHost()
+            evictedForContentChange = true
         }
 
         let wasPresented = lastPresented
@@ -279,8 +277,13 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
             present()
         } else if !new.isPresented && wasPresented {
             dismissDrawer(notifyBinding: false)
-        } else if isShown, !isAnimating, !isDragging, let host {
-            host.rootView = new.contentBuilder()
+        } else if new.isPresented {
+            if evictedForContentChange || host == nil {
+                mountHostIfNeeded(new)
+                view.layoutIfNeeded()
+            } else if isShown, !isAnimating, !isDragging, let host {
+                host.rootView = new.contentBuilder()
+            }
         }
     }
 
@@ -327,17 +330,11 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
     // MARK: - Host Lifecycle
 
     private func applyInterfaceStyle(_ style: UIUserInterfaceStyle) {
-        let resolved: UIUserInterfaceStyle
-        if style == .unspecified {
-            resolved = UIScreen.main.traitCollection.userInterfaceStyle
-        } else {
-            resolved = style
+        if drawerContainer.overrideUserInterfaceStyle != style {
+            drawerContainer.overrideUserInterfaceStyle = style
         }
-        if drawerContainer.overrideUserInterfaceStyle != resolved {
-            drawerContainer.overrideUserInterfaceStyle = resolved
-        }
-        if let host, host.overrideUserInterfaceStyle != resolved {
-            host.overrideUserInterfaceStyle = resolved
+        if let host, host.overrideUserInterfaceStyle != style {
+            host.overrideUserInterfaceStyle = style
         }
     }
 
@@ -348,7 +345,7 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         controller.safeAreaRegions.remove(.keyboard)
         controller.view.backgroundColor = .systemBackground
         controller.view.translatesAutoresizingMaskIntoConstraints = false
-        applyInterfaceStyle(props.interfaceStyle)
+        controller.overrideUserInterfaceStyle = props.interfaceStyle
 
         addChild(controller)
         drawerContainer.insertSubview(controller.view, belowSubview: grabberView)
@@ -361,6 +358,7 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         controller.didMove(toParent: self)
         host = controller
         mountedContentKey = props.contentKey
+        applyInterfaceStyle(props.interfaceStyle)
         return true
     }
 
@@ -551,18 +549,22 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         let velocity = pan.velocity(in: drawerContainer)
         guard abs(velocity.y) > abs(velocity.x) else { return false }
 
+        let allowsDismiss = props?.drawerController.allowsInteractiveDismissal ?? true
         let location = pan.location(in: drawerContainer)
         let inHeader = location.y <= Self.headerDragZoneHeight
         if inHeader {
             dragStartedInHeader = true
             trackedScrollView = nil
-            // Allow dragging down anytime in header, or dragging up when in compact detent.
-            return velocity.y > 0 || !isExpanded
+            // Allow dragging down only when interactive dismissal is allowed or collapsing from expanded detent,
+            // and allow dragging up when in compact detent.
+            if velocity.y > 0 {
+                return allowsDismiss || isExpanded
+            }
+            return !isExpanded
         }
 
         // Outside header: only drag downward when the inner scroll view is at top.
-        guard velocity.y > 0,
-              props?.drawerController.allowsInteractiveDismissal == true else { return false }
+        guard velocity.y > 0, allowsDismiss else { return false }
 
         let scrollView = findScrollView(under: location, in: drawerContainer)
         if let scrollView {
@@ -603,10 +605,15 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         case .changed:
             guard isDragging else { return }
             let rawY = pan.translation(in: view).y
+            let allowsDismiss = props?.drawerController.allowsInteractiveDismissal ?? true
             if rawY >= 0 {
                 drawerContainer.transform = CGAffineTransform(translationX: 0, y: rawY)
-                let progress = min(1, rawY / max(hiddenOffset * 0.65, 220))
-                scrimView.alpha = Self.maxScrimAlpha * (1 - progress)
+                if allowsDismiss {
+                    let progress = min(1, rawY / max(hiddenOffset * 0.65, 220))
+                    scrimView.alpha = Self.maxScrimAlpha * (1 - progress)
+                } else {
+                    scrimView.alpha = Self.maxScrimAlpha
+                }
             } else if !isExpanded && dragStartedInHeader {
                 // Smooth rubber-band upward preview before snapping to expanded detent.
                 let maxLift = max(0, topInset(expanded: false) - topInset(expanded: true))
@@ -622,6 +629,7 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
             guard isDragging else { return }
             let rawY = pan.translation(in: view).y
             let velocityY = pan.velocity(in: view).y
+            let allowsDismiss = props?.drawerController.allowsInteractiveDismissal ?? true
             isDragging = false
             trackedScrollView = nil
 
@@ -633,9 +641,9 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
                 }
 
                 // Dragged downward from expanded detent:
-                // Fast flick or deep drag dismisses outright; moderate drag snaps back to compact.
+                // Fast flick or deep drag dismisses outright when allowed; moderate drag (or disallowed dismissal) snaps back to compact.
                 if isExpanded && (rawY > 60 || velocityY > 520) {
-                    if rawY > 220 || velocityY > 1150 {
+                    if allowsDismiss && (rawY > 220 || velocityY > 1150) {
                         dismissDrawer(notifyBinding: true, initialVelocity: min(4, max(0, velocityY / 500)))
                     } else {
                         setExpanded(false, animated: true)
@@ -643,8 +651,8 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
                     return
                 }
 
-                // Dragged downward from compact detent -> dismiss if past threshold.
-                if !isExpanded && (rawY > 88 || velocityY > 620) {
+                // Dragged downward from compact detent -> dismiss if past threshold and allowed.
+                if !isExpanded && allowsDismiss && (rawY > 88 || velocityY > 620) {
                     dismissDrawer(notifyBinding: true, initialVelocity: min(4, max(0, velocityY / 500)))
                     return
                 }

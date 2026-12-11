@@ -125,6 +125,14 @@ final class CommentThreadStore {
         self.requests = requests
     }
 
+    nonisolated deinit {
+        if let drafts {
+            Task { @MainActor in
+                drafts.retire()
+            }
+        }
+    }
+
     func beginReply(to target: CommentResult.CommentItem?, in context: Context) {
         guard bindOpenedSource(context) else { return }
         setReplyTarget(target, in: context)

@@ -112,7 +112,7 @@ private final class CommentLiteActionButton: UIControl {
     private var lastTitle: String?
     private var lastTint: UIColor?
 
-    init(trailingSymbol: Bool = false) {
+    init(trailingSymbol: Bool = false, hugsContent: Bool = true) {
         self.trailingSymbol = trailingSymbol
         super.init(frame: .zero)
         isAccessibilityElement = true
@@ -132,6 +132,7 @@ private final class CommentLiteActionButton: UIControl {
 
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         if trailingSymbol {
             rowStack.addArrangedSubview(titleLabel)
@@ -146,7 +147,9 @@ private final class CommentLiteActionButton: UIControl {
         topConstraint = rowStack.topAnchor.constraint(equalTo: topAnchor, constant: vPad)
         leadingConstraint = rowStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 0)
         bottomConstraint = rowStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: trailingSymbol ? 0 : -vPad)
-        trailingConstraint = rowStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: 0)
+        trailingConstraint = hugsContent
+            ? rowStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: 0)
+            : rowStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: 0)
         NSLayoutConstraint.activate([topConstraint, leadingConstraint, bottomConstraint, trailingConstraint])
 
         addTarget(self, action: #selector(handleTap), for: .touchUpInside)
@@ -362,7 +365,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
     // Persistent reusable view hierarchy (allocated ONCE per cell, never torn down on recycle)
     private let stack = UIStackView()
-    private let collapsedButton = CommentLiteActionButton(trailingSymbol: false)
+    private let collapsedButton = CommentLiteActionButton(trailingSymbol: false, hugsContent: false)
     private let bodyRow = UIStackView()
     private let avatar = UIButton(type: .system)
     private let avatarImage = UIImageView()
@@ -402,7 +405,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         NativeCommentMessage(),
     ]
     private let repliesExtrasStack = UIStackView()
-    private let allRepliesButton = CommentLiteActionButton(trailingSymbol: true)
+    private let allRepliesButton = CommentLiteActionButton(trailingSymbol: true, hugsContent: false)
 
     private let divider = UIView()
     private let highlight = UIView()
@@ -439,13 +442,17 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        videoPreviewTask?.cancel()
+    }
+
     private func buildPersistentHierarchy() {
         stack.axis = .vertical
         stack.isLayoutMarginsRelativeArrangement = true
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         divider.backgroundColor = .separator
-        divider.alpha = 0.45
+        divider.alpha = 0.24
         divider.translatesAutoresizingMaskIntoConstraints = false
 
         highlight.accessibilityIdentifier = "comment.highlight"
@@ -513,7 +520,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         ])
 
         let authorSpacer = UIView()
-        authorSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        authorSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+        authorSpacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
         authorRow.axis = .horizontal
         authorRow.alignment = .center
         authorRow.spacing = 6
@@ -549,7 +557,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         upLikedTag.spacing = 3
         upLikedTag.isLayoutMarginsRelativeArrangement = true
         upLikedTag.directionalLayoutMargins = .init(top: 2, leading: 6, bottom: 2, trailing: 6)
-        upLikedTag.layer.cornerRadius = 8
+        upLikedTag.layer.cornerRadius = AppRadius.badge
         upLikedTag.layer.cornerCurve = .continuous
         upLikedTag.addArrangedSubview(upLikedIcon)
         upLikedTag.addArrangedSubview(upLikedLabel)
@@ -564,19 +572,22 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         extrasStack.isHidden = true
 
         // Reactions bar
+        let reactionsSpacer = UIView()
+        reactionsSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+        reactionsSpacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
         reactionsRow.axis = .horizontal
         reactionsRow.alignment = .center
         reactionsRow.spacing = 20
         reactionsRow.addArrangedSubview(likeButton)
         reactionsRow.addArrangedSubview(dislikeButton)
         reactionsRow.addArrangedSubview(replyButton)
-        reactionsRow.addArrangedSubview(UIView())
+        reactionsRow.addArrangedSubview(reactionsSpacer)
 
         // Inline replies preview box (persistent 3-slot pool)
         repliesBox.axis = .vertical
-        repliesBox.spacing = 5
+        repliesBox.spacing = 7
         repliesBox.isLayoutMarginsRelativeArrangement = true
-        repliesBox.directionalLayoutMargins = .init(top: 7, leading: 10, bottom: 7, trailing: 10)
+        repliesBox.directionalLayoutMargins = .init(top: 10, leading: 12, bottom: 10, trailing: 12)
         styleInset(repliesBox)
         for slot in previewSlots {
             slot.isHidden = true
@@ -611,6 +622,10 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil {
+            videoPreviewTask?.cancel()
+            videoPreviewTask = nil
+        }
         syncRefinement()
         presentPendingReportResult()
     }
@@ -652,7 +667,28 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, observationGeneration == generation else { return }
-                refresh()
+                let oldCollapsed = self.isCurrentlyCollapsed
+                let oldMediaCount = self.currentMediaCount
+                let oldHasPoll = self.currentHasPoll
+                let oldHasNote = self.currentHasNote
+                let oldShownReplies = self.currentShownReplyCount
+                let oldHasRareExtras = self.currentHasRareReplyExtras
+                let oldShowsAllReplies = self.currentShowsAllReplies
+                let oldHasAI = self.activeAssessment != nil
+                let oldReplyExtrasCount = self.repliesExtrasStack.arrangedSubviews.count
+                self.refresh()
+                if oldCollapsed != self.isCurrentlyCollapsed
+                    || oldMediaCount != self.currentMediaCount
+                    || oldHasPoll != self.currentHasPoll
+                    || oldHasNote != self.currentHasNote
+                    || oldShownReplies != self.currentShownReplyCount
+                    || oldHasRareExtras != self.currentHasRareReplyExtras
+                    || oldShowsAllReplies != self.currentShowsAllReplies
+                    || oldHasAI != (self.activeAssessment != nil)
+                    || oldReplyExtrasCount != self.repliesExtrasStack.arrangedSubviews.count {
+                    Self.invalidateCachedHeights(for: self.comment.rpid)
+                    self.invalidateFittedSize()
+                }
             }
         }
     }
@@ -708,6 +744,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
                 self.revealedLocal = true
                 Self.invalidateCachedHeights(for: self.comment.rpid)
                 self.refresh()
+                self.invalidateFittedSize()
             }
             clearMediaAndPreviewsForCollapse()
             presentPendingReportResult()
@@ -729,6 +766,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
                 self.revealedAI = true
                 Self.invalidateCachedHeights(for: self.comment.rpid)
                 self.refresh()
+                self.invalidateFittedSize()
             }
             clearMediaAndPreviewsForCollapse()
             presentPendingReportResult()
@@ -751,6 +789,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             slot.prepareForReuse()
             slot.isHidden = true
         }
+        UIKitCoverPipeline.cancel(on: avatarImage, activeRequest: &avatarRequest)
         UIKitCoverPipeline.cancel(on: ornamentImageView, activeRequest: &ornamentRequest)
         ornamentImageView.isHidden = true
         activeAssessment = nil
@@ -815,10 +854,11 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
         let targetSpacing = row.avatarSpacing
         if bodyRow.spacing != targetSpacing { bodyRow.spacing = targetSpacing }
-        let colSpacing: CGFloat = row.isThreadReply ? 4 : 3
+        let colSpacing: CGFloat = row.isThreadReply ? 5 : 4
         if columnStack.spacing != colSpacing { columnStack.spacing = colSpacing }
-        columnStack.setCustomSpacing(row.isThreadReply ? 6 : 4, after: headerStack)
-        columnStack.setCustomSpacing(row.isThreadReply ? 7 : 5, after: primaryMessage)
+        columnStack.setCustomSpacing(6, after: headerStack)
+        columnStack.setCustomSpacing(8, after: primaryMessage)
+        columnStack.setCustomSpacing(8, after: reactionsRow)
 
         // 1. Author Header
         configureAuthorHeader(ai: ai, accent: accent, actionFont: actionFont)
@@ -971,7 +1011,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         if let note = comment.content.richText?.note,
            let url = note.clickUrl.flatMap(URL.init(string:)) {
             let title = [String(localized: "View Full Note"), note.lastMtimeText].compactMap { $0 }.joined(separator: " · ")
-            let noteButton = CommentLiteActionButton(trailingSymbol: false)
+            let noteButton = CommentLiteActionButton(trailingSymbol: false, hugsContent: false)
             styleInset(noteButton)
             noteButton.configure(
                 title: title,
@@ -1088,12 +1128,13 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             let filtered = filter.matchComment(mid: reply.mid, content: reply.content.displayMessage) != nil
             if filtered, !revealedPreviews.contains(reply.rpid) {
                 if filter.collapseFilteredComments {
-                    let btn = CommentLiteActionButton(trailingSymbol: false)
+                    let btn = CommentLiteActionButton(trailingSymbol: false, hugsContent: false)
                     btn.configure(title: Self.localizedLocalFiltered, symbol: "eye.slash", font: actionFont, color: accent, horizontalPadding: 4) { [weak self] in
                         guard let self else { return }
                         self.revealedPreviews.insert(reply.rpid)
                         Self.invalidateCachedHeights(for: self.comment.rpid)
                         self.refresh()
+                        self.invalidateFittedSize()
                     }
                     repliesExtrasStack.addArrangedSubview(btn)
                     hasRareExtras = true
@@ -1101,7 +1142,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             } else if aiEnabled,
                       engine.config.mode == .autoCollapse,
                       engine.assessment(for: reply, upMid: row.upMid, revision: replyRevisions[reply.rpid])?.matches(engine.config) == true {
-                let btn = CommentLiteActionButton(trailingSymbol: false)
+                let btn = CommentLiteActionButton(trailingSymbol: false, hugsContent: false)
                 btn.configure(title: Self.localizedSuspectedAIReply, symbol: "sparkles", font: actionFont, color: accent, horizontalPadding: 4) { [weak self] in
                     self?.openReply(reply.rpid)
                 }
@@ -1179,6 +1220,12 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         }
         if let poll = polls[item.rpid], poll.id == id { return poll }
         let poll = NativeCommentPollView(id: id, initialTitle: vote.title)
+        let rowRpid = comment.rpid
+        poll.onHeightChange = { [weak self] in
+            guard let self, self.comment.rpid == rowRpid else { return }
+            Self.invalidateCachedHeights(for: rowRpid)
+            self.invalidateFittedSize()
+        }
         polls[item.rpid] = poll
         return poll
     }
@@ -1225,7 +1272,6 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             placeholder.isHidden = false
             Self.invalidateCachedHeights(for: rpid)
             self.invalidateFittedSize()
-            self.invalidateCollectionViewLayoutIfNeeded()
         }
         return true
     }
@@ -1363,14 +1409,15 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
     func fittedSize(for width: CGFloat) -> CGSize {
         if let fittedSize, fittedSize.width == width { return fittedSize.size }
-        let key = heightCacheKey(for: width)
-        if let cachedHeight = Self.heightCache[key] {
+        let bypassHeightCache = currentHasPoll || !polls.isEmpty
+        let key = bypassHeightCache ? nil : heightCacheKey(for: width)
+        if let key, let cachedHeight = Self.heightCache[key] {
             let colW = columnWidth(total: width)
             if let grid, !grid.isHidden { grid.updateAvailableWidth(colW) }
             if !isCurrentlyCollapsed {
                 primaryMessage.prepareForFitting(width: colW)
                 if !repliesBox.isHidden {
-                    let replyWidth = max(1, colW - 20)
+                    let replyWidth = max(1, colW - 24)
                     for slot in previewSlots where !slot.isHidden {
                         slot.prepareForFitting(width: replyWidth)
                     }
@@ -1387,10 +1434,12 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         )
         if size.height.isFinite, size.height > 0, size.height < UIView.layoutFittingExpandedSize.height {
             fittedSize = (width, size)
-            if Self.heightCache.count >= 512 {
-                Self.heightCache.removeAll(keepingCapacity: true)
+            if let key {
+                if Self.heightCache.count >= 512 {
+                    Self.heightCache.removeAll(keepingCapacity: true)
+                }
+                Self.heightCache[key] = size.height
             }
-            Self.heightCache[key] = size.height
         }
         return size
     }
@@ -1398,6 +1447,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     private func invalidateFittedSize() {
         fittedSize = nil
         invalidateIntrinsicContentSize()
+        invalidateCollectionViewLayoutIfNeeded()
     }
 
     override func systemLayoutSizeFitting(_ targetSize: CGSize, withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
@@ -1408,7 +1458,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             if !isCurrentlyCollapsed {
                 primaryMessage.prepareForFitting(width: width)
                 if !repliesBox.isHidden {
-                    let replyWidth = max(1, width - 20)
+                    let replyWidth = max(1, width - 24)
                     for slot in previewSlots where !slot.isHidden {
                         slot.prepareForFitting(width: replyWidth)
                     }
@@ -1428,9 +1478,13 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     }
 
     private func styleInset(_ view: UIView) {
-        view.layer.cornerRadius = AppRadius.control
+        view.layer.cornerRadius = AppRadius.card
         view.layer.cornerCurve = .continuous
-        view.backgroundColor = UIColor(AppFill.nested)
+        view.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.06)
+                : .secondarySystemBackground
+        }
     }
 }
 
@@ -1525,8 +1579,8 @@ private extension NativeCommentRow {
             field.autocapitalizationType = .none
             field.autocorrectionType = .no
         }
-        func add(regex: Bool) {
-            guard let value = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return }
+        func add(regex: Bool, from alert: UIAlertController?) {
+            guard let value = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return }
             if regex, (try? NSRegularExpression(pattern: value)) == nil {
                 scheduleMainRunloopTurn { [weak self] in self?.showMessage(String(localized: "Invalid regular expression")) }
                 return
@@ -1539,8 +1593,8 @@ private extension NativeCommentRow {
                 systemImage: "line.3.horizontal.decrease.circle"
             ) { store.removeCommentKeyword(id: rule.id) }
         }
-        alert.addAction(UIAlertAction(title: String(localized: "Add"), style: .default) { _ in add(regex: false) })
-        alert.addAction(UIAlertAction(title: String(localized: "Regular Expression"), style: .default) { _ in add(regex: true) })
+        alert.addAction(UIAlertAction(title: String(localized: "Add"), style: .default) { [weak alert] _ in add(regex: false, from: alert) })
+        alert.addAction(UIAlertAction(title: String(localized: "Regular Expression"), style: .default) { [weak alert] _ in add(regex: true, from: alert) })
         alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
         presenter?.present(alert, animated: true)
     }
@@ -1563,8 +1617,11 @@ private extension NativeCommentRow {
         let alert = UIAlertController(title: title, message: assessment.reasons.joined(separator: "\n"), preferredStyle: .alert)
         if revealedAI {
             alert.addAction(UIAlertAction(title: String(localized: "Collapse"), style: .default) { [weak self] _ in
-                self?.revealedAI = false
-                self?.refresh()
+                guard let self else { return }
+                self.revealedAI = false
+                Self.invalidateCachedHeights(for: self.comment.rpid)
+                self.refresh()
+                self.invalidateFittedSize()
             })
         }
         let mid = comment.mid
@@ -1671,6 +1728,10 @@ private final class NativeCommentMessage: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        load?.cancel()
+    }
+
     func prepareForReuse() {
         guard comment != nil || load != nil || open != nil || tap != nil else { return }
         load?.cancel()
@@ -1772,7 +1833,7 @@ private final class NativeCommentMessage: UIView {
 
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = prefix == nil ? 2 : 1.5
-        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.lineBreakMode = .byWordWrapping
         let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph]
         let result = NSMutableAttributedString()
         if let prefix {
@@ -1972,8 +2033,13 @@ private final class NativeCommentMessage: UIView {
         manager.ensureLayout(for: container)
 
         let textRect = manager.usedRect(for: container)
-        guard textRect.contains(point) else { return nil }
-        let glyphIndex = manager.glyphIndex(for: point, in: container)
+        let yOffset = (label.bounds.height - textRect.height) * 0.5
+        let adjustedPoint = CGPoint(x: point.x, y: point.y - yOffset)
+        guard textRect.contains(adjustedPoint) else { return nil }
+        let glyphIndex = manager.glyphIndex(for: adjustedPoint, in: container)
+        guard glyphIndex < manager.numberOfGlyphs else { return nil }
+        let glyphRect = manager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
+        guard glyphRect.contains(adjustedPoint) else { return nil }
         let charIndex = manager.characterIndexForGlyph(at: glyphIndex)
         guard charIndex < storage.length else { return nil }
         return storage.attribute(Self.linkAttributeKey, at: charIndex, effectiveRange: nil) as? URL
@@ -1983,6 +2049,7 @@ private final class NativeCommentMessage: UIView {
 @MainActor
 private final class NativeCommentPollView: UIStackView {
     let id: Int
+    var onHeightChange: (() -> Void)?
     private let initialTitle: String?
     private var info: VoteInfo?
     private var selection: Set<Int> = []
@@ -2004,7 +2071,7 @@ private final class NativeCommentPollView: UIStackView {
         backgroundColor = UIColor(AppFill.inset)
         layer.cornerRadius = AppRadius.card
         layer.cornerCurve = .continuous
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: NativeCommentPollView, _) in self.render() }
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: NativeCommentPollView, _) in self.render(notifyHeightChange: true) }
         render()
     }
 
@@ -2026,11 +2093,11 @@ private final class NativeCommentPollView: UIStackView {
                 loadFailed = true
             }
             self?.task = nil
-            self?.render()
+            self?.render(notifyHeightChange: true)
         }
     }
 
-    private func render() {
+    private func render(notifyHeightChange: Bool = false) {
         arrangedSubviews.forEach { $0.removeFromSuperview() }
         let symbol = UIImageView(image: UIImage(systemName: "chart.bar.fill", withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)))
         symbol.tintColor = accent
@@ -2057,6 +2124,7 @@ private final class NativeCommentPollView: UIStackView {
             }
         }
         if let errorText { addArrangedSubview(label(errorText, style: .caption2, color: .systemRed)) }
+        if notifyHeightChange { onHeightChange?() }
     }
 
     private func renderOptions(_ info: VoteInfo) {
@@ -2161,18 +2229,19 @@ private final class NativeCommentPollView: UIStackView {
         guard !isSubmitting, !selection.isEmpty else { return }
         guard AuthManager.shared.isLoggedIn else {
             errorText = String(localized: "Login required")
-            render()
+            render(notifyHeightChange: true)
             return
         }
+        let hadError = errorText != nil
         isSubmitting = true
         errorText = nil
-        render()
+        render(notifyHeightChange: hadError)
         task = Task { [weak self, id, selection] in
             do {
                 try await VoteAPI.vote(voteId: id, choices: selection.sorted())
                 guard let self, !Task.isCancelled else { return }
                 self.info = nil
-                render()
+                render(notifyHeightChange: true)
                 do {
                     self.info = try await VoteAPI.getInfo(voteId: id)
                 } catch {
@@ -2185,7 +2254,7 @@ private final class NativeCommentPollView: UIStackView {
             }
             self?.task = nil
             self?.isSubmitting = false
-            self?.render()
+            self?.render(notifyHeightChange: true)
         }
     }
 

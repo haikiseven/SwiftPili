@@ -241,10 +241,19 @@ struct CommentThreadView: View {
             focus: composerFocus,
             onCancelReply: {
                 guard composerCanInteract(composer) else { return }
+                var shouldCollapse = false
                 withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
                     composer.store.cancelReply(in: composer.source)
+                    let hasDraft = !composer.store.commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || !composer.store.commentPictures.isEmpty
+                    if !hasDraft {
+                        isComposerExpanded = false
+                        shouldCollapse = true
+                    }
                 }
-                composerFocus.dismiss()
+                if shouldCollapse {
+                    composerFocus.dismiss()
+                }
             },
             onSend: { sendReply(from: composer) },
             onCheckDelivery: {
