@@ -11,7 +11,7 @@ struct MomentDetailView: View {
     @State private var isDeletingMoment = false
     @State private var composerState = MomentCommentComposerState()
     @State private var section: InteractionSection = .comments
-    @State private var hasScrolledPastAuthor = false
+    @State private var titleBarState = MomentTitleBarState()
 
     init(dynamicId: String) {
         self.dynamicId = dynamicId
@@ -38,9 +38,9 @@ struct MomentDetailView: View {
     }
 
     private var resolvedFollowState: UIKitDynamicAuthorRowView.FollowState? {
-        guard viewModel.canFollowAuthor else { return nil }
+        guard viewModel.canFollowAuthor, let isFollowing = viewModel.isFollowingAuthor else { return nil }
         return .init(
-            isFollowing: viewModel.isFollowingAuthor ?? false,
+            isFollowing: isFollowing,
             isBusy: viewModel.isTogglingFollow
         )
     }
@@ -91,6 +91,7 @@ struct MomentDetailView: View {
         .appNoticeOverlay(bottomPadding: showsBottomBar ? 74 : 24)
         .navigationTitle("Moment")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -101,7 +102,7 @@ struct MomentDetailView: View {
             }
         }
         .task(id: dynamicId) {
-            hasScrolledPastAuthor = false
+            titleBarState.setShowsAuthor(false, animated: false)
             await viewModel.load(dynamicId: dynamicId)
             PlayerLog.log(
                 "[MomentDetail] load finished: item=\(viewModel.item != nil) comments=\(viewModel.comments.count) "
@@ -109,7 +110,7 @@ struct MomentDetailView: View {
             )
         }
         .onChange(of: dynamicId) { _, _ in
-            hasScrolledPastAuthor = false
+            titleBarState.setShowsAuthor(false, animated: false)
             composerState.collapse()
         }
         .sheet(isPresented: $showRepost) {
@@ -141,33 +142,16 @@ struct MomentDetailView: View {
         .imagePreview(item: $previewImages)
     }
 
-    @ViewBuilder
     private var principalToolbarTitle: some View {
-        if hasScrolledPastAuthor,
-           let author = viewModel.item?.modules?.moduleAuthor,
-           let name = author.name, !name.isEmpty {
-            Button {
-                if let mid = author.mid, mid > 0 {
-                    UserSpaceSeedCache.seedProfile(mid: mid, name: author.name, face: author.face)
-                    coordinator.navigate(to: .userSpace(mid))
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    AvatarImage(urlString: author.face, size: 24)
-                    Text(verbatim: name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
-        } else {
-            Text("Moment")
-                .font(.headline)
-                .foregroundStyle(.primary)
-                .transition(.opacity)
+        let author = viewModel.item?.modules?.moduleAuthor
+        return MomentPrincipalTitleView(
+            state: titleBarState,
+            authorMid: author?.mid,
+            authorName: author?.name,
+            authorFace: author?.face
+        ) { mid in
+            UserSpaceSeedCache.seedProfile(mid: mid, name: author?.name, face: author?.face)
+            coordinator.navigate(to: .userSpace(mid))
         }
     }
 
@@ -306,7 +290,9 @@ struct MomentDetailView: View {
         return MomentDetailSnapshotInput(
             dynamicID: dynamicId,
             section: section,
-            stateFingerprint: .init(isLoading: viewModel.isLoading, error: viewModel.error),
+            stateFingerprint: viewModel.item == nil
+                ? .init(isLoading: viewModel.isLoading, error: viewModel.error)
+                : .init(isLoading: false, error: nil),
             cardFingerprint: cardFP,
             headerFingerprint: headerFP,
             commentFingerprints: section == .comments
@@ -329,7 +315,7 @@ struct MomentDetailView: View {
                 || viewModel.oid == nil
                 || (viewModel.isLoadingComments && !viewModel.comments.isEmpty)
                 || viewModel.commentFeedback.failure != nil
-                || (!viewModel.isLoadingComments && viewModel.comments.isEmpty)
+                || (!viewModel.isLoadingComments && !isInitialCommentsLoading && viewModel.comments.isEmpty)
             guard hasFooter else { return nil }
             return .comments(.init(
                 closed: viewModel.commentsClosed,
@@ -420,9 +406,16 @@ struct MomentDetailView: View {
             onImageTap: { previewItem in previewImages = previewItem },
             onToggleFollow: handleFollowTap,
             onScrolledPastAuthorChanged: { scrolledPast in
-                guard hasScrolledPastAuthor != scrolledPast else { return }
-                withAnimation(motion.feedbackAnimation(normal: .smooth(duration: 0.2))) {
-                    hasScrolledPastAuthor = scrolledPast
+                titleBarState.setShowsAuthor(scrolledPast, animated: true)
+            },
+            onSelectSection: { target in
+                selectSection(target)
+            },
+            onSelectCommentSort: { sort in
+                guard let source, viewModel.readyCommentSource == source else { return }
+                Task {
+                    guard viewModel.readyCommentSource == source else { return }
+                    await viewModel.setCommentSort(sort)
                 }
             },
             makeStateView: { AnyView(momentStateView) },
@@ -636,6 +629,214 @@ struct MomentDetailView: View {
                 }
             }
         )
+    }
+}
+
+@MainActor
+private final class MomentTitleBarState {
+    private(set) var showsAuthor = false
+    weak var titleView: MomentPrincipalTitleUIView?
+
+    func setShowsAuthor(_ next: Bool, animated: Bool) {
+        guard showsAuthor != next else { return }
+        showsAuthor = next
+        titleView?.setShowsAuthor(next, animated: animated)
+    }
+}
+
+private struct MomentPrincipalTitleView: UIViewRepresentable {
+    let state: MomentTitleBarState
+    let authorMid: Int?
+    let authorName: String?
+    let authorFace: String?
+    let onOpenAuthor: (Int) -> Void
+
+    func makeUIView(context: Context) -> MomentPrincipalTitleUIView {
+        let view = MomentPrincipalTitleUIView()
+        state.titleView = view
+        view.configure(
+            authorMid: authorMid,
+            authorName: authorName,
+            authorFace: authorFace,
+            showsAuthor: state.showsAuthor,
+            onOpenAuthor: onOpenAuthor
+        )
+        return view
+    }
+
+    func updateUIView(_ uiView: MomentPrincipalTitleUIView, context: Context) {
+        if state.titleView !== uiView {
+            state.titleView = uiView
+        }
+        uiView.configure(
+            authorMid: authorMid,
+            authorName: authorName,
+            authorFace: authorFace,
+            showsAuthor: state.showsAuthor,
+            onOpenAuthor: onOpenAuthor
+        )
+    }
+}
+
+@MainActor
+private final class MomentPrincipalTitleUIView: UIView {
+    private let titleLabel = UILabel()
+    private let authorButton = UIControl()
+    private let avatarView = UIImageView()
+    private let authorLabel = UILabel()
+
+    private var activeAvatarRequest: UIKitCoverPipeline.CoverRequest?
+    private var authorMid: Int?
+    private var hasAuthor = false
+    private var showingAuthor = false
+    private var onOpenAuthor: ((Int) -> Void)?
+    private var lastRenderedAuthorKey: String?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        clipsToBounds = true
+
+        titleLabel.text = String(localized: "Moment")
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.textColor = .label
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 1
+        titleLabel.isUserInteractionEnabled = false
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(titleLabel)
+
+        authorButton.backgroundColor = .clear
+        authorButton.alpha = 0
+        authorButton.isUserInteractionEnabled = false
+        authorButton.translatesAutoresizingMaskIntoConstraints = false
+        authorButton.addTarget(self, action: #selector(handleAuthorTap), for: .touchUpInside)
+        addSubview(authorButton)
+
+        avatarView.contentMode = .scaleAspectFill
+        avatarView.clipsToBounds = true
+        avatarView.backgroundColor = .tertiarySystemFill
+        avatarView.layer.cornerRadius = 11
+        avatarView.layer.cornerCurve = .continuous
+        avatarView.isUserInteractionEnabled = false
+        avatarView.translatesAutoresizingMaskIntoConstraints = false
+        authorButton.addSubview(avatarView)
+
+        authorLabel.font = UIKitFeedFont.systemFont(
+            textStyle: .subheadline,
+            weight: .semibold,
+            traitCollection: traitCollection
+        )
+        authorLabel.textColor = .label
+        authorLabel.numberOfLines = 1
+        authorLabel.lineBreakMode = .byTruncatingTail
+        authorLabel.isUserInteractionEnabled = false
+        authorLabel.translatesAutoresizingMaskIntoConstraints = false
+        authorButton.addSubview(authorLabel)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 30),
+
+            titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+
+            authorButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+            authorButton.topAnchor.constraint(equalTo: topAnchor),
+            authorButton.bottomAnchor.constraint(equalTo: bottomAnchor),
+            authorButton.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
+            authorButton.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+
+            avatarView.leadingAnchor.constraint(equalTo: authorButton.leadingAnchor),
+            avatarView.centerYAnchor.constraint(equalTo: authorButton.centerYAnchor),
+            avatarView.widthAnchor.constraint(equalToConstant: 22),
+            avatarView.heightAnchor.constraint(equalToConstant: 22),
+
+            authorLabel.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 6),
+            authorLabel.trailingAnchor.constraint(equalTo: authorButton.trailingAnchor),
+            authorLabel.centerYAnchor.constraint(equalTo: authorButton.centerYAnchor),
+            authorLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 180),
+        ])
+
+        applyState(animated: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: CGSize {
+        let titleW = ceil(titleLabel.intrinsicContentSize.width)
+        let authorW = hasAuthor ? (22 + 6 + min(180, ceil(authorLabel.intrinsicContentSize.width))) : 0
+        return CGSize(width: max(titleW, authorW), height: 30)
+    }
+
+    func configure(
+        authorMid: Int?,
+        authorName: String?,
+        authorFace: String?,
+        showsAuthor: Bool,
+        onOpenAuthor: @escaping (Int) -> Void
+    ) {
+        self.authorMid = authorMid
+        self.onOpenAuthor = onOpenAuthor
+        let trimmed = authorName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let key = "\(authorMid ?? 0)|\(trimmed)|\(authorFace ?? "")"
+        if lastRenderedAuthorKey != key {
+            lastRenderedAuthorKey = key
+            hasAuthor = !trimmed.isEmpty
+            authorLabel.text = trimmed
+            authorButton.isHidden = !hasAuthor
+            let scale = max(1, traitCollection.displayScale)
+            if hasAuthor, let face = authorFace, !face.isEmpty {
+                let req = UIKitCoverPipeline.avatarRequest(urlString: face, pointSize: 22, scale: scale)
+                UIKitCoverPipeline.apply(to: avatarView, request: req, activeRequest: &activeAvatarRequest)
+            } else {
+                UIKitCoverPipeline.cancel(on: avatarView, activeRequest: &activeAvatarRequest)
+            }
+            invalidateIntrinsicContentSize()
+        }
+        setShowsAuthor(showsAuthor, animated: false)
+    }
+
+    func setShowsAuthor(_ next: Bool, animated: Bool) {
+        let resolved = next && hasAuthor
+        guard showingAuthor != resolved || !animated else { return }
+        showingAuthor = resolved
+        applyState(animated: animated)
+    }
+
+    private func applyState(animated: Bool) {
+        let slide: CGFloat = UIAccessibility.isReduceMotionEnabled ? 0 : 10
+        let updates = {
+            self.titleLabel.alpha = self.showingAuthor ? 0 : 1
+            self.titleLabel.transform = self.showingAuthor
+                ? CGAffineTransform(translationX: 0, y: -slide)
+                : .identity
+            self.authorButton.alpha = self.showingAuthor ? 1 : 0
+            self.authorButton.transform = self.showingAuthor
+                ? .identity
+                : CGAffineTransform(translationX: 0, y: slide)
+        }
+        authorButton.isUserInteractionEnabled = showingAuthor
+        if animated && window != nil && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.2,
+                delay: 0,
+                options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction],
+                animations: updates
+            )
+        } else {
+            layer.removeAllAnimations()
+            titleLabel.layer.removeAllAnimations()
+            authorButton.layer.removeAllAnimations()
+            updates()
+        }
+    }
+
+    @objc private func handleAuthorTap() {
+        if let authorMid, authorMid > 0 {
+            onOpenAuthor?(authorMid)
+        }
     }
 }
 

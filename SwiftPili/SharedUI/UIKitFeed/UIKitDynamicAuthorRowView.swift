@@ -262,7 +262,10 @@ final class UIKitDynamicAuthorRowView: UIView {
                 attributes: AttributeContainer([.font: font, .foregroundColor: UIColor.white])
             )
         }
-        followButton.configuration = config
+        UIView.performWithoutAnimation {
+            followButton.configuration = config
+            followButton.layoutIfNeeded()
+        }
     }
 
     @objc private func handleProfileTap() {

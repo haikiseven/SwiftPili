@@ -67,8 +67,10 @@ final class MomentDetailCollectionViewController: UIViewController,
 
     private var currentContentWidth: CGFloat = FeedWidth.seed
     private var hasAppliedInitialSnapshot = false
+    private var hasViewAppeared = false
     private var isScrolledPastAuthor = false
     private var externalBottomSafeAreaInset: CGFloat = 0
+    private var pendingBottomSafeAreaSync = false
     private var activeRefreshToken: UUID?
     private var refreshTask: Task<Void, Never>?
     private var geometryTask: Task<Void, Never>?
@@ -97,17 +99,18 @@ final class MomentDetailCollectionViewController: UIViewController,
         if measured > 1 {
             currentContentWidth = measured
             hasAppliedInitialSnapshot = true
-            applySnapshot()
+            applySnapshot(isInitialLayout: true)
         }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hasViewAppeared = true
         if !hasAppliedInitialSnapshot {
             let measured = measuredContentWidth()
             if measured > 1 { currentContentWidth = measured }
             hasAppliedInitialSnapshot = true
-            applySnapshot()
+            applySnapshot(isInitialLayout: true)
         }
     }
 
@@ -124,7 +127,7 @@ final class MomentDetailCollectionViewController: UIViewController,
             if measured > 1 {
                 currentContentWidth = measured
                 hasAppliedInitialSnapshot = true
-                applySnapshot()
+                applySnapshot(isInitialLayout: true)
             }
             return
         }
@@ -188,7 +191,7 @@ final class MomentDetailCollectionViewController: UIViewController,
             guard measured > 1 else { return }
             currentContentWidth = measured
             hasAppliedInitialSnapshot = true
-            applySnapshot()
+            applySnapshot(isInitialLayout: true)
             return
         }
         if oldInput?.composerClearance != view.input.composerClearance {
@@ -237,7 +240,20 @@ final class MomentDetailCollectionViewController: UIViewController,
         return (oldEdges, oldCommentIDs)
     }
 
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate, pendingBottomSafeAreaSync {
+            syncBottomSafeAreaIfNeeded()
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if pendingBottomSafeAreaSync {
+            syncBottomSafeAreaIfNeeded()
+        }
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard hasViewAppeared, hasAppliedInitialSnapshot else { return }
         let scrolled = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         let next: Bool
         if isScrolledPastAuthor {
@@ -342,8 +358,10 @@ private extension MomentDetailCollectionViewController {
             section.contentInsets = NSDirectionalEdgeInsets(
                 top: 12, leading: sideInset, bottom: AppSpacing.l + clearance, trailing: sideInset
             )
+            let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
             let headerSize = NSCollectionLayoutSize(
-                widthDimension: .fractionalWidth(1), heightDimension: .estimated(46)
+                widthDimension: .fractionalWidth(1),
+                heightDimension: isA11y ? .estimated(52) : .absolute(46)
             )
             let header = NSCollectionLayoutBoundarySupplementaryItem(
                 layoutSize: headerSize,
@@ -414,18 +432,18 @@ private extension MomentDetailCollectionViewController {
     }
 
     func configureStickyHeader(_ headerView: MomentDetailStickyHeaderView) {
-        guard let makeHeaderView = actions?.makeHeaderView else { return }
-        let env = hostEnvironment
+        guard let input = currentInput, let actions else { return }
         let effectiveW = max(
             1,
             collectionView.bounds.width - collectionView.safeAreaInsets.left - collectionView.safeAreaInsets.right
         )
         let hInset = resolvedSideInset(effectiveWidth: effectiveW)
-        headerView.configure(content: AnyView(
-            makeHeaderView()
-                .padding(.horizontal, hInset)
-                .environment(\.self, env)
-        ))
+        headerView.configure(
+            fingerprint: input.headerFingerprint,
+            horizontalInset: hInset,
+            onSelectSection: actions.onSelectSection,
+            onSelectCommentSort: actions.onSelectCommentSort
+        )
     }
 
     func refreshVisibleStickyHeader() {
@@ -603,7 +621,8 @@ private extension MomentDetailCollectionViewController {
     func applySnapshot(
         reconfigureKeys: [MomentDetailCellKey] = [],
         reconfigureAll: Bool = false,
-        resetCommentsToHeader: Bool = false
+        resetCommentsToHeader: Bool = false,
+        isInitialLayout: Bool = false
     ) {
         guard let dataSource, let input = currentInput else { return }
         let currentSnapshot = dataSource.snapshot()
@@ -652,7 +671,13 @@ private extension MomentDetailCollectionViewController {
             }
             currentSections = snapshot.sectionIdentifiers
             dataSource.apply(snapshot, animatingDifferences: false)
-            if shouldAnchorHeader {
+            if isInitialLayout {
+                collectionView.layoutIfNeeded()
+                let topOffset = -collectionView.adjustedContentInset.top
+                if abs(collectionView.contentOffset.y - topOffset) > 0.5 {
+                    collectionView.setContentOffset(CGPoint(x: 0, y: topOffset), animated: false)
+                }
+            } else if shouldAnchorHeader {
                 collectionView.layoutIfNeeded()
                 anchorScrollToInteractionsHeaderIfScrolledPast()
             }
@@ -808,7 +833,15 @@ private extension MomentDetailCollectionViewController {
     func syncBottomSafeAreaIfNeeded() {
         let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
         let desiredAdditional = max(0, externalBottomSafeAreaInset - naturalBottom)
-        guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else { return }
+        guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else {
+            pendingBottomSafeAreaSync = false
+            return
+        }
+        if isViewLoaded, (collectionView.isDragging || collectionView.isDecelerating) {
+            pendingBottomSafeAreaSync = true
+            return
+        }
+        pendingBottomSafeAreaSync = false
         if hasAppliedInitialSnapshot, view.window != nil {
             additionalSafeAreaInsets.bottom = desiredAdditional
         } else {

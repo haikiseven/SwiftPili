@@ -92,9 +92,25 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
     private var rootTrailingConstraint: NSLayoutConstraint?
     private var rootTopConstraint: NSLayoutConstraint?
     private var rootBottomConstraint: NSLayoutConstraint?
+    private struct RenderedBodyKey: Equatable {
+        let itemID: String
+        let expanded: Bool
+        let flushInsets: Bool
+        let innerWidthBucket: Int
+        let descText: String?
+        let opusTitle: String?
+        let opusSummaryText: String?
+        let drawCount: Int
+        let opusPicCount: Int
+        let origID: String?
+        let footerText: String?
+        let hasOpenPost: Bool
+    }
+
     private var showsCardPlatter = true
     private var onOpenPost: (() -> Void)?
     private var lastPlatterStyleKey: String?
+    private var lastRenderedBodyKey: RenderedBodyKey?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -110,6 +126,7 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         platter.translatesAutoresizingMaskIntoConstraints = false
         platter.layer.cornerRadius = AppRadius.panel
         platter.layer.cornerCurve = .continuous
+        platter.layer.allowsGroupOpacity = false
         contentView.addSubview(platter)
 
         let platterTap = UITapGestureRecognizer(target: self, action: #selector(handlePlatterTap))
@@ -224,26 +241,43 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
             authorRow.prepareForReuse()
         }
 
-        mainSourceView.configure(
-            owner: item,
-            quoted: false,
+        let bodyKey = RenderedBodyKey(
+            itemID: item.id,
             expanded: model.expanded,
-            availableWidth: innerWidth,
-            actions: makeSourceActions(from: model.actions, postAction: resolvedOpenPost)
+            flushInsets: model.usesFlushHorizontalInsets,
+            innerWidthBucket: Int((innerWidth * 2).rounded()),
+            descText: item.modules?.moduleDynamic?.desc?.text,
+            opusTitle: item.modules?.moduleDynamic?.major?.opus?.title,
+            opusSummaryText: item.modules?.moduleDynamic?.major?.opus?.summary?.text,
+            drawCount: item.modules?.moduleDynamic?.major?.draw?.items?.count ?? 0,
+            opusPicCount: item.modules?.moduleDynamic?.major?.opus?.pics?.count ?? 0,
+            origID: item.orig?.item.id,
+            footerText: model.showsDetailMetaFooter ? item.modules?.moduleAuthor?.detailMetaFooterText : nil,
+            hasOpenPost: resolvedOpenPost != nil
         )
 
-        configureQuoteChain(item: item, model: model, innerWidth: innerWidth)
-
-        if model.showsDetailMetaFooter,
-           let footerText = item.modules?.moduleAuthor?.detailMetaFooterText {
-            detailMetaFooterLabel.isHidden = false
-            detailMetaFooterLabel.text = footerText
-            detailMetaFooterLabel.font = UIKitFeedFont.systemFont(
-                textStyle: .footnote, traitCollection: traitCollection
+        if lastRenderedBodyKey != bodyKey {
+            lastRenderedBodyKey = bodyKey
+            mainSourceView.configure(
+                owner: item,
+                quoted: false,
+                expanded: model.expanded,
+                availableWidth: innerWidth,
+                actions: makeSourceActions(from: model.actions, postAction: resolvedOpenPost)
             )
-        } else {
-            detailMetaFooterLabel.isHidden = true
-            detailMetaFooterLabel.text = nil
+
+            configureQuoteChain(item: item, model: model, innerWidth: innerWidth)
+
+            if let footerText = bodyKey.footerText {
+                detailMetaFooterLabel.isHidden = false
+                detailMetaFooterLabel.text = footerText
+                detailMetaFooterLabel.font = UIKitFeedFont.systemFont(
+                    textStyle: .footnote, traitCollection: traitCollection
+                )
+            } else {
+                detailMetaFooterLabel.isHidden = true
+                detailMetaFooterLabel.text = nil
+            }
         }
 
         let showsActions = model.interactionStore != nil || model.actions.onLike != nil
@@ -278,6 +312,7 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
     override func prepareForReuse() {
         super.prepareForReuse()
         onOpenPost = nil
+        lastRenderedBodyKey = nil
         accessibilityCustomActions = nil
         platter.layer.removeAllAnimations()
         platter.alpha = 1.0
@@ -311,48 +346,6 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
             current = view.superview
         }
         return true
-    }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesBegan(touches, with: event)
-        guard onOpenPost != nil, let touch = touches.first, shouldHighlightForTouch(touch) else { return }
-        animatePlatterHighlight(true)
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesEnded(touches, with: event)
-        animatePlatterHighlight(false)
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesCancelled(touches, with: event)
-        animatePlatterHighlight(false)
-    }
-
-    private func shouldHighlightForTouch(_ touch: UITouch) -> Bool {
-        guard let touchView = touch.view else { return false }
-        var current: UIView? = touchView
-        while let view = current, view !== platter {
-            if view is UIControl { return false }
-            if view is UIKitDynamicDrawGridView { return false }
-            current = view.superview
-        }
-        return true
-    }
-
-    private func animatePlatterHighlight(_ highlighted: Bool) {
-        let target: CGFloat = highlighted ? 0.88 : 1.0
-        if UIAccessibility.isReduceMotionEnabled {
-            platter.alpha = target
-            return
-        }
-        UIView.animate(
-            withDuration: highlighted ? 0.08 : 0.18,
-            delay: 0,
-            options: [.beginFromCurrentState, .allowUserInteraction]
-        ) {
-            self.platter.alpha = target
-        }
     }
 
     @objc private func handlePlatterTap() { onOpenPost?() }

@@ -349,7 +349,9 @@ final class MomentDetailViewModel {
         let generation = detailGeneration
         loadingDetailID = dynamicId
         settledDetailID = nil
-        readyCommentGeneration = nil
+        if seededItem == nil {
+            readyCommentGeneration = nil
+        }
         commentRequestedID = dynamicId
         commentUpload.retire()
         commentSendError = nil
@@ -1236,8 +1238,10 @@ private extension MomentDetailViewModel {
             commentListLineage = UUID()
             commentListSort = sort
         }
-        commentTotal = result.page?.count ?? commentTotal
-        hasMore = !(result.replies ?? []).isEmpty
+        let resolvedTotal = result.page?.count ?? commentTotal
+        commentTotal = resolvedTotal
+        let receivedCount = result.replies?.count ?? 0
+        hasMore = receivedCount > 0 && (resolvedTotal == 0 || rows.count < resolvedTotal)
         page = requestedPage + 1
         commentsClosed = false
     }
