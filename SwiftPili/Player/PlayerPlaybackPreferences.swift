@@ -90,6 +90,19 @@ enum LiveImmersivePresentationMode: String, CaseIterable, Equatable, Sendable {
 	}
 }
 
+enum SeekBarResistance: String, CaseIterable, Sendable {
+	case off, light, standard, strong
+
+	var label: String {
+		switch self {
+		case .off: String(localized: "Off")
+		case .light: String(localized: "Slight")
+		case .standard: String(localized: "Standard")
+		case .strong: String(localized: "Strong")
+		}
+	}
+}
+
 enum DuoCoverPlayerMode: String, CaseIterable, Equatable, Sendable {
 	case fullWidth = "full_width"
 	case sideRail = "side_rail"
@@ -162,6 +175,21 @@ enum PlayerPlaybackPreferences {
 	static let inAppMiniPlayerDefaultsKey = "in_app_mini_player_enabled"
 	static let portraitVideoModeKey = "player_portrait_video_mode"
 	static let liveImmersiveModeKey = "player_live_immersive_mode"
+	static let coverFollowsControlsKey = "duo_cover_status_follows_controls"
+	static let doubleTapSeekKey = "double_tap_seek_enabled"
+	static let doubleTapSecondsKey = "double_tap_seek_seconds"
+	static let seekResistanceKey = "seek_bar_resistance"
+	static let skipIntervals = [5, 10, 15, 30]
+
+	static func doubleTapSeconds(from defaults: UserDefaults) -> Int {
+		let value = defaults.integer(forKey: doubleTapSecondsKey)
+		return skipIntervals.contains(value) ? value : 10
+	}
+
+	static func seekResistance(from defaults: UserDefaults) -> SeekBarResistance {
+		SeekBarResistance(rawValue: defaults.string(forKey: seekResistanceKey) ?? "") ?? .standard
+	}
+
 	static let duoCoverPlayerBleedRatioKey = "duo_cover_player_bleed_ratio"
 	static let duoCoverAdaptiveStatusBarKey = "duo_cover_adaptive_status_bar"
 	static let fullScreenSwipeBackEnabledKey = "full_screen_swipe_back_enabled"

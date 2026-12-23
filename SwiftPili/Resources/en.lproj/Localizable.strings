@@ -2657,3 +2657,14 @@
 "Recent Activity" = "Recent Activity";
 "Unread First" = "Unread First";
 "By Name" = "By Name";
+
+/* Playback gestures and cover display */
+"Playback Gestures" = "Playback Gestures";
+"Double-Tap to Seek" = "Double-Tap to Seek";
+"Skip Interval" = "Skip Interval";
+"Seek Bar Resistance" = "Seek Bar Resistance";
+"Slight" = "Slight";
+"Hide Status Bar with Playback Controls" = "Hide Status Bar with Playback Controls";
+"Toggle playback controls" = "Toggle playback controls";
+"Adaptive color is paused while the status bar follows playback controls." = "Adaptive color is paused while the status bar follows playback controls.";
+"%@s" = "%@s";

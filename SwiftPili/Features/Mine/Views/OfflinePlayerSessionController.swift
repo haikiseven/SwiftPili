@@ -480,9 +480,10 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		DuoAdaptiveStatusBarController.shared.refresh(host: self)
 		if let stage = displayedStage { layoutTranslationHost(stage) }
 		let region = view.activeDivision
-		let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: view.safeAreaInsets,
+		let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: view.playerSafeInsets,
 			rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft,
 			singlePane: VideoDetailLayoutMetrics.singlePane(in: view, division: region),
 			folding: view.usesFoldingDetailLayout, panelClearance: VideoDetailLayoutMetrics.panelClearance(in: view))
@@ -817,7 +818,8 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 	}
 
 	override var prefersStatusBarHidden: Bool {
-		!retired && (session.player.isFullscreen || displayedStage?.layout.isImmersive == true)
+		!retired && (session.player.isFullscreen || displayedStage?.layout.isImmersive == true
+			|| DuoAdaptiveStatusBarController.shared.hidesStatus(for: self))
 	}
 
 	override var preferredStatusBarStyle: UIStatusBarStyle {

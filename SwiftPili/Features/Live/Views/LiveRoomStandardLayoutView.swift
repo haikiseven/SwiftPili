@@ -135,7 +135,7 @@ final class LiveRoomStageState {
 			// UIScrollView's local origin moves with its content. Stage frames start at zero.
 			let region = scroll.activeDivision?.offsetBy(dx: -scroll.bounds.minX, dy: -scroll.bounds.minY)
 			return Self(size: scroll.bounds.size, windowHeight: window.bounds.height,
-				 insets: window.safeAreaInsets, containerInsets: scroll.safeAreaInsets,
+				 insets: window.safeAreaInsets, containerInsets: scroll.playerSafeInsets,
 				 regularWidth: scroll.traitCollection.horizontalSizeClass == .regular,
 				 division: region.flatMap { $0.height > $0.width ? $0 : nil },
 				 horizontalDivision: region.flatMap { $0.width > $0.height ? $0 : nil },

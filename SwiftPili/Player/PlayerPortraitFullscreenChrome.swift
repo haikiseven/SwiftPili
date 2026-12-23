@@ -1514,7 +1514,7 @@ private struct PortraitSeekSurface {
 
 	private func configuration(_ session: PortraitSeekSession) -> CompactSeekBar.Configuration {
 		CompactSeekBar.Configuration(
-			reverseBuffered: player.reversePlayback != nil,
+			duration: player.duration, reverseBuffered: player.reversePlayback != nil,
 			chapters: chapters, points: points, scrubbing: preview != nil, prominent: false,
 			buffering: buffering, style: .portrait, reduceMotion: reduceMotion,
 			enabled: session.scrub.accepts(source, display: gestureDisplay),

@@ -33,6 +33,45 @@ struct SettingsCategoryPageTests {
 		}
 	}
 
+	@Test func coverPreviewFollowsControlsAndPreservesAdaptiveColor() throws {
+		typealias Prefs = PlayerPlaybackPreferences
+		let defaults = UserDefaults.standard
+		let keys = [Prefs.coverFollowsControlsKey, Prefs.duoCoverAdaptiveStatusBarKey, Prefs.duoCoverPlayerBleedRatioKey]
+		let originals = keys.map { defaults.object(forKey: $0) }
+		defer { for (key, value) in zip(keys, originals) { defaults.set(value, forKey: key) } }
+		defaults.set(false, forKey: Prefs.coverFollowsControlsKey)
+		Prefs.duoCoverAdaptiveStatusBar = true
+		Prefs.duoCoverPlayerMode = .fullWidth
+		let page = DuoCoverPlayerSettingsController(style: .insetGrouped)
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+		window.rootViewController = page
+		window.isHidden = false
+		defer { window.isHidden = true }
+		page.view.layoutIfNeeded()
+		let table = page.tableView!
+		func toggle(_ row: Int) throws -> UISwitch {
+			let cell = page.tableView(table, cellForRowAt: IndexPath(row: row, section: 2))
+			let control = cell.accessoryView as? UISwitch
+			return try #require(control)
+		}
+		let cell = try #require(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+		let preview = try #require(cell.contentView.subviews.compactMap { $0 as? UIControl }.first)
+		let clock = try #require(preview.subviews.flatMap(\.subviews).flatMap(\.subviews).compactMap { $0 as? UILabel }.first)
+		preview.sendActions(for: .touchUpInside)
+		#expect(clock.alpha == 1)
+		let follow = try toggle(0)
+		follow.isOn = true
+		follow.sendActions(for: .valueChanged)
+		let adaptive = try toggle(1)
+		#expect(!adaptive.isEnabled && adaptive.isOn && clock.alpha == 0)
+		preview.sendActions(for: .touchUpInside)
+		#expect(clock.alpha == 1)
+		follow.isOn = false
+		follow.sendActions(for: .valueChanged)
+		let restored = try toggle(1)
+		#expect(restored.isEnabled && restored.isOn)
+	}
+
 	@Test("Quick quality opens the same two video pickers as playback settings")
 	func qualityNavigation() {
 		for screen in [SettingsScreen.quickQuality, .category(.playbackBehavior)] {

@@ -44,6 +44,24 @@ struct PlayerHUDVisualTests {
 		#expect(stage.subviews.isEmpty)
 	}
 
+	@Test func tapFeedbackMovesBetweenSidesAndClears() throws {
+		let hud = PlayerStageHUDView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+		var input = PlayerStageHUD(top: 0, muteTop: 0, leading: 0, command: .skip(-3),
+								   fastForward: false, isVolume: false, onNotice: { _ in },
+								   animation: nil, controlAnimation: nil)
+		hud.display(input)
+		hud.layoutIfNeeded()
+		let pill = try #require(hud.subviews.compactMap { $0 as? PlayerCommandHUDView }.first)
+		#expect(pill.frame.maxX < hud.bounds.midX && pill.frame.minX >= 0)
+		input.command = .skip(30)
+		hud.display(input)
+		hud.layoutIfNeeded()
+		#expect(pill.frame.minX > hud.bounds.midX && pill.frame.maxX <= hud.bounds.width)
+		input.command = nil
+		hud.display(input)
+		#expect(pill.superview == nil)
+	}
+
 	@Test func keyboardVolumeDoesNotRetargetBrightnessDrag() throws {
 		let stage = PlayerStageHUDView(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
 		let gestures = PlayerGestureDisplay()

@@ -447,6 +447,13 @@ final class PlayerStageHUDView: UIView {
 		let rows: [UIView?] = [preview, command, fastForward, notice]
 		for case let row? in rows {
 			let size = row.sizeThatFits(limit)
+			if row === command, case let .skip(delta) = keyboardCommand ?? suppliedCommand {
+				let area = foldingInlineSafeFrame
+				let x = area.minX + area.width * (delta < 0 ? 0.2 : 0.8)
+				row.frame = CGRect(x: min(max(area.minX, x - size.width / 2), area.maxX - size.width),
+								   y: area.midY - size.height / 2, width: size.width, height: size.height)
+				continue
+			}
 			row.frame = CGRect(x: bounds.midX - size.width / 2, y: y, width: size.width, height: size.height)
 			y += size.height + 6
 		}

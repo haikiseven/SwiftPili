@@ -201,7 +201,9 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 	}
 
 	required init?(coder: NSCoder) { fatalError() }
-	override var prefersStatusBarHidden: Bool { hidesStatus }
+	override var prefersStatusBarHidden: Bool {
+		hidesStatus || DuoAdaptiveStatusBarController.shared.hidesStatus(for: self)
+	}
 	override var preferredStatusBarStyle: UIStatusBarStyle {
 		DuoAdaptiveStatusBarController.shared.style(for: self)
 	}
@@ -255,12 +257,13 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		DuoAdaptiveStatusBarController.shared.refresh(host: self)
 		guard let layout else { return }
 		let region = view.activeDivision
 		let pane = VideoDetailLayoutMetrics.singlePane(in: view, division: region)
 		layout.view.frame = pane ?? view.bounds
 		layout.view.clipsToBounds = pane != nil
-		let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: pane == nil ? view.safeAreaInsets : layout.view.safeAreaInsets,
+		let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: pane == nil ? view.playerSafeInsets : layout.view.safeAreaInsets,
 													   rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft,
 													   folding: view.usesFoldingDetailLayout)
 		let divided = VideoDetailLayoutMetrics.DividedViewport(view: view, division: region)

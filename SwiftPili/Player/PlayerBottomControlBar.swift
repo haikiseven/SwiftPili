@@ -30,7 +30,7 @@ final class PlayerControlsContainer: UIView {
 	private let controlsBinder = ObservationBinder<(PlayerTopControlContainer.Layout, PlayerBottomChromeContent)>()
 	private let stripBinder = ObservationBinder<(SeekStripRuntime.Session.Plan, PlayerBottomChromeView.Strip?)>()
 	private var stripStartGeneration: UInt64 = 0
-	private var controlsVisible = true
+	private(set) var controlsVisible = true
 
 	func setControlsVisible(_ visible: Bool) {
 		guard controlsVisible != visible else { return }

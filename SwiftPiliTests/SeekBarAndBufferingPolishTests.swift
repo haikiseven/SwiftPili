@@ -514,6 +514,39 @@ struct SeekBarAndBufferingPolishTests {
 	}
 
 	@Test @MainActor
+	func thumbPickupAndFastTravelToBothEnds() {
+		let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 360, height: 24))
+		var values: [Double] = []
+		var commits = 0
+		bar.configure(.init(progress: 0.5, duration: 7200, onScrub: { values.append($0) }, onCommit: { commits += 1 }))
+		bar.scrub(to: 202, upward: 0, timestamp: 1, origin: 196)
+		#expect(values.last == 0.5)
+		bar.scrub(to: 210, upward: 0, timestamp: 1.2)
+		#expect((values.last ?? 0) > 0.5)
+		bar.scrub(to: 360, upward: 0, timestamp: 1.35)
+		#expect(values.last == 1)
+		bar.finishDrag(at: 0, timestamp: 1.7)
+		#expect(values.last == 0 && commits == 1)
+		bar.scrub(to: 318, upward: 0, origin: 312)
+		#expect(values.last == 312.0 / 360)
+		bar.cancelDrag()
+		#expect(commits == 1)
+	}
+
+	@Test func longVideoDragPrecisionAndFastTravel() {
+		func gain(_ strength: SeekBarResistance, _ velocity: CGFloat, duration: Double = 7200) -> Double {
+			PlayerFineScrubbingPolicy.dragScale(duration: duration, width: 360, velocity: velocity, resistance: strength)
+		}
+		#expect(gain(.off, 30) == 1)
+		#expect(gain(.strong, 30) < gain(.standard, 30))
+		#expect(gain(.standard, 30) < gain(.light, 30))
+		#expect(gain(.standard, -30) == gain(.standard, 30))
+		#expect(gain(.standard, 30) < gain(.standard, 30, duration: 90))
+		#expect(gain(.standard, 30) < gain(.standard, 200))
+		#expect(gain(.strong, 600) == 1)
+	}
+
+	@Test @MainActor
 	func nativeSeekBarTracksDeltasAcrossReconfigurationAndCommitsOnce() {
 		let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
 		var values: [Double] = [], speeds: [Double] = []
@@ -682,7 +715,7 @@ struct SeekBarAndBufferingPolishTests {
 	}
 
 	@Test @MainActor
-	func portraitSeekStartsAtPlayheadAndSeparatesTapsFromDrags() {
+	func portraitSeekStartsAtDistantTouchAndSeparatesTapsFromDrags() {
 		let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
 		var values: [Double] = [], taps: [Double] = []
 		var commits = 0
@@ -693,7 +726,7 @@ struct SeekBarAndBufferingPolishTests {
 		bar.scrub(to: 170, upward: 0)
 		bar.finishDrag()
 		#expect(taps == [0.95])
-		#expect(values == [0.25, 0.35])
+		#expect(values == [0.75, 0.85])
 		#expect(commits == 1)
 		#expect(bar.accessibilityIdentifier == "player.portrait.seekBar")
 		bar.accessibilityIncrement()

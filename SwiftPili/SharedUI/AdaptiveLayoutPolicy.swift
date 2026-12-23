@@ -218,11 +218,15 @@ extension UIView {
 		return false
 	}
 
+	var playerSafeInsets: UIEdgeInsets {
+		DuoAdaptiveStatusBarController.shared.stableInsets(for: self)
+	}
+
 	/// Horizontal safe-area slice within `bounds` that clears a folding cover
 	/// display's vertical system bar while keeping scrims edge-to-edge.
 	var foldingInlineSafeFrame: CGRect {
 		guard usesFoldingDetailLayout, safeAreaLayoutGuide.layoutFrame.width > 0 else { return bounds }
-		let safe = safeAreaLayoutGuide.layoutFrame.intersection(bounds)
+		let safe = bounds.inset(by: playerSafeInsets).intersection(bounds)
 		guard !safe.isNull, safe.width > 0 else { return bounds }
 		return CGRect(x: safe.minX, y: bounds.minY, width: safe.width, height: bounds.height)
 	}

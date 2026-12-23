@@ -144,6 +144,63 @@ final class DuoAdaptiveStatusBarController {
 	private static let queue = DispatchQueue(label: "swiftpili.duo.statusbar.luma", qos: .utility)
 
 	private weak var activeHost: UIViewController?
+	private weak var activeStage: PlayerStageController?
+	private var hidden = false
+	private var coverInsets = UIEdgeInsets.zero
+	private weak var coverWindow: UIWindow?
+
+	static func hidesStatus(enabled: Bool, cover: Bool, size: CGSize, controlsHidden: Bool) -> Bool {
+		enabled && cover && size.width > 0 && size.height > size.width && controlsHidden
+	}
+
+	func hidesStatus(for host: UIViewController) -> Bool {
+		activeHost === host && hidden
+	}
+
+	func update(stage: PlayerStageController, active: Bool, animated: Bool) {
+		guard active || activeStage === stage else { return }
+		activeStage = active ? stage : nil
+		guard let host = activeHost else { return }
+		refresh(host: host, animated: animated)
+	}
+
+	func refresh(host: UIViewController, animated: Bool = false) {
+		guard activeHost === host, let root = host.viewIfLoaded else { return }
+		let window = root.window
+		let controls = activeStage?.standard
+		let next = Self.hidesStatus(
+			enabled: PlayerStagePreferences.shared.snapshot.coverFollowsControls,
+			cover: root.isDuoCoverDisplay, size: window?.bounds.size ?? .zero,
+			controlsHidden: controls?.controlsVisible == false && controls?.isDescendant(of: root) == true
+		)
+		if next, !hidden || window !== coverWindow {
+			coverWindow = window
+			coverInsets = root.safeAreaInsets
+		}
+		guard hidden != next else { return }
+		hidden = next
+		let change = {
+			host.setNeedsStatusBarAppearanceUpdate()
+			host.navigationController?.setNeedsStatusBarAppearanceUpdate()
+		}
+		if animated && !UIAccessibility.isReduceMotionEnabled {
+			UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: change)
+		} else {
+			change()
+		}
+	}
+
+	func stableInsets(for view: UIView) -> UIEdgeInsets {
+		var insets = view.safeAreaInsets
+		guard hidden, let window = coverWindow, view.window === window, window.isDuoCoverDisplay,
+			  window.bounds.height > window.bounds.width, let root = activeHost?.viewIfLoaded,
+			  view.isDescendant(of: root) else { return insets }
+		let frame = view.convert(view.bounds, to: window)
+		insets.left = max(insets.left, coverInsets.left - frame.minX)
+		insets.right = max(insets.right, coverInsets.right - (window.bounds.maxX - frame.maxX))
+		return insets
+	}
+
 	private var currentStyle: UIStatusBarStyle = .lightContent
 	private var lastSampleAt: TimeInterval = 0
 	private var lastFlipAt: TimeInterval = 0
@@ -165,12 +222,14 @@ final class DuoAdaptiveStatusBarController {
 	func register(host: UIViewController) {
 		if activeHost !== host {
 			activeHost = host
+			hidden = false
 			generation &+= 1
 			isSampling = false
 			lastSampleAt = 0
 			lastFlipAt = 0
 			applyStyle(.lightContent, animated: false)
 		}
+		refresh(host: host)
 		if let player = PlayerViewModel.existingShared {
 			sampleIfNeeded(player: player, at: CACurrentMediaTime(), force: true)
 		}
@@ -179,6 +238,8 @@ final class DuoAdaptiveStatusBarController {
 	func unregister(host: UIViewController) {
 		guard activeHost === host else { return }
 		activeHost = nil
+		hidden = false
+		coverWindow = nil
 		generation &+= 1
 		isSampling = false
 		currentStyle = .lightContent
@@ -251,6 +312,7 @@ final class DuoAdaptiveStatusBarController {
 	private func reevaluateForPreferenceChange() {
 		guard let host = activeHost, let hostView = host.viewIfLoaded,
 			  let player = PlayerViewModel.existingShared else { return }
+		refresh(host: host, animated: true)
 		if !shouldAdapt(hostView: hostView, player: player) {
 			applyStyle(.lightContent, animated: true)
 		} else {
@@ -261,7 +323,7 @@ final class DuoAdaptiveStatusBarController {
 	private func shouldAdapt(hostView: UIView, player: PlayerViewModel) -> Bool {
 		guard hostView.isDuoCoverDisplay else { return false }
 		let prefs = PlayerStagePreferences.shared.snapshot
-		guard prefs.duoCoverPlayerMode == .fullWidth, prefs.duoCoverAdaptiveStatusBar else { return false }
+		guard !prefs.coverFollowsControls, prefs.duoCoverPlayerMode == .fullWidth, prefs.duoCoverAdaptiveStatusBar else { return false }
 		guard !player.isFullscreen, !player.showControls else { return false }
 		guard UIApplication.shared.applicationState == .active else { return false }
 		return true

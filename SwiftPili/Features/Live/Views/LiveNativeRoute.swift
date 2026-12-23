@@ -45,7 +45,9 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 	}
 
 	required init?(coder: NSCoder) { fatalError() }
-	override var prefersStatusBarHidden: Bool { hiddenStatus }
+	override var prefersStatusBarHidden: Bool {
+		hiddenStatus || DuoAdaptiveStatusBarController.shared.hidesStatus(for: self)
+	}
 	override var preferredStatusBarStyle: UIStatusBarStyle {
 		DuoAdaptiveStatusBarController.shared.style(for: self)
 	}
@@ -67,6 +69,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		DuoAdaptiveStatusBarController.shared.refresh(host: self)
 		backdrop.frame = view.bounds
 		let pane = VideoDetailLayoutMetrics.singlePane(in: view, division: view.activeDivision)
 		if isImmersive {

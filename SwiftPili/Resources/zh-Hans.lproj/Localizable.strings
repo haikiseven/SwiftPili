@@ -2659,3 +2659,14 @@
 "Recent Activity" = "最近活跃";
 "Unread First" = "仅未读优先";
 "By Name" = "按名称";
+
+/* Playback gestures and cover display */
+"Playback Gestures" = "播放手势";
+"Double-Tap to Seek" = "双击快进快退";
+"Skip Interval" = "快进快退时长";
+"Seek Bar Resistance" = "进度条拖动阻尼";
+"Slight" = "轻微";
+"Hide Status Bar with Playback Controls" = "跟随播放控件隐藏状态栏";
+"Toggle playback controls" = "切换播放控件显隐";
+"Adaptive color is paused while the status bar follows playback controls." = "状态栏跟随播放控件隐藏时，暂停自适应颜色。";
+"%@s" = "%@ 秒";

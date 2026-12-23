@@ -162,6 +162,128 @@ struct PlayerSurfaceGestureTests {
 		#expect(session.cancel() == .seek)
 	}
 
+	@Test func rapidSkipsRespectZonesTimeAndMediaChanges() {
+		let load = Load()
+		let session = Session(loadGeneration: { load.generation })
+		defer { _ = session.cancel() }
+		var position = 87.0
+		var pauses = 0
+		func tap(_ x: CGFloat, _ time: Double) {
+			session.tap(portrait: false, zone: .resolve(x: x, width: 300), now: time, skip: { forward in
+				let old = position
+				position = min(100, max(0, old + (forward ? 10 : -10)))
+				return position - old
+			}, candidate: { nil }, single: { _ in Issue.record("Unexpected single tap") }, double: { pauses += 1 })
+		}
+		tap(10, 0)
+		tap(275, 0.1)
+		#expect(position == 87 && pauses == 0)
+		tap(255, 0.2)
+		tap(260, 0.65)
+		#expect(position == 100 && session.skipped == 13)
+		tap(255, 0.8)
+		#expect(position == 100 && session.skipped == 13)
+		tap(50, 0.9)
+		#expect(position == 100)
+		tap(65, 1)
+		#expect(position == 90 && session.skipped == -10)
+		tap(65, 1.51)
+		#expect(position == 90)
+		tap(65, 1.6)
+		#expect(position == 80 && session.skipped == -10)
+		load.generation += 1
+		tap(65, 1.7)
+		#expect(position == 80)
+		tap(150, 1.8)
+		tap(130, 1.9)
+		#expect(pauses == 1 && position == 80)
+	}
+
+	#if targetEnvironment(simulator)
+	@Test func pausedOfflineSkipsCoalesceAndStopAtMediaBounds() async throws {
+		let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+		let video = dir.appendingPathComponent("reverse-video.mp4")
+		let engine = DemandMediaEngineAssembly.makeDemandBringUp()
+		(engine.audioRender as? EngineAudioRenderer)?.preferHardwareGraph = false
+		let backend = DemandPacedPlayerBackend(session: engine, byteStore: nil)
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		window.rootViewController = backend.renderViewController
+		window.isHidden = false
+		defer { backend.stop(); window.isHidden = true }
+		backend.load(url: video, audioURL: dir.appendingPathComponent("reverse-audio.mp4"),
+					 headers: [:], startPosition: 0, playbackRate: 1, hardwareDecode: true,
+					 networkCaching: 0, maxBuffer: 5, preferNativeVideoToolbox: true)
+		for _ in 0..<400 where !backend.isReadyToPlay { try await Task.sleep(for: .milliseconds(25)) }
+		try #require(backend.isReadyToPlay && backend.duration > 5)
+		backend.pause()
+		let vm = PlayerViewModel.shared
+		let original = (vm.activeBackend, vm.activeBackendKind, vm.mode, vm.currentURL)
+		let clock = (vm.duration, vm.mediaTime, vm.settledSeekDisplaySample, vm.nearEndDisplayTime, vm.pendingSeekTarget)
+		let state = (vm.playbackIntent, vm.isPlaying, vm.isBuffering, vm.playbackTerminalState, vm.unavailability)
+		let resume = (vm.lastSeekRequest, vm.durableResumeTarget, vm.durableResumeArmedFrom, vm.durableResumeArmedAtWall)
+		defer {
+			vm.pendingSeekTask?.cancel()
+			vm.pendingSeekTask = nil
+			(vm.activeBackend, vm.activeBackendKind, vm.mode, vm.currentURL) = original
+			(vm.duration, vm.mediaTime, vm.settledSeekDisplaySample, vm.nearEndDisplayTime, vm.pendingSeekTarget) = clock
+			(vm.playbackIntent, vm.isPlaying, vm.isBuffering, vm.playbackTerminalState, vm.unavailability) = state
+			(vm.lastSeekRequest, vm.durableResumeTarget, vm.durableResumeArmedFrom, vm.durableResumeArmedAtWall) = resume
+		}
+		vm.activeBackend = backend
+		vm.activeBackendKind = .demandPaced
+		vm.mode = .offline
+		vm.currentURL = video
+		vm.duration = backend.duration
+		vm.mediaTime = 0
+		vm.pendingSeekTarget = nil
+		vm.nearEndDisplayTime = nil
+		vm.playbackIntent = .pausedByUser
+		vm.isPlaying = false
+		vm.playbackTerminalState = .active
+		vm.unavailability = nil
+		let session = Session()
+		defer { _ = session.cancel() }
+		func tap(_ zone: Session.TapZone) {
+			session.tap(portrait: false, zone: zone, skip: { vm.skipByTap($0 ? 5 : -5) },
+						candidate: { nil }, single: { _ in Issue.record("Unexpected single tap") },
+						double: { Issue.record("Unexpected play/pause") })
+		}
+		tap(.forward)
+		tap(.forward)
+		#expect(vm.pendingSeekTarget == 5)
+		tap(.forward)
+		let end = vm.duration - backend.seekLaunchReserve
+		#expect(vm.pendingSeekTarget == end && session.skipped == end)
+		for _ in 0..<200 where vm.isSeekInFlight { try await Task.sleep(for: .milliseconds(25)) }
+		#expect(!vm.isSeekInFlight && !backend.isPlaying && abs(backend.currentTime - end) < 0.25)
+		tap(.back)
+		tap(.back)
+		tap(.back)
+		#expect(vm.pendingSeekTarget == 0)
+		#expect(vm.skipByTap(-5) == 0)
+		for _ in 0..<200 where vm.isSeekInFlight { try await Task.sleep(for: .milliseconds(25)) }
+		#expect(!vm.isSeekInFlight && !backend.isPlaying && backend.currentTime < 0.25)
+	}
+	#endif
+
+	@Test func dragBreaksSkipStreak() {
+		let session = Session()
+		defer { _ = session.cancel() }
+		var count = 0
+		func tap() {
+			session.tap(portrait: false, zone: .forward, skip: { _ in count += 1; return 10 },
+						candidate: { nil }, single: { _ in }, double: { Issue.record("Unexpected play/pause") })
+		}
+		tap()
+		tap()
+		session.begin(at: .zero, canHold: { false }, onHold: {})
+		session.move(.init(width: 60, height: 0), portrait: false, paging: nil, canSeek: true)
+		_ = session.end(.zero, predictedHeight: nil)
+		tap()
+		#expect(count == 1 && session.skipped == nil)
+	}
+
 	@Test func singleTapPresentsTheCandidateCapturedAtRelease() async {
 		let session = Session()
 		let bullet = HitDanmakuBullet(

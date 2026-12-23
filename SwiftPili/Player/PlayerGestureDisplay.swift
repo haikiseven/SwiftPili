@@ -19,6 +19,21 @@ struct PlayerFineScrubbingPolicy: Sendable {
 	static let quarterSpeedThreshold: CGFloat = 84
 	static let minimumChapterSegmentWidth: CGFloat = 3
 
+	static func dragScale(duration: Double, width: CGFloat, velocity: CGFloat, resistance: SeekBarResistance) -> Double {
+		guard width > 0, duration.isFinite, duration > 0, velocity.isFinite else { return 1 }
+		let strength: Double
+		switch resistance {
+		case .off: return 1
+		case .light: strength = 0.14
+		case .standard: strength = 0.45
+		case .strong: strength = 1
+		}
+		// Slow motion approaches a fixed number of seconds per point even on very long videos.
+		let slow = 1 / (1 + strength * duration / width)
+		let t = min(1, max(0, (abs(velocity) - 40) / 340))
+		return slow + (1 - slow) * t * t * (3 - 2 * t)
+	}
+
 	static func speedMultiplier(forUpwardOffset upwardOffset: CGFloat) -> Double {
 		guard upwardOffset.isFinite, upwardOffset >= halfSpeedThreshold else {
 			return 1.0

@@ -308,7 +308,7 @@ final class VideoDetailColumnController: UIViewController {
 		let frame = layout.frame(in: view.bounds, rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
 		if column.view.frame != frame { column.view.frame = frame }
 		if layout.usesCoverSideRail {
-			let railRect = DuoCoverActionRailView.railFrame(in: view, safeArea: view.safeAreaInsets)
+			let railRect = DuoCoverActionRailView.railFrame(in: view, safeArea: view.playerSafeInsets)
 			if actionRail.frame != railRect { actionRail.frame = railRect }
 		}
 	}

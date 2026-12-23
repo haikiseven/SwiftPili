@@ -209,7 +209,8 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 	private var mode: DuoCoverPlayerMode = PlayerPlaybackPreferences.duoCoverPlayerMode
 	private var adaptiveStatusBar: Bool = PlayerPlaybackPreferences.duoCoverAdaptiveStatusBar
 	private weak var previewView: DuoCoverPlayerPreviewView?
-	private weak var adaptiveSwitch: UISwitch?
+	private var followsControls = UserDefaults.standard.bool(forKey: PlayerPlaybackPreferences.coverFollowsControlsKey)
+	private var adaptiveAvailable: Bool { mode == .fullWidth && !followsControls }
 
 	func tearDown() {}
 
@@ -226,7 +227,7 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 		switch section {
 		case 0: 1
 		case 1: DuoCoverPlayerMode.allCases.count
-		case 2: 1
+		case 2: 2
 		default: 0
 		}
 	}
@@ -245,6 +246,9 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 		case 1:
 			return String(localized: "Choose whether the cover display player extends beneath the vertical status bar or moves detail action buttons into the right side rail.")
 		case 2:
+			if followsControls {
+				return String(localized: "Adaptive color is paused while the status bar follows playback controls.")
+			}
 			return String(localized: "Automatically switches the vertical status bar between light and dark styles based on the brightness of the video beneath it. Only active in Full Width mode.")
 		default:
 			return nil
@@ -257,6 +261,7 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 		case 0:
 			let preview = DuoCoverPlayerPreviewView()
 			preview.mode = mode
+			preview.followsControls = followsControls
 			preview.translatesAutoresizingMaskIntoConstraints = false
 			cell.contentView.addSubview(preview)
 			let guide = cell.contentView.layoutMarginsGuide
@@ -281,18 +286,27 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 			cell.accessoryType = option == mode ? .checkmark : .none
 		default:
 			var content = cell.defaultContentConfiguration()
-			content.text = String(localized: "Adaptive Status Bar Color")
-			content.textProperties.color = mode == .fullWidth ? .label : .secondaryLabel
+			let follow = path.row == 0
+			content.text = follow ? String(localized: "Hide Status Bar with Playback Controls")
+				: String(localized: "Adaptive Status Bar Color")
+			content.textProperties.numberOfLines = 0
+			content.textProperties.color = follow || adaptiveAvailable ? .label : .secondaryLabel
 			cell.contentConfiguration = content
 			let toggle = UISwitch()
-			toggle.isOn = adaptiveStatusBar
-			toggle.isEnabled = mode == .fullWidth
+			toggle.isOn = follow ? followsControls : adaptiveStatusBar
+			toggle.isEnabled = follow || adaptiveAvailable
 			toggle.addAction(UIAction { [weak self, weak toggle] _ in
 				guard let self, let toggle else { return }
+				if follow {
+					self.followsControls = toggle.isOn
+					UserDefaults.standard.set(toggle.isOn, forKey: PlayerPlaybackPreferences.coverFollowsControlsKey)
+					self.previewView?.followsControls = toggle.isOn
+					self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+					return
+				}
 				self.adaptiveStatusBar = toggle.isOn
 				PlayerPlaybackPreferences.duoCoverAdaptiveStatusBar = toggle.isOn
 			}, for: .valueChanged)
-			adaptiveSwitch = toggle
 			cell.accessoryView = toggle
 			cell.selectionStyle = .none
 		}
@@ -318,16 +332,28 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 			tableView.cellForRow(at: path)?.accessoryType =
 				DuoCoverPlayerMode.allCases[row] == next ? .checkmark : .none
 		}
-		adaptiveSwitch?.isEnabled = next == .fullWidth
-		if let statusCell = tableView.cellForRow(at: IndexPath(row: 0, section: 2)),
-		   var content = statusCell.contentConfiguration as? UIListContentConfiguration {
-			content.textProperties.color = next == .fullWidth ? .label : .secondaryLabel
-			statusCell.contentConfiguration = content
-		}
+		tableView.reloadRows(at: [IndexPath(row: 1, section: 2)], with: .none)
 	}
 }
 
-private final class DuoCoverPlayerPreviewView: UIView {
+private final class DuoCoverPlayerPreviewView: UIControl {
+	var followsControls = false {
+		didSet { updateVisibility() }
+	}
+	private var controlsVisible = true
+
+	private func updateVisibility() {
+		let visible = controlsVisible
+		let barVisible = visible || !followsControls
+		let duration = AppMotionPolicy.duration(for: .control, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+		UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+			for chip in [self.backChip, self.qualityChip, self.seekTrack] { chip.alpha = visible ? 1 : 0 }
+			self.scrim.opacity = visible ? 1 : 0
+			self.timeLabel.alpha = barVisible ? 1 : 0
+			self.wifiIcon.alpha = barVisible ? 1 : 0
+		}
+	}
+
 	var mode: DuoCoverPlayerMode = .fullWidth {
 		didSet { setNeedsLayout() }
 	}
@@ -356,6 +382,15 @@ private final class DuoCoverPlayerPreviewView: UIView {
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
+		isAccessibilityElement = true
+		accessibilityTraits = .button
+		accessibilityLabel = String(localized: "Toggle playback controls")
+		screen.isUserInteractionEnabled = false
+		addAction(UIAction { [weak self] _ in
+			guard let self else { return }
+			self.controlsVisible.toggle()
+			self.updateVisibility()
+		}, for: .touchUpInside)
 		screen.backgroundColor = UIColor(white: 0.07, alpha: 1)
 		screen.layer.cornerRadius = 24
 		screen.layer.cornerCurve = .continuous

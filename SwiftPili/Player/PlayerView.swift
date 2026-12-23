@@ -34,6 +34,9 @@ final class PlayerStagePreferences: NSObject {
 		let appearance: String
 		let duoCoverPlayerMode: DuoCoverPlayerMode
 		let duoCoverAdaptiveStatusBar: Bool
+		let coverFollowsControls: Bool
+		let doubleTapStep: Int?
+		let resistance: SeekBarResistance
 		var duoCoverBleedRatio: Double { duoCoverPlayerMode.bleedRatio }
 		let liveImmersiveMode: LiveImmersivePresentationMode
 
@@ -42,6 +45,10 @@ final class PlayerStagePreferences: NSObject {
 			summaryEnabled = defaults.object(forKey: PlayerPlaybackPreferences.aiVideoSummaryEnabledKey) as? Bool ?? true
 			episodeMode = defaults.string(forKey: VideoEpisodeDrawerDisplayMode.storageKey) ?? VideoEpisodeDrawerDisplayMode.list.rawValue
 			appearance = defaults.string(forKey: AppearanceMode.storageKey) ?? AppearanceMode.system.rawValue
+			typealias Prefs = PlayerPlaybackPreferences
+			coverFollowsControls = defaults.bool(forKey: Prefs.coverFollowsControlsKey)
+			doubleTapStep = defaults.bool(forKey: Prefs.doubleTapSeekKey) ? Prefs.doubleTapSeconds(from: defaults) : nil
+			resistance = Prefs.seekResistance(from: defaults)
 			duoCoverPlayerMode = PlayerPlaybackPreferences.duoCoverPlayerMode(from: defaults)
 			duoCoverAdaptiveStatusBar = PlayerPlaybackPreferences.duoCoverAdaptiveStatusBar(from: defaults)
 			liveImmersiveMode = PlayerPlaybackPreferences.liveImmersiveMode(from: defaults)
@@ -169,6 +176,7 @@ final class PlayerStageController: UIViewController {
 
 	let media = PlayerMediaStageView()
 	private let keyboardBus = PlayerKeyboardBusView()
+	private var activeForStatus = false
 	private(set) var standard: PlayerControlsContainer?
 	private(set) var portrait: PlayerPortraitChromeController?
 	private(set) var cast: CastStageController?
@@ -194,6 +202,9 @@ final class PlayerStageController: UIViewController {
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		if activeForStatus {
+			DuoAdaptiveStatusBarController.shared.update(stage: self, active: true, animated: false)
+		}
 		for layer in view.subviews where layer !== keyboardBus {
 			layer.frame = frame(for: layer)
 		}
@@ -284,6 +295,8 @@ final class PlayerStageController: UIViewController {
 			if fade { controller.view.alpha = 0 }
 			show(controller.view, visible: true, enabled: environment.isEnabled, animated: fade)
 		}
+		activeForStatus = input.active
+		DuoAdaptiveStatusBarController.shared.update(stage: self, active: input.active, animated: animated)
 		updateOverlays(overlays, player: input.player, environment: environment, disablesAnimations: disablesAnimations)
 	}
 
@@ -398,6 +411,8 @@ final class PlayerStageController: UIViewController {
 	}
 
 	func detach() {
+		activeForStatus = false
+		DuoAdaptiveStatusBarController.shared.update(stage: self, active: false, animated: false)
 		removeStats()
 		removeDrawer()
 		fadingChrome?.removeFromSuperview()
@@ -1450,7 +1465,7 @@ struct PlayerStageInput {
 		let unmute: (() -> Void)? = showsMute ? { unmuteFromBadge() } : nil
 		return PlayerStageHUD(
 			top: noticeTopPadding(insets: insets), muteTop: muteBadgeTopPadding(insets: insets), leading: insets.horizontal + 12,
-			command: nil, fastForward: vm.isHoldFastForwarding,
+			command: surfaceGestures.skipped.map { .skip($0) }, fastForward: vm.isHoldFastForwarding,
 			banner: isOwner ? vm.activeNoticeBanner : nil,
 			isVolume: session.verticalAdjustIsVolume, onUnmute: unmute,
 			onNotice: { banner in
@@ -1514,6 +1529,7 @@ struct PlayerStageInput {
 			return
 		}
 		if began {
+			surfaceGestures.resetTaps()
 			vm.dismissNoticeBanner(onlyIfResume: true)
 			vm.cancelEndedAutoAdvance()
 			vm.hideControlsTask?.cancel()
@@ -1587,6 +1603,7 @@ struct PlayerStageInput {
 			deviceOrientationChanged()
 		}
 		if old.load != next.load || old.cid != next.cid {
+			surfaceGestures.resetTaps()
 			DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
 		}
 		if old.loggedIn != next.loggedIn { DanmakuTapCoordinator.shared.syncLikedSession() }
@@ -1836,7 +1853,18 @@ struct PlayerStageInput {
 
 	private func handleSurfaceTap(at location: CGPoint, lease: PlayerSurfaceLease) {
 		let portrait = isPortraitImmersiveFullscreen
-		surfaceGestures.tap(portrait: portrait, candidate: {
+		let step = PlayerStagePreferences.shared.snapshot.doubleTapStep
+		let enabled = step != nil && !portrait && vm.mode.isSeekable && vm.currentURL != nil && vm.duration > 0
+		let zone: PlayerSurfaceGestureSession.TapZone = enabled
+			? .resolve(x: location.x, width: session.surfaceSize.width) : .normal
+		surfaceGestures.tap(portrait: portrait, zone: zone, skip: { forward in
+			guard let step, surfaceLease == lease, surfaceInputEnabled else { return 0 }
+			let moved = vm.skipByTap(TimeInterval(forward ? step : -step))
+			if moved != 0 && PlayerHapticsManager.shared.interactionHapticsEnabled {
+				UIImpactFeedbackGenerator(style: .light).impactOccurred()
+			}
+			return moved
+		}, candidate: {
 			guard DanmakuFeatureGate.isEnabled(), vm.danmakuCanDoVisibleWork else { return nil }
 			return DanmakuTapCoordinator.shared.hitTestCandidate(
 				at: CGPoint(x: location.x, y: location.y - (portrait ? chromeInsets.top : 0))

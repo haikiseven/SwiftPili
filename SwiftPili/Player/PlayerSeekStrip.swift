@@ -620,7 +620,7 @@ extension SeekStripRuntime {
 			let bar: @MainActor () -> CompactSeekBar.Configuration = {
 				let value = projection(samplingClock: clock.enabled)
 				return .init(
-					progress: value.progress, buffered: value.buffered,
+					progress: value.progress, duration: player.duration, buffered: value.buffered,
 					reverseBuffered: player.reversePlayback != nil,
 					segments: runtime.segments,
 					chapters: chapters, points: points, scrubbing: gestureDisplay.isSeeking,

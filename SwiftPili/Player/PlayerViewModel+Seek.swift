@@ -427,6 +427,17 @@ extension PlayerViewModel {
 		bindStreamRestoreTask(requestID: streamRetryID)
 	}
 
+	func skipByTap(_ delta: TimeInterval) -> TimeInterval {
+		guard mode.isSeekable, currentURL != nil, unavailability == nil, !playbackEnded,
+			  duration.isFinite, duration > 0 else { return 0 }
+		let start = pendingSeekTarget ?? displayTime
+		let target = admittedSeekTarget(start + delta)
+		let moved = target - start
+		guard moved * delta > 0 else { return 0 }
+		seek(to: target)
+		return moved
+	}
+
 	private func admittedSeekTarget(_ requestedTime: TimeInterval) -> TimeInterval {
 		let time = SeekTargetAdmission.admissibleTarget(
 			requested: requestedTime,

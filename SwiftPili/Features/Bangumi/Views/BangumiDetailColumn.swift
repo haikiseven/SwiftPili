@@ -302,7 +302,7 @@ final class BangumiDetailContainerView: UIView {
 			column.frame = CGRect(x: bounds.minX + left, y: bounds.minY + y,
 								  width: max(0, bounds.width - left - right), height: bounds.height - y)
 			if usesCoverSideRail {
-				actionRail.frame = DuoCoverActionRailView.railFrame(in: self, safeArea: safeAreaInsets)
+				actionRail.frame = DuoCoverActionRailView.railFrame(in: self, safeArea: playerSafeInsets)
 			}
 		case .wide(let leading, let width):
 			let columnWidth = min(bounds.width, max(0, width))

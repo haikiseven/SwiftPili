@@ -209,7 +209,7 @@ final class OfflinePlayerPageController: UIViewController {
 		column.frame = layout.metadataFrame(in: view.bounds, rightToLeft: rtl)
 		metadata?.view.frame = column.bounds
 		if layout.usesCoverSideRail {
-			actionRail.frame = DuoCoverActionRailView.railFrame(in: view, safeArea: view.safeAreaInsets)
+			actionRail.frame = DuoCoverActionRailView.railFrame(in: view, safeArea: view.playerSafeInsets)
 		}
 		if companion != nil {
 			panel.frame = layout.companionFrame(in: view.bounds, rightToLeft: rtl)

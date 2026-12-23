@@ -31,6 +31,7 @@ final class CompactSeekBar: UIView {
 
 	struct Configuration {
 		var progress: Double = 0
+		var duration: Double = 0
 		var buffered: Double = 0
 		var reverseBuffered = false
 		var segments: [SeekBarSegment] = []
@@ -56,6 +57,8 @@ final class CompactSeekBar: UIView {
 	private struct Drag {
 		var progress: Double
 		var lastX: CGFloat
+		var timestamp: TimeInterval
+		let resistance: SeekBarResistance
 		var speed: Double
 	}
 
@@ -231,11 +234,12 @@ final class CompactSeekBar: UIView {
 		switch gesture.state {
 		case .began, .changed:
 			guard gesture.state == .began || drag != nil else { return }
-			scrub(to: gesture.position.x, upward: gesture.upward)
+			scrub(to: gesture.position.x, upward: gesture.upward, timestamp: gesture.timestamp,
+				  origin: gesture.origin?.x)
 		case .ended where gesture.isTap:
 			tap(at: gesture.position.x)
 		case .ended:
-			finishDrag(at: gesture.position.x, upward: gesture.upward)
+			finishDrag(at: gesture.position.x, upward: gesture.upward, timestamp: gesture.timestamp)
 		case .cancelled, .failed:
 			cancelDrag()
 		default: break
@@ -245,43 +249,59 @@ final class CompactSeekBar: UIView {
 	func tap(at x: CGFloat) {
 		guard isUserInteractionEnabled, bounds.width > 0, x.isFinite, drag == nil else { return }
 		let fraction = Self.fraction(x / bounds.width)
-		UISelectionFeedbackGenerator().selectionChanged()
 		if let onTap = config.onTap { onTap(fraction); return }
 		config.onSpeed?(1)
 		config.onScrub?(fraction)
 		config.onCommit?()
 	}
 
-	func scrub(to x: CGFloat, upward: CGFloat) {
+	func scrub(to x: CGFloat, upward: CGFloat, timestamp: TimeInterval = CACurrentMediaTime(), origin: CGFloat? = nil) {
 		guard isUserInteractionEnabled, bounds.width > 0, x.isFinite else { return }
 		setNeedsLayout()
 		let speed = PlayerFineScrubbingPolicy.speedMultiplier(forUpwardOffset: upward)
 		guard let previous = drag else {
-			let portrait = config.style == .portrait
-			let start = portrait ? config.progress : Self.fraction(x / bounds.width)
-			drag = Drag(progress: start, lastX: x, speed: portrait ? 1 : speed)
+			let touch = origin ?? x
+			let nearThumb = abs(touch - config.progress * bounds.width) <= 22
+			let start = nearThumb ? config.progress : Self.fraction(touch / bounds.width)
+			drag = Drag(progress: start, lastX: x, timestamp: timestamp,
+						resistance: PlayerStagePreferences.shared.snapshot.resistance, speed: speed)
 			updateAccessibilityValue()
-			config.onSpeed?(portrait ? 1 : speed)
+			config.onSpeed?(speed)
 			config.onScrub?(start)
 			return
 		}
-		let progress = Self.fraction(previous.progress + (x - previous.lastX) / bounds.width * speed)
-		drag = Drag(progress: progress, lastX: x, speed: speed)
+		let dx = x - previous.lastX
+		let elapsed = timestamp - previous.timestamp
+		let gain = PlayerFineScrubbingPolicy.dragScale(duration: config.duration, width: bounds.width,
+													 velocity: elapsed > 0 ? dx / elapsed : 0,
+													 resistance: previous.resistance)
+		var delta = dx / bounds.width * speed * gain
+		if previous.resistance != .off && speed == 1 && gain > 0.95 && dx != 0 {
+			// Recover distance lost to fine adjustment when sweeping to either end.
+			let remaining = dx > 0 ? bounds.width - previous.lastX : previous.lastX
+			let distance = dx > 0 ? 1 - previous.progress : previous.progress
+			if remaining > 0 {
+				delta = (dx > 0 ? 1 : -1) * max(abs(delta), distance * abs(dx) / remaining)
+			}
+		}
+		let progress = Self.fraction(previous.progress + delta)
+		drag = Drag(progress: progress, lastX: x, timestamp: timestamp, resistance: previous.resistance, speed: speed)
 		updateAccessibilityValue()
+		let feedback = PlayerHapticsManager.shared.interactionHapticsEnabled
 		if previous.speed != speed {
-			UIImpactFeedbackGenerator(style: .light).impactOccurred()
+			if feedback { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
 			config.onSpeed?(speed)
 		}
-		if chapters.count > 1, chapter(at: progress) != chapter(at: previous.progress) {
+		if feedback, chapters.count > 1, chapter(at: progress) != chapter(at: previous.progress) {
 			UISelectionFeedbackGenerator().selectionChanged()
 		}
 		config.onScrub?(progress)
 	}
 
-	func finishDrag(at x: CGFloat? = nil, upward: CGFloat = 0) {
+	func finishDrag(at x: CGFloat? = nil, upward: CGFloat = 0, timestamp: TimeInterval = CACurrentMediaTime()) {
 		guard let previous = drag else { return }
 		if let x, x != previous.lastX {
-			scrub(to: x, upward: upward)
+			scrub(to: x, upward: upward, timestamp: timestamp)
 		}
 		endDrag(commit: true)
 	}
@@ -605,7 +625,8 @@ final class CompactSeekBar: UIView {
 
 private final class SeekGesture: UIGestureRecognizer {
 	var portrait = false
-	private var origin: CGPoint?
+	private(set) var origin: CGPoint?
+	private(set) var timestamp: TimeInterval = 0
 	private(set) var position = CGPoint.zero
 	private(set) var isTap = false
 	var upward: CGFloat { max(0, (origin?.y ?? position.y) - position.y) }
@@ -626,6 +647,7 @@ private final class SeekGesture: UIGestureRecognizer {
 
 	override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
 		guard let origin, let touch = touches.first else { return }
+		timestamp = touch.timestamp
 		position = touch.location(in: view)
 		if state == .began || state == .changed { state = .changed; return }
 		guard state == .possible else { return }
@@ -642,6 +664,7 @@ private final class SeekGesture: UIGestureRecognizer {
 
 	override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
 		guard let origin, let touch = touches.first else { return }
+		timestamp = touch.timestamp
 		position = touch.location(in: view)
 		if state == .possible {
 			isTap = intent(from: origin) == .pending

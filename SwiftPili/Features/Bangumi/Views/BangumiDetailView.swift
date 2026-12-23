@@ -170,7 +170,9 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 	}
 
 	required init?(coder: NSCoder) { fatalError() }
-	override var prefersStatusBarHidden: Bool { fullscreen }
+	override var prefersStatusBarHidden: Bool {
+		fullscreen || DuoAdaptiveStatusBarController.shared.hidesStatus(for: self)
+	}
 	override var preferredStatusBarStyle: UIStatusBarStyle {
 		DuoAdaptiveStatusBarController.shared.style(for: self)
 	}
@@ -198,6 +200,7 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		DuoAdaptiveStatusBarController.shared.refresh(host: self)
 		backdrop.frame = view.bounds
 		let top = fullscreen ? 0 : view.safeAreaInsets.top
 		let pane = fullscreen ? nil : VideoDetailLayoutMetrics.singlePane(in: view, division: view.activeDivision)
@@ -1084,7 +1087,7 @@ struct BangumiRouteLifecycle {
 				else { return }
 				var metrics = state.containerMetrics
 				let region = stage.activeDivision
-				let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: stage.safeAreaInsets,
+				let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: stage.playerSafeInsets,
 															   rtl: stage.effectiveUserInterfaceLayoutDirection == .rightToLeft,
 															   folding: stage.usesFoldingDetailLayout)
 				if state.canvas != canvas { state.canvas = canvas }

@@ -255,10 +255,61 @@ struct Issue5FeedbackTests {
 		#expect(cover.animationController(forDismissed: UIViewController()) == nil)
 	}
 
+	@Test func coverFollowsControlsOnlyInUprightCoverLayout() {
+		let portrait = CGSize(width: 360, height: 540)
+		let landscape = CGSize(width: 540, height: 360)
+		let hide = DuoAdaptiveStatusBarController.hidesStatus(enabled:cover:size:controlsHidden:)
+		#expect(hide(true, true, portrait, true))
+		#expect(!hide(true, true, portrait, false))
+		#expect(!hide(true, true, landscape, true))
+		#expect(!hide(true, false, portrait, true))
+		#expect(!hide(false, true, portrait, true))
+	}
+
+	@Test func gestureSettingsSurviveTogglingAndRejectBadImports() throws {
+		typealias Prefs = PlayerPlaybackPreferences
+		let defaults = makeIsolatedDefaults()
+		let page = SettingsCategoryController(screen: .category(.playbackBehavior))
+		let first = page.gestureSection(defaults: defaults)
+		let snapshot = PlayerStagePreferences.Snapshot(defaults)
+		#expect(!snapshot.coverFollowsControls && snapshot.doubleTapStep == nil && snapshot.resistance == .standard)
+		guard first.rows.count == 2, case let .toggle(_, enable) = first.rows[0].control else {
+			Issue.record("Unexpected initial gesture settings")
+			return
+		}
+		enable(true)
+		let enabled = page.gestureSection(defaults: defaults)
+		guard enabled.rows.count == 3, case let .menu(steps) = enabled.rows[1].control,
+			  case let .menu(levels) = enabled.rows[2].control else {
+			Issue.record("Missing skip interval or resistance")
+			return
+		}
+		#expect(steps.count == 4 && levels.count == 4)
+		#expect(PlayerStagePreferences.Snapshot(defaults).doubleTapStep == 10)
+		steps.last?.select()
+		levels.last?.select()
+		enable(false)
+		#expect(PlayerStagePreferences.Snapshot(defaults).doubleTapStep == nil)
+		enable(true)
+		#expect(PlayerStagePreferences.Snapshot(defaults).doubleTapStep == 30)
+		#expect(PlayerStagePreferences.Snapshot(defaults).resistance == .strong)
+		defaults.set(900, forKey: Prefs.doubleTapSecondsKey)
+		defaults.set("unknown", forKey: Prefs.seekResistanceKey)
+		#expect(PlayerStagePreferences.Snapshot(defaults).doubleTapStep == 10)
+		#expect(PlayerStagePreferences.Snapshot(defaults).resistance == .standard)
+		#expect(SettingsSearchCatalog.search("快进快退").first?.id == "playback.doubleTapSeek")
+		#expect(SettingsSearchCatalog.search("阻尼").first?.id == "playback.resistance")
+		#expect(SettingsSearchCatalog.search("hide status bar").first?.id == "appearance.duoCoverPlayer")
+	}
+
 	@Test func backupStoreIncludesNewPreferenceKeys() {
 		let keys = AppConfigurationBackupStore.allowedPreferenceKeys
 		#expect(keys.contains(PlayerPlaybackPreferences.duoCoverPlayerBleedRatioKey))
 		#expect(keys.contains(PlayerPlaybackPreferences.duoCoverAdaptiveStatusBarKey))
+		#expect(keys.contains(PlayerPlaybackPreferences.coverFollowsControlsKey))
+		#expect(keys.contains(PlayerPlaybackPreferences.doubleTapSeekKey))
+		#expect(keys.contains(PlayerPlaybackPreferences.doubleTapSecondsKey))
+		#expect(keys.contains(PlayerPlaybackPreferences.seekResistanceKey))
 		#expect(keys.contains(PlayerPlaybackPreferences.liveImmersiveModeKey))
 		#expect(keys.contains(PlayerPlaybackPreferences.fullScreenSwipeBackEnabledKey))
 	}

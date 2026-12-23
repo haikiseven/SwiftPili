@@ -12,6 +12,22 @@ final class PlayerSurfaceGestureSession {
 		case enterImmersive, enterPureView, exitPureView, collapse
 	}
 
+	enum TapZone: Equatable {
+		case normal, center, back, forward
+
+		static func resolve(x: CGFloat, width: CGFloat) -> Self {
+			guard width > 0, x.isFinite else { return .normal }
+			if x < width / 3 { return .back }
+			if x >= width * 2 / 3 { return .forward }
+			return .center
+		}
+	}
+
+	@ObservationIgnored private var pendingZone = TapZone.normal
+	@ObservationIgnored private var streak: (zone: TapZone, generation: Int?, at: TimeInterval)?
+	@ObservationIgnored private var feedbackTask: Task<Void, Never>?
+	private(set) var skipped: TimeInterval?
+
 	static let holdDelay: Duration = .milliseconds(200)
 	static func tapDelay(portrait: Bool) -> Duration { .milliseconds(portrait ? 220 : 280) }
 
@@ -56,6 +72,7 @@ final class PlayerSurfaceGestureSession {
 	@discardableResult
 	func engageHold(if allowed: Bool) -> Bool {
 		guard phase == .tracking, hypot(translation.width, translation.height) < 30, allowed else { return false }
+		resetTaps()
 		phase = .hold
 		return true
 	}
@@ -98,7 +115,10 @@ final class PlayerSurfaceGestureSession {
 				phase = portrait ? .dismiss : .adjust
 			}
 		}
-		if phase != .tracking { holdTask?.cancel() }
+		if phase != .tracking {
+			holdTask?.cancel()
+			resetTaps()
+		}
 		switch phase {
 		case .adjust, .seek, .dismiss: return phase
 		default: return nil
@@ -126,10 +146,7 @@ final class PlayerSurfaceGestureSession {
 		let cancelled = phase
 		let sink = paging
 		clearTouch()
-		tapRevision &+= 1
-		tapTask?.cancel()
-		tapTask = nil
-		pendingGeneration = nil
+		resetTaps()
 		sink?.cancel()
 		return cancelled
 	}
@@ -144,23 +161,53 @@ final class PlayerSurfaceGestureSession {
 		phase = .idle
 	}
 
+	func resetTaps() {
+		tapRevision &+= 1
+		tapTask?.cancel()
+		tapTask = nil
+		pendingGeneration = nil
+		streak = nil
+		feedbackTask?.cancel()
+		feedbackTask = nil
+		if skipped != nil { skipped = nil }
+	}
+
 	// Resolve a danmaku candidate on first release only, before it moves away.
-	func tap(portrait: Bool, candidate: () -> HitDanmakuBullet?,
+	func tap(portrait: Bool, zone: TapZone = .normal, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+			 skip: (Bool) -> TimeInterval = { _ in 0 }, candidate: () -> HitDanmakuBullet?,
 			 single: @escaping @MainActor (HitDanmakuBullet?) -> Void, double: () -> Void) {
 		tapRevision &+= 1
 		let revision = tapRevision
 		let generation = loadGeneration()
+		let continuing = streak.map {
+			$0.zone == zone && $0.generation == generation && now >= $0.at && now - $0.at <= 0.5
+		} ?? false
+		streak = nil
+		var paired = false
 		if let tapTask {
 			tapTask.cancel()
 			self.tapTask = nil
 			// A released contact can outlive the paging recognizer that sent it.
-			let sameLoad = pendingGeneration == generation
+			paired = pendingGeneration == generation && pendingZone == zone
 			pendingGeneration = nil
-			if sameLoad {
-				double()
-				return
-			}
 		}
+		if paired || continuing {
+			guard zone == .back || zone == .forward else { double(); return }
+			let delta = skip(zone == .forward)
+			guard revision == tapRevision, generation == loadGeneration() else { return }
+			streak = (zone, generation, now)
+			guard delta != 0 else { return }
+			skipped = (continuing ? skipped ?? 0 : 0) + delta
+			feedbackTask?.cancel()
+			feedbackTask = Task { @MainActor [weak self] in
+				try? await Task.sleep(for: .milliseconds(850))
+				guard !Task.isCancelled, let self else { return }
+				skipped = nil
+				feedbackTask = nil
+			}
+			return
+		}
+		pendingZone = zone
 		let hit = candidate()
 		guard revision == tapRevision, generation == loadGeneration() else { return }
 		pendingGeneration = generation
@@ -176,6 +223,7 @@ final class PlayerSurfaceGestureSession {
 
 	func pinch(scale: CGFloat, immersive: Bool, pureView: Bool) -> PinchAction? {
 		guard !pinchLatched else { return nil }
+		if abs(scale - 1) > 0.04 { resetTaps() }
 		if abs(scale - 1) > 0.04, phase != .idle {
 			holdTask?.cancel()
 			dragSuppressed = true

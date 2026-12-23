@@ -288,7 +288,7 @@ private extension SettingsSearchCatalog {
 			sectionTitleKey: "Feed & Layout",
 			sectionChineseTitle: "首页与封面布局",
 			symbol: "rectangle.inset.filled.and.person.filled",
-			keywords: ["duo", "cover", "fold", "status bar", "side rail", "player", "adaptive", "外屏", "折叠", "状态栏", "播放器", "侧边", "布局", "自适应"]
+			keywords: ["duo", "cover", "fold", "status bar", "side rail", "player", "adaptive", "外屏", "折叠", "状态栏", "播放器", "侧边", "布局", "自适应", "隐藏状态栏", "跟随播放控件", "hide status bar"]
 		),
 		SettingsSearchEntry(
 			id: "appearance.homeHero",
@@ -363,6 +363,18 @@ private extension SettingsSearchCatalog {
 	]
 
 	static let playbackEntries: [SettingsSearchEntry] = [
+		SettingsSearchEntry(
+			id: "playback.doubleTapSeek", category: .playbackBehavior,
+			titleKey: "Double-Tap to Seek", chineseTitle: "双击快进快退",
+			sectionTitleKey: "Playback Gestures", sectionChineseTitle: "播放手势", symbol: "hand.tap",
+			keywords: ["double tap", "skip interval", "rewind", "forward", "双击", "快进快退时长", "步长"]
+		),
+		SettingsSearchEntry(
+			id: "playback.resistance", category: .playbackBehavior,
+			titleKey: "Seek Bar Resistance", chineseTitle: "进度条拖动阻尼",
+			sectionTitleKey: "Playback Gestures", sectionChineseTitle: "播放手势", symbol: "slider.horizontal.3",
+			keywords: ["scrubbing", "sensitivity", "damping", "拖动", "灵敏度", "阻尼"]
+		),
 		SettingsSearchEntry(
 			id: "playback.dailyLimit",
 			category: .playbackBehavior,

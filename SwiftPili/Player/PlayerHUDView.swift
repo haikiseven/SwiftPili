@@ -76,6 +76,7 @@ enum PlayerHUDTime {
 final class PlayerCommandHUDView: UIView {
 	enum Command {
 		case seek(delta: TimeInterval, target: TimeInterval, duration: TimeInterval)
+		case skip(TimeInterval)
 		case mute(Bool)
 		case fastForward
 	}
@@ -100,6 +101,12 @@ final class PlayerCommandHUDView: UIView {
 		pill.stack.spacing = 6
 		let name: String
 		switch command {
+		case .skip(let delta):
+			text.font = PlayerHUDCapsule.font(.subheadline, weight: .bold, digits: true)
+			name = delta < 0 ? "backward.fill" : "forward.fill"
+			let seconds = abs(delta).formatted(.number.precision(.fractionLength(0...1)))
+			let signed = (delta < 0 ? "-" : "+") + seconds
+			text.text = String(localized: "\(signed)s")
 		case let .seek(delta, target, duration):
 			text.font = PlayerHUDCapsule.font(.subheadline, weight: .bold, digits: true)
 			let seconds = PlayerHUDTime.seconds(delta.rounded())

@@ -133,7 +133,28 @@ extension SettingsCategoryController {
 		interface.append(.init(String(localized: "AI Video Summary"), "sparkles", .toggle(Prefs.aiVideoSummaryEnabled) { Prefs.aiVideoSummaryEnabled = $0 }))
 		return [qualitySection(videoOnly: false), behavior, playbackSpeedSection(), background,
 				.init(String(localized: "Player Interface"), interface), practiceSection(), playbackMemorySection(),
-				watchTimeSection(), liveReplaySection()]
+				watchTimeSection(), liveReplaySection(), gestureSection()]
+	}
+
+	func gestureSection(defaults: UserDefaults = .standard) -> SettingsFormSection {
+		typealias Prefs = PlayerPlaybackPreferences
+		let enabled = defaults.bool(forKey: Prefs.doubleTapSeekKey)
+		var rows: [SettingsFormRow] = [
+			.init(String(localized: "Double-Tap to Seek"), "hand.tap", .toggle(enabled) {
+				defaults.set($0, forKey: Prefs.doubleTapSeekKey)
+			}),
+		]
+		if enabled {
+			rows.append(.menu(String(localized: "Skip Interval"), "goforward", values: Prefs.skipIntervals,
+							  selected: Prefs.doubleTapSeconds(from: defaults), label: { String(localized: "\($0) seconds") }) {
+				defaults.set($0, forKey: Prefs.doubleTapSecondsKey)
+			})
+		}
+		rows.append(.menu(String(localized: "Seek Bar Resistance"), "slider.horizontal.3",
+						  values: SeekBarResistance.allCases, selected: Prefs.seekResistance(from: defaults), label: \.label) {
+			defaults.set($0.rawValue, forKey: Prefs.seekResistanceKey)
+		})
+		return SettingsFormSection(String(localized: "Playback Gestures"), rows)
 	}
 
 	func liveReplaySection(defaults: UserDefaults = .standard) -> SettingsFormSection {
