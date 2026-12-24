@@ -15,7 +15,7 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: "48"
+    CURRENT_PROJECT_VERSION: "49"
 
 packages:
   Kingfisher:
@@ -110,6 +110,8 @@ targets:
     platform: iOS
     sources:
       - SwiftPiliUITests
+    configFiles:
+      Release: Configuration/UITestSigning.xcconfig
     dependencies:
       - target: SwiftPili
     settings:
@@ -135,4 +137,20 @@ schemes:
         SwiftPiliUITests: [test]
     test:
       targets:
-        - SwiftPiliUITests
+        - name: SwiftPiliUITests
+          skippedTests:
+            - UIKitPerformanceTests
+
+  SwiftPiliPerformance:
+    build:
+      targets:
+        SwiftPili: all
+        SwiftPiliUITests: [test]
+    test:
+      config: Release
+      gatherCoverageData: false
+      debugEnabled: false
+      targets:
+        - name: SwiftPiliUITests
+          selectedTests:
+            - UIKitPerformanceTests
