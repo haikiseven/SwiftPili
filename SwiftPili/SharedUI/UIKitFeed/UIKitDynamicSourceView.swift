@@ -19,16 +19,42 @@ final class UIKitDynamicSourceContentView: UIView {
 		var onImageTap: ((ImagePreviewItem) -> Void)?
 	}
 
+	private enum Slot: Int {
+		case quotedAuthor = 0
+		case richText = 1
+		case opusTitle = 2
+		case opusBody = 3
+		case mediaCard = 4
+		case drawGrid = 5
+		case readArticle = 6
+		case fallbackMajor = 7
+		case poll = 8
+	}
+
 	private let stack = UIStackView()
-	private let quotedAuthorButton = UIButton(type: .system)
+	private var slotByView: [ObjectIdentifier: Slot] = [:]
 	private let richTextView = UIKitDynamicRichTextView()
-	private let opusTitleLabel = UILabel()
-	private let opusBodyView = UIKitDynamicRichTextView()
-	private let mediaCardView = UIKitDynamicMediaCardView()
-	private let drawGridView = UIKitDynamicDrawGridView()
-	private let readArticleButton = UIButton(type: .system)
-	private let fallbackMajorLabel = UILabel()
+	private var quotedAuthorButton: UIButton?
+	private var opusTitleLabel: UILabel?
+	private var opusBodyView: UIKitDynamicRichTextView?
+	private var mediaCardView: UIKitDynamicMediaCardView?
+	private var drawGridView: UIKitDynamicDrawGridView?
+	private var readArticleButton: UIButton?
+	private var fallbackMajorLabel: UILabel?
 	private var pollView: UIKitVoteCardView?
+
+	var mountedOptionalSubviewCount: Int {
+		var count = 0
+		if quotedAuthorButton != nil { count += 1 }
+		if opusTitleLabel != nil { count += 1 }
+		if opusBodyView != nil { count += 1 }
+		if mediaCardView != nil { count += 1 }
+		if drawGridView != nil { count += 1 }
+		if readArticleButton != nil { count += 1 }
+		if fallbackMajorLabel != nil { count += 1 }
+		if pollView != nil { count += 1 }
+		return count
+	}
 
 	private var quotedAuthorMID: Int?
 	private var articleCvid: Int?
@@ -55,26 +81,123 @@ final class UIKitDynamicSourceContentView: UIView {
 			stack.bottomAnchor.constraint(equalTo: bottomAnchor),
 		])
 
-		quotedAuthorButton.contentHorizontalAlignment = .leading
-		quotedAuthorButton.addTarget(self, action: #selector(handleQuotedAuthorTap), for: .touchUpInside)
+		richTextView.isHidden = true
+		insert(richTextView, at: .richText)
+	}
 
-		opusTitleLabel.numberOfLines = 2
-		opusTitleLabel.textColor = .label
-		opusTitleLabel.adjustsFontForContentSizeCategory = true
-
-		readArticleButton.contentHorizontalAlignment = .leading
-		readArticleButton.addTarget(self, action: #selector(handleReadArticleTap), for: .touchUpInside)
-
-		fallbackMajorLabel.numberOfLines = 0
-		fallbackMajorLabel.textColor = .secondaryLabel
-		fallbackMajorLabel.adjustsFontForContentSizeCategory = true
-
-		for view in [
-			quotedAuthorButton, richTextView, opusTitleLabel, opusBodyView,
-			mediaCardView, drawGridView, readArticleButton, fallbackMajorLabel,
-		] {
-			view.isHidden = true
+	private func insert(_ view: UIView, at slot: Slot) {
+		let id = ObjectIdentifier(view)
+		slotByView[id] = slot
+		if let index = stack.arrangedSubviews.firstIndex(where: { (slotByView[ObjectIdentifier($0)]?.rawValue ?? Int.max) > slot.rawValue }) {
+			stack.insertArrangedSubview(view, at: index)
+		} else {
 			stack.addArrangedSubview(view)
+		}
+	}
+
+	private func ensureQuotedAuthorButton() -> UIButton {
+		if let quotedAuthorButton { return quotedAuthorButton }
+		let button = UIButton(type: .system)
+		button.contentHorizontalAlignment = .leading
+		button.addTarget(self, action: #selector(handleQuotedAuthorTap), for: .touchUpInside)
+		quotedAuthorButton = button
+		insert(button, at: .quotedAuthor)
+		return button
+	}
+
+	private func ensureOpusTitleLabel() -> UILabel {
+		if let opusTitleLabel { return opusTitleLabel }
+		let label = UILabel()
+		label.numberOfLines = 2
+		label.textColor = .label
+		label.adjustsFontForContentSizeCategory = true
+		opusTitleLabel = label
+		insert(label, at: .opusTitle)
+		return label
+	}
+
+	private func ensureOpusBodyView() -> UIKitDynamicRichTextView {
+		if let opusBodyView { return opusBodyView }
+		let view = UIKitDynamicRichTextView()
+		opusBodyView = view
+		insert(view, at: .opusBody)
+		return view
+	}
+
+	private func ensureMediaCardView() -> UIKitDynamicMediaCardView {
+		if let mediaCardView { return mediaCardView }
+		let view = UIKitDynamicMediaCardView()
+		mediaCardView = view
+		insert(view, at: .mediaCard)
+		return view
+	}
+
+	private func ensureDrawGridView() -> UIKitDynamicDrawGridView {
+		if let drawGridView { return drawGridView }
+		let view = UIKitDynamicDrawGridView()
+		drawGridView = view
+		insert(view, at: .drawGrid)
+		return view
+	}
+
+	private func ensureReadArticleButton() -> UIButton {
+		if let readArticleButton { return readArticleButton }
+		let button = UIButton(type: .system)
+		button.contentHorizontalAlignment = .leading
+		button.addTarget(self, action: #selector(handleReadArticleTap), for: .touchUpInside)
+		readArticleButton = button
+		insert(button, at: .readArticle)
+		return button
+	}
+
+	private func ensureFallbackMajorLabel() -> UILabel {
+		if let fallbackMajorLabel { return fallbackMajorLabel }
+		let label = UILabel()
+		label.numberOfLines = 0
+		label.textColor = .secondaryLabel
+		label.adjustsFontForContentSizeCategory = true
+		fallbackMajorLabel = label
+		insert(label, at: .fallbackMajor)
+		return label
+	}
+
+	private func detachOptional(_ view: UIView) {
+		slotByView.removeValue(forKey: ObjectIdentifier(view))
+		stack.removeArrangedSubview(view)
+		view.removeFromSuperview()
+	}
+
+	func trimUnusedSubtrees() {
+		if let view = opusBodyView, view.isHidden {
+			view.prepareForReuse()
+			detachOptional(view)
+			opusBodyView = nil
+		}
+		if let view = drawGridView, view.isHidden {
+			view.prepareForReuse()
+			detachOptional(view)
+			drawGridView = nil
+		}
+		if let view = mediaCardView, view.isHidden {
+			view.prepareForReuse()
+			detachOptional(view)
+			mediaCardView = nil
+		}
+		if let view = opusTitleLabel, view.isHidden {
+			detachOptional(view)
+			opusTitleLabel = nil
+		}
+		if let view = readArticleButton, view.isHidden {
+			detachOptional(view)
+			readArticleButton = nil
+		}
+		if let view = fallbackMajorLabel, view.isHidden {
+			detachOptional(view)
+			fallbackMajorLabel = nil
+		}
+		if let view = quotedAuthorButton, view.isHidden {
+			detachOptional(view)
+			quotedAuthorButton = nil
 		}
 	}
 
@@ -86,6 +209,8 @@ final class UIKitDynamicSourceContentView: UIView {
 		actions: Actions
 	) {
 		self.actions = actions
+		quotedAuthorMID = nil
+		articleCvid = nil
 		resetArrangedVisibility()
 
 		let traits = traitCollection
@@ -129,9 +254,9 @@ final class UIKitDynamicSourceContentView: UIView {
 		quotedAuthorMID = nil
 		articleCvid = nil
 		richTextView.prepareForReuse()
-		opusBodyView.prepareForReuse()
-		mediaCardView.prepareForReuse()
-		drawGridView.prepareForReuse()
+		opusBodyView?.prepareForReuse()
+		mediaCardView?.prepareForReuse()
+		drawGridView?.prepareForReuse()
 		removePoll()
 		resetArrangedVisibility()
 	}
@@ -147,29 +272,32 @@ final class UIKitDynamicSourceContentView: UIView {
 
 private extension UIKitDynamicSourceContentView {
 	func resetArrangedVisibility() {
-		for view in [
-			quotedAuthorButton, richTextView, opusTitleLabel, opusBodyView,
-			mediaCardView, drawGridView, readArticleButton, fallbackMajorLabel,
-		] {
-			view.isHidden = true
-		}
+		richTextView.isHidden = true
+		quotedAuthorButton?.isHidden = true
+		opusTitleLabel?.isHidden = true
+		opusBodyView?.isHidden = true
+		mediaCardView?.isHidden = true
+		drawGridView?.isHidden = true
+		readArticleButton?.isHidden = true
+		fallbackMajorLabel?.isHidden = true
 	}
 
 	func configureQuotedAuthor(name: String, mid: Int?, traits: UITraitCollection) {
 		quotedAuthorMID = (mid ?? 0) > 0 ? mid : nil
-		quotedAuthorButton.isHidden = false
-		quotedAuthorButton.isEnabled = quotedAuthorMID != nil
-		quotedAuthorButton.accessibilityLabel = quotedAuthorMID != nil
+		let button = ensureQuotedAuthorButton()
+		button.isHidden = false
+		button.isEnabled = quotedAuthorMID != nil
+		button.accessibilityLabel = quotedAuthorMID != nil
 			? String(format: String(localized: "View profile: %@"), name) : nil
 		let font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .semibold, traitCollection: traits)
 		let accent = UIColor.biliAccent
-		quotedAuthorButton.configuration = nil
-		quotedAuthorButton.titleLabel?.font = font
-		quotedAuthorButton.titleLabel?.numberOfLines = 1
-		quotedAuthorButton.titleLabel?.lineBreakMode = .byTruncatingTail
-		quotedAuthorButton.setTitle("@\(name)", for: .normal)
-		quotedAuthorButton.setTitleColor(accent, for: .normal)
-		quotedAuthorButton.setTitleColor(accent.withAlphaComponent(0.75), for: .disabled)
+		button.configuration = nil
+		button.titleLabel?.font = font
+		button.titleLabel?.numberOfLines = 1
+		button.titleLabel?.lineBreakMode = .byTruncatingTail
+		button.setTitle("@\(name)", for: .normal)
+		button.setTitleColor(accent, for: .normal)
+		button.setTitleColor(accent.withAlphaComponent(0.75), for: .disabled)
 	}
 
 	// swiftlint:disable:next function_parameter_count
@@ -227,23 +355,25 @@ private extension UIKitDynamicSourceContentView {
 		} else if let draw = major.draw, let items = draw.items, !items.isEmpty {
 			configureDraw(items, width: width, fullWidthSingleImage: expanded && !quoted)
 		} else if let pgc = major.pgc {
-			mediaCardView.isHidden = false
-			mediaCardView.onTap = pgc.resolvedURL.map { url in
+			let card = ensureMediaCardView()
+			card.isHidden = false
+			card.onTap = pgc.resolvedURL.map { url in
 				{ [weak self] in self?.actions.onOpenURL?(url) }
 			}
 			let animeLabel = String(localized: "Anime")
-			mediaCardView.configure(.init(
+			card.configure(.init(
 				title: pgc.title, cover: pgc.cover, kind: .labeled(animeLabel),
 				subtitle: quoted ? animeLabel : nil, quoted: quoted,
 				titleLineLimit: mediaTitleLimit, availableWidth: width
 			))
 		} else if let common = major.common {
-			mediaCardView.isHidden = false
-			mediaCardView.onTap = common.resolvedURL.map { url in
+			let card = ensureMediaCardView()
+			card.isHidden = false
+			card.onTap = common.resolvedURL.map { url in
 				{ [weak self] in self?.actions.onOpenURL?(url) }
 			}
 			let commonSubtitle = common.desc?.isEmpty == false ? common.desc : (quoted ? common.label : nil)
-			mediaCardView.configure(.init(
+			card.configure(.init(
 				title: common.title, cover: common.cover, kind: .labeled(common.label),
 				subtitle: commonSubtitle, quoted: quoted,
 				titleLineLimit: mediaTitleLimit, availableWidth: width
@@ -259,19 +389,21 @@ private extension UIKitDynamicSourceContentView {
 			)
 		} else if let liveRcmd = major.liveRcmd, liveRcmd.content != nil {
 			let parsed = liveRcmd.parsed
-			mediaCardView.isHidden = false
-			mediaCardView.configure(.init(
+			let card = ensureMediaCardView()
+			card.isHidden = false
+			card.configure(.init(
 				title: parsed.title ?? String(localized: "Live"), cover: parsed.cover,
 				kind: .live(areaName: parsed.areaName), subtitle: parsed.areaName, quoted: quoted,
 				titleLineLimit: mediaTitleLimit, availableWidth: width
 			))
-			mediaCardView.onTap = parsed.roomID.flatMap { roomID in
+			card.onTap = parsed.roomID.flatMap { roomID in
 				roomID > 0 ? { [weak self] in self?.actions.onOpenLiveRoom?(roomID) } : nil
 			}
 		} else if let type = major.type, type != "MAJOR_TYPE_NONE" {
-			fallbackMajorLabel.isHidden = false
-			fallbackMajorLabel.text = type.replacingOccurrences(of: "MAJOR_TYPE_", with: "").capitalized
-			fallbackMajorLabel.font = UIKitFeedFont.systemFont(textStyle: .footnote, traitCollection: traitCollection)
+			let label = ensureFallbackMajorLabel()
+			label.isHidden = false
+			label.text = type.replacingOccurrences(of: "MAJOR_TYPE_", with: "").capitalized
+			label.font = UIKitFeedFont.systemFont(textStyle: .footnote, traitCollection: traitCollection)
 		}
 	}
 
@@ -282,11 +414,12 @@ private extension UIKitDynamicSourceContentView {
 		width: CGFloat,
 		titleLineLimit: Int?
 	) {
-		mediaCardView.isHidden = false
+		let card = ensureMediaCardView()
+		card.isHidden = false
 		let resolvedSubtitle = quoted
 			? (archive.formattedStatSubtitle ?? String(localized: "Video"))
 			: archive.formattedStatSubtitle
-		mediaCardView.configure(.init(
+		card.configure(.init(
 			title: archive.title, cover: archive.cover, kind: .video(duration: archive.durationText),
 			subtitle: resolvedSubtitle, quoted: quoted,
 			titleLineLimit: titleLineLimit, availableWidth: width
@@ -296,7 +429,7 @@ private extension UIKitDynamicSourceContentView {
 			coverURL: archive.cover ?? "", ownerName: ownerName ?? "",
 			durationSeconds: FormatUtils.parseDurationSeconds(archive.durationText)
 		)
-		mediaCardView.onTap = target.map { routeTarget in
+		card.onTap = target.map { routeTarget in
 			{ [weak self] in self?.actions.onOpenVideo?(routeTarget) }
 		}
 	}
@@ -308,11 +441,12 @@ private extension UIKitDynamicSourceContentView {
 		width: CGFloat,
 		titleLineLimit: Int?
 	) {
-		mediaCardView.isHidden = false
+		let card = ensureMediaCardView()
+		card.isHidden = false
 		let cover = article.covers?.first.flatMap { $0.isEmpty ? nil : $0 }
 		let articleBadge = article.label ?? String(localized: "Article")
 		let articleSubtitle = article.desc?.isEmpty == false ? article.desc : (quoted ? articleBadge : nil)
-		mediaCardView.configure(.init(
+		card.configure(.init(
 			title: article.title,
 			cover: cover,
 			kind: cover != nil ? .labeled(articleBadge) : .live(areaName: article.desc),
@@ -321,7 +455,7 @@ private extension UIKitDynamicSourceContentView {
 			titleLineLimit: titleLineLimit,
 			availableWidth: width
 		))
-		mediaCardView.onTap = cvid.flatMap { valid in
+		card.onTap = cvid.flatMap { valid in
 			valid > 0 ? { [weak self] in self?.actions.onOpenArticle?(valid) } : nil
 		}
 	}
@@ -342,9 +476,10 @@ private extension UIKitDynamicSourceContentView {
 			return UIKitDynamicDrawGridView.MediaItem(url: url, pixelSize: size)
 		}
 		guard !media.isEmpty else { return }
-		drawGridView.isHidden = false
-		drawGridView.onImageTap = actions.onImageTap
-		drawGridView.configure(
+		let grid = ensureDrawGridView()
+		grid.isHidden = false
+		grid.onImageTap = actions.onImageTap
+		grid.configure(
 			items: media, availableWidth: width, fullWidthSingleImage: fullWidthSingleImage
 		)
 	}
@@ -361,26 +496,27 @@ private extension UIKitDynamicSourceContentView {
 	) {
 		let traits = traitCollection
 		if let title = opus.title, !title.isEmpty {
-			opusTitleLabel.isHidden = false
-			opusTitleLabel.text = title
+			let label = ensureOpusTitleLabel()
+			label.isHidden = false
+			label.text = title
 			let isDetail = expanded && !quoted
-			opusTitleLabel.font = UIKitFeedFont.systemFont(
+			label.font = UIKitFeedFont.systemFont(
 				textStyle: isDetail ? .title3 : (expanded ? .headline : .body),
 				weight: .semibold,
 				traitCollection: traits
 			)
 			let isA11y = traits.preferredContentSizeCategory.isAccessibilityCategory
-			opusTitleLabel.numberOfLines = (expanded || openPost == nil || isA11y) ? 0 : 2
+			label.numberOfLines = (expanded || openPost == nil || isA11y) ? 0 : 2
 		}
 		if let opusBody {
 			configureRichText(
-				opusBodyView, text: opusBody.text, nodes: opusBody.nodes, sourceID: owner.idStr,
+				ensureOpusBodyView(), text: opusBody.text, nodes: opusBody.nodes, sourceID: owner.idStr,
 				quoted: quoted, expanded: expanded, isSummary: true, width: width, openPost: openPost
 			)
 		} else if let summary = opus.summary,
 				  DynamicRichContent.hasContent(text: summary.text, nodes: summary.richTextNodes) {
 			configureRichText(
-				opusBodyView, text: summary.text, nodes: summary.richTextNodes, sourceID: owner.idStr,
+				ensureOpusBodyView(), text: summary.text, nodes: summary.richTextNodes, sourceID: owner.idStr,
 				quoted: quoted, expanded: expanded, isSummary: true, width: width, openPost: openPost
 			)
 		}
@@ -401,7 +537,8 @@ private extension UIKitDynamicSourceContentView {
 		}
 		if let cvid = owner.articleCvid, cvid > 0 {
 			articleCvid = cvid
-			readArticleButton.isHidden = false
+			let button = ensureReadArticleButton()
+			button.isHidden = false
 			let accent = UIColor.biliAccent
 			let font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .medium, traitCollection: traits)
 			var config = UIButton.Configuration.plain()
@@ -413,7 +550,7 @@ private extension UIKitDynamicSourceContentView {
 				String(localized: "Read Article"),
 				attributes: AttributeContainer([.font: font, .foregroundColor: accent])
 			)
-			readArticleButton.configuration = config
+			button.configuration = config
 		}
 	}
 
@@ -441,14 +578,15 @@ private extension UIKitDynamicSourceContentView {
 		poll.configure(configuration)
 		if pollView == nil {
 			pollView = poll
-			stack.addArrangedSubview(poll)
+			insert(poll, at: .poll)
 		}
 	}
 
 	func removePoll() {
-		pollView?.prepareForReuse()
-		pollView?.removeFromSuperview()
-		pollView = nil
+		guard let pollView else { return }
+		pollView.prepareForReuse()
+		detachOptional(pollView)
+		self.pollView = nil
 	}
 
 	static func alternateOpusBody(_ owner: DynamicFeedResult.DynamicItem) -> DynamicRichContent.Body? {

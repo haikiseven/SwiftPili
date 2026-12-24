@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 enum LiveSection: Equatable, Hashable {
 	case recommended
@@ -650,13 +651,7 @@ final class LiveRoomViewModel {
 
 			let client = LiveDanmakuClient(
 				onCommands: { [weak self] commands in
-					Task { @MainActor [weak self] in
-						guard let self,
-							  self.danmakuConnectionGeneration == generation else {
-							return
-						}
-						self.handleCommands(commands, roomID: roomID)
-					}
+					await self?.receiveCommands(commands, roomID: roomID, generation: generation)
 				},
 				onPopularity: { [weak self] pop in
 					Task { @MainActor [weak self] in
@@ -733,7 +728,56 @@ final class LiveRoomViewModel {
 		}
 	}
 
-	func handleCommands(_ commands: [LiveDanmakuParsedCommand], roomID: Int) {
+	private func receiveCommands(_ commands: [LiveDanmakuParsedCommand], roomID: Int, generation: UInt64) async {
+		guard generation == danmakuConnectionGeneration, !Task.isCancelled else { return }
+		let opID = FeedPerformanceSignposts.isEnabled ? FeedPerformanceSignposts.nextOperationID() : 0
+		let snapshot = LocalContentFilterStore.shared.snapshot
+		let preferences = DanmakuRenderPreferences.load()
+		let blocklist = BlocklistManager.shared.filterSnapshot
+		let (filtered, waitTrace) = await Self.filterBatch(
+			commands, snapshot: snapshot, preferences: preferences, blocklist: blocklist, opID: opID
+		)
+		FeedPerformanceSignposts.finish("LiveMainWait", waitTrace, stage: .mainActorWait)
+		guard generation == danmakuConnectionGeneration, !Task.isCancelled else { return }
+		let blocklistCurrent = blocklist.isEnabled == BlocklistManager.shared.isEnabled
+			&& blocklist.receipt == BlocklistManager.shared.membershipReceipt
+			&& (!blocklist.isEnabled || blocklist.mids == BlocklistManager.shared.blockedMids)
+		if snapshot.revision == LocalContentFilterStore.shared.revision, preferences == .load(), blocklistCurrent {
+			handleCommands(filtered, roomID: roomID, filteredLocally: true, opID: opID)
+		} else {
+			handleCommands(commands, roomID: roomID, opID: opID)
+		}
+	}
+
+	@concurrent private static func filterBatch(
+		_ commands: [LiveDanmakuParsedCommand], snapshot: LocalContentFilterStore.CompiledSnapshot,
+		preferences: DanmakuRenderPreferences, blocklist: BlocklistManager.FilterSnapshot, opID: UInt64
+	) async -> ([LiveDanmakuParsedCommand], OSSignpostID?) {
+		let result = await filterMessages(commands, snapshot: snapshot, preferences: preferences, blocklist: blocklist, opID: opID)
+		return (result, FeedPerformanceSignposts.start("LiveMainWait", stage: .mainActorWait, opID: opID))
+	}
+
+	@concurrent static func filterMessages(
+		_ commands: [LiveDanmakuParsedCommand],
+		snapshot: LocalContentFilterStore.CompiledSnapshot,
+		preferences: DanmakuRenderPreferences,
+		blocklist: BlocklistManager.FilterSnapshot = .init(isEnabled: false, mids: [], receipt: nil),
+		opID: UInt64 = 0
+	) async -> [LiveDanmakuParsedCommand] {
+		let bg = FeedPerformanceSignposts.start("LiveFilter", stage: .background, opID: opID, count: commands.count)
+		let result = commands.filter { command in
+			guard case .danmaku(let event) = command else { return true }
+			return !blocklist.isBlocked(event.uid)
+				&& !preferences.blocks(event.text)
+				&& snapshot.matchLocalComment(mid: event.uid, content: event.text) == nil
+		}
+		FeedPerformanceSignposts.finish("LiveFilter", bg, stage: .background, count: result.count)
+		return result
+	}
+
+	func handleCommands(_ commands: [LiveDanmakuParsedCommand], roomID: Int, filteredLocally: Bool = false, opID: UInt64 = 0) {
+		let trace = FeedPerformanceSignposts.start("LiveCommands", stage: .ui, opID: opID, count: commands.count)
+		defer { FeedPerformanceSignposts.finish("LiveCommands", trace, stage: .ui, count: commands.count) }
 		var pending: [ChatMessage] = []
 		func flush() {
 			guard !pending.isEmpty else { return }
@@ -744,7 +788,9 @@ final class LiveRoomViewModel {
 		for command in commands {
 			switch command {
 			case .danmaku(let event):
-				guard !LiveDanmakuFilterPolicy.shouldHideMessage(uid: event.uid, text: event.text) else { continue }
+				if !filteredLocally, LiveDanmakuFilterPolicy.shouldHideMessage(uid: event.uid, text: event.text) {
+					continue
+				}
 				pending.append(ChatMessage(
 					uid: event.uid, uname: event.uname, text: event.text,
 					medalName: event.medalName, medalLevel: event.medalLevel, medalColor: event.medalColor

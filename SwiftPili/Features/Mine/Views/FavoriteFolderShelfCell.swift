@@ -325,7 +325,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 	}
 
 	private func activateConstraints() {
-		let shelfHeight = shelfCollectionView.heightAnchor.constraint(equalToConstant: 140)
+		let shelfHeight = shelfCollectionView.heightAnchor.constraint(equalToConstant: 176)
 		shelfHeightConstraint = shelfHeight
 		let headerLeading = headerButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
 		let headerTrailing = headerButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
@@ -383,11 +383,13 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 		let traits = traitCollection
 		let resolvedWidth = containerWidth > 1 ? containerWidth : FeedWidth.fullContainerSeed
 		let margin = FeedColumnPolicy.horizontalMargin(for: resolvedWidth)
-		headerLeadingConstraint?.constant = margin
-		headerTrailingConstraint?.constant = -margin
-		statusLeadingConstraint?.constant = margin
-		statusTrailingConstraint?.constant = -margin
-		shelfLayout.sectionInset = UIEdgeInsets(top: 0, left: margin, bottom: 0, right: margin)
+		if let current = headerLeadingConstraint?.constant, abs(current - margin) > 0.5 {
+			headerLeadingConstraint?.constant = margin
+			headerTrailingConstraint?.constant = -margin
+			statusLeadingConstraint?.constant = margin
+			statusTrailingConstraint?.constant = -margin
+			shelfLayout.sectionInset = UIEdgeInsets(top: 0, left: margin, bottom: 0, right: margin)
+		}
 
 		let availableShelfWidth = max(240, resolvedWidth - margin * 2)
 		cardWidth = FeedColumnPolicy.shelfCardWidth(availableWidth: availableShelfWidth)
@@ -451,13 +453,13 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 			statusLabel.textColor = .secondaryLabel
 			retryButton.isHidden = onRetryPreview == nil
 			shelfCollectionView.isHidden = true
-			shelfHeightConstraint?.constant = statusHeight
+			updateShelfHeight(statusHeight)
 			shelfItems = []
 		} else if !row.isPreviewLoaded && !knownEmpty {
 			statusContainer.isHidden = true
 			shelfCollectionView.isHidden = false
 			shelfCollectionView.isUserInteractionEnabled = false
-			shelfHeightConstraint?.constant = cardTotalHeight
+			updateShelfHeight(cardTotalHeight)
 			shelfItems = (0..<3).map { .skeleton($0) }
 		} else if row.previews.isEmpty {
 			statusContainer.isHidden = false
@@ -467,19 +469,24 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 			statusLabel.textColor = .tertiaryLabel
 			retryButton.isHidden = true
 			shelfCollectionView.isHidden = true
-			shelfHeightConstraint?.constant = statusHeight
+			updateShelfHeight(statusHeight)
 			shelfItems = []
 		} else {
 			statusContainer.isHidden = true
 			shelfCollectionView.isHidden = false
 			shelfCollectionView.isUserInteractionEnabled = true
-			shelfHeightConstraint?.constant = cardTotalHeight
+			updateShelfHeight(cardTotalHeight)
 			var next: [ShelfItem] = row.previews.map { .media($0) }
 			if let count = row.folder.mediaCount, count > row.previews.count {
 				next.append(.seeMore)
 			}
 			shelfItems = next
 		}
+	}
+
+	private func updateShelfHeight(_ height: CGFloat) {
+		guard let constraint = shelfHeightConstraint, abs(constraint.constant - height) > 0.5 else { return }
+		constraint.constant = height
 	}
 
 	@objc private func handleHeaderTap() {

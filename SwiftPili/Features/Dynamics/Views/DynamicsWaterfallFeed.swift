@@ -508,19 +508,27 @@ enum DynamicsWaterfallPrewarmCache {
 		frames[FrameKey(revision: revision, widthBucket: widthBucket, sizeCategory: sizeCategory)]
 	}
 
+	static func clear() {
+		summaries.removeAll()
+		summaryOrder.removeAll()
+		frames.removeAll()
+		frameOrder.removeAll()
+	}
+
 	static func prewarm(_ items: [DynamicFeedResult.DynamicItem]) async {
 		guard !items.isEmpty, !Task.isCancelled else { return }
-		let metrics = activeMetrics
+		let metrics = AppMotionPreferences.permitsOptionalEffects ? activeMetrics : nil
 		let missing = items.filter { summaries[$0.payloadRevision] == nil }
 		guard !missing.isEmpty else { return }
 
-		let computed = await Task.detached(priority: .userInitiated) {
+		let work = Task.detached(priority: .userInitiated) {
 			var newSummaries: [(UUID, DynamicsWaterfallSummary)] = []
 			var newFrames: [(FrameKey, DynamicsWaterfallMetrics.LayoutFrames)] = []
 			newSummaries.reserveCapacity(missing.count)
 			if metrics != nil { newFrames.reserveCapacity(missing.count) }
 			var seen: Set<String> = []
 			for item in missing {
+				if Task.isCancelled { break }
 				let id = DynamicsViewModel.stableItemID(item)
 				guard seen.insert(id).inserted else { continue }
 				let summary = DynamicsWaterfallSummary.extract(from: item)
@@ -532,7 +540,8 @@ enum DynamicsWaterfallPrewarmCache {
 				}
 			}
 			return (newSummaries, newFrames)
-		}.value
+		}
+		let computed = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
 
 		guard !Task.isCancelled else { return }
 		for (id, summary) in computed.0 {
@@ -1722,6 +1731,8 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
 
 	override func prepare() {
 		super.prepare()
+		let trace = FeedPerformanceSignposts.start("WaterfallLayout")
+		defer { FeedPerformanceSignposts.finish("WaterfallLayout", trace) }
 		lastPrepareWasIncremental = false
 		guard let collectionView, let provider, collectionView.bounds.width > 1 else {
 			resetPreparedLayout()

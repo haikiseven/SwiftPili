@@ -927,6 +927,26 @@ struct AppSceneSessionTests {
 		#expect(scene.coordinator.stack(for: .mine) == [.history])
 	}
 
+	@Test func returningFromDetailAfterAnotherStackChangesUsesCurrentNavigationRevision() async throws {
+		let scene = session()
+		let probe = AppSceneWindowView(session: scene)
+		scene.attach(account: 1, probe: probe)
+		defer { scene.detach(probe: probe) }
+		scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+		scene.coordinator.navigate(to: .articleReader(41))
+		for _ in 0..<100 where !scene.detailPresentation.isVisible { await Task.yield() }
+		let original = scene.detailCover(account: 1, sidebar: true)
+		let root = try #require(original.root)
+		scene.coordinator.updateShellStack([.history], for: .tab(.mine), hidingDetail: false)
+		let updated = scene.detailCover(account: 1, sidebar: true)
+		#expect(updated.root == root && updated.cycle == original.cycle)
+		#expect(updated.request.input.navigationRevision != original.request.input.navigationRevision)
+		#expect(!scene.returnDetail(.edge(root), request: original.request))
+		#expect(scene.returnDetail(.edge(root), request: updated.request))
+		#expect(scene.coordinator.detailNavigation == nil)
+		#expect(scene.coordinator.stack(for: .mine) == [.history])
+	}
+
 	@Test func detailSubscriptionFollowsWindowAndRetiresQueuedChanges() async {
 		let scene = session()
 		let probe = AppSceneWindowView(session: scene)
@@ -1547,7 +1567,8 @@ struct AppSceneSessionTests {
 		let sessions = ShellTabSessions()
 		var commitCount = 0
 		tabs.onSelectionCommitted = { commitCount += 1 }
-		tabs.update(session: scene, account: 1, showsSidebar: true, sessions: sessions,
+		let sidebar = UIDevice.current.userInterfaceIdiom == .pad
+		tabs.update(session: scene, account: 1, showsSidebar: sidebar, sessions: sessions,
 					environment: env, motion: .current, bottom: 0)
 		defer { tabs.detach() }
 
@@ -1556,6 +1577,12 @@ struct AppSceneSessionTests {
 		#expect(scene.coordinator.shellSelection == .tab(.dynamics))
 		#expect(commitCount == 1)
 
+		guard sidebar else {
+			for row in SidebarDestination.myContent {
+				#expect(NativeTabCatalog.tab(for: .row(row), in: tabs.tabs) == nil)
+			}
+			return
+		}
 		for row in SidebarDestination.myContent {
 			let tab = try #require(NativeTabCatalog.tab(for: .row(row), in: tabs.tabs))
 			let previous = tabs.selectedTab
@@ -1625,7 +1652,7 @@ struct AppSceneSessionTests {
 		let stack = DetailCoverStack(
 			cover: cover, path: [rootOccurrence], motion: .current, scrollTick: 0,
 			covers: CoverPresentationStore.shared.presentation, live: nil, bangumi: nil,
-			overlay: overlay, hidesStatus: false, ownsTouch: false, guardsContent: false,
+			overlay: overlay, hidesStatus: false, guardsContent: false,
 			identity: .init(account: UUID(), context: ObjectIdentifier(root))
 		)
 		anchor.update(stack, environment: AppServiceEnvironment(), animated: false)
@@ -1698,5 +1725,114 @@ struct AppSceneSessionTests {
 		scene.setActivity(active: false, key: false)
 		scene.setActivity(active: false, key: true)
 		#expect(changes == 2 && !scene.isSceneActive)
+	}
+
+	@Test func detailCoverAnchorDismissesCleanlyWhileChildPresentationIsInFlight() async throws {
+		let windowScene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: windowScene)
+		let root = UIViewController()
+		window.rootViewController = root
+		window.isHidden = false
+		defer {
+			root.dismiss(animated: false)
+			window.isHidden = true
+			window.rootViewController = nil
+		}
+
+		let scene = session()
+		let probe = AppSceneWindowView(session: scene)
+		scene.attach(account: 1, probe: probe)
+		scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+		defer { scene.detach(probe: probe) }
+
+		let anchor = DetailCoverAnchor()
+		root.view.addSubview(anchor)
+
+		scene.coordinator.navigate(to: .articleReader(88))
+		for _ in 0..<40 where !scene.detailPresentation.isVisible { await Task.yield() }
+		let cover = scene.detailCover(account: 1, sidebar: true)
+		let links = try #require(scene.detailPresentation.coverLinks)
+		let rootOccurrence = try #require(cover.root)
+		let overlay = ShellOverlayMount(
+			session: scene, links: links.capture(), layout: nil, activeDetailRoute: rootOccurrence.route,
+			bottomChrome: false, showsMini: false, covered: false, blocked: false, motion: .current
+		)
+		let stack = DetailCoverStack(
+			cover: cover, path: [rootOccurrence], motion: .current, scrollTick: 0,
+			covers: CoverPresentationStore.shared.presentation, live: nil, bangumi: nil,
+			overlay: overlay, hidesStatus: false, guardsContent: false,
+			identity: .init(account: UUID(), context: ObjectIdentifier(root))
+		)
+		anchor.update(stack, environment: AppServiceEnvironment(), animated: false)
+		let presentDeadline = ContinuousClock.now + .seconds(3)
+		while !anchor.blocksRootInteraction, ContinuousClock.now < presentDeadline {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		let coverNav = try #require(root.presentedViewController as? DetailCoverNavigationController)
+
+		// Present a child modal inside the detail cover and start dismissing it right as the cover dismisses.
+		let child = UIViewController()
+		coverNav.present(child, animated: false)
+		coverNav.dismiss(animated: true)
+		anchor.update(nil, environment: .init(), animated: true)
+
+		let dismissDeadline = ContinuousClock.now + .seconds(3)
+		while anchor.blocksRootInteraction || root.presentedViewController != nil,
+			  ContinuousClock.now < dismissDeadline {
+			try await Task.sleep(for: .milliseconds(20))
+		}
+		#expect(!anchor.blocksRootInteraction)
+		#expect(root.presentedViewController == nil)
+	}
+
+	@Test func padRegularToCompactTraitChangeFoldsSidebarRowSynchronouslyWithoutMoreController() async throws {
+		let windowScene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		guard windowScene.traitCollection.userInterfaceIdiom == .pad else { return }
+		let window = UIWindow(windowScene: windowScene)
+		let scene = session()
+		let probe = AppSceneWindowView(session: scene)
+		let tabs = ShellTabController()
+		let sessions = ShellTabSessions()
+		let store = try ModelContainer(for: SearchHistoryItem.self,
+									   configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+		let row = try #require(SidebarDestination.myContent.first { $0.root == .history })
+		scene.coordinator.select(.row(row))
+		window.rootViewController = tabs
+		window.addSubview(probe)
+		window.traitOverrides.horizontalSizeClass = .regular
+		window.isHidden = false
+		defer {
+			probe.stop()
+			tabs.detach()
+			window.isHidden = true
+			window.rootViewController = nil
+		}
+
+		var env = AppServiceEnvironment()
+		env.modelContext = store.mainContext
+		env.horizontalSizeClass = .regular
+		scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+		tabs.onHorizontalSizeClassChanged = {
+			scene.syncShellWidthIfAttached(tabs.traitCollection.horizontalSizeClass, supportsSidebar: true)
+			var nextEnv = AppServiceEnvironment()
+			nextEnv.modelContext = store.mainContext
+			nextEnv.horizontalSizeClass = tabs.traitCollection.horizontalSizeClass == .regular ? .regular : .compact
+			tabs.update(session: scene, account: 1,
+						showsSidebar: tabs.traitCollection.horizontalSizeClass == .regular,
+						sessions: sessions, environment: nextEnv, motion: .current, bottom: 0)
+		}
+		tabs.update(session: scene, account: 1, showsSidebar: true, sessions: sessions,
+					environment: env, motion: .current, bottom: 0)
+		window.layoutIfNeeded()
+		#expect(scene.coordinator.shellSelection == .row(row))
+
+		window.traitOverrides.horizontalSizeClass = .compact
+		window.layoutIfNeeded()
+		await Task.yield()
+
+		#expect(scene.coordinator.shellSelection == .tab(.mine))
+		#expect(tabs.selectedViewController !== tabs.moreNavigationController)
+		let selectedNav = try #require(tabs.selectedViewController as? UINavigationController)
+		#expect(selectedNav.topViewController is LibraryPageHostController)
 	}
 }

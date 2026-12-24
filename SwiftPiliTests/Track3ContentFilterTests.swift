@@ -469,4 +469,36 @@ struct Track3ContentFilterTests {
 		store.blockUP(mid: 78, name: "AfterDealloc")
 		#expect(store.isUPBlockedLocally(78))
 	}
+
+	@Test("Deferred disk load compiles rules asynchronously and merges early mutations")
+	@MainActor
+	func deferredDiskLoadMergesEarlyMutations() async throws {
+		let env = try Self.makeIsolatedStore()
+		defer { env.cleanup() }
+		let writer = env.store
+		writer.blockUP(mid: 111, name: "DiskUP")
+		_ = writer.addTitleKeyword(#"click\s*bait"#, isRegex: true)
+
+		let deferred = LocalContentFilterStore(
+			storageURL: env.url,
+			userDefaults: env.defaults,
+			keyPrefix: "test_lcf_deferred_\(UUID().uuidString)",
+			observesCloudBlocklist: false,
+			deferDiskLoad: true
+		)
+		final class Observer { var count = 0 }
+		let observer = Observer()
+		deferred.addObserver(observer) { $0.count += 1 }
+		deferred.blockUP(mid: 222, name: "EarlyUP")
+
+		await deferred.ensureLoaded()
+		deferred.waitForPendingIO()
+
+		#expect(deferred.isUPBlockedLocally(111))
+		#expect(deferred.isUPBlockedLocally(222))
+		#expect(deferred.shouldHideVideo(
+			aid: 1, bvid: nil, mid: 1, title: "Total Click Bait", includeCloudBlocklist: false
+		))
+		#expect(observer.count >= 2)
+	}
 }

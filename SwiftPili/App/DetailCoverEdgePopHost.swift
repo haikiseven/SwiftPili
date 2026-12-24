@@ -85,6 +85,45 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
 		return nil
 	}
 
+	private func scheduleRetry() {
+		guard retry == nil else { return }
+		let attempt = retryAttempts
+		retryAttempts = min(attempt + 1, 4)
+		let delayMs = 60 << attempt
+		retry = Task { @MainActor [weak self] in
+			try? await Task.sleep(for: .milliseconds(delayMs))
+			guard !Task.isCancelled else { return }
+			self?.retry = nil
+			self?.schedule()
+		}
+	}
+
+	private func activeTransitionCoordinator(from root: UIViewController) -> UIViewControllerTransitionCoordinator? {
+		var cursor: UIViewController? = root
+		var steps = 0
+		while let current = cursor, steps < 16 {
+			if let transition = current.transitionCoordinator {
+				return transition
+			}
+			cursor = current.presentedViewController
+			steps += 1
+		}
+		return nil
+	}
+
+	private func isTransitioningInChain(from root: UIViewController) -> Bool {
+		var cursor: UIViewController? = root
+		var steps = 0
+		while let current = cursor, steps < 16 {
+			if current.isBeingPresented || current.isBeingDismissed {
+				return true
+			}
+			cursor = current.presentedViewController
+			steps += 1
+		}
+		return false
+	}
+
 	private func reconcile() {
 		guard !moving else { return }
 		if let active {
@@ -95,12 +134,32 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
 				active.bind(stack, environment: environment, animated: animated)
 				return
 			}
-			if let transition = active.transitionCoordinator,
-			   transition.animate(alongsideTransition: nil, completion: { _ in self.schedule() }) { return }
-			moving = true
 			// Dismiss from the presenter so any page-owned sheet leaves with the stack.
 			guard let presenter = active.presentingViewController else { finish(active); return }
-			presenter.dismiss(animated: animated) { self.finish(active) }
+			if let transition = activeTransitionCoordinator(from: presenter),
+			   transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
+				   self?.schedule()
+			   }) {
+				return
+			}
+			if isTransitioningInChain(from: presenter) {
+				scheduleRetry()
+				return
+			}
+			stopWaiting()
+			moving = true
+			presenter.dismiss(animated: animated) { [weak self, weak active] in
+				guard let self, let active else { return }
+				self.finish(active)
+			}
+			if active.presentingViewController == nil {
+				finish(active)
+			} else if animated && active.transitionCoordinator == nil && !active.isBeingDismissed {
+				// UIKit dropped the dismiss because another presentation/dismiss was mid-flight;
+				// never leave `moving = true` and `blocksRootInteraction = true` wedged forever.
+				moving = false
+				scheduleRetry()
+			}
 			return
 		}
 		guard let stack = desired, stack.cover.isCurrentPresentation,
@@ -162,9 +221,21 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
 		moving = true
 		onPresentationStateChanged?()
 		navigation.presentationController?.delegate = self
-		root.present(navigation, animated: animated) {
+		root.present(navigation, animated: animated) { [weak self, weak navigation] in
+			guard let self, let navigation, self.active === navigation else { return }
 			self.moving = false
 			self.schedule()
+		}
+		if navigation.presentingViewController == nil
+			&& !navigation.isBeingPresented
+			&& root.presentedViewController !== navigation {
+			navigation.detach()
+			active = nil
+			identity = nil
+			origin = nil
+			moving = false
+			onPresentationStateChanged?()
+			scheduleRetry()
 		}
 	}
 
@@ -221,6 +292,7 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 	private let overlay = ShellOverlayController()
 	private let gate = PresentationDismissGestureGate.ProbeView()
 	private var hidesStatus = false
+	private let dismissalBinder = ObservationBinder<Bool>()
 	override var prefersStatusBarHidden: Bool { hidesStatus }
 	override var childForStatusBarHidden: UIViewController? { hidesStatus ? nil : topViewController }
 
@@ -322,7 +394,11 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 			detachRetiredInReverse: true,
 			beforeMutation: {
 				self.hidesStatus = stack.hidesStatus
-				self.isModalInPresentation = stack.path.count > 1 || stack.ownsTouch
+				self.dismissalBinder.start(derive: { [live = stack.live, bangumi = stack.bangumi, pushed = stack.path.count > 1] in
+					pushed || live?.ownsTouch == true || bangumi?.ownsTouch == true
+				}, apply: { [weak self] held, _ in
+					self?.isModalInPresentation = held
+				})
 				self.gate.setHeld(stack.guardsContent, policy: .videoDetailBrowsing)
 				stack.overlay.bind(self.overlay, environment: environment)
 				self.cover = cover
@@ -466,6 +542,7 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 		NativeShellPopGesture.detach(from: self)
 		edge.detach()
 		edge.host = nil
+		dismissalBinder.stop()
 		gate.setHeld(false, policy: .videoDetailBrowsing)
 		overlay.detach()
 		overlay.willMove(toParent: nil)

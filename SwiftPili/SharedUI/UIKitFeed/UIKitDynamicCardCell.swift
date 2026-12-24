@@ -103,6 +103,20 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
 	private let quoteAccentBar = UIView()
 	private let quoteStack = UIStackView()
 	private var quotedSlots: [QuotedSlotView] = []
+
+	@objc private func trimHiddenQuotes() {
+		pruneHiddenQuotes(keeping: 0)
+		mainSourceView.trimUnusedSubtrees()
+		for slot in quotedSlots { slot.contentView.trimUnusedSubtrees() }
+	}
+
+	private func pruneHiddenQuotes(keeping minimumSlots: Int) {
+		while quotedSlots.count > minimumSlots, let last = quotedSlots.last, last.isHidden {
+			quoteStack.removeArrangedSubview(last)
+			last.removeFromSuperview()
+			quotedSlots.removeLast()
+		}
+	}
 	private let actionBar = UIKitDynamicActionBarView()
 
 	private var rootLeadingConstraint: NSLayoutConstraint?
@@ -135,6 +149,10 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+	deinit {
+		NotificationCenter.default.removeObserver(self)
+	}
 
 	private func setup() {
 		backgroundColor = .clear
@@ -211,6 +229,8 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
 		]) { (self: UIKitDynamicCardCell, _) in
 			self.applyPlatterStyle()
 		}
+		NotificationCenter.default.addObserver(self, selector: #selector(trimHiddenQuotes),
+											   name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
 		applyPlatterStyle()
 	}
 
@@ -387,6 +407,11 @@ private extension UIKitDynamicCardCell {
 				$0.onTapPost = nil
 				$0.isHidden = true
 			}
+			if !UIKitCoverPipeline.isFlinging {
+				pruneHiddenQuotes(keeping: 1)
+				mainSourceView.trimUnusedSubtrees()
+				for slot in quotedSlots { slot.contentView.trimUnusedSubtrees() }
+			}
 			return
 		}
 
@@ -420,6 +445,11 @@ private extension UIKitDynamicCardCell {
 				availableWidth: quotedWidth,
 				actions: makeSourceActions(from: model.actions, postAction: quotedAction)
 			)
+		}
+		if !UIKitCoverPipeline.isFlinging {
+			pruneHiddenQuotes(keeping: max(1, sources.count))
+			mainSourceView.trimUnusedSubtrees()
+			for slot in quotedSlots { slot.contentView.trimUnusedSubtrees() }
 		}
 	}
 

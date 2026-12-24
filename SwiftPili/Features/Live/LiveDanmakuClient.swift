@@ -135,7 +135,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
 	private static let maxReconnectAttempts = 10
 	private let lock = OSAllocatedUnfairLock(initialState: State())
 	private var lifecycleObservers: [NSObjectProtocol] = []
-	private let onCommands: @Sendable ([LiveDanmakuParsedCommand]) -> Void
+	private let onCommands: @Sendable ([LiveDanmakuParsedCommand]) async -> Void
 	private let onPopularity: @Sendable (Int) -> Void
 	private let onConnectionStateChange: @Sendable (LiveDanmakuConnectionState) -> Void
 	private let tokenRefresher: (@Sendable (Int) async throws -> LiveDanmakuEndpointBundle)?
@@ -143,7 +143,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
 	private static let fallbackHost = "broadcastlv.chat.bilibili.com"
 
 	init(
-		onCommands: @escaping @Sendable ([LiveDanmakuParsedCommand]) -> Void,
+		onCommands: @escaping @Sendable ([LiveDanmakuParsedCommand]) async -> Void,
 		onPopularity: @escaping @Sendable (Int) -> Void = { _ in },
 		onConnectionStateChange: @escaping @Sendable (LiveDanmakuConnectionState) -> Void = { _ in },
 		tokenRefresher: (@Sendable (Int) async throws -> LiveDanmakuEndpointBundle)? = nil
@@ -474,7 +474,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
 					guard let self, !Task.isCancelled, self.isCurrent(epoch) else { break }
 					switch msg {
 					case .data(let data):
-						self.parsePacket(data, socket: socket, epoch: epoch)
+						await self.parsePacket(data, socket: socket, epoch: epoch)
 					case .string(let str):
 						PlayerLog.log("[DanmakuWS] got string len=\(str.utf8.count)")
 					@unknown default:
@@ -521,25 +521,22 @@ final class LiveDanmakuClient: @unchecked Sendable {
 		return packet
 	}
 
-	private func parsePacket(_ data: Data, socket: URLSessionWebSocketTask, epoch: UInt64) {
+	private func parsePacket(_ data: Data, socket: URLSessionWebSocketTask, epoch: UInt64) async {
 		var pending: [LiveDanmakuParsedCommand] = []
 		func enqueue(_ body: Data) {
 			guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
 				  let command = Self.parseCommandJSON(json) else { return }
 			pending.append(command)
-			// Bound the work in each handoff, even when a single compressed frame
-			// contains thousands of messages.
-			if pending.count == 128 {
-				onCommands(pending)
-				pending = []
-			}
 		}
 		LiveDanmakuPacket.forEach(in: data) { packet in
 			guard !Task.isCancelled, isCurrent(epoch) else { return false }
 			handle(packet, socket: socket, epoch: epoch, enqueue: enqueue)
 			return true
 		}
-		if !pending.isEmpty, !Task.isCancelled, isCurrent(epoch) { onCommands(pending) }
+		for start in stride(from: 0, to: pending.count, by: 128) {
+			guard !Task.isCancelled, isCurrent(epoch) else { return }
+			await onCommands(Array(pending[start..<min(start + 128, pending.count)]))
+		}
 	}
 
 	private func handle(_ packet: LiveDanmakuPacket, socket: URLSessionWebSocketTask,

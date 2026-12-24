@@ -497,6 +497,24 @@ struct HomePageTests {
 		#expect(preferences.visibleSections == HomeSection.allCases)
 	}
 
+	@Test func growingPopularRefreshReplacesChangedMiddleAndUpdatedMetadata() async throws {
+		let model = model { _, _ in .init(item: []) }
+		func card(_ id: Int, title: String = "Clip") -> VideoCard {
+			VideoCard(aid: id, bvid: "BVTest\(id)", title: title, pic: "", cover43: nil, duration: 90,
+					  dimension: nil, owner: .init(mid: 3, name: "UP", face: ""),
+					  stat: .init(view: 12, danmaku: 0, reply: 0, favorite: 0, coin: 0, share: 0, like: 1))
+		}
+		model.popularItems = [card(1), card(2), card(3)]
+		let feed = HomeVideoFeedController(feed: .popular, model: model, openVideo: { _ in })
+		defer { feed.tearDown() }
+		feed.update(environment: .init(), layout: .grid)
+		model.popularItems = [card(1, title: "Edited"), card(4), card(3), card(5)]
+		for _ in 0..<100 where feed.list.orderedItemIDs.count < 4 { await Task.yield() }
+		#expect(feed.list.orderedItemIDs == [.int(1), .int(4), .int(3), .int(5)])
+		#expect(feed.list.itemByID[.int(1)]?.title == "Edited")
+		#expect(feed.list.itemByID[.int(2)] == nil)
+	}
+
 	@Test func popularTabsPreserveRowsAndQueue() throws {
 		let model = model { _, _ in .init(item: []) }
 		let card = VideoCard(aid: 42, bvid: "BVTest42", title: "Clip", pic: "", cover43: nil, duration: 90,
@@ -765,7 +783,7 @@ struct HomePageTests {
 		}
 		var video: VideoRouteTarget?
 		var preloads = 0
-		let controller = HomeVideoFeedController(model: model, openVideo: { video = $0 }, preloadPopular: { preloads += 1 })
+		let controller = HomeVideoFeedController(model: model, openVideo: { video = $0 }, canPreload: { true }, preloadPopular: { preloads += 1 })
 		defer { controller.tearDown() }
 		let list = controller.list
 		controller.update(environment: .init(), layout: .grid)
@@ -784,6 +802,7 @@ struct HomePageTests {
 		list.onLastAppear()
 		list.onSelectVideo(target)
 		#expect(video == nil && controller.loadTask == nil)
+		#expect(controller.preloadTask == nil && preloads == 0)
 		#expect(list.layoutMode == .grid)
 		let refreshed = await controller.refresh()
 		#expect(!refreshed)

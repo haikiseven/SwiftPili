@@ -87,14 +87,14 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
-		refresh()
+		resumeRouteObservation()
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		appeared = true
 		DuoAdaptiveStatusBarController.shared.register(host: self)
-		refresh()
+		resumeRouteObservation()
 	}
 
 	override func viewWillDisappear(_ animated: Bool) {
@@ -128,10 +128,21 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		refresh()
 	}
 
+	private func resumeRouteObservation() {
+		guard input != nil else { return }
+		if routeBinder.isSuspended {
+			routeBinder.resume(forceApply: true)
+		} else {
+			refresh()
+		}
+	}
+
 	private func refresh() {
 		guard input != nil else { return }
-		if routeBinder.isObserving {
-			routeBinder.invalidate(forceApply: true)
+		if routeBinder.isActive {
+			if !routeBinder.isSuspended {
+				routeBinder.invalidate(forceApply: true)
+			}
 			return
 		}
 		routeBinder.start(

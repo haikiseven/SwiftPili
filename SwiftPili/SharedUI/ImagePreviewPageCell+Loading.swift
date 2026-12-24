@@ -23,6 +23,7 @@ extension ImagePreviewPageCell {
 
 	func cancelActiveLoads() {
 		// Kingfisher can deliver a cached thumbnail or GIF after cancellation.
+		originalDeferred = false
 		loadGeneration &+= 1
 		fullRequestToken &+= 1
 		thumbTask?.cancel()
@@ -44,6 +45,13 @@ extension ImagePreviewPageCell {
 	}
 
 	func upgradeResolutionForZoomIfNeeded() {
+		if originalDeferred, let url = currentURL, scrollView.zoomScale > scrollView.minimumZoomScale + 0.02 {
+			originalDeferred = false
+			let edge = originalPixelSize.map { ImagePreviewRasterPolicy.zoomedDecodePixelEdge(originalPixelSize: $0) }
+				?? lastRequestedPixelEdge
+			requestFullStill(url: url, pixelEdge: edge, generation: loadGeneration)
+			return
+		}
 		guard hasFullImage,
 			  !hasUpgradedForZoom,
 			  let url = currentURL,
@@ -141,7 +149,10 @@ private extension ImagePreviewPageCell {
 			viewportWidth: viewport.width,
 			displayScale: displayScale
 		)
-		if thumbURL != url, imageView.image == nil {
+		let hasCachedOriginal = KingfisherManager.shared.cache.isCached(forKey: url.cacheKey)
+		originalDeferred = thumbURL != url && !hasCachedOriginal && mode == .fitted && viewport.width > 1
+			&& PlayerViewModel.resolvedDownloadNetworkPath()?.constrained == true
+		if thumbURL != url, imageView.image == nil || originalDeferred {
 			let thumbOpts = ImagePreviewRasterPolicy.stillOptions(
 				pixelEdge: initialPixelEdge,
 				displayScale: displayScale,
@@ -156,7 +167,12 @@ private extension ImagePreviewPageCell {
 							self.applyAspect(aspect, authoritative: false)
 						}
 						self.installInitialImage(value.image)
+						if self.originalDeferred, self.currentDisplayMode == .reading {
+							self.originalDeferred = false
+							self.requestFullStill(url: url, pixelEdge: initialPixelEdge, generation: generation)
+						}
 					case .failure:
+						if self.originalDeferred { self.fullFailed = true }
 						self.thumbFailed = true
 						self.updateFailureVisibility()
 					}
@@ -165,7 +181,7 @@ private extension ImagePreviewPageCell {
 		} else {
 			thumbFailed = true
 		}
-		requestFullStill(url: url, pixelEdge: initialPixelEdge, generation: generation)
+		if !originalDeferred { requestFullStill(url: url, pixelEdge: initialPixelEdge, generation: generation) }
 	}
 
 	func requestFullStill(

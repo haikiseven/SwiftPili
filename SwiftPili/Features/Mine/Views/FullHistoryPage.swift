@@ -21,11 +21,16 @@ struct FullHistoryPage: LibraryPageSource {
 	}
 
 	private var sections: [MineLibraryRowSection] {
-		let visible = filteredItems
-		guard !visible.isEmpty else { return [] }
 		let isMenuEnabled = !model.isMutating
-		let cards = visible.map { Self.card(for: $0, menuEnabled: isMenuEnabled) }
-		return [MineLibraryRowSection(id: "history", title: nil, items: cards)]
+		let query = trimmedQuery
+		let revision = model.itemsRevision
+		let minute = Int(Date.now.timeIntervalSince1970 / 60)
+		if let cached = model.cachedSections, cached.revision == revision, cached.query == query,
+		   cached.minute == minute, cached.enabled == isMenuEnabled { return cached.sections }
+		let cards = filteredItems.map { Self.card(for: $0, menuEnabled: isMenuEnabled) }
+		let result = cards.isEmpty ? [] : [MineLibraryRowSection(id: "history", title: nil, items: cards)]
+		model.cachedSections = (revision, query, minute, isMenuEnabled, result)
+		return result
 	}
 
 	static func card(for item: HistoryResult.HistoryItem, menuEnabled: Bool) -> MineLibraryCardItem {
@@ -192,7 +197,12 @@ struct FullHistoryPage: LibraryPageSource {
 @Observable
 private final class FullHistoryListModel {
 	var searchText = ""
-	private(set) var items: [HistoryResult.HistoryItem] = []
+	private(set) var items: [HistoryResult.HistoryItem] = [] {
+		didSet { itemsRevision &+= 1 }
+	}
+	private(set) var itemsRevision: UInt64 = 0
+	@ObservationIgnored var cachedSections: (revision: UInt64, query: String, minute: Int, enabled: Bool,
+											 sections: [MineLibraryRowSection])?
 	private(set) var selectedKind: HistoryItemKind = .all
 	var isLoading: Bool { loadRequestID != nil }
 	var isMutating: Bool { mutationID != nil }

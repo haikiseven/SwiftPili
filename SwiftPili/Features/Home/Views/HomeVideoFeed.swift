@@ -44,16 +44,7 @@ enum HomeVideoFeed: Hashable {
 		case .recommended:
 			return model.recommendationFeed.generations.compactMap { generation in
 				guard !generation.items.isEmpty else { return nil }
-				return HomeFeedSectionData(id: generation.id, items: generation.items.map { item in
-					HomeFeedItemData(
-						id: HomeFeedItemIdentifier(item.id), title: item.title,
-						sources: VideoCoverSources(widescreen: item.pic, fourByThree: item.mobileCoverURL),
-						duration: item.duration ?? 0, ownerName: item.owner?.name ?? "", viewCount: item.stat?.view ?? 0,
-						routeTarget: .make(bvid: item.bvid, aid: nil, title: item.title, coverURL: item.pic,
-							mobileCoverURL: item.mobileCoverURL, ownerName: item.owner?.name ?? "",
-							durationSeconds: item.duration ?? 0, aspectRatioHint: item.aspectRatioHint)
-					)
-				})
+				return HomeFeedSectionData(id: generation.id, items: generation.items.map(Self.recommendedRow))
 			}
 		case .popular:
 			rows = model.popularItems.map { Self.row($0) }
@@ -76,6 +67,21 @@ enum HomeVideoFeed: Hashable {
 			}
 		}
 		return rows.isEmpty ? [] : [HomeFeedSectionData(id: 0, items: rows)]
+	}
+
+	static func recommendedRow(_ item: RecommendResult.RecommendItem) -> HomeFeedItemData {
+		HomeFeedItemData(
+			id: HomeFeedItemIdentifier(item.id), title: item.title,
+			sources: VideoCoverSources(widescreen: item.pic, fourByThree: item.mobileCoverURL),
+			duration: item.duration ?? 0, ownerName: item.owner?.name ?? "", viewCount: item.stat?.view ?? 0,
+			routeTarget: .make(bvid: item.bvid, aid: nil, title: item.title, coverURL: item.pic,
+				mobileCoverURL: item.mobileCoverURL, ownerName: item.owner?.name ?? "",
+				durationSeconds: item.duration ?? 0, aspectRatioHint: item.aspectRatioHint)
+		)
+	}
+
+	static func popularRow(_ item: VideoCard) -> HomeFeedItemData {
+		row(item)
 	}
 
 	private static func row(_ item: VideoCard, editorial: String? = nil, achievement: String? = nil) -> HomeFeedItemData {

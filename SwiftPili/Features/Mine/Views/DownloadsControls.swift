@@ -251,6 +251,9 @@ final class DownloadsBatchView: UIView {
 	override func layoutSubviews() {
 		super.layoutSubviews()
 		backdrop.frame = bounds
+		layer.shadowPath = bounds.isEmpty
+			? nil
+			: UIBezierPath(roundedRect: bounds, cornerRadius: AppRadius.card).cgPath
 		let frame = bounds.insetBy(dx: AppSpacing.s, dy: AppSpacing.s)
 		let stacked = play.intrinsicContentSize.width + delete.intrinsicContentSize.width + buttons.spacing > frame.width
 		buttons.axis = stacked ? .vertical : .horizontal

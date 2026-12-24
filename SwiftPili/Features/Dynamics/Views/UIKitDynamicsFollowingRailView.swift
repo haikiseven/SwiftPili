@@ -1114,21 +1114,19 @@ private final class DynamicsFollowingSkeletonCell: UICollectionViewCell {
 		if window != nil {
 			startPulse()
 		} else {
-			contentView.layer.removeAnimation(forKey: "skeletonPulse")
+			AppMotionPressureState.shared.detachPulse(from: contentView, key: "skeletonPulse")
 		}
 	}
 
+	override func prepareForReuse() {
+		super.prepareForReuse()
+		AppMotionPressureState.shared.detachPulse(from: contentView, key: "skeletonPulse")
+	}
+
 	private func startPulse() {
-		guard !UIAccessibility.isReduceMotionEnabled else { return }
-		guard contentView.layer.animation(forKey: "skeletonPulse") == nil else { return }
-		let anim = CABasicAnimation(keyPath: "opacity")
-		anim.fromValue = 1.0
-		anim.toValue = 0.45
-		anim.duration = 0.85
-		anim.autoreverses = true
-		anim.repeatCount = .infinity
-		anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-		contentView.layer.add(anim, forKey: "skeletonPulse")
+		AppMotionPressureState.shared.attachPulse(
+			to: contentView, key: "skeletonPulse", from: 1.0, to: 0.45, duration: 0.85
+		)
 	}
 }
 

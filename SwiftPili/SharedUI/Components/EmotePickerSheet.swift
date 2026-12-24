@@ -625,13 +625,15 @@ private final class EmoteGridCell: UICollectionViewCell {
 			contentView.backgroundColor = isLarge ? .tertiarySystemFill : .clear
 			contentView.layer.cornerRadius = isLarge ? AppRadius.card : 0
 
-			if let url = URL(string: emote.url.httpsURL) {
-				let scale = max(1, traitCollection.displayScale)
+			let scale = max(1, traitCollection.displayScale)
+			let px = CGSize(width: side * scale, height: side * scale)
+			if let url = URL(string: emote.url.biliResized(toPixel: px)) {
 				imageView.kf.setImage(
 					with: url,
 					options: [
 						.processor(DownsamplingImageProcessor(size: CGSize(width: side, height: side))),
 						.scaleFactor(scale),
+						.onlyLoadFirstFrame,
 						.backgroundDecode,
 					]
 				)

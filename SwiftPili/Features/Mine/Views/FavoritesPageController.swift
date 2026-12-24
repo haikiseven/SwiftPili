@@ -36,10 +36,14 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 	private let authManager: AuthManager
 	private let accountManager: AccountManager
 	private let tasks = LibraryPageTasks()
+	private let binder = ObservationBinder<FavoritesPageState>()
 	private var collectedTask: Task<Void, Never>?
 	private var requestedCollected = false
 	private var visible = false
+	private var covered = false
 	private var closed = false
+	private var canObserve: Bool { !closed && !covered && hostEnvironment.isActive && hostEnvironment.isTabSelected }
+	private var showsTabsBar = true
 	private var lastPresentedError: String?
 
 	init(coordinator: AppCoordinator, authManager: AuthManager = .shared, accountManager: AccountManager = .shared) {
@@ -100,7 +104,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		configureToolbar()
 		feedback.isHidden = true
 		toast.isHidden = true
-		observe()
+		syncObservation()
 	}
 
 	override func didMove(toParent parent: UIViewController?) {
@@ -113,6 +117,15 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		super.viewWillAppear(animated)
 		installNavigationChrome()
 		guard !closed else { return }
+		if covered {
+			covered = false
+			syncObservation()
+			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
+				guard let self, ctx.isCancelled, !self.closed else { return }
+				self.covered = true
+				self.syncObservation()
+			}
+		}
 		tasks.appear(model.loadInitial)
 	}
 
@@ -130,6 +143,8 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		super.viewDidDisappear(animated)
 		guard presentedViewController == nil else { return }
 		visible = false
+		covered = true
+		syncObservation()
 		requestedCollected = false
 		tasks.disappear()
 	}
@@ -154,6 +169,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		toastBottomConstraint?.constant = -(16 + environment.bottomSafeAreaInset)
 		feedback.keyboardDismissMode = environment.keyboardDismissMode
 		loadViewIfNeeded()
+		syncObservation()
 		applyContentEnvironment()
 	}
 
@@ -176,17 +192,22 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		}
 	}
 
-	private func observe() {
-		guard !closed else { return }
-		let state = withObservationTracking {
-			_ = CoverPresentationStore.shared.presentation
-			_ = AccentStore.shared.semanticAccent
-			return FavoritesPageState(viewModel: model, coordinator: coordinator,
-									  authManager: authManager, accountManager: accountManager)
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observe() }
+	private func syncObservation() {
+		guard !closed else { binder.stop(); return }
+		if !binder.isActive {
+			binder.start(initiallySuspended: !canObserve, derive: { [model, coordinator, authManager, accountManager] in
+				_ = CoverPresentationStore.shared.presentation
+				_ = AccentStore.shared.semanticAccent
+				return FavoritesPageState(viewModel: model, coordinator: coordinator,
+										  authManager: authManager, accountManager: accountManager)
+			}, apply: { [weak self] state, _ in
+				self?.render(state)
+			})
+		} else if canObserve {
+			binder.resume(forceApply: true)
+		} else {
+			binder.suspend()
 		}
-		render(state)
 	}
 
 	private func configureTabs() {
@@ -196,7 +217,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		) { [weak self] selection in
 			self?.model.selectedTab = selection
 		}
-		tabsHeight.constant = tabs.libraryHeight(in: traitCollection)
+		tabsHeight.constant = max(1, tabs.libraryHeight(in: traitCollection))
 	}
 
 	private func render(_ state: FavoritesPageState) {
@@ -211,9 +232,12 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		configureTabs()
 
 		let showTabs = !state.isSearchMode
-		tabs.isHidden = !showTabs
-		(showTabs ? contentTopSafe : contentTopBelowTabs)?.isActive = false
-		(showTabs ? contentTopBelowTabs : contentTopSafe)?.isActive = true
+		if showTabs != showsTabsBar {
+			showsTabsBar = showTabs
+			tabs.isHidden = !showTabs
+			(showTabs ? contentTopSafe : contentTopBelowTabs)?.isActive = false
+			(showTabs ? contentTopBelowTabs : contentTopSafe)?.isActive = true
+		}
 
 		if state.isSearchMode {
 			let controller = installSearchControllerIfNeeded()
@@ -260,6 +284,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 	func tearDown() {
 		closed = true
 		visible = false
+		binder.stop()
 		tasks.cancel()
 		collectedTask?.cancel()
 		collectedTask = nil
@@ -292,8 +317,12 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		guard !closed, let owner = libraryChromeOwner else { return }
 		if owner !== navigationOwner { removeNavigationChrome() }
 		navigationOwner = owner
-		owner.navigationItem.title = String(localized: "Favorites")
-		owner.navigationItem.largeTitleDisplayMode = .never
+		if owner.navigationItem.title != String(localized: "Favorites") {
+			owner.navigationItem.title = String(localized: "Favorites")
+		}
+		if owner.navigationItem.largeTitleDisplayMode != .never {
+			owner.navigationItem.largeTitleDisplayMode = .never
+		}
 		navigationSearch.install(on: owner)
 		if owner.navigationItem.rightBarButtonItems != [manageItem, addItem] {
 			owner.navigationItem.rightBarButtonItems = [manageItem, addItem]

@@ -6,6 +6,34 @@ import UIKit
 
 @Suite("Shared native components")
 struct SharedNativeComponentTests {
+	@MainActor
+	@Test func sizedCoverKeepsOneDiskEntryWithoutChangingOtherProcessorOptions() throws {
+		let box = CGSize(width: 192, height: 108)
+		func cachesOriginal(_ source: String) -> Bool {
+			let request = UIKitCoverPipeline.request(urlString: source, drawnBox: box, scale: 2)
+			return KingfisherParsedOptionsInfo(UIKitCoverPipeline.options(for: request)).cacheOriginalImage
+		}
+		#expect(!cachesOriginal("https://i0.hdslb.com/bfs/example.jpg"))
+		#expect(cachesOriginal("https://example.com/example.jpg"))
+		#expect(!cachesOriginal("https://i1.hdslb.com/bfs/another.jpg"))
+	}
+
+	@MainActor
+	@Test func prefetchYieldsToBufferingAndSystemConstraints() {
+		func limit(_ path: MultiConnectionNetworkPath, lowPower: Bool = false,
+				   thermal: ProcessInfo.ThermalState = .nominal, buffering: Bool = false) -> Int {
+			UIKitPrefetchCoordinator.limit(path: path, lowPower: lowPower, thermal: thermal, buffering: buffering)
+		}
+		let wifi = MultiConnectionNetworkPath(satisfied: true, wifi: true)
+		let mobile = MultiConnectionNetworkPath(satisfied: true, cellular: true)
+		#expect(limit(wifi) > limit(mobile) && limit(mobile) > 0)
+		#expect(limit(.init(satisfied: true, wifi: true, constrained: true)) == 0)
+		#expect(limit(wifi, buffering: true) == 0)
+		#expect(limit(wifi, thermal: .serious) == 0)
+		#expect(limit(wifi, lowPower: true) == 0)
+		#expect(limit(.init()) == 0)
+	}
+
 	@Test func linkRunsPreferLongestTokenAndKeepRepeatedLinksDistinct() throws {
 		let short = try #require(URL(string: "https://example.com/short"))
 		let long = try #require(URL(string: "https://example.com/long"))
@@ -212,5 +240,228 @@ struct SharedNativeComponentTests {
 		#expect(request.url == nil)
 		#expect(request.requestBox == .zero)
 		#expect(request.scale == 1)
+	}
+
+	@MainActor @Test func visibleCoverLoadsImmediatelyDuringFastScrollWithoutBlankCellDeferral() {
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
+		let scroll = UIScrollView(frame: window.bounds)
+		window.addSubview(scroll)
+		let coordinator = UIKitPrefetchCoordinator()
+		coordinator.willEndDragging(scroll, velocity: .init(x: 0, y: 2), target: .init(x: 0, y: 1200))
+		let boxes = (0..<4).map { _ in UIKitCoverBoxView(frame: .init(x: 0, y: 0, width: 60, height: 60)) }
+		defer {
+			coordinator.endScrolling()
+			for box in boxes { box.resetCover() }
+		}
+		for box in boxes {
+			scroll.addSubview(box)
+			let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jpg")
+			box.setCover(request: UIKitCoverPipeline.avatarRequest(urlString: file.absoluteString, pointSize: 60, scale: 2))
+		}
+		#expect(boxes.allSatisfy { $0.imageView.kf.taskIdentifier != nil })
+		boxes[3].resetCover()
+		#expect(boxes[3].imageView.kf.taskIdentifier == nil)
+	}
+
+	@MainActor @Test func fastCoverSerializerUsesRawBytesAndOriginalCacheRuleIsStrict() {
+		#expect(FastCoverCacheSerializer.shared.originalDataUsed)
+		#expect(FastCoverCacheSerializer.shared.producesDecodableImageData)
+
+		let unresizedURL = "https://i0.hdslb.com/bfs/archive/new_cover.webp"
+		let unresized = UIKitCoverPipeline.CoverRequest(
+			url: URL(string: unresizedURL),
+			requestBox: CGSize(width: 240, height: 135),
+			scale: 2,
+			displayMode: .fill,
+			sourceURL: unresizedURL
+		)
+		let resizedURL = "https://i0.hdslb.com/bfs/archive/cover.jpg@512w_288h_1c.webp"
+		let resized = UIKitCoverPipeline.CoverRequest(
+			url: URL(string: resizedURL),
+			requestBox: CGSize(width: 240, height: 135),
+			scale: 2,
+			displayMode: .fill,
+			sourceURL: resizedURL
+		)
+		let hasCacheOriginal: (UIKitCoverPipeline.CoverRequest) -> Bool = { req in
+			UIKitCoverPipeline.options(for: req).contains { option in
+				if case .cacheOriginalImage = option { return true }
+				return false
+			}
+		}
+		#expect(hasCacheOriginal(unresized))
+		#expect(!hasCacheOriginal(resized))
+	}
+
+	@MainActor @Test func prefetchLookaheadNarrowsWithScrollVelocityAndRampsSmoothlyOnSettle() async {
+		let coordinator = UIKitPrefetchCoordinator()
+		let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
+		scroll.contentOffset = .zero
+
+		coordinator.willEndDragging(scroll, velocity: CGPoint(x: 0, y: 0.3), target: CGPoint(x: 0, y: 120))
+		#expect(coordinator.lookaheadMultiplier == 2 && !coordinator.fastScroll)
+
+		coordinator.willEndDragging(scroll, velocity: CGPoint(x: 0, y: 0.7), target: CGPoint(x: 0, y: 400))
+		#expect(coordinator.lookaheadMultiplier == 1 && !coordinator.fastScroll)
+
+		coordinator.willEndDragging(scroll, velocity: CGPoint(x: 0, y: 1.5), target: CGPoint(x: 0, y: 1200))
+		#expect(coordinator.lookaheadMultiplier == 0 && coordinator.fastScroll && UIKitCoverPipeline.isFlinging)
+
+		coordinator.endScrolling()
+		#expect(!coordinator.fastScroll && !UIKitCoverPipeline.isFlinging)
+		#expect(coordinator.lookaheadMultiplier == 1)
+		try? await Task.sleep(for: .milliseconds(160))
+		#expect(coordinator.lookaheadMultiplier == 2)
+	}
+
+	@MainActor @Test func sustainedRenderingPressureDowngradesAndRecoversWithHysteresis() async {
+		let state = AppMotionPressureState(recoveryDelay: .milliseconds(40), observeSystem: false)
+		state.update(lowPower: false, thermal: .nominal)
+		#expect(state.permitsOptionalEffects && !state.hasSustainedRenderingPressure)
+
+		state.recordFrameDuration(0.050, expectedInterval: 1.0 / 60.0, now: 10.0)
+		state.recordFrameDuration(0.050, expectedInterval: 1.0 / 60.0, now: 10.3)
+		#expect(state.permitsOptionalEffects)
+
+		state.recordFrameDuration(0.050, expectedInterval: 1.0 / 60.0, now: 10.6)
+		#expect(!state.permitsOptionalEffects && state.hasSustainedRenderingPressure)
+
+		try? await Task.sleep(for: .milliseconds(80))
+		#expect(state.permitsOptionalEffects && !state.hasSustainedRenderingPressure)
+	}
+
+	@MainActor @Test func dynamicSourceContentViewCreatesOptionalSubviewsLazilyAndTrimsHiddenOnes() {
+		let view = UIKitDynamicSourceContentView()
+		#expect(view.mountedOptionalSubviewCount == 0)
+
+		let items = PerformanceFixture.makeDynamicsItems(count: 2)
+		view.configure(owner: items[0], quoted: false, expanded: false, availableWidth: 340, actions: .init())
+		#expect(view.mountedOptionalSubviewCount == 1)
+
+		view.prepareForReuse()
+		view.trimUnusedSubtrees()
+		#expect(view.mountedOptionalSubviewCount == 0)
+	}
+
+	@MainActor @Test func performanceFixtureProvidesDeterministicDynamicsAndComments() {
+		let dynamics = PerformanceFixture.makeDynamicsItems(count: 4)
+		#expect(dynamics.count == 4 && dynamics[0].idStr == "fixture-dyn-1")
+		let comments = PerformanceFixture.makeCommentItems(count: 5)
+		#expect(comments.count == 5 && comments[0].rpid == 800_001)
+	}
+
+	@MainActor @Test func motionPressureStopsActiveSkeletonPulseAndRecoversWithHysteresis() async {
+		let state = AppMotionPressureState(recoveryDelay: .milliseconds(40), observeSystem: false)
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+		window.isHidden = false
+		let view = UIView(frame: CGRect(x: 0, y: 0, width: 100, height: 40))
+		window.addSubview(view)
+
+		state.update(lowPower: false, thermal: .nominal)
+		state.attachPulse(to: view, key: "testPulse", from: 0.85, to: 0.45, duration: 0.9, fallbackAlpha: 0.85)
+		if !UIAccessibility.isReduceMotionEnabled {
+			#expect(view.layer.animation(forKey: "testPulse") != nil)
+		}
+
+		state.update(lowPower: true, thermal: .nominal)
+		#expect(!state.permitsOptionalEffects)
+		#expect(view.layer.animation(forKey: "testPulse") == nil)
+		#expect(abs(view.alpha - 0.85) < 0.01)
+
+		state.update(lowPower: false, thermal: .nominal)
+		#expect(!state.permitsOptionalEffects)
+		try? await Task.sleep(for: .milliseconds(80))
+		#expect(state.permitsOptionalEffects)
+		if !UIAccessibility.isReduceMotionEnabled {
+			#expect(view.layer.animation(forKey: "testPulse") != nil)
+		}
+		state.detachPulse(from: view, key: "testPulse", resetAlpha: 1.0)
+		#expect(view.layer.animation(forKey: "testPulse") == nil && abs(view.alpha - 1.0) < 0.01)
+		window.isHidden = true
+	}
+
+	@MainActor @Test func aiFilterInteractionDeferralBalancesNestedCallers() {
+		let engine = CommentAIFilterEngine.shared
+		let initial = engine.isDeferringOptionalWork
+		engine.beginInteractionDeferral()
+		engine.beginInteractionDeferral()
+		#expect(engine.isDeferringOptionalWork)
+		engine.endInteractionDeferral()
+		#expect(engine.isDeferringOptionalWork)
+		engine.endInteractionDeferral()
+		#expect(engine.isDeferringOptionalWork == initial)
+	}
+
+	@MainActor @Test func performanceFixtureSeedsDeterministicHomeFeedWithLocalCovers() async {
+		let model = PerformanceFixture.makeHomeViewModel()
+		await model.loadInitialRecommendedIfNeeded()
+		#expect(model.recommendedItems.count >= 18)
+		let first = model.recommendedItems[0]
+		#expect(first.bvid == PerformanceFixture.bvid(for: 1))
+		#expect(first.bvid?.bvIDs == [PerformanceFixture.bvid(for: 1)])
+		#expect(first.pic.hasPrefix("file://"))
+		let url = URL(string: first.pic)
+		#expect(url.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+	}
+
+	@MainActor @Test func motionPressurePausesInBackgroundAndRespectsDualPressureHysteresis() async {
+		let state = AppMotionPressureState(recoveryDelay: .milliseconds(90), observeSystem: false)
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+		window.isHidden = false
+		let view = UIView(frame: CGRect(x: 0, y: 0, width: 100, height: 40))
+		window.addSubview(view)
+
+		state.update(lowPower: false, thermal: .nominal)
+		state.attachPulse(to: view, key: "bgPulse", from: 0.85, to: 0.45, duration: 0.9, fallbackAlpha: 0.85)
+		if !UIAccessibility.isReduceMotionEnabled {
+			#expect(view.layer.animation(forKey: "bgPulse") != nil)
+		}
+
+		state.setBackgrounded(true)
+		#expect(view.layer.animation(forKey: "bgPulse") == nil)
+		state.setBackgrounded(false)
+		if !UIAccessibility.isReduceMotionEnabled {
+			#expect(view.layer.animation(forKey: "bgPulse") != nil)
+		}
+
+		// Engage both system pressure and rendering pressure, then clear system pressure late.
+		state.update(lowPower: true, thermal: .nominal)
+		state.recordFrameDuration(0.050, expectedInterval: 1.0 / 60.0, now: 1.0)
+		state.recordFrameDuration(0.050, expectedInterval: 1.0 / 60.0, now: 1.2)
+		state.recordFrameDuration(0.050, expectedInterval: 1.0 / 60.0, now: 1.4)
+		try? await Task.sleep(for: .milliseconds(55))
+		state.update(lowPower: false, thermal: .nominal)
+		// Rendering pressure expires ~35ms later, but system pressure still needs ~55ms more hysteresis.
+		try? await Task.sleep(for: .milliseconds(50))
+		#expect(!state.hasSustainedRenderingPressure && !state.permitsOptionalEffects)
+		try? await Task.sleep(for: .milliseconds(90))
+		#expect(state.permitsOptionalEffects)
+
+		state.detachPulse(from: view, key: "bgPulse", resetAlpha: 1.0)
+		window.isHidden = true
+	}
+
+	@MainActor @Test func favoritesCollectionViewDeduplicatesDuplicateIDsInTailAppend() {
+		let controller = FavoritesCollectionViewController()
+		controller.loadViewIfNeeded()
+		let f1 = FavoriteFolderResult.FavoriteFolder(id: 101, title: "A", mediaCount: 1, attr: 0, mid: 1)
+		let f2 = FavoriteFolderResult.FavoriteFolder(id: 102, title: "B", mediaCount: 2, attr: 0, mid: 1)
+		func makeConfig(_ rows: [FavoriteFolderRowData]) -> FavoritesCollectionConfig {
+			FavoritesCollectionConfig(
+				rows: rows, placeholderCount: 0, placeholderLabel: "", isMutating: false,
+				previewGeneration: 1, coverPresentation: CoverPresentationStore.shared.presentation,
+				onNeedPreview: { _ in }, onRetryPreview: nil, onNearEnd: nil,
+				onOpenFolder: { _ in }, onSelectVideo: { _ in },
+				onRequestEdit: nil, onRequestUnsubscribe: nil, onRequestDelete: { _ in }
+			)
+		}
+		controller.update(makeConfig([FavoriteFolderRowData(folder: f1, previews: [], isPreviewLoaded: true)]))
+		controller.update(makeConfig([
+			FavoriteFolderRowData(folder: f1, previews: [], isPreviewLoaded: true),
+			FavoriteFolderRowData(folder: f2, previews: [], isPreviewLoaded: true),
+			FavoriteFolderRowData(folder: f2, previews: [], isPreviewLoaded: true),
+		]))
+		#expect(controller.collectionView.numberOfItems(inSection: 0) == 2)
+		controller.tearDown()
 	}
 }

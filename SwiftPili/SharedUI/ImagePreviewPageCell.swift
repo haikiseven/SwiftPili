@@ -59,6 +59,8 @@ import UIKit
 	var targetMetadataAspect: CGFloat?
 	var hasAuthoritativeAspect = false
 	var hasFullImage = false
+	var originalDeferred = false
+	var pausedLoading = false
 	var hasUpgradedForZoom = false
 	var thumbFailed = false
 	var fullFailed = false
@@ -121,6 +123,7 @@ import UIKit
 	override func prepareForReuse() {
 		super.prepareForReuse()
 		cancelActiveLoads()
+		pausedLoading = false
 		currentURL = nil
 		callbacks = nil
 		originalPixelSize = nil
@@ -166,6 +169,7 @@ import UIKit
 
 	func configure(url: URL, index: Int, seed: Seed, callbacks: Callbacks) {
 		cancelActiveLoads()
+		pausedLoading = false
 		let generation = loadGeneration
 		let canonicalURL = ImagePreviewRasterPolicy.originalURL(for: url)
 		currentURL = canonicalURL

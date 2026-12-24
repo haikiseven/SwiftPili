@@ -1,7 +1,5 @@
 import Foundation
-import ImageIO
 import Kingfisher
-import UniformTypeIdentifiers
 
 enum CacheManager {
 	static let sizeLimitKey = "cache_size_limit_mb"
@@ -94,6 +92,9 @@ enum CacheManager {
 struct FastCoverCacheSerializer: CacheSerializer {
 	static let shared = FastCoverCacheSerializer()
 
+	var originalDataUsed: Bool { true }
+	var producesDecodableImageData: Bool { true }
+
 	func data(with image: KFCrossPlatformImage, original: Data?) -> Data? {
 		// Cache the already resized CDN bytes as they are; re-encoding them while scrolling costs CPU.
 		if let original, !original.isEmpty {
@@ -104,35 +105,5 @@ struct FastCoverCacheSerializer: CacheSerializer {
 
 	func image(with data: Data, options: KingfisherParsedOptionsInfo) -> KFCrossPlatformImage? {
 		DefaultCacheSerializer.default.image(with: data, options: options)
-	}
-
-	private static func heicData(for cgImage: CGImage, quality: CGFloat) -> Data? {
-		let data = NSMutableData()
-		guard let dest = CGImageDestinationCreateWithData(
-			data as CFMutableData,
-			UTType.heic.identifier as CFString,
-			1,
-			nil
-		) else {
-			return nil
-		}
-		let options: [CFString: Any] = [
-			kCGImageDestinationLossyCompressionQuality: quality,
-		]
-		CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
-		guard CGImageDestinationFinalize(dest), data.length > 0 else { return nil }
-		return data as Data
-	}
-
-	private static func hasAlpha(_ image: KFCrossPlatformImage) -> Bool {
-		guard let alpha = image.cgImage?.alphaInfo else { return false }
-		switch alpha {
-		case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
-			return true
-		case .none, .noneSkipFirst, .noneSkipLast:
-			return false
-		@unknown default:
-			return false
-		}
 	}
 }

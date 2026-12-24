@@ -6,11 +6,19 @@ final class DownloadExportPageProgress: UIViewController {
 		var status: DownloadExportJobStatus?
 		let artifacts: [ExportArtifact]
 		let savingID: UUID?
+		var hasActiveOperation = false
+
+		var structure: Self {
+			var copy = self
+			copy.status?.job.progress = status?.progress == nil ? nil : 0
+			return copy
+		}
 
 		@MainActor static func current(_ exports: DownloadExportCoordinator) -> Self {
 			Self(
 				status: exports.activeJob.map { DownloadExportJobStatus(job: $0, active: exports.hasActiveOperation) },
-				artifacts: exports.artifacts, savingID: exports.savingArtifactID
+				artifacts: exports.artifacts, savingID: exports.savingArtifactID,
+				hasActiveOperation: exports.hasActiveOperation
 			)
 		}
 	}
@@ -79,8 +87,7 @@ final class DownloadExportPageProgress: UIViewController {
 			bar.progress = Float(progress)
 		}
 		// Keep menus and VoiceOver focus intact across numeric progress ticks.
-		var structure = snapshot
-		structure.status?.job.progress = progress == nil ? nil : 0
+		let structure = snapshot.structure
 		guard layout != structure else { return }
 		layout = structure
 		view.tintColor = .biliAccent

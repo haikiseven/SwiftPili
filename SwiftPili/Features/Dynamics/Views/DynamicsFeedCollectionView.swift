@@ -271,6 +271,12 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 		applySnapshot()
 	}
 
+	override func didReceiveMemoryWarning() {
+		super.didReceiveMemoryWarning()
+		framesCache.removeAll()
+		DynamicsWaterfallPrewarmCache.clear()
+	}
+
 	override func tearDown() {
 		if let token = likeObserverToken {
 			interactionStore?.removeLikeObserver(token)
@@ -412,6 +418,31 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 			updateFeedbackOverlay()
 		}
 
+		if !orderedItemIDs.isEmpty, !peopleChanged, !headerHeightChanged, let dataSource,
+		   currentSections.contains(.items), !itemsChanged || retainsPrefix && !previousOrderedIDs.isEmpty {
+			var next = dataSource.snapshot()
+			let start = appliedItemIDs.count
+			if start < orderedItemIDs.count {
+				next.appendItems(orderedItemIDs[start...].map { .item($0) }, toSection: .items)
+				appliedItemIDs = orderedItemIDs
+			}
+			if footerChanged {
+				if showsPaginationSpinner {
+					next.appendSections([.footer])
+					next.appendItems([.footerSpinner], toSection: .footer)
+				} else if currentSections.contains(.footer) {
+					next.deleteSections([.footer])
+				}
+				currentSections = next.sectionIdentifiers
+			}
+			if start < orderedItemIDs.count || footerChanged {
+				let trace = FeedPerformanceSignposts.start("DynamicsAppend")
+				dataSource.apply(next, animatingDifferences: false)
+				FeedPerformanceSignposts.finish("DynamicsAppend", trace)
+			}
+			return
+		}
+
 		if peopleChanged, !itemsChanged, !feedbackChanged, !placeholderChanged, !footerChanged,
 		   previousPeopleHeader != nil, let newHeader = peopleHeader, !headerHeightChanged {
 			if let path = dataSource?.indexPath(for: .peopleHeader),
@@ -454,7 +485,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 	}
 
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] in self?.mediaRequests(for: $0) ?? [] }
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] in self?.mediaRequests(for: $0) ?? [] }
 	}
 
 	func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
@@ -781,6 +812,8 @@ private extension DynamicsFeedCollectionViewController {
 	}
 
 	func applySnapshot(reconfigureKeys: Set<DynamicsCellKey> = []) {
+		let trace = FeedPerformanceSignposts.start("DynamicsSnapshot")
+		defer { FeedPerformanceSignposts.finish("DynamicsSnapshot", trace) }
 		guard let dataSource else { return }
 		var snapshot = NSDiffableDataSourceSnapshot<DynamicsSectionKey, DynamicsCellKey>()
 		if peopleHeader != nil {

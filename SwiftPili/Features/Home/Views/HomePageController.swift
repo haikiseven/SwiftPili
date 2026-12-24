@@ -58,12 +58,17 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 	private var showsHero = true
 	private var pages: [HomeSection: any UIKitCollectionControllable] = [:]
 	private var closed = false
+	private var covered = false
+	private var canObserve: Bool {
+		!closed && !covered && (hostEnvironment?.isActive ?? false) && (hostEnvironment?.isTabSelected ?? false)
+	}
 	private(set) var selection: HomeChannelSelection
 	private(set) var recommendation: HomeVideoFeedController?
 
 	convenience init(coordinator: AppCoordinator) {
 		let observation = HomePageObservation(coordinator: coordinator)
-		self.init(model: HomeViewModel(), selection: .init(visible: observation.channels.visibleSections),
+		let model = PerformanceFixture.isEnabled ? PerformanceFixture.makeHomeViewModel() : HomeViewModel()
+		self.init(model: model, selection: .init(visible: observation.channels.visibleSections),
 				  observation: observation, openMessages: { coordinator.navigate(to: .messages) },
 				  openVideo: { coordinator.navigateToVideo($0) },
 				  navigate: { coordinator.navigate(to: $0) },
@@ -140,6 +145,17 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
+		if covered, !closed {
+			covered = false
+			syncObservationState()
+			updatePages()
+			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
+				guard let self, ctx.isCancelled, !self.closed else { return }
+				self.covered = true
+				self.syncObservationState()
+				self.updatePages()
+			}
+		}
 		syncInputs()
 		syncNavigationItem()
 	}
@@ -147,6 +163,23 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		recommendation?.presentFailure()
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		guard !closed, !covered else { return }
+		covered = true
+		syncObservationState()
+		updatePages()
+	}
+
+	private func syncObservationState() {
+		guard let observation else { return }
+		if canObserve {
+			observation.resume()
+		} else {
+			observation.suspend()
+		}
 	}
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
@@ -162,6 +195,7 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 			observation.start { [weak self] in self?.syncInputs() }
 			loadViewIfNeeded()
 		}
+		syncObservationState()
 		syncInputs()
 	}
 
@@ -278,7 +312,7 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 		}
 		for (key, page) in pages {
 			var host = environment
-			host.isActive = host.isActive && key == selected
+			host.isActive = host.isActive && !covered && key == selected
 			page.view.isHidden = key != selected
 			page.view.accessibilityElementsHidden = key != selected
 			if key == .recommend {

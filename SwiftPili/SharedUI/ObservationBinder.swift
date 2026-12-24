@@ -9,8 +9,8 @@ import Observation
 final class ObservationBinder<Snapshot> {
 	private var generation: UInt64 = 0
 	private var refreshScheduled = false
-	private var isSuspended = false
-	private var isActive = false
+	private(set) var isSuspended = false
+	private(set) var isActive = false
 	private var lastSnapshot: Snapshot?
 	private var derive: (() -> Snapshot)?
 	private var apply: ((Snapshot, Snapshot?) -> Void)?
@@ -24,10 +24,11 @@ final class ObservationBinder<Snapshot> {
 		derive: @escaping () -> Snapshot,
 		apply: @escaping (Snapshot, Snapshot?) -> Void
 	) where Snapshot: Equatable {
-		start(derive: derive, equals: ==, apply: apply)
+		start(derive: derive, equals: { $0 == $1 }, apply: apply)
 	}
 
 	func start(
+		initiallySuspended: Bool = false,
 		derive: @escaping () -> Snapshot,
 		equals: ((Snapshot, Snapshot) -> Bool)? = nil,
 		apply: @escaping (Snapshot, Snapshot?) -> Void
@@ -37,7 +38,10 @@ final class ObservationBinder<Snapshot> {
 		self.isEqual = equals
 		isActive = true
 		lastSnapshot = nil
-		if !isSuspended {
+		if initiallySuspended {
+			suspend()
+		} else {
+			isSuspended = false
 			refreshNow(forceApply: true)
 		}
 	}

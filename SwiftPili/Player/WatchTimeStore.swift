@@ -40,7 +40,7 @@ enum WatchLimitAction: String, CaseIterable, Sendable {
 @MainActor
 @Observable
 final class WatchTimeStore {
-	static let shared = WatchTimeStore()
+	static let shared = WatchTimeStore(deferDiskLoad: true)
 
 	static let limitKey = "watch_time_daily_limit_minutes"
 	static let actionKey = "watch_time_limit_action"
@@ -79,15 +79,36 @@ final class WatchTimeStore {
 	@ObservationIgnored private var lastSave: CFTimeInterval = 0
 	@ObservationIgnored private let defaults: UserDefaults
 	@ObservationIgnored private let fileURL: URL?
+	@ObservationIgnored private var loadTask: Task<Void, Never>?
+	@ObservationIgnored private var clearedBeforeLoad = false
 	@ObservationIgnored private var calendar = Calendar(identifier: .gregorian)
 
-	init(defaults: UserDefaults = .standard, fileURL: URL? = WatchTimeStore.defaultFileURL) {
+	init(
+		defaults: UserDefaults = .standard,
+		fileURL: URL? = WatchTimeStore.defaultFileURL,
+		deferDiskLoad: Bool = false
+	) {
 		self.defaults = defaults
 		self.fileURL = fileURL
 		dailyLimitMinutes = defaults.integer(forKey: Self.limitKey)
 		limitAction = defaults.string(forKey: Self.actionKey).flatMap(WatchLimitAction.init(rawValue:)) ?? .remind
-		days = fileURL.flatMap { try? Data(contentsOf: $0) }
-			.flatMap { try? JSONDecoder().decode([String: DayRecord].self, from: $0) } ?? [:]
+		if deferDiskLoad, let fileURL {
+			days = [:]
+			loadTask = Task { @MainActor [weak self] in
+				let loaded = await Self.readDaysFromDisk(url: fileURL)
+				guard let self else { return }
+				self.loadTask = nil
+				if !self.clearedBeforeLoad, !loaded.isEmpty {
+					self.mergeLoadedDays(loaded)
+				}
+				if self.dirty {
+					self.save(force: true)
+				}
+			}
+		} else {
+			days = fileURL.flatMap { try? Data(contentsOf: $0) }
+				.flatMap { try? JSONDecoder().decode([String: DayRecord].self, from: $0) } ?? [:]
+		}
 		if fileURL != nil {
 			NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
 												   queue: .main) { [weak self] _ in
@@ -97,6 +118,40 @@ final class WatchTimeStore {
 				}
 			}
 		}
+	}
+
+	func waitForInitialLoad() async {
+		await loadTask?.value
+	}
+
+	@concurrent private static func readDaysFromDisk(url: URL) async -> [String: DayRecord] {
+		(try? Data(contentsOf: url))
+			.flatMap { try? JSONDecoder().decode([String: DayRecord].self, from: $0) } ?? [:]
+	}
+
+	private func mergeLoadedDays(_ loaded: [String: DayRecord]) {
+		var merged = loaded
+		for (key, live) in days {
+			if var existing = merged[key] {
+				existing.seconds += live.seconds
+				for (kind, sec) in live.kinds {
+					existing.kinds[kind, default: 0] += sec
+				}
+				for (subjectKey, tally) in live.subjects {
+					var cur = existing.subjects[subjectKey] ?? SubjectTally(title: tally.title, seconds: 0)
+					if !tally.title.isEmpty { cur.title = tally.title }
+					cur.seconds += tally.seconds
+					existing.subjects[subjectKey] = cur
+				}
+				for i in 0..<min(existing.hours.count, live.hours.count) {
+					existing.hours[i] += live.hours[i]
+				}
+				merged[key] = existing
+			} else {
+				merged[key] = live
+			}
+		}
+		days = merged
 	}
 
 	nonisolated static var defaultFileURL: URL? {
@@ -168,6 +223,7 @@ final class WatchTimeStore {
 	}
 
 	func clear() {
+		if loadTask != nil { clearedBeforeLoad = true }
 		pending.removeAll()
 		days.removeAll()
 		nextLimitCheckpoint = nil
@@ -176,7 +232,7 @@ final class WatchTimeStore {
 	}
 
 	func save(force: Bool) {
-		guard dirty, let fileURL else { return }
+		guard dirty, let fileURL, loadTask == nil else { return }
 		let now = CACurrentMediaTime()
 		guard force || now - lastSave > 30 else { return }
 		lastSave = now

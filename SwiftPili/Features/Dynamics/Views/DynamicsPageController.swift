@@ -38,6 +38,8 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 	private let content = UIView()
 	private var feeds: [DynamicsPrimaryTab: DynamicsFeedCollectionViewController] = [:]
 	private var environment = UIKitHostEnvironment()
+	private var covered = false
+	var canRenderFeed: Bool { environment.isActive && environment.isTabSelected && !covered }
 	private(set) var activeFeed: DynamicsFeedCollectionViewController?
 	private let sheet = PageNavigationSheet()
 	private let trailing = PageTrailingButton()
@@ -94,7 +96,26 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		trailing.update(showsNavigationCompose ? composeItem : nil, from: self)
-		session?.start()
+		if covered {
+			covered = false
+			syncFeedEnvironments()
+			session?.resume()
+			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
+				guard let self, ctx.isCancelled else { return }
+				self.covered = true
+				self.syncFeedEnvironments()
+				self.session?.suspend()
+			}
+		} else {
+			session?.start()
+		}
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		covered = true
+		syncFeedEnvironments()
+		session?.suspend()
 	}
 
 	private var headerTop: NSLayoutConstraint?
@@ -135,7 +156,26 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 	}
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+		let wasActive = canRenderFeed
 		self.environment = environment
+		syncFeedEnvironments()
+		if canRenderFeed {
+			if !wasActive { session?.resume() }
+		} else {
+			session?.suspend()
+		}
+	}
+
+	private func syncFeedEnvironments() {
+		for child in feeds.values {
+			let selected = child === activeFeed
+			var host = environment
+			host.isActive = selected && canRenderFeed
+			if !selected { host.onRefresh = nil }
+			child.applyHostEnvironment(host)
+			child.view.isUserInteractionEnabled = selected
+			child.view.accessibilityElementsHidden = !selected
+		}
 	}
 
 	func updatePage(account: DynamicsPageAccount, coordinator: AppCoordinator, environment: CommentFeedEnvironment,
@@ -166,15 +206,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 		let feed = feeds[state.activeTab] ?? installFeed(for: state.activeTab)
 		let previous = activeFeed
 		activeFeed = feed
-		for child in feeds.values {
-			let selected = child === feed
-			var host = environment
-			host.isActive = selected && environment.isActive
-			if !selected { host.onRefresh = nil }
-			child.applyHostEnvironment(host)
-			child.view.isUserInteractionEnabled = selected
-			child.view.accessibilityElementsHidden = !selected
-		}
+		syncFeedEnvironments()
 		guard previous !== feed else { return }
 		feed.view.isHidden = false
 		content.bringSubviewToFront(feed.view)

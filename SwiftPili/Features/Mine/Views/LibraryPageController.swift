@@ -25,6 +25,10 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	private var clearError: (() -> Void)?
 	private weak var errorAlert: UIAlertController?
 	private let tasks = LibraryPageTasks()
+	private let binder = ObservationBinder<LibraryPage?>()
+	private var hostEnvironment = UIKitHostEnvironment()
+	private var covered = false
+	private var canObserve: Bool { source != nil && !covered && hostEnvironment.isActive && hostEnvironment.isTabSelected }
 	private var source: (any LibraryPageSource)?
 
 	init(source: (any LibraryPageSource)? = nil) {
@@ -69,30 +73,35 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 			feedback.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
 			feedback.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
 		])
-		observePage()
+		syncObservation()
 	}
 
-	private func observePage() {
-		guard let source else { return }
-		let page = withObservationTracking {
-			_ = CoverPresentationStore.shared.presentation
-			_ = AccentStore.shared.semanticAccent
-			return source.page
-		} onChange: { [weak self] in
-			Task { @MainActor in
-				guard let self, self.source != nil else { return }
-				self.observePage()
-				self.didFinishHostUpdate()
-			}
-		}
-		page.apply(to: self)
-		tasks.updateNotice(page.notice?.id) { [weak self] id in
-			self?.source?.clearNotice(id)
+	private func syncObservation() {
+		guard source != nil else { binder.stop(); return }
+		if !binder.isActive {
+			binder.start(initiallySuspended: !canObserve, derive: { [weak self] in
+				_ = CoverPresentationStore.shared.presentation
+				_ = AccentStore.shared.semanticAccent
+				return self?.source?.page
+			}, apply: { [weak self] page, previous in
+				guard let self, let page else { return }
+				page.apply(to: self)
+				self.tasks.updateNotice(page.notice?.id) { [weak self] id in
+					self?.source?.clearNotice(id)
+				}
+				if previous != nil { self.didFinishHostUpdate() }
+			})
+		} else if canObserve {
+			binder.resume(forceApply: true)
+		} else {
+			binder.suspend()
 		}
 	}
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+		hostEnvironment = environment
 		loadViewIfNeeded()
+		syncObservation()
 		toastBottom?.constant = -(16 + environment.bottomSafeAreaInset)
 		var feedEnvironment = environment
 		if let source {
@@ -114,6 +123,15 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		installNavigation()
+		if covered {
+			covered = false
+			syncObservation()
+			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
+				guard let self, ctx.isCancelled else { return }
+				self.covered = true
+				self.syncObservation()
+			}
+		}
 		if source != nil {
 			tasks.appear { [weak self] in
 				await self?.source?.loadOnAppearance()
@@ -123,7 +141,11 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
-		if presentedViewController == nil { tasks.disappear() }
+		if presentedViewController == nil {
+			covered = true
+			syncObservation()
+			tasks.disappear()
+		}
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
@@ -276,6 +298,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	func didFinishHostUpdate() { feed.didFinishHostUpdate() }
 
 	func tearDown() {
+		binder.stop()
 		tasks.cancel()
 		source = nil
 		search.searchBar.delegate = nil

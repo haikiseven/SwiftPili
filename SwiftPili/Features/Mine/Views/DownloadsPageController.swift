@@ -160,7 +160,7 @@ struct DownloadsPageModel {
 								   action: String(localized: "Delete Selected")), source: page.batch.frame)
 			}
 			page.configure(list: list, tasks: active, metrics: metrics, browseMode: currentMode,
-						   sort: currentSort, exports: progress,
+						   sort: currentSort, exports: page.latestExport ?? progress,
 						   summary: summary, notice: nil, bottomClearance: clearance,
 						   presentation: presentation, accent: .biliAccent)
 		}
@@ -370,7 +370,13 @@ struct DownloadsPageModel {
 @MainActor
 final class DownloadsPageController: UIViewController, UIKitCollectionControllable, UITableViewDataSource {
 	private var routeInput: NativeRouteInput?
-	private var routeGeneration = 0
+	private var routeContextID: ObjectIdentifier?
+	private let routeBinder = ObservationBinder<DownloadsPageModel?>()
+	private let tasksBinder = ObservationBinder<[DownloadManager.ActiveDownload]>()
+	private let exportBinder = ObservationBinder<DownloadExportPageProgress.Snapshot>()
+	private var suspended = false
+	private var synchronizing = false
+	fileprivate var latestExport: DownloadExportPageProgress.Snapshot?
 	private var preferences: (mode: DownloadBrowseMode, sort: DownloadSortOption) {
 		let defaults = UserDefaults.standard
 		return (DownloadBrowseMode(rawValue: defaults.string(forKey: DownloadBrowseMode.storageKey) ?? "") ?? .all,
@@ -397,7 +403,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		}
 	}
 
-	func currentRouteModel(tasks: [DownloadManager.ActiveDownload]? = nil) -> DownloadsPageModel? {
+	func currentRouteModel(tasks: [DownloadManager.ActiveDownload]? = nil,
+						   progress: DownloadExportPageProgress.Snapshot? = nil) -> DownloadsPageModel? {
 		guard acceptsActions, let input = routeInput, case .downloads(let state) = input.destination else { return nil }
 		let context = input.environment.modelContext
 		let regular = viewIfLoaded.map { $0.traitCollection.horizontalSizeClass == .regular }
@@ -407,12 +414,12 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 			isRegularWidth: regular
 		)
 		let options = preferences
-		let exports = DownloadExportCoordinator.shared
+		let resolvedProgress = progress ?? .current(.shared)
 		let zoom = DetailTransitionStyle.current.allowsZoom(input.motion)
 		return DownloadsPageModel(
 			modelContext: context, coordinator: input.coordinator,
 			currentMode: options.mode, currentSort: options.sort, tasks: tasks ?? DownloadManager.shared.active,
-			progress: .current(exports), exporting: exports.hasActiveOperation,
+			progress: resolvedProgress, exporting: resolvedProgress.hasActiveOperation,
 			presentation: CoverPresentationStore.shared.presentation,
 			clearance: sidebar ? 0 : SettingsScaffoldingMetrics.floatingTabBarClearance,
 			zoomSession: zoom ? state.zoomSession : nil
@@ -420,46 +427,68 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 	}
 
 	private func renderRoute() {
-		guard acceptsActions, routeInput != nil else { return }
-		routeGeneration &+= 1
-		let generation = routeGeneration
-		// Active tasks are observed on their own so a progress tick does not bind the whole page.
-		let tasks = observeActiveTasks(generation)
-		renderedStructure = nil
-		withObservationTracking {
-			guard let model = currentRouteModel(tasks: tasks) else { return }
-			renderedPreferences = (model.currentMode, model.currentSort)
-			// Binding also reads individual SwiftData fields when membership is unchanged.
-			model.bind(self)
-			renderedStructure = tasks.map(\.downloadsStructure)
-		} onChange: { [weak self] in
-			Task { @MainActor [weak self] in
-				guard let self, routeGeneration == generation else { return }
-				renderRoute()
-			}
+		guard acceptsActions, !suspended, !synchronizing, let input = routeInput else { return }
+		synchronizing = true
+		defer { synchronizing = false }
+		liveTasks = DownloadManager.shared.active
+		latestExport = .current(.shared)
+		if !tasksBinder.isActive {
+			tasksBinder.start(derive: { DownloadManager.shared.active }, apply: { [weak self] tasks, _ in
+				self?.handleActiveTasksUpdate(tasks)
+			})
+			exportBinder.start(derive: { .current(.shared) }, apply: { [weak self] progress, _ in
+				self?.handleExportUpdate(progress)
+			})
+		} else {
+			if tasksBinder.isSuspended { tasksBinder.resume() }
+			if exportBinder.isSuspended { exportBinder.resume() }
+		}
+		let contextID = ObjectIdentifier(input.environment.modelContext)
+		if !routeBinder.isActive || routeContextID != contextID {
+			routeContextID = contextID
+			let catalog = DownloadCatalog.shared(for: input.environment.modelContext)
+			routeBinder.start(derive: { [weak self] in
+				guard let self else { return nil }
+				// Track membership and row edits even when SwiftData keeps the same object identities.
+				for item in catalog.items {
+					_ = (item.fileSnapshot, item.title, item.ownerName, item.ownerMid, item.ownerAvatarURL,
+						 item.coverURL, item.fileSizeBytes, item.durationSeconds, item.resumePositionSeconds,
+						 item.seasonId, item.seasonTitle, item.isBangumi, item.epId, item.partIndex, item.partTitle,
+						 item.qualityCode, item.qualityLabel, item.videoWidth, item.videoHeight, item.aid, item.bvid, item.cid)
+				}
+				_ = AccentStore.shared.semanticAccent
+				return currentRouteModel(tasks: liveTasks, progress: latestExport)
+			}, apply: { [weak self] model, _ in
+				guard let self, let model, acceptsActions, !suspended else { return }
+				renderedPreferences = (model.currentMode, model.currentSort)
+				model.bind(self)
+				renderedStructure = model.tasks.map(\.downloadsStructure)
+			})
+		} else if routeBinder.isSuspended {
+			routeBinder.resume(forceApply: true)
+		} else {
+			routeBinder.invalidate(forceApply: true)
 		}
 	}
 
-	@discardableResult
-	private func observeActiveTasks(_ generation: Int) -> [DownloadManager.ActiveDownload] {
-		withObservationTracking {
-			DownloadManager.shared.active
-		} onChange: { [weak self] in
-			Task { @MainActor [weak self] in
-				guard let self, routeGeneration == generation else { return }
-				activeTasksChanged(generation)
-			}
+	private func handleExportUpdate(_ progress: DownloadExportPageProgress.Snapshot) {
+		guard acceptsActions, !suspended, !synchronizing else { return }
+		guard progress.structure == latestExport?.structure else {
+			latestExport = progress
+			renderRoute()
+			return
 		}
+		latestExport = progress
+		exportProgress.render(progress)
 	}
 
-	private func activeTasksChanged(_ generation: Int) {
-		let tasks = DownloadManager.shared.active
-		guard acceptsActions, isViewLoaded, let renderedStructure,
+	private func handleActiveTasksUpdate(_ tasks: [DownloadManager.ActiveDownload]) {
+		guard acceptsActions, !suspended, !synchronizing else { return }
+		guard isViewLoaded, let renderedStructure,
 			  DownloadsPageController.isProgressOnly(tasks, since: renderedStructure) else {
 			renderRoute()
 			return
 		}
-		observeActiveTasks(generation)
 		liveTasks = tasks
 		let text = query
 		if active.updateProgress(tasks.filter { $0.matchesDownloadsQuery(text) }) { view.setNeedsLayout() }
@@ -826,6 +855,17 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
+		if suspended {
+			suspended = false
+			renderRoute()
+			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
+				guard let self, ctx.isCancelled, !self.retired else { return }
+				self.suspended = true
+				self.routeBinder.suspend()
+				self.tasksBinder.suspend()
+				self.exportBinder.suspend()
+			}
+		}
 		toolbar.install(on: libraryChromeOwner)
 	}
 
@@ -840,6 +880,10 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		suspended = true
+		routeBinder.suspend()
+		tasksBinder.suspend()
+		exportBinder.suspend()
 		stopMaintenance()
 	}
 
@@ -1048,12 +1092,15 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 	func tearDown() {
 		guard !retired else { return }
 		retired = true
-		routeGeneration &+= 1
+		routeBinder.stop()
+		tasksBinder.stop()
+		exportBinder.stop()
 		NotificationCenter.default.removeObserver(self, name: UserDefaults.didChangeNotification, object: nil)
 		if let routeInput, case .downloads(let state) = routeInput.destination, state.zoomSession.owner === self {
 			state.zoomSession.reset()
 		}
 		routeInput = nil
+		routeContextID = nil
 		renderedPreferences = nil
 		renderedStructure = nil
 		liveTasks = []

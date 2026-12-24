@@ -141,6 +141,20 @@ final class BlocklistManager {
 		publishChange(mid: mid, blocked: true)
 	}
 
+	struct FilterSnapshot: Equatable, Sendable {
+		let isEnabled: Bool
+		let mids: Set<Int>
+		let receipt: MembershipReceipt?
+
+		func isBlocked(_ mid: Int) -> Bool {
+			isEnabled && mid > 0 && mids.contains(mid)
+		}
+	}
+
+	var filterSnapshot: FilterSnapshot {
+		FilterSnapshot(isEnabled: isEnabled, mids: blockedMids, receipt: membershipReceipt)
+	}
+
 	func isBlocked(_ mid: Int) -> Bool {
 		isEnabled && blockedMids.contains(mid)
 	}

@@ -119,7 +119,7 @@ extension HomeFeedCollectionViewController: UICollectionViewDataSourcePrefetchin
 		_ collectionView: UICollectionView,
 		prefetchItemsAt indexPaths: [IndexPath]
 	) {
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			self?.coverRequest(for: indexPath)
 		}
 	}

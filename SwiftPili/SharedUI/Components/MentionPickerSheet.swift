@@ -568,13 +568,15 @@ private final class MentionTrayUserCell: UITableViewCell {
 		bioLabel.text = bio
 		bioLabel.isHidden = bio?.isEmpty ?? true
 
-		if let url = URL(string: user.face.httpsURL) {
-			let scale = max(1, traitCollection.displayScale)
+		let scale = max(1, traitCollection.displayScale)
+		let px = CGSize(width: 34 * scale, height: 34 * scale)
+		if let url = URL(string: user.face.biliResized(toPixel: px, crop: true)) {
 			avatarView.kf.setImage(
 				with: url,
 				options: [
 					.processor(DownsamplingImageProcessor(size: CGSize(width: 34, height: 34))),
 					.scaleFactor(scale),
+					.onlyLoadFirstFrame,
 					.backgroundDecode,
 				]
 			)

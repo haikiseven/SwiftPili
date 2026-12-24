@@ -118,4 +118,23 @@ struct FocusAndWatchTimeTests {
 		#expect(video.url.absoluteString == "https://www.bilibili.com/video/BV1GJ411x7h7")
 		#expect(UploaderEntity(id: 42, name: "UP").spaceURL.absoluteString == "https://space.bilibili.com/42")
 	}
+
+	@Test func deferredDiskLoadMergesEarlyWatchTime() async throws {
+		let tempURL = FileManager.default.temporaryDirectory
+			.appendingPathComponent("watch-time-deferred-\(UUID().uuidString).json")
+		defer { try? FileManager.default.removeItem(at: tempURL) }
+		let now = Date()
+		let defaults = makeDefaults()
+		let seeded = WatchTimeStore(defaults: defaults, fileURL: nil)
+		let key = seeded.dayKey(for: now)
+		let initial = [key: WatchTimeStore.DayRecord(day: key, seconds: 120, kinds: [WatchKind.video.rawValue: 120])]
+		try JSONEncoder().encode(initial).write(to: tempURL, options: [.atomic])
+
+		let store = WatchTimeStore(defaults: defaults, fileURL: tempURL, deferDiskLoad: true)
+		store.record(30, kind: .video, subject: nil, at: now)
+		await store.waitForInitialLoad()
+
+		#expect(store.today(now).seconds == 150)
+		#expect(store.today(now).kinds[WatchKind.video.rawValue] == 150)
+	}
 }

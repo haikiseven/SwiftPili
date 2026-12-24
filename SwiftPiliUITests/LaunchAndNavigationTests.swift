@@ -45,6 +45,22 @@ final class LaunchAndNavigationTests: XCTestCase {
 		XCTAssertTrue(hero.wait(for: \.isHittable, toEqual: true, timeout: 6))
 	}
 
+	func testCancelledReturnKeepsDetailAndCanFinishNextSwipe() {
+		let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off",
+						  "-home_shows_leading_video", "YES", "-detail_transition_style", "edgeSwipe"])
+		let hero = app.descendants(matching: .any)["home.heroVideo"].firstMatch
+		tap(hero)
+		let detail = app.buttons["videoDetail.share"].firstMatch
+		XCTAssertTrue(detail.waitForExistence(timeout: 10))
+		let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.003, dy: 0.55))
+		let partial = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.55))
+		edge.press(forDuration: 0.1, thenDragTo: partial, withVelocity: .slow, thenHoldForDuration: 0.4)
+		XCTAssertTrue(detail.isHittable)
+		XCTAssertFalse(hero.isHittable)
+		edge.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.55)))
+		XCTAssertTrue(hero.wait(for: \.isHittable, toEqual: true, timeout: 6))
+	}
+
 	func testMiniPlayerAfterEdgeSwipe() { verifyMiniPlayer(swipe: true) }
 	func testMiniPlayerAfterBackButton() { verifyMiniPlayer(swipe: false) }
 
@@ -112,8 +128,8 @@ final class LaunchAndNavigationTests: XCTestCase {
 	func testLaunchAndBrowse() {
 		let app = launch()
 		if app.navigationBars["Setup Wizard"].waitForExistence(timeout: 5) {
-			for step in ["Appearance & Layout", "Playback & Experience", "Network & Community"] {
-				let header = app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", step)).firstMatch
+			for step in ["Welcome to SwiftPili", "Appearance & Home", "Playback & Experience", "Network & Community"] {
+				let header = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", step)).firstMatch
 				XCTAssertTrue(header.waitForExistence(timeout: 5))
 				snapshot(step, of: app)
 				tap(app.buttons["Next"].firstMatch)

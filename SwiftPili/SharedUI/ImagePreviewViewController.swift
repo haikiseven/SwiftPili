@@ -393,13 +393,29 @@ extension ImagePreviewViewController: UICollectionViewDataSource, UICollectionVi
 		return cell
 	}
 
+	func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
+						forItemAt indexPath: IndexPath) {
+		guard let page = cell as? ImagePreviewPageCell, page.pageIndex == indexPath.item,
+			  let url = page.currentURL else { return }
+		if page.pausedLoading {
+			page.pausedLoading = false
+			page.startLoading(url: url, generation: page.loadGeneration)
+		} else if page.hasFullImage, ImagePreviewRasterPolicy.isGIF(url) {
+			page.imageView.startAnimating()
+		}
+	}
+
 	func collectionView(
 		_ collectionView: UICollectionView,
 		didEndDisplaying cell: UICollectionViewCell,
 		forItemAt indexPath: IndexPath
 	) {
-		if let pageCell = cell as? ImagePreviewPageCell {
+		if let pageCell = cell as? ImagePreviewPageCell, pageCell.pageIndex == indexPath.item {
 			pageCell.imageView.stopAnimating()
+			if !pageCell.hasFullImage, !pageCell.fullFailed, !pageCell.originalDeferred {
+				pageCell.cancelActiveLoads()
+				pageCell.pausedLoading = true
+			}
 		}
 	}
 

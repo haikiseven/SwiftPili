@@ -42,6 +42,7 @@ final class AuthManager: @unchecked Sendable {
 	private let cachedBiliJct = OSAllocatedUnfairLock(initialState: UserIDCache.unread)
 	private let cachedDedeUserID = OSAllocatedUnfairLock(initialState: UserIDCache.unread)
 	private let cachedCkMd5 = OSAllocatedUnfairLock(initialState: UserIDCache.unread)
+	private let cookieSyncTask = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
 	var sessData: String? {
 		cachedSessData.withLock { $0.resolve { KeychainService.lookup(key: "SESSDATA") } }
@@ -66,8 +67,18 @@ final class AuthManager: @unchecked Sendable {
 	private init() {
 		if let sessData = self.sessData {
 			isLoggedIn = true
-			restoreCookies(sessData: sessData)
+			let generation = sessionGeneration
+			let task = Task.detached(priority: .utility) { [weak self] in
+				guard let self, !Task.isCancelled, self.sessionGeneration == generation else { return }
+				self.restoreCookies(sessData: sessData, expectedGeneration: generation)
+			}
+			cookieSyncTask.withLock { $0 = task }
 		}
+	}
+
+	func ensureCookiesReady() async {
+		let task = cookieSyncTask.withLock { $0 }
+		await task?.value
 	}
 
 	var refreshToken: String? {
@@ -83,6 +94,10 @@ final class AuthManager: @unchecked Sendable {
 		refreshToken: String? = nil
 	) {
 		sessionIdentity.withLock { $0 = UUID() }
+		cookieSyncTask.withLock { task in
+			task?.cancel()
+			task = nil
+		}
 		KeychainService.set(key: "SESSDATA", value: sessData)
 		KeychainService.set(key: "bili_jct", value: biliJct)
 		KeychainService.set(key: "DedeUserID", value: dedeUserID)
@@ -106,6 +121,10 @@ final class AuthManager: @unchecked Sendable {
 	@MainActor
 	func logout() {
 		sessionIdentity.withLock { $0 = UUID() }
+		cookieSyncTask.withLock { task in
+			task?.cancel()
+			task = nil
+		}
 		KeychainService.delete(key: "SESSDATA")
 		KeychainService.delete(key: "bili_jct")
 		KeychainService.delete(key: "DedeUserID")
@@ -117,8 +136,13 @@ final class AuthManager: @unchecked Sendable {
 		AccountManager.shared.noteLogout()
 	}
 
-	private func restoreCookies(sessData: String) {
-		guard let biliJct, let dedeUserID else { return }
+	private func restoreCookies(sessData: String, expectedGeneration: UUID) {
+		defer {
+			cookieSyncTask.withLock { task in
+				if self.sessionGeneration == expectedGeneration { task = nil }
+			}
+		}
+		guard let biliJct, let dedeUserID, !Task.isCancelled, sessionGeneration == expectedGeneration else { return }
 		syncCookiesToStorage(sessData: sessData, biliJct: biliJct, dedeUserID: dedeUserID, ckMd5: ckMd5)
 	}
 

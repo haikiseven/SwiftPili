@@ -227,6 +227,9 @@ final class BiliAPIClient: Sendable {
 		allowHTTP412WBIRefresh: Bool,
 		cookiePolicy: CookiePolicy = .shared
 	) async throws(BiliError) -> RequestResult {
+		if cookiePolicy != .anonymousApp {
+			await AuthManager.shared.ensureCookiesReady()
+		}
 		let maxAttempts = BiliAPIRetryPolicy.maxAttempts(for: endpoint.method)
 		let requestSession: URLSession = switch cookiePolicy {
 		case .shared: session

@@ -77,6 +77,12 @@ final class PageNavigationSheet: NSObject, UIAdaptivePresentationControllerDeleg
 		return true
 	}
 
+	func dismissThen(animated: Bool = true, _ action: @escaping @MainActor () -> Void) {
+		if !dismiss(animated: animated, completion: action) {
+			action()
+		}
+	}
+
 	func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
 		guard presentationController.presentedViewController === navigation else { return }
 		finish()

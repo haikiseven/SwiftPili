@@ -294,7 +294,12 @@ final class LocalContentFilterStore {
 		let notify: @MainActor () -> Bool
 	}
 
-	static let shared = LocalContentFilterStore()
+	static let shared = LocalContentFilterStore(deferDiskLoad: true)
+
+	private static let ioQueue = DispatchQueue(
+		label: "com.swiftpili.local-content-filter.io",
+		qos: .utility
+	)
 
 	var isEnabled: Bool {
 		didSet {
@@ -337,28 +342,66 @@ final class LocalContentFilterStore {
 	@ObservationIgnored private let enabledKey: String
 	@ObservationIgnored private let collapseCommentsKey: String
 	@ObservationIgnored private let observesCloudBlocklist: Bool
+	@ObservationIgnored private let usesAsyncIO: Bool
 	@ObservationIgnored private var isSuppressingPropertySideEffects = false
+	@ObservationIgnored private var loadTask: Task<Void, Never>?
+	@ObservationIgnored private var mutatedBeforeLoadFinished = false
 	@ObservationIgnored private var observers: [WeakObserver] = []
 
 	init(
 		storageURL: URL? = nil,
 		userDefaults: UserDefaults = .standard,
 		keyPrefix: String = "local_content_filter",
-		observesCloudBlocklist: Bool = true
+		observesCloudBlocklist: Bool = true,
+		deferDiskLoad: Bool = false
 	) {
 		self.storageURL = storageURL ?? Self.defaultStorageURL()
 		self.userDefaults = userDefaults
 		self.enabledKey = "\(keyPrefix)_enabled"
 		self.collapseCommentsKey = "\(keyPrefix)_collapse_comments"
 		self.observesCloudBlocklist = observesCloudBlocklist
+		self.usesAsyncIO = deferDiskLoad
 		self.isEnabled = userDefaults.object(forKey: self.enabledKey) as? Bool ?? true
 		self.collapseFilteredComments = userDefaults.object(forKey: self.collapseCommentsKey) as? Bool ?? false
 
-		loadFromDisk()
-		rebuildSnapshot()
+		if deferDiskLoad {
+			snapshot = CompiledSnapshot(
+				revision: 0,
+				isEnabled: isEnabled,
+				collapseFilteredComments: collapseFilteredComments,
+				blockedUPMIDs: [],
+				blockedUPNamesByMID: [:],
+				blockedVideoAIDs: [],
+				blockedVideoBVIDs: [],
+				sessionDislikedAIDs: [],
+				sessionDislikedBVIDs: [],
+				titleSubstrings: [],
+				titleRegexes: [],
+				commentSubstrings: [],
+				commentRegexes: []
+			)
+			let targetURL = self.storageURL
+			loadTask = Task { @MainActor [weak self] in
+				let loaded = await Self.readAndCompileFromDisk(url: targetURL)
+				guard let self else { return }
+				self.applyLoadedDiskState(loaded)
+				self.loadTask = nil
+			}
+		} else {
+			loadFromDisk()
+			rebuildSnapshot()
+		}
 		if observesCloudBlocklist {
 			startObservingCloudBlocklist()
 		}
+	}
+
+	func ensureLoaded() async {
+		await loadTask?.value
+	}
+
+	func waitForPendingIO() {
+		Self.ioQueue.sync {}
 	}
 
 	func addObserver<Owner: AnyObject>(
@@ -768,6 +811,7 @@ private extension LocalContentFilterStore {
 	}
 
 	func commitChange(persistRules: Bool) {
+		if loadTask != nil { mutatedBeforeLoadFinished = true }
 		revision &+= 1
 		rebuildSnapshot()
 		if persistRules { saveToDisk() }
@@ -825,6 +869,91 @@ private extension LocalContentFilterStore {
 		}
 	}
 
+	private struct DiskLoadResult: Sendable {
+		let backup: LocalContentFilterBackup
+		let titleSubstrings: [CompiledSubstring]
+		let titleRegexes: [CompiledRegex]
+		let commentSubstrings: [CompiledSubstring]
+		let commentRegexes: [CompiledRegex]
+	}
+
+	@concurrent private static func readAndCompileFromDisk(url: URL) async -> DiskLoadResult? {
+		guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+		do {
+			let data = try Data(contentsOf: url)
+			let decoder = JSONDecoder()
+			decoder.dateDecodingStrategy = .iso8601
+			let backup = try decoder.decode(LocalContentFilterBackup.self, from: data)
+			let titles = compileKeywordRules(backup.titleKeywords)
+			let comments = compileKeywordRules(backup.commentKeywords)
+			return DiskLoadResult(
+				backup: backup,
+				titleSubstrings: titles.substrings,
+				titleRegexes: titles.regexes,
+				commentSubstrings: comments.substrings,
+				commentRegexes: comments.regexes
+			)
+		} catch {
+			PlayerLog.log("[LocalContentFilter] failed to load persisted rules: \(error)")
+			return nil
+		}
+	}
+
+	private func applyLoadedDiskState(_ loaded: DiskLoadResult?) {
+		guard let loaded else { return }
+		let backup = loaded.backup
+		if mutatedBeforeLoadFinished {
+			_ = mergeUPs(backup.blockedUPs)
+			_ = mergeVideos(backup.blockedVideos)
+			_ = mergeKeywords(backup.titleKeywords, into: &titleKeywords)
+			_ = mergeKeywords(backup.commentKeywords, into: &commentKeywords)
+			revision &+= 1
+			rebuildSnapshot()
+			saveToDisk()
+			notifyObservers()
+			return
+		}
+		blockedUPs = backup.blockedUPs
+		blockedVideos = backup.blockedVideos
+		titleKeywords = backup.titleKeywords
+		commentKeywords = backup.commentKeywords
+		isSuppressingPropertySideEffects = true
+		if userDefaults.object(forKey: enabledKey) == nil { isEnabled = backup.isEnabled }
+		if userDefaults.object(forKey: collapseCommentsKey) == nil {
+			collapseFilteredComments = backup.collapseFilteredComments
+		}
+		isSuppressingPropertySideEffects = false
+		revision &+= 1
+		var upMIDs: Set<Int> = []
+		var upNames: [Int: String] = [:]
+		for entry in blockedUPs where entry.mid > 0 {
+			upMIDs.insert(entry.mid)
+			upNames[entry.mid] = entry.name
+		}
+		var videoAIDs: Set<Int> = []
+		var videoBVIDs: Set<String> = []
+		for entry in blockedVideos {
+			if let aid = entry.aid, aid > 0 { videoAIDs.insert(aid) }
+			if let bvid = Self.normalizedBVID(entry.bvid) { videoBVIDs.insert(bvid) }
+		}
+		snapshot = CompiledSnapshot(
+			revision: revision,
+			isEnabled: isEnabled,
+			collapseFilteredComments: collapseFilteredComments,
+			blockedUPMIDs: upMIDs,
+			blockedUPNamesByMID: upNames,
+			blockedVideoAIDs: videoAIDs,
+			blockedVideoBVIDs: videoBVIDs,
+			sessionDislikedAIDs: sessionDislikedAIDs,
+			sessionDislikedBVIDs: sessionDislikedBVIDs,
+			titleSubstrings: loaded.titleSubstrings,
+			titleRegexes: loaded.titleRegexes,
+			commentSubstrings: loaded.commentSubstrings,
+			commentRegexes: loaded.commentRegexes
+		)
+		notifyObservers()
+	}
+
 	func loadFromDisk() {
 		guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
 		do {
@@ -849,11 +978,27 @@ private extension LocalContentFilterStore {
 
 	func saveToDisk() {
 		do {
-			let parent = storageURL.deletingLastPathComponent()
-			if !FileManager.default.fileExists(atPath: parent.path) {
-				try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+			let data = try exportJSONData()
+			let targetURL = storageURL
+			if usesAsyncIO {
+				Self.ioQueue.async {
+					do {
+						let parent = targetURL.deletingLastPathComponent()
+						if !FileManager.default.fileExists(atPath: parent.path) {
+							try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+						}
+						try data.write(to: targetURL, options: [.atomic])
+					} catch {
+						PlayerLog.log("[LocalContentFilter] failed to save rules: \(error)")
+					}
+				}
+			} else {
+				let parent = targetURL.deletingLastPathComponent()
+				if !FileManager.default.fileExists(atPath: parent.path) {
+					try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+				}
+				try data.write(to: targetURL, options: [.atomic])
 			}
-			try exportJSONData().write(to: storageURL, options: [.atomic])
 		} catch {
 			PlayerLog.log("[LocalContentFilter] failed to save rules: \(error)")
 		}
@@ -873,7 +1018,7 @@ private extension LocalContentFilterStore {
 		}
 	}
 
-	static func compileKeywordRules(
+	nonisolated static func compileKeywordRules(
 		_ rules: [KeywordFilterRule]
 	) -> (substrings: [CompiledSubstring], regexes: [CompiledRegex]) {
 		var substrings: [CompiledSubstring] = []

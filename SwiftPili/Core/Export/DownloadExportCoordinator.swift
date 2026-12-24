@@ -336,6 +336,7 @@ final class DownloadExportCoordinator {
 		guard lockedSource != nil else { return }
 		lockedSource = nil
 		hasActiveOperation = false
+		if self === Self.shared { AutoCacheService.shared.notifyPressureCleared() }
 		cancellation = nil
 		operation = nil
 		progressRelay?.finish(flush: false)
@@ -362,13 +363,13 @@ final class DownloadExportCoordinator {
 
 	private func cleanStaleStagingDirectories() {
 		guard !hasActiveOperation, artifacts.isEmpty else { return }
-		let fm = FileManager.default
-		guard let staleEntries = try? fm.contentsOfDirectory(
-			at: rootDirectory,
-			includingPropertiesForKeys: nil
-		), !staleEntries.isEmpty else { return }
+		let root = rootDirectory
 		Task.detached(priority: .utility) {
 			let fm = FileManager.default
+			guard let staleEntries = try? fm.contentsOfDirectory(
+				at: root,
+				includingPropertiesForKeys: nil
+			), !staleEntries.isEmpty else { return }
 			for entry in staleEntries {
 				try? fm.removeItem(at: entry)
 			}

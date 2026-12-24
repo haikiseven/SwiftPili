@@ -153,10 +153,32 @@ enum UIKitCoverPipeline {
 		)
 	}
 
+	static func needsOriginalCache(_ request: CoverRequest) -> Bool {
+		guard let url = request.url, request.onlyLoadFirstFrame,
+			  ImagePreviewRasterPolicy.isBilibiliImageHost(url.host),
+			  url.pathExtension.lowercased() == "webp",
+			  hasBilibiliResizeSuffix(url.lastPathComponent) else { return true }
+		return false
+	}
+
+	private static func hasBilibiliResizeSuffix(_ filename: String) -> Bool {
+		guard let at = filename.lastIndex(of: "@") else { return false }
+		let suffix = filename[filename.index(after: at)...]
+		guard let w = suffix.firstIndex(of: "w"), w > suffix.startIndex,
+			  suffix[..<w].allSatisfy(\.isNumber) else { return false }
+		let afterW = suffix.index(after: w)
+		guard afterW < suffix.endIndex, suffix[afterW] == "_" else { return false }
+		let hStart = suffix.index(after: afterW)
+		guard let h = suffix[hStart...].firstIndex(of: "h"), h > hStart,
+			  suffix[hStart..<h].allSatisfy(\.isNumber) else { return false }
+		return true
+	}
+
 	private struct OptionsCacheKey: Hashable, Sendable {
 		let widthPoints: Int
 		let heightPoints: Int
 		let scaleTenths: Int
+		let cacheOriginal: Bool
 		let bypassesDownsampling: Bool
 		let onlyLoadFirstFrame: Bool
 	}
@@ -179,25 +201,21 @@ enum UIKitCoverPipeline {
 			widthPoints: Int(request.requestBox.width.rounded()),
 			heightPoints: Int(request.requestBox.height.rounded()),
 			scaleTenths: Int((request.scale * 10).rounded()),
+			cacheOriginal: needsOriginalCache(request),
 			bypassesDownsampling: request.bypassesDownsampling,
 			onlyLoadFirstFrame: request.onlyLoadFirstFrame
 		)
 		if let cached = optionsCache[key] {
 			return cached
 		}
-		// Drop .backgroundDecode when downsampling: the thumbnail is already decoded, and decoding again redraws the bitmap.
-		var items = KingfisherManager.shared.defaultOptions.filter { option in
-			if !request.bypassesDownsampling, case .backgroundDecode = option {
-				return false
-			}
-			return true
-		}
+		// Kingfisher merges manager defaults at retrieval time.
+		var items: KingfisherOptionsInfo = []
 		let processorID: String
 		if !request.bypassesDownsampling {
 			let processor = DownsamplingImageProcessor(size: request.requestBox)
 			processorID = processor.identifier
 			items.append(.processor(processor))
-			items.append(.cacheOriginalImage)
+			if key.cacheOriginal { items.append(.cacheOriginalImage) }
 		} else {
 			processorID = ""
 			items.append(.backgroundDecode)
@@ -229,6 +247,18 @@ enum UIKitCoverPipeline {
 		return processorID.isEmpty ? base : "\(base)@\(processorID)"
 	}
 
+	@MainActor private static let flingOwners = NSHashTable<UIKitPrefetchCoordinator>.weakObjects()
+	@MainActor static var isFlinging: Bool { !flingOwners.allObjects.isEmpty }
+
+	@MainActor static func beginFling(owner: UIKitPrefetchCoordinator) {
+		flingOwners.add(owner)
+	}
+
+	@MainActor static func endFling(owner: UIKitPrefetchCoordinator? = nil) {
+		if let owner { flingOwners.remove(owner) }
+		if flingOwners.allObjects.isEmpty { AutoCacheService.shared.notifyPressureCleared() }
+	}
+
 	@MainActor
 	static func apply(
 		to imageView: UIImageView,
@@ -257,6 +287,8 @@ enum UIKitCoverPipeline {
 			return
 		}
 
+		let trace = FeedPerformanceSignposts.start("CoverBind", stage: .ui)
+		defer { FeedPerformanceSignposts.finish("CoverBind", trace, stage: .ui) }
 		let entry = cachedOptionsEntry(for: request)
 		let cacheKey = entry.processorIdentifier.isEmpty
 			? url.cacheKey
@@ -269,20 +301,23 @@ enum UIKitCoverPipeline {
 			return
 		}
 
+		UIKitPrefetchCoordinator.claimVisible(key: cacheKey)
 		if imageView.kf.taskIdentifier != nil { imageView.kf.cancelDownloadTask() }
 		onStateChange?(.loading)
-		if let onStateChange {
+		let sharpTrace = FeedPerformanceSignposts.start("CoverSharp", stage: .coverSharp)
+		if onStateChange != nil || sharpTrace != nil {
 			imageView.kf.setImage(
 				with: url,
 				placeholder: placeholderImage,
 				options: entry.options
 			) { result in
+				FeedPerformanceSignposts.finish("CoverSharp", sharpTrace, stage: .coverSharp)
 				switch result {
 				case .success(let value):
-					onStateChange(.loaded(fromMemory: value.cacheType == .memory))
+					onStateChange?(.loaded(fromMemory: value.cacheType == .memory))
 				case .failure(let error):
 					guard !error.isTaskCancelled, !error.isNotCurrentTask else { return }
-					onStateChange(.failed)
+					onStateChange?(.failed)
 				}
 			}
 		} else {
@@ -371,125 +406,298 @@ enum UIKitCoverPipeline {
 
 @MainActor
 final class UIKitPrefetchCoordinator {
-	private static let maxConcurrentPrefetches = 6
-	var isActive = true {
-		didSet {
-			if oldValue && !isActive { cancelAll() }
+	static func limit(path: MultiConnectionNetworkPath?, lowPower: Bool,
+					  thermal: ProcessInfo.ThermalState, buffering: Bool) -> Int {
+		guard !lowPower, thermal != .serious, thermal != .critical, !buffering,
+			  let path, path.satisfied, !path.constrained else { return 0 }
+		return path.expensive || path.cellular ? 2 : 6
+	}
+
+	static func capacity(for sceneID: UUID?) -> Int {
+		let info = ProcessInfo.processInfo
+		let buffering = PlayerViewModel.existingShared.map { player in
+			player.isBuffering && (sceneID == nil || player.matchesScene(sceneID!))
+		} ?? false
+		return limit(path: PlayerViewModel.resolvedDownloadNetworkPath(), lowPower: info.isLowPowerModeEnabled,
+					 thermal: info.thermalState, buffering: buffering)
+	}
+
+	static func allowsCrossPagePreload(for sceneID: UUID?) -> Bool {
+		capacity(for: sceneID) > 2
+	}
+
+	static var allowsCrossPagePreload: Bool { allowsCrossPagePreload(for: nil) }
+
+	private struct Interest {
+		weak var owner: UIKitPrefetchCoordinator?
+		let indexPath: IndexPath
+	}
+
+	@MainActor private final class Job {
+		let key: String
+		let url: URL
+		let options: KingfisherOptionsInfo
+		var interests: [Interest] = []
+		var task: Task<Void, Never>?
+
+		init(key: String, url: URL, request: UIKitCoverPipeline.CoverRequest) {
+			self.key = key
+			self.url = url
+			options = UIKitCoverPipeline.options(for: request)
 		}
 	}
 
-	private struct QueuedJob {
-		let token: UInt64
-		let indexPath: IndexPath
-		let url: URL
-		let options: KingfisherOptionsInfo
+	// One queue across windows. Visible loads still go straight to Kingfisher.
+	private static var jobs: [Job] = []
+	private static let queueLimit = 48
+	private static let monitoring: Void = {
+		for event in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification,
+					  UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification] {
+			NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) { _ in
+				MainActor.assumeIsolated {
+					if event == UIApplication.didReceiveMemoryWarningNotification || event == UIApplication.didEnterBackgroundNotification {
+						for job in jobs { job.task?.cancel() }
+						jobs.removeAll()
+					} else {
+						drain()
+					}
+				}
+			}
+		}
+	}()
+	var sceneID: UUID? {
+		didSet {
+			if sceneID != oldValue { Self.drain() }
+		}
+	}
+	var isActive = true {
+		didSet {
+			if !isActive && oldValue {
+				endScrolling()
+				cancelAll()
+			}
+		}
+	}
+	private(set) var lookaheadMultiplier = 2
+	private(set) var targetLandingY: CGFloat?
+	private var rampTask: Task<Void, Never>?
+	private var registeredFling = false
+	private var updateLink: UIUpdateLink?
+
+	isolated deinit {
+		updateLink?.isEnabled = false
+		rampTask?.cancel()
+		if registeredFling { UIKitCoverPipeline.endFling() }
 	}
 
-	private struct ActiveJob {
-		let token: UInt64
-		let indexPath: IndexPath
-		let task: DownloadTask?
+	func beginDragging(_ scroll: UIScrollView) {
+		endScrolling()
+		guard isActive, scroll.window != nil else { return }
+		let link = UIUpdateLink(view: scroll)
+		link.addAction(to: .afterCATransactionCommit) { [weak scroll] link, info in
+			guard let scroll, scroll.window != nil, scroll.isDragging || scroll.isDecelerating else {
+				link.isEnabled = false
+				return
+			}
+			let now = CACurrentMediaTime()
+			guard now > info.completionDeadlineTime else { return }
+			let interval = info.estimatedPresentationTime - info.modelTime
+			guard interval > 0 else { return }
+			AppMotionPressureState.shared.recordFrameDuration(now - info.modelTime, expectedInterval: interval, now: now)
+		}
+		link.isEnabled = true
+		updateLink = link
 	}
 
-	private var nextToken: UInt64 = 0
-	private var trackedIndexPaths: Set<IndexPath> = []
-	private var pendingQueue: [QueuedJob] = []
-	private var activeJobs: [UInt64: ActiveJob] = [:]
+	private func setFlingActive(_ active: Bool) {
+		guard active != registeredFling else { return }
+		registeredFling = active
+		if active {
+			UIKitCoverPipeline.beginFling(owner: self)
+		} else {
+			UIKitCoverPipeline.endFling(owner: self)
+		}
+	}
+
+	func willEndDragging(_ scroll: UIScrollView, velocity: CGPoint, target: CGPoint) {
+		rampTask?.cancel()
+		rampTask = nil
+		let speed = abs(velocity.y)
+		let distance = abs(target.y - scroll.contentOffset.y)
+		targetLandingY = target.y
+		if speed > 1 && distance > max(1, scroll.bounds.height) {
+			lookaheadMultiplier = 0
+			fastScroll = true
+			setFlingActive(true)
+		} else if speed > 0.55 {
+			lookaheadMultiplier = 1
+			fastScroll = false
+			setFlingActive(false)
+		} else {
+			lookaheadMultiplier = 2
+			fastScroll = false
+			setFlingActive(false)
+		}
+	}
+
+	func endScrolling() {
+		updateLink?.isEnabled = false
+		updateLink = nil
+		let wasFlinging = fastScroll || registeredFling
+		targetLandingY = nil
+		fastScroll = false
+		setFlingActive(false)
+		rampTask?.cancel()
+		rampTask = nil
+		if wasFlinging {
+			lookaheadMultiplier = 1
+			rampTask = Task { @MainActor [weak self] in
+				do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+				guard let self, !Task.isCancelled, !self.fastScroll else { return }
+				self.lookaheadMultiplier = 2
+				self.rampTask = nil
+			}
+		} else {
+			lookaheadMultiplier = 2
+		}
+	}
+
+	func prioritized(_ indexPaths: [IndexPath], in collectionView: UICollectionView) -> [IndexPath] {
+		guard isActive, !fastScroll, lookaheadMultiplier > 0,
+			  let landingY = targetLandingY, indexPaths.count > 1 else { return indexPaths }
+		let viewportMid = landingY + collectionView.bounds.height * 0.5
+		let scored: [(IndexPath, CGFloat)] = indexPaths.map { path in
+			let midY = collectionView.layoutAttributesForItem(at: path)?.frame.midY ?? .greatestFiniteMagnitude
+			return (path, abs(midY - viewportMid))
+		}
+		return scored.sorted { $0.1 < $1.1 }.map(\.0)
+	}
+
+	var fastScroll = false {
+		didSet { if fastScroll && !oldValue { cancelAll() } }
+	}
+
+	/// Drops an unstarted speculative job so a visible cell load owns the request directly.
+	static func claimVisible(key: String) {
+		guard let index = jobs.firstIndex(where: { $0.key == key && $0.task == nil }) else { return }
+		jobs.remove(at: index)
+		drain()
+	}
+
+	func prefetch(
+		at indexPaths: [IndexPath],
+		in collectionView: UICollectionView,
+		requestForIndexPath: (IndexPath) -> UIKitCoverPipeline.CoverRequest?
+	) {
+		guard isActive, !fastScroll, lookaheadMultiplier > 0 else { return }
+		let ordered = prioritized(indexPaths, in: collectionView)
+		prefetch(at: ordered, requestForIndexPath: requestForIndexPath)
+	}
+
+	func prefetch(
+		at indexPaths: [IndexPath],
+		in collectionView: UICollectionView,
+		requestsForIndexPath: (IndexPath) -> [UIKitCoverPipeline.CoverRequest]
+	) {
+		guard isActive, !fastScroll, lookaheadMultiplier > 0 else { return }
+		let ordered = prioritized(indexPaths, in: collectionView)
+		prefetch(at: ordered, requestsForIndexPath: requestsForIndexPath)
+	}
 
 	func prefetch(
 		at indexPaths: [IndexPath],
 		requestForIndexPath: (IndexPath) -> UIKitCoverPipeline.CoverRequest?
 	) {
-		prefetch(at: indexPaths) { indexPath in
-			requestForIndexPath(indexPath).map { [$0] } ?? []
-		}
+		prefetch(at: indexPaths) { requestForIndexPath($0).map { [$0] } ?? [] }
 	}
 
 	func prefetch(
 		at indexPaths: [IndexPath],
 		requestsForIndexPath: (IndexPath) -> [UIKitCoverPipeline.CoverRequest]
 	) {
-		guard isActive else { return }
-		let memoryCache = KingfisherManager.shared.cache.memoryStorage
-		for indexPath in indexPaths where !trackedIndexPaths.contains(indexPath) {
-			let valid = requestsForIndexPath(indexPath).filter { $0.url != nil }
-			guard !valid.isEmpty else { continue }
-			var addedAny = false
-			for request in valid {
+		guard isActive, !fastScroll, lookaheadMultiplier > 0 else { return }
+		_ = Self.monitoring
+		let budget = Self.capacity(for: sceneID)
+		guard budget > 0 else { Self.drain(); return }
+		let memory = KingfisherManager.shared.cache.memoryStorage
+		for path in indexPaths.prefix(max(1, budget * lookaheadMultiplier)) {
+			for request in requestsForIndexPath(path) {
 				guard let url = request.url else { continue }
-				let computedKey = UIKitCoverPipeline.memoryCacheKey(for: url, request: request)
-				if memoryCache.isCached(forKey: computedKey) {
-					continue
+				let key = UIKitCoverPipeline.memoryCacheKey(for: url, request: request)
+				guard !memory.isCached(forKey: key) else { continue }
+				let job: Job
+				if let existing = Self.jobs.first(where: { $0.key == key }) {
+					guard !existing.interests.contains(where: { $0.owner === self && $0.indexPath == path }) else { continue }
+					job = existing
+				} else {
+					guard Self.jobs.count < Self.queueLimit else { continue }
+					job = Job(key: key, url: url, request: request)
+					Self.jobs.append(job)
 				}
-				let options = UIKitCoverPipeline.options(for: request)
-				nextToken &+= 1
-				pendingQueue.append(QueuedJob(
-					token: nextToken,
-					indexPath: indexPath,
-					url: url,
-					options: options
-				))
-				addedAny = true
-			}
-			if addedAny {
-				trackedIndexPaths.insert(indexPath)
+				job.interests.append(Interest(owner: self, indexPath: path))
 			}
 		}
-		drainQueue()
+		Self.drain()
 	}
 
 	func cancelPrefetching(at indexPaths: [IndexPath]) {
 		guard !indexPaths.isEmpty else { return }
-		let cancelSet = Set(indexPaths)
-		trackedIndexPaths.subtract(cancelSet)
-		if !pendingQueue.isEmpty {
-			pendingQueue.removeAll { cancelSet.contains($0.indexPath) }
-		}
-		let tokensToCancel = activeJobs.values
-			.filter { cancelSet.contains($0.indexPath) }
-			.map(\.token)
-		for token in tokensToCancel {
-			if let job = activeJobs.removeValue(forKey: token) {
-				job.task?.cancel()
-			}
-		}
-		drainQueue()
+		removeInterest(at: Set(indexPaths))
 	}
 
 	func cancelAll() {
-		trackedIndexPaths.removeAll(keepingCapacity: true)
-		pendingQueue.removeAll(keepingCapacity: true)
-		for job in activeJobs.values {
-			job.task?.cancel()
-		}
-		activeJobs.removeAll(keepingCapacity: true)
+		removeInterest(at: nil)
 	}
 
-	private func drainQueue() {
-		while activeJobs.count < Self.maxConcurrentPrefetches, !pendingQueue.isEmpty {
-			let job = pendingQueue.removeFirst()
-			guard trackedIndexPaths.contains(job.indexPath) else { continue }
-			let token = job.token
-			let indexPath = job.indexPath
-			let task = KingfisherManager.shared.retrieveImage(
-				with: job.url,
-				options: job.options
-			) { [weak self] _ in
-				Task { @MainActor [weak self] in
-					self?.completeJob(token: token, indexPath: indexPath)
-				}
+	private func removeInterest(at paths: Set<IndexPath>?) {
+		guard !Self.jobs.isEmpty else { return }
+		for job in Self.jobs {
+			job.interests.removeAll { $0.owner === self && (paths?.contains($0.indexPath) ?? true) }
+		}
+		Self.drain()
+	}
+
+	private static func jobBudget(for job: Job) -> Int {
+		var best = 0
+		for interest in job.interests {
+			guard let owner = interest.owner, owner.isActive, !owner.fastScroll else { continue }
+			best = max(best, capacity(for: owner.sceneID))
+		}
+		return best
+	}
+
+	static func drain() {
+		guard !jobs.isEmpty else { return }
+		var active = 0
+		jobs.removeAll { job in
+			job.interests.removeAll { $0.owner == nil }
+			let budget = jobBudget(for: job)
+			if budget == 0 || job.interests.isEmpty {
+				job.task?.cancel()
+				return true
 			}
-			activeJobs[token] = ActiveJob(token: token, indexPath: indexPath, task: task)
+			if job.task != nil {
+				if active >= budget {
+					job.task?.cancel()
+					return true
+				}
+				active += 1
+			}
+			return false
 		}
-	}
-
-	private func completeJob(token: UInt64, indexPath: IndexPath) {
-		guard activeJobs.removeValue(forKey: token) != nil else { return }
-		let stillHasWork = pendingQueue.contains { $0.indexPath == indexPath }
-			|| activeJobs.values.contains { $0.indexPath == indexPath }
-		if !stillHasWork {
-			trackedIndexPaths.remove(indexPath)
+		for job in jobs where job.task == nil {
+			let budget = jobBudget(for: job)
+			guard active < budget else { continue }
+			active += 1
+			job.task = Task { @MainActor in
+				defer {
+					jobs.removeAll { $0 === job }
+					drain()
+				}
+				guard !Task.isCancelled, job.interests.contains(where: { $0.owner != nil }),
+					  !KingfisherManager.shared.cache.memoryStorage.isCached(forKey: job.key) else { return }
+				_ = try? await KingfisherManager.shared.retrieveImage(with: job.url, options: job.options)
+			}
 		}
-		drainQueue()
 	}
 }

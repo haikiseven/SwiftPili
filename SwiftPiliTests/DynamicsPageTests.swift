@@ -603,6 +603,24 @@ struct DynamicsPageTests {
 		#expect(feed.zoomTransitionSourceView(for: token) == nil)
 	}
 
+	@Test func footerOnlyChangesKeepTheSameVisibleCardAndFrame() throws {
+		let window = try waterfallWindow()
+		let feed = hostedFeed(in: window)
+		defer { feed.tearDown() }
+		let posts = try feedItems(Array(1...40))
+		try update(feed, ids: [], revision: 1, payload: posts)
+		let cv = feed.collectionView
+		let path = IndexPath(item: 0, section: 0)
+		let first = try #require(cv.cellForItem(at: path))
+		let frame = first.frame
+		for spinner in [true, false] {
+			try update(feed, ids: [], revision: 1, spinner: spinner, payload: posts)
+			#expect(cv.numberOfSections == (spinner ? 2 : 1))
+			#expect(cv.cellForItem(at: path) === first)
+			#expect(first.frame == frame)
+		}
+	}
+
 	@Test func feedPaginationAppendMatchesFullRebuild() throws {
 		let window = try waterfallWindow()
 		let feed = hostedFeed(in: window)

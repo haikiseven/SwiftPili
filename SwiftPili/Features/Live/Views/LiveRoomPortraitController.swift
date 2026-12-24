@@ -59,7 +59,7 @@ final class LiveRoomPortraitController: UIViewController {
 		@MainActor init(_ player: PlayerViewModel, needsSpeed: Bool = true) {
 			visible = player.showControls
 			playing = player.isPlaying
-			stats = needsSpeed ? player.stats : PlaybackStats()
+			stats = (needsSpeed && visible) ? player.stats : PlaybackStats()
 		}
 	}
 

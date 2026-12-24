@@ -46,6 +46,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 	private struct ReadingAnchor {
 		let id: HomeFeedItemIdentifier
 		let fraction: CGFloat
+		var fallbackIDs: [HomeFeedItemIdentifier] = []
 	}
 	private var pendingAnchor: ReadingAnchor?
 
@@ -57,7 +58,15 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 		for path in collectionView.indexPathsForVisibleItems.sorted() {
 			guard let frame = collectionView.cellForItem(at: path)?.frame,
 				  frame.height > 0, frame.maxY > top, let id = itemIdentifier(at: path) else { continue }
-			pendingAnchor = ReadingAnchor(id: id, fraction: max(0, (top - frame.minY) / frame.height))
+			var fallbacks: [HomeFeedItemIdentifier] = []
+			if let index = itemIndexByID[id] {
+				for delta in 1 ... 4 {
+					if index + delta < orderedItemIDs.count { fallbacks.append(orderedItemIDs[index + delta]) }
+					if index - delta >= 0 { fallbacks.append(orderedItemIDs[index - delta]) }
+				}
+			}
+			pendingAnchor = ReadingAnchor(id: id, fraction: max(0, (top - frame.minY) / frame.height),
+										  fallbackIDs: fallbacks)
 			return
 		}
 	}
@@ -66,16 +75,25 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 		guard let anchor = pendingAnchor else { return }
 		pendingAnchor = nil
 		guard !collectionView.isTracking, !collectionView.isDecelerating, !refreshControl.isRefreshing,
-			  let source = dataSource, itemByID[anchor.id] != nil else { return }
-		let key: HomeFeedCellKey = showsHero && orderedItemIDs.first == anchor.id
-			? .hero(anchor.id) : (layoutMode == .grid ? .gridCard(anchor.id) : .rowCard(anchor.id))
+			  let source = dataSource else { return }
+		let target: (HomeFeedItemIdentifier, CGFloat)?
+		if itemByID[anchor.id] != nil {
+			target = (anchor.id, anchor.fraction)
+		} else if let surviving = anchor.fallbackIDs.first(where: { itemByID[$0] != nil }) {
+			target = (surviving, 0)
+		} else {
+			target = nil
+		}
+		guard let (id, fraction) = target else { return }
+		let key: HomeFeedCellKey = showsHero && orderedItemIDs.first == id
+			? .hero(id) : (layoutMode == .grid ? .gridCard(id) : .rowCard(id))
 		guard let path = source.indexPath(for: key) else { return }
 		UIView.performWithoutAnimation {
 			collectionView.layoutIfNeeded()
 			guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
 			let top = -collectionView.adjustedContentInset.top
 			let bottom = collectionView.contentSize.height + collectionView.adjustedContentInset.bottom - collectionView.bounds.height
-			collectionView.contentOffset.y = max(top, min(bottom, frame.minY + frame.height * anchor.fraction + top))
+			collectionView.contentOffset.y = max(top, min(bottom, frame.minY + frame.height * fraction + top))
 		}
 	}
 
@@ -153,6 +171,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
+		collectionView.accessibilityIdentifier = "home.feedCollection"
 		configureDataSource()
 		gridInteraction.install(on: collectionView, source: dataSource, options: { [weak self] in
 			guard let self, layoutMode == .grid else { return ([], 0) }
@@ -186,12 +205,14 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 		scheduleGeometryReconfigure()
 	}
 
-	func update(_ config: HomeFeedConfiguration) {
+	func update(_ config: HomeFeedConfiguration, appended: [HomeFeedItemData]? = nil) {
 		onLastAppear = config.onLastAppear
 		onSelectVideo = config.onSelectVideo
 
 		let sectionsChanged: Bool
-		if let incomingRev = config.contentRevision, let currentRev = lastContentRevision,
+		if let appended {
+			sectionsChanged = !appended.isEmpty
+		} else if let incomingRev = config.contentRevision, let currentRev = lastContentRevision,
 		   incomingRev == currentRev {
 			sectionsChanged = false
 		} else {
@@ -206,6 +227,31 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 
 		guard sectionsChanged || layoutChanged || presentationChanged
 			|| placeholderChanged || badgeChanged || topInsetChanged else {
+			lastContentRevision = config.contentRevision
+			return
+		}
+
+		if let appended, !appended.isEmpty, !layoutChanged, !presentationChanged, !badgeChanged,
+		   !topInsetChanged, !placeholderChanged, geometryTask == nil, let dataSource,
+		   config.sections.count == rawSections.count, config.sections.last?.id == rawSections.last?.id,
+		   let last = balancedSections.last, currentSections.last == .feed(last.id),
+		   (hasGridEditorialNotes || !appended.contains(where: { $0.editorialNote != nil })),
+		   appended.allSatisfy({ itemByID[$0.id] == nil }), Set(appended.map(\.id)).count == appended.count {
+			let trace = FeedPerformanceSignposts.start("HomeAppend")
+			defer { FeedPerformanceSignposts.finish("HomeAppend", trace) }
+			rawSections = config.sections
+			lastContentRevision = config.contentRevision
+			balancedSections[balancedSections.count - 1].items.append(contentsOf: appended)
+			for item in appended {
+				itemIndexByID[item.id] = orderedItemIDs.count
+				itemByID[item.id] = item
+				orderedItemIDs.append(item.id)
+			}
+			resetPaginationGate()
+			var next = dataSource.snapshot()
+			next.appendItems(appended.map { layoutMode == .grid ? .gridCard($0.id) : .rowCard($0.id) },
+							 toSection: .feed(last.id))
+			dataSource.apply(next, animatingDifferences: false)
 			return
 		}
 
@@ -323,6 +369,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 		geometryTask?.cancel()
 		geometryTask = Task { @MainActor [weak self] in
 			guard let self, !Task.isCancelled else { return }
+			geometryTask = nil
 			reconfigureGrid()
 		}
 	}

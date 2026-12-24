@@ -148,6 +148,21 @@ struct DownloadExportPageTests {
 		#expect(exports.artifacts.isEmpty)
 	}
 
+	@Test func exportProgressOnlyInvalidatesStructureWhenThePresentationChanges() {
+		var job = ExportJobView(id: UUID(), title: "Clip", state: .exporting, progress: 0.12)
+		func snapshot() -> DownloadExportPageProgress.Snapshot {
+			.init(status: .init(job: job, active: true), artifacts: [], savingID: nil)
+		}
+		let first = snapshot()
+		job.progress = 0.71
+		#expect(snapshot() != first)
+		#expect(snapshot().structure == first.structure)
+		job.progress = nil
+		#expect(snapshot().structure != first.structure)
+		job.state = .stopping
+		#expect(snapshot().structure != first.structure)
+	}
+
 	@Test func audioMenuAndProgressUpdatesPreserveSaveControl() throws {
 		let artifact = ExportArtifact(id: UUID(), title: "Music", filename: "Track.M4A",
 			fileURL: URL(fileURLWithPath: "/tmp/Track.M4A"), fileSizeBytes: 120)

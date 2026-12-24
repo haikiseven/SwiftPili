@@ -322,6 +322,8 @@ extension HomeFeedCollectionViewController {
 	}
 
 	func rebuildIndexCaches() {
+		let trace = FeedPerformanceSignposts.start("HomeIndexes")
+		defer { FeedPerformanceSignposts.finish("HomeIndexes", trace) }
 		balancedSections = VideoFeedSection.balanced(
 			rawSections,
 			columnCount: activeColumnCount,
@@ -353,6 +355,8 @@ extension HomeFeedCollectionViewController {
 	) {
 		guard let dataSource else { return }
 		var snapshot = NSDiffableDataSourceSnapshot<HomeFeedSectionKey, HomeFeedCellKey>()
+		let trace = FeedPerformanceSignposts.start("HomeSnapshot")
+		defer { FeedPerformanceSignposts.finish("HomeSnapshot", trace) }
 
 		if orderedItemIDs.isEmpty {
 			if placeholderCount > 0 {

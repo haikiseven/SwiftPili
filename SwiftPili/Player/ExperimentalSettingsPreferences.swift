@@ -15,11 +15,25 @@ enum ExperimentalSettingsPreferences {
 		defaults: UserDefaults = .standard, bundleID: String? = Bundle.main.bundleIdentifier
 	) -> Record {
 		guard let bundleID, !bundleID.isEmpty else { return unavailableRecord }
+		if bool(defaults.object(forKey: graduationMarkerKey), defaultValue: false),
+		   let stored = defaults.object(forKey: storageKey) {
+			guard let data = stored as? Data, let decoded = decode(data) else { return unavailableRecord }
+			let normalized = normalizeGraduatedSnapshot(
+				decoded,
+				ambientRaw: defaults.object(forKey: PlayerPlaybackPreferences.ambientModeDefaultsKey),
+				prewarmRaw: defaults.object(forKey: decoderPrewarmDefaultsKey)
+			)
+			return Record(snapshot: normalized, storageError: nil)
+		}
 		let domain = defaults.persistentDomain(forName: bundleID) ?? [:]
 		if let stored = domain[storageKey] {
 			guard let data = stored as? Data, let decoded = decode(data) else { return unavailableRecord }
 			if bool(domain[graduationMarkerKey], defaultValue: false) {
-				let normalized = normalizeGraduatedSnapshot(decoded, domain: domain)
+				let normalized = normalizeGraduatedSnapshot(
+					decoded,
+					ambientRaw: domain[PlayerPlaybackPreferences.ambientModeDefaultsKey],
+					prewarmRaw: domain[decoderPrewarmDefaultsKey]
+				)
 				return Record(snapshot: normalized, storageError: nil)
 			}
 			let migrated = graduateLegacySnapshot(decoded, domain: domain, defaults: defaults)
@@ -64,18 +78,19 @@ enum ExperimentalSettingsPreferences {
 
 	private static func normalizeGraduatedSnapshot(
 		_ decoded: ExperimentalSettingsSnapshot,
-		domain: [String: Any]
+		ambientRaw: Any?,
+		prewarmRaw: Any?
 	) -> ExperimentalSettingsSnapshot {
 		var snapshot = decoded
 		for feature in ExperimentalFeature.allCases where feature.isAlwaysAvailableGraduated {
 			snapshot.grants[feature] = true
 		}
-		if let rawAmbient = domain[PlayerPlaybackPreferences.ambientModeDefaultsKey] {
+		if let rawAmbient = ambientRaw {
 			snapshot.grants[.ambient] = bool(rawAmbient, defaultValue: snapshot.grants[.ambient] ?? true)
 		} else if snapshot.grants[.ambient] == nil {
 			snapshot.grants[.ambient] = true
 		}
-		if let rawPrewarm = domain[decoderPrewarmDefaultsKey] {
+		if let rawPrewarm = prewarmRaw {
 			snapshot.grants[.decoderPrewarm] = bool(
 				rawPrewarm,
 				defaultValue: snapshot.grants[.decoderPrewarm] ?? true

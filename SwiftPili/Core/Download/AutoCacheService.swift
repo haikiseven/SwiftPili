@@ -11,10 +11,32 @@ final class AutoCacheService {
 	static let shared = AutoCacheService()
 	nonisolated static let taskIdentifier = "com.swiftpili.app.autocache"
 
+	struct Upload: Codable, Equatable, Sendable {
+		let aid: Int
+		let bvid: String
+		let created: Int
+		let seconds: Int
+
+		init?(_ item: UserVideoResult.UserVideoItem) {
+			guard let bvid = item.bvid, !bvid.isEmpty, let created = item.created else { return nil }
+			aid = item.aid
+			self.bvid = bvid
+			self.created = created
+			seconds = FormatUtils.parseDurationSeconds(item.length)
+		}
+	}
+
+	enum Admission {
+		case started(String)
+		case existing
+		case retry
+	}
+
 	struct Creator: Codable, Equatable, Sendable {
 		var name: String
 		/// Newest upload already seen; nil until the first check sets the baseline.
 		var lastSeenPubdate: Int?
+		var pending: [Upload]?
 	}
 
 	enum Keys {
@@ -47,16 +69,33 @@ final class AutoCacheService {
 	/// Download IDs this service started, with their start date, so cleanup never touches manual downloads.
 	private(set) var cachedItems: [String: Date] { didSet { persist(cachedItems, key: Keys.cached) } }
 	private(set) var isRunning = false
+	private(set) var deferredForPressure = false
+	@ObservationIgnored private var pressureResumeTask: Task<Void, Never>?
 
 	@ObservationIgnored private let defaults: UserDefaults
 	@ObservationIgnored var fetchUploads: @Sendable (Int) async throws -> [UserVideoResult.UserVideoItem] = { mid in
 		try await MessageAPI.getUserVideos(mid: mid, pn: 1, ps: 10).list?.vlist ?? []
 	}
-	@ObservationIgnored var enqueue: @MainActor (UserVideoResult.UserVideoItem, String, Int) async -> String? = {
+	@ObservationIgnored var enqueue: @MainActor (Upload, String, Int) async -> Admission = {
 		await AutoCacheService.startDownload($0, ownerName: $1, ownerMid: $2)
 	}
 	@ObservationIgnored var networkIsAllowed: () -> Bool = {
-		!(UserDefaults.standard.object(forKey: Keys.wifiOnly) as? Bool ?? true) || PlayerViewModel.currentNetwork == .wifi
+		guard let path = PlayerViewModel.resolvedDownloadNetworkPath(), path.satisfied, !path.constrained else { return false }
+		if path.expensive || path.cellular {
+			return !AutoCacheService.shared.wifiOnly && DownloadNetworkPolicy.current.allowsCellular
+		}
+		return !AutoCacheService.shared.wifiOnly || path.wifi
+	}
+	@ObservationIgnored var hasCapacity: () -> Bool = {
+		let info = ProcessInfo.processInfo
+		return !info.isLowPowerModeEnabled && info.thermalState != .serious && info.thermalState != .critical
+			&& PlayerViewModel.existingShared?.isBuffering != true
+			&& !DownloadExportCoordinator.shared.hasActiveOperation
+			&& !UIKitCoverPipeline.isFlinging
+	}
+
+	func releaseOwnership(of id: String) {
+		if cachedItems[id] != nil { cachedItems.removeValue(forKey: id) }
 	}
 
 	init(defaults: UserDefaults = .standard) {
@@ -89,8 +128,27 @@ final class AutoCacheService {
 
 	func runIfDue(now: Date = .now) {
 		let last = defaults.object(forKey: Keys.lastRun) as? Date ?? .distantPast
-		guard now.timeIntervalSince(last) >= Self.foregroundInterval else { return }
+		guard deferredForPressure || now.timeIntervalSince(last) >= Self.foregroundInterval else { return }
 		Task { await run(now: now) }
+	}
+
+	func notifyPressureCleared(delay: Duration = .seconds(3)) {
+		guard deferredForPressure, isEnabled, !isRunning, !creators.isEmpty,
+			  networkIsAllowed(), hasCapacity(), pressureResumeTask == nil else { return }
+		pressureResumeTask = Task { @MainActor [weak self] in
+			do { try await Task.sleep(for: delay) } catch { return }
+			guard let self, !Task.isCancelled else { return }
+			self.pressureResumeTask = nil
+			guard self.deferredForPressure, self.isEnabled, !self.isRunning,
+				  self.networkIsAllowed(), self.hasCapacity() else { return }
+			_ = await self.run()
+		}
+	}
+
+	@discardableResult
+	func resumeIfDeferred(now: Date = .now) async -> Int {
+		guard deferredForPressure else { return 0 }
+		return await run(now: now)
 	}
 
 	/// Returns the number of downloads started.
@@ -98,30 +156,80 @@ final class AutoCacheService {
 	func run(now: Date = .now) async -> Int {
 		guard isEnabled, !isRunning, AuthManager.shared.isLoggedIn || !creators.isEmpty else { return 0 }
 		cleanUpExpired(now: now)
-		guard !creators.isEmpty, networkIsAllowed() else { return 0 }
+		guard !creators.isEmpty else {
+			deferredForPressure = false
+			return 0
+		}
+		guard networkIsAllowed(), hasCapacity() else {
+			deferredForPressure = true
+			return 0
+		}
 		isRunning = true
-		defer { isRunning = false }
+		deferredForPressure = false
+		pressureResumeTask?.cancel()
+		pressureResumeTask = nil
+		defer {
+			isRunning = false
+			if deferredForPressure && !Task.isCancelled { notifyPressureCleared() }
+		}
 		defaults.set(now, forKey: Keys.lastRun)
 		var started = 0
 		for (mid, creator) in creators.sorted(by: { $0.key < $1.key }) {
-			guard started < maxPerRun, !Task.isCancelled else { break }
-			guard let uploads = try? await fetchUploads(mid) else { continue }
-			let newest = uploads.compactMap(\.created).max()
+			guard started < maxPerRun, !Task.isCancelled, isEnabled else { break }
+			guard networkIsAllowed(), hasCapacity() else {
+				deferredForPressure = true
+				break
+			}
+			let uploads = try? await fetchUploads(mid)
+			guard uploads != nil || creator.pending?.isEmpty == false else { continue }
+			guard !Task.isCancelled, isEnabled, creators[mid] == creator else { break }
+			guard hasCapacity(), networkIsAllowed() else {
+				deferredForPressure = true
+				break
+			}
+			let incoming = uploads ?? []
+			let newest = incoming.compactMap(\.created).max()
 			guard let baseline = creator.lastSeenPubdate else {
 				creators[mid]?.lastSeenPubdate = newest ?? Int(now.timeIntervalSince1970)
 				continue
 			}
-			let fresh = uploads
-				.filter { ($0.created ?? 0) > baseline }
-				.filter { maxMinutes == 0 || FormatUtils.parseDurationSeconds($0.length) <= maxMinutes * 60 }
-				.sorted { ($0.created ?? 0) < ($1.created ?? 0) }
-			for item in fresh where started < maxPerRun {
-				if let id = await enqueue(item, creator.name, mid) {
+			// Persist outstanding uploads with the discovery cursor before any admission can suspend.
+			var next = creator
+			var pending = creator.pending ?? []
+			var seen = Set(pending.map(\.aid))
+			for item in incoming.compactMap(Upload.init) where item.created > baseline && seen.insert(item.aid).inserted {
+				pending.append(item)
+			}
+			pending.removeAll { maxMinutes > 0 && $0.seconds > maxMinutes * 60 }
+			pending.sort { ($0.created, $0.aid) < ($1.created, $1.aid) }
+			next.pending = pending.isEmpty ? nil : pending
+			next.lastSeenPubdate = max(baseline, newest ?? baseline)
+			if next != creator { creators[mid] = next }
+			for item in pending where started < maxPerRun {
+				guard !Task.isCancelled, isEnabled, creators[mid] == next else { return started }
+				guard hasCapacity(), networkIsAllowed() else {
+					deferredForPressure = true
+					return started
+				}
+				let result = await enqueue(item, creator.name, mid)
+				guard creators[mid] == next else { return started }
+				switch result {
+				case .started(let id):
 					cachedItems[id] = now
 					started += 1
+				case .existing:
+					break
+				case .retry:
+					if !networkIsAllowed() || !hasCapacity() {
+						deferredForPressure = true
+						return started
+					}
+					continue
 				}
+				next.pending?.removeAll { $0.aid == item.aid }
+				if next.pending?.isEmpty == true { next.pending = nil }
+				creators[mid] = next
 			}
-			if let newest, newest > baseline { creators[mid]?.lastSeenPubdate = newest }
 			try? await Task.sleep(for: .milliseconds(800))
 		}
 		return started
@@ -139,21 +247,25 @@ final class AutoCacheService {
 		}
 	}
 
-	private static func startDownload(_ item: UserVideoResult.UserVideoItem, ownerName: String, ownerMid: Int) async -> String? {
-		guard let bvid = item.bvid, let info = try? await VideoAPI.getVideoInfo(id: .bvid(bvid)), info.cid > 0 else {
-			return nil
+	private static func startDownload(_ item: Upload, ownerName: String, ownerMid: Int) async -> Admission {
+		guard let info = try? await VideoAPI.getVideoInfo(id: .bvid(item.bvid)), info.cid > 0 else {
+			return .retry
 		}
 		let manager = DownloadManager.shared
-		guard manager.existing(bvid: info.bvid, cid: info.cid) == nil, !manager.isActive(bvid: info.bvid, cid: info.cid) else {
-			return nil
-		}
+		let service = AutoCacheService.shared
+		guard !Task.isCancelled, service.isEnabled, service.isTracking(ownerMid),
+			  service.networkIsAllowed(), service.hasCapacity() else { return .retry }
+		let id = "\(info.bvid)_\(info.cid)"
+		guard manager.existing(bvid: info.bvid, cid: info.cid) == nil,
+			  !manager.isActive(bvid: info.bvid, cid: info.cid),
+			  DownloadStore.readManifest(contentID: id) == nil else { return .existing }
 		await manager.startDownload(
 			aid: info.aid, cid: info.cid, bvid: info.bvid, title: info.title, coverURL: info.pic,
 			ownerName: info.owner.name.isEmpty ? ownerName : info.owner.name,
 			durationSeconds: info.duration, quality: PlayerPlaybackPreferences.wifiQuality,
-			ownerMid: ownerMid, ownerAvatarURL: info.owner.face
+			ownerMid: ownerMid, ownerAvatarURL: info.owner.face, automaticCache: true
 		)
-		return manager.isActive(bvid: info.bvid, cid: info.cid) ? "\(info.bvid)_\(info.cid)" : nil
+		return manager.isActive(bvid: info.bvid, cid: info.cid) ? .started(id) : .retry
 	}
 
 	// MARK: Background task
@@ -171,13 +283,17 @@ final class AutoCacheService {
 	}
 
 	private func observeLifecycle() {
-		NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil,
-											   queue: .main) { _ in
+		let center = NotificationCenter.default
+		center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
 			MainActor.assumeIsolated { AutoCacheService.shared.runIfDue() }
 		}
-		NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
-											   queue: .main) { _ in
+		center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
 			MainActor.assumeIsolated { AutoCacheService.shared.scheduleBackgroundRun() }
+		}
+		for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
+			center.addObserver(forName: name, object: nil, queue: .main) { _ in
+				MainActor.assumeIsolated { AutoCacheService.shared.notifyPressureCleared() }
+			}
 		}
 	}
 

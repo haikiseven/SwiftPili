@@ -64,6 +64,7 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
 			do {
 				let container = try await AppStorageBootstrap.shared.container()
 				await AppProcessBootstrap.cookiesReady.value
+				await PerformanceFixture.prepareLaunchIfNeeded()
 				guard let self, let window, self.window === window, !Task.isCancelled else { return }
 				self.startup = nil
 				guard UIApplication.shared.isProtectedDataAvailable else {
@@ -191,6 +192,7 @@ private enum AppProcessBootstrap {
 	static func runIfNeeded(modelContainer: ModelContainer) {
 		guard !hasStarted else { return }
 		hasStarted = true
+		guard !PerformanceFixture.isEnabled else { return }
 		ExperimentalDiagnosticsRuntime.activateScene()
 		KeyboardAnimation.beginObserving()
 		HangDiagnosticsReporter.start()

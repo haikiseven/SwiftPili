@@ -47,6 +47,8 @@ struct RecommendationFeed: Sendable {
 
 	private(set) var generations: [Generation] = []
 	private(set) var items: [RecommendResult.RecommendItem] = []
+	// Appends preserve the prefix. Hydration, replacement and prepend begin a different sequence.
+	private(set) var appendSequence = UUID()
 	private var nextGenerationID: UInt64 = 0
 	private var admittedIDs: Set<Int> = []
 	private var admittedBVIDs: Set<String> = []
@@ -104,6 +106,7 @@ struct RecommendationFeed: Sendable {
 	) async throws -> (feed: RecommendationFeed, generationID: UInt64) {
 		try Task.checkCancellation()
 		var prepared = self
+		prepared.appendSequence = UUID()
 		let generation = prepared.makeGeneration(accepted)
 		prepared.generations.insert(generation, at: 0)
 		try Task.checkCancellation()

@@ -133,12 +133,13 @@ struct CourseReplayAutoCacheTests {
 	@Test func autoCacheSetsBaselineThenQueuesNewUploadsWithinLimits() async {
 		let service = AutoCacheService(defaults: makeDefaults())
 		service.networkIsAllowed = { true }
+		service.hasCapacity = { true }
 		let uploads = UploadFeed()
 		service.fetchUploads = { _ in await uploads.items }
 		var queued: [Int] = []
 		service.enqueue = { item, _, _ in
 			queued.append(item.aid)
-			return "BV\(item.aid)_1"
+			return .started("BV\(item.aid)_1")
 		}
 		service.isEnabled = true
 		service.setTracking(true, mid: 7, name: "Creator")
@@ -148,6 +149,8 @@ struct CourseReplayAutoCacheTests {
 		#expect(await service.run() == 0)
 		#expect(service.creators[7]?.lastSeenPubdate == 100)
 
+		var capacity = false
+		service.hasCapacity = { capacity }
 		service.maxPerRun = 2
 		service.maxMinutes = 30
 		await uploads.set([
@@ -157,14 +160,60 @@ struct CourseReplayAutoCacheTests {
 			.init(aid: 4, created: 400, length: "08:00"),
 			.init(aid: 5, created: 500, length: "09:00"),
 		])
-		#expect(await service.run() == 2)
+		#expect(await service.run() == 0 && service.deferredForPressure)
+		#expect(service.creators[7]?.lastSeenPubdate == 100)
+		capacity = true
+		#expect(await service.resumeIfDeferred() == 2 && !service.deferredForPressure)
 		#expect(queued == [3, 4])
 		#expect(service.creators[7]?.lastSeenPubdate == 500)
 		#expect(Set(service.cachedItems.keys) == ["BV3_1", "BV4_1"])
+		#expect(service.creators[7]?.pending?.map(\.aid) == [5])
+		await uploads.set([])
+		#expect(await service.run() == 1)
+		#expect(queued == [3, 4, 5])
+		#expect(service.creators[7]?.pending == nil)
 
 		service.setTracking(false, mid: 7, name: "Creator")
 		#expect(await service.run() == 0)
 		service.isEnabled = false
+	}
+
+	@Test func sameTimestampAndFailedAdmissionsSurviveRestartWithoutClaimingManualDownloads() async {
+		let defaults = makeDefaults()
+		let service = AutoCacheService(defaults: defaults)
+		service.networkIsAllowed = { true }
+		service.hasCapacity = { true }
+		service.isEnabled = true
+		service.setTracking(true, mid: 7, name: "Test")
+		service.fetchUploads = { _ in [.init(aid: 1, created: 1, length: "00:20")] }
+		_ = await service.run()
+		service.fetchUploads = { _ in (2...4).map { .init(aid: $0, created: 2, length: "00:20") } }
+		service.enqueue = { item, _, _ in
+			switch item.aid {
+			case 2: .retry
+			case 3: .existing
+			default: .started("BV4_1")
+			}
+		}
+		#expect(await service.run() == 1)
+		let restored = AutoCacheService(defaults: defaults)
+		restored.hasCapacity = { true }
+		restored.networkIsAllowed = { true }
+		restored.fetchUploads = { _ in [] }
+		restored.enqueue = { item, _, _ in .started("BV\(item.aid)_1") }
+		#expect(await restored.run() == 1)
+		#expect(Set(restored.cachedItems.keys) == ["BV2_1", "BV4_1"])
+		#expect(restored.creators[7]?.pending == nil)
+		restored.isEnabled = false
+	}
+
+	@Test func automaticTransfersRespectBothNetworkPreferences() {
+		let manual = DownloadNetworkPolicy(allowsCellular: true)
+		#expect(manual.forTransfer(automaticCache: false, wifiOnly: true) == manual)
+		let automatic = manual.forTransfer(automaticCache: true, wifiOnly: true)
+		#expect(!automatic.allowsCellular && !automatic.multiConnectionEnabled)
+		let restricted = DownloadNetworkPolicy(allowsCellular: false)
+		#expect(!restricted.forTransfer(automaticCache: true, wifiOnly: false).allowsCellular)
 	}
 
 	@Test func autoCacheSettingsReflectServiceState() {

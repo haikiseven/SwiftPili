@@ -28,7 +28,7 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 	private var showsHero = true
 	private var lists: [HomeVideoFeed: HomeVideoFeedController] = [:]
 	private var selectionTask: Task<Void, Never>?
-	private var renderedHeader: HeaderState?
+	private let headerBinder = ObservationBinder<HeaderState>()
 	private var closed = false
 	private(set) var selected: HomeVideoFeed
 	private static let popularTabs: [HomeVideoFeed] = [.popular, .weekly, .classics]
@@ -96,9 +96,9 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 			header.heightAnchor.constraint(greaterThanOrEqualToConstant: 48), compactHeight,
 		])
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: HomeChartsPageController, _) in
-			page.renderHeader()
+			page.syncHeaderObservation(invalidate: true)
 		}
-		observeHeader()
+		syncHeaderObservation()
 	}
 
 	private let header = UIStackView()
@@ -120,22 +120,23 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 
 	private var active: Bool { !closed && environment.isActive && environment.isTabSelected }
 
-	private func observeHeader() {
-		guard !closed else { return }
-		withObservationTracking {
-			if selected != .ranking {
-				_ = model.weeklyItems
-				_ = model.classicsItems
-				_ = model.weeklyConfig
-				_ = model.weeklyIssues
-				_ = model.selectedWeeklyIssueNumber
-			} else {
-				_ = model.selectedRankingPartition
+	private func syncHeaderObservation(invalidate: Bool = false) {
+		guard !closed else { headerBinder.stop(); return }
+		if !headerBinder.isActive {
+			headerBinder.start(initiallySuspended: !active, derive: { [unowned self] in
+				self.headerState
+			}, equals: { $0 == $1 }, apply: { [weak self] _, _ in
+				self?.applyHeader()
+			})
+		} else if active {
+			if headerBinder.isSuspended {
+				headerBinder.resume(forceApply: false)
+			} else if invalidate {
+				headerBinder.invalidate(forceApply: false)
 			}
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observeHeader() }
+		} else {
+			headerBinder.suspend()
 		}
-		if active { renderHeader() }
 	}
 
 	private var issue: PopularSeriesIssue? {
@@ -162,11 +163,8 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 		)
 	}
 
-	private func renderHeader() {
+	private func applyHeader() {
 		guard !closed else { return }
-		let state = headerState
-		guard state != renderedHeader else { return }
-		renderedHeader = state
 		var config = UIButton.Configuration.plain()
 		config.image = UIImage(systemName: "chevron.down")
 		config.preferredSymbolConfigurationForImage = .init(textStyle: .caption2)
@@ -229,18 +227,17 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 	func select(_ feed: HomeVideoFeed) {
 		guard active, selected != .ranking, selected != feed, Self.popularTabs.contains(feed) else { return }
 		selected = feed
-		renderHeader()
+		syncHeaderObservation(invalidate: true)
 		updateLists()
 	}
 
 	func update(environment: UIKitHostEnvironment, layout: HomeLayoutMode, showsHero: Bool = true) {
 		guard !closed else { return }
-		let wasActive = active
 		self.layout = layout
 		self.showsHero = showsHero
 		self.environment = environment
 		loadViewIfNeeded()
-		if active && !wasActive { renderHeader() }
+		syncHeaderObservation()
 		updateLists()
 	}
 
@@ -277,6 +274,7 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 
 	func tearDown() {
 		closed = true
+		headerBinder.stop()
 		selectionTask?.cancel()
 		for feed in lists.values {
 			feed.tearDown()

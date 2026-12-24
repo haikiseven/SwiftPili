@@ -111,7 +111,7 @@ final class AppSceneSession {
 		attached && revision == account && (currentAccount?() ?? account) == account
 	}
 
-	struct ShellLayout {
+	struct ShellLayout: Equatable {
 		let sidebar: Bool
 		var verticalBar = false
 		var noticePadding: CGFloat { sidebar || verticalBar ? 8 : 54 }
@@ -479,6 +479,12 @@ final class AppSceneSession {
 		return true
 	}
 
+	func syncShellWidthIfAttached(_ width: UIUserInterfaceSizeClass,
+								  supportsSidebar: Bool = DeviceCapability.supportsSidebarNavigation) {
+		guard let probe = activeProbe else { return }
+		updateShellWidth(width, probe: probe, supportsSidebar: supportsSidebar)
+	}
+
 	func updateShellWidth(_ width: UIUserInterfaceSizeClass, probe: AppSceneWindowView,
 						  supportsSidebar: Bool = DeviceCapability.supportsSidebarNavigation) {
 		guard attached, activeProbe === probe, width != .unspecified else { return }
@@ -546,7 +552,7 @@ final class AppSceneWindowView: UIView {
 		isUserInteractionEnabled = false
 		accessibilityElementsHidden = true
 		registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: AppSceneWindowView, _) in
-			view.scheduleShellUpdate()
+			view.syncShellWidthNow()
 		}
 	}
 
@@ -610,6 +616,12 @@ final class AppSceneWindowView: UIView {
 			session.mountRootLinks(from: self)
 			updateActivity()
 		}
+	}
+
+	private func syncShellWidthNow() {
+		guard !stopped, window?.windowScene != nil else { return }
+		session.updateShellWidth(traitCollection.horizontalSizeClass, probe: self,
+								 supportsSidebar: traitCollection.userInterfaceIdiom == .pad)
 	}
 
 	private func scheduleShellUpdate() {

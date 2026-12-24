@@ -52,7 +52,7 @@ final class DynamicsCommentPresentation: NSObject, UIAdaptivePresentationControl
 	private var parentLink: ContentLinkContext?
 	private var reducesMotion = false
 	private var defersLinks = false
-	private var revision = 0
+	private let binder = ObservationBinder<CommentReplyContent?>()
 	private var onClose: (() -> Void)?
 
 	init(_ item: DynamicFeedResult.DynamicItem) {
@@ -103,32 +103,43 @@ final class DynamicsCommentPresentation: NSObject, UIAdaptivePresentationControl
 	}
 
 	private func render() {
-		guard onClose != nil, account == .capture(), let app = environment.coordinator else { return }
-		revision += 1
-		let current = revision
-		let actions = DynamicCommentPageState.Actions(close: { [weak self] in self?.close() }, openProfile: { [weak self] mid in
-			guard let self, self.account == .capture() else { return }
-			self.close()
-			app.navigate(to: .userSpace(mid))
-		}, preview: { [weak self] item in
-			guard let self else { return }
-			self.preview.show(item, from: self.page)
-		}, cancelLinks: { app.contentLinks.cancel() })
-		let content = withObservationTracking {
-			let content = state.content(upMid: author, animated: !reducesMotion, actions: actions)
-			feedback(app.contentLinks, inThread: content.destination != nil)
-			return content
-		} onChange: { [weak self] in
-			Task { @MainActor in
-				guard let self, self.revision == current else { return }
-				self.render()
-			}
+		guard onClose != nil, account == .capture(), environment.coordinator != nil else { return }
+		if binder.isActive {
+			binder.invalidate(forceApply: true)
+			return
 		}
-		let scope = links.capture().guarded { [account] in account == .capture() }
-			.preparingNavigation { [weak self] in self?.close() }
-		let origin = parentLink?.joining(scope, presentsFeedback: true) ?? scope
-		page.apply(.init(content: content, reducesMotion: reducesMotion, environment: environment,
-						 parentLink: origin, defersLinks: defersLinks, threadLinks: threadLinks))
+		binder.start(derive: { [weak self] in
+			guard let self, self.onClose != nil, self.account == .capture(),
+				  let app = self.environment.coordinator else { return nil }
+			let actions = DynamicCommentPageState.Actions(
+				close: { [weak self] in self?.close() },
+				openProfile: { [weak self] mid in
+					guard let self, self.account == .capture() else { return }
+					self.close { app.navigate(to: .userSpace(mid)) }
+				},
+				preview: { [weak self] item in
+					guard let self else { return }
+					self.preview.show(item, from: self.page)
+				},
+				cancelLinks: { app.contentLinks.cancel() }
+			)
+			let content = self.state.content(upMid: self.author, animated: !self.reducesMotion, actions: actions)
+			_ = app.contentLinks.presentation
+			_ = AppNoticeCenter.shared.message
+			_ = AppNoticeCenter.shared.alert
+			if content.destination != nil {
+				_ = ContentFilterUndoToastCenter.shared.currentToast
+			}
+			return content
+		}, apply: { [weak self] content, _ in
+			guard let self, let content, let app = self.environment.coordinator else { return }
+			self.feedback(app.contentLinks, inThread: content.destination != nil)
+			let scope = self.links.capture().guarded { [account = self.account] in account == .capture() }
+				.preparingNavigation { [weak self] in self?.close() }
+			let origin = self.parentLink?.joining(scope, presentsFeedback: true) ?? scope
+			self.page.apply(.init(content: content, reducesMotion: self.reducesMotion, environment: self.environment,
+								  parentLink: origin, defersLinks: self.defersLinks, threadLinks: self.threadLinks))
+		})
 	}
 
 	private func feedback(_ controller: ContentLinkController, inThread: Bool) {
@@ -176,14 +187,23 @@ final class DynamicsCommentPresentation: NSObject, UIAdaptivePresentationControl
 
 	func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { close(animated: false) }
 
-	func close(animated: Bool = true) {
-		guard let onClose else { return }
+	func close(animated: Bool = true, completion: (@MainActor () -> Void)? = nil) {
+		guard let onClose else {
+			completion?()
+			return
+		}
 		self.onClose = nil
+		binder.stop()
 		preview.dismiss()
 		links.deactivate()
 		environment.coordinator?.contentLinks.cancel(lifetimeID: links.id)
 		page.retire()
-		page.presentingViewController?.dismiss(animated: animated)
+		let presenter = page.presentingViewController
 		onClose()
+		if let presenter, presenter.presentedViewController === page {
+			presenter.dismiss(animated: animated, completion: completion)
+		} else {
+			completion?()
+		}
 	}
 }

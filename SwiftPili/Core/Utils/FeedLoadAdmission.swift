@@ -171,12 +171,78 @@ enum FeedCollectionPolicy {
 	}
 }
 
+enum FeedPerformanceStage: String, Sendable {
+	case background
+	case mainActorWait
+	case ui
+	case coverSharp
+	case playerHandoff
+}
+
 enum FeedPerformanceSignposts {
 	private static let log = OSLog(
 		subsystem: PlayerLog.subsystem,
 		category: "FeedPerformance"
 	)
 	private static let sequence = OSAllocatedUnfairLock(initialState: UInt64(0))
+
+	static var isEnabled: Bool { log.signpostsEnabled }
+
+	static func nextOperationID() -> UInt64 {
+		nextID()
+	}
+
+	static func start(_ name: StaticString) -> OSSignpostID? {
+		guard log.signpostsEnabled else { return nil }
+		let id = OSSignpostID(log: log)
+		os_signpost(.begin, log: log, name: name, signpostID: id)
+		return id
+	}
+
+	static func finish(_ name: StaticString, _ id: OSSignpostID?) {
+		guard let id else { return }
+		os_signpost(.end, log: log, name: name, signpostID: id)
+	}
+
+	static func start(
+		_ name: StaticString,
+		stage: FeedPerformanceStage,
+		opID: UInt64 = 0,
+		count: Int = 0
+	) -> OSSignpostID? {
+		guard log.signpostsEnabled else { return nil }
+		let resolvedOp = opID == 0 ? nextID() : opID
+		let id = OSSignpostID(resolvedOp)
+		os_signpost(
+			.begin,
+			log: log,
+			name: name,
+			signpostID: id,
+			"stage=%{public}s op=%{public}llu count=%{public}d",
+			stage.rawValue,
+			resolvedOp,
+			min(max(count, 0), 100_000)
+		)
+		return id
+	}
+
+	static func finish(
+		_ name: StaticString,
+		_ id: OSSignpostID?,
+		stage: FeedPerformanceStage,
+		count: Int = 0
+	) {
+		guard let id, log.signpostsEnabled else { return }
+		os_signpost(
+			.end,
+			log: log,
+			name: name,
+			signpostID: id,
+			"stage=%{public}s count=%{public}d",
+			stage.rawValue,
+			min(max(count, 0), 100_000)
+		)
+	}
 
 	static func screenAdmission(_ screen: FeedPerformanceScreen) {
 		guard log.signpostsEnabled else { return }

@@ -258,6 +258,14 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		returning = isPop ? currentToken : nil
 		guard isPop else { return }
 
+		if let transition = navigation.transitionCoordinator,
+		   let trace = FeedPerformanceSignposts.start("NavigationReturn") {
+			if !transition.animate(alongsideTransition: nil, completion: { _ in
+				FeedPerformanceSignposts.finish("NavigationReturn", trace)
+			}) {
+				FeedPerformanceSignposts.finish("NavigationReturn", trace)
+			}
+		}
 		navigation.transitionCoordinator?.notifyWhenInteractionChanges { [weak self, weak navigation] context in
 			guard let self, let navigation, context.isCancelled,
 				  let from = context.viewController(forKey: .from) else { return }

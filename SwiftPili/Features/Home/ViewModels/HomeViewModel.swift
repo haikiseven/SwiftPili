@@ -113,17 +113,15 @@ final class HomeViewModel {
 		self.contentFilterStore = contentFilterStore
 		self.snapshotStore = snapshotStore
 		self.snapshotAccountScope = snapshotAccountScope
-		let cached = snapshotStore.load(forAccountScope: snapshotAccountScope())
-		if !cached.isEmpty {
-			let hydrated = RecommendationFeed.hydrated(from: cached)
-			if !hydrated.items.isEmpty {
-				Self.recordRecommendMetadata(hydrated.items)
-				self.rawRecommendationFeed = hydrated
-				let visible = hydrated.items.filter { !contentFilterStore.shouldHideVideo(
-					aid: $0.id, bvid: $0.bvid, mid: $0.owner?.mid, title: $0.title
-				) }
-				self.recommendationFeed = RecommendationFeed.hydrated(from: visible)
-				self.isShowingCachedSnapshot = !visible.isEmpty
+		if let cached = snapshotStore.loadIfCached(forAccountScope: snapshotAccountScope()) {
+			applyCachedSnapshot(cached)
+		} else {
+			let scope = snapshotAccountScope()
+			Task { @MainActor [weak self, snapshotStore, contentFilterStore] in
+				let cached = await snapshotStore.loadAsync(forAccountScope: scope)
+				await contentFilterStore.ensureLoaded()
+				guard let self, self.rawRecommendationFeed.items.isEmpty, self.recommendationRefresh == nil else { return }
+				self.applyCachedSnapshot(cached)
 			}
 		}
 		contentFilterStore.addObserver(self) { viewModel in
@@ -133,8 +131,26 @@ final class HomeViewModel {
 			viewModel.applyBangumiFollowSync(event)
 		}
 	}
+
+	private func applyCachedSnapshot(_ cached: [RecommendResult.RecommendItem]) {
+		guard !cached.isEmpty else { return }
+		let hydrated = RecommendationFeed.hydrated(from: cached)
+		guard !hydrated.items.isEmpty else { return }
+		Self.recordRecommendMetadata(hydrated.items)
+		self.rawRecommendationFeed = hydrated
+		let visible = hydrated.items.filter { !contentFilterStore.shouldHideVideo(
+			aid: $0.id, bvid: $0.bvid, mid: $0.owner?.mid, title: $0.title
+		) }
+		self.recommendationFeed = RecommendationFeed.hydrated(from: visible)
+		self.isShowingCachedSnapshot = !visible.isEmpty
+	}
+	@ObservationIgnored private(set) var popularAppendSequence = UUID()
+	@ObservationIgnored private var extendingPopular = false
 	var popularItems: [VideoCard] = [] {
-		didSet { popularRevision &+= 1 }
+		didSet {
+			popularRevision &+= 1
+			if !extendingPopular { popularAppendSequence = UUID() }
+		}
 	}
 	var weeklyIssues: [PopularSeriesIssue] = []
 	var selectedWeeklyIssueNumber: Int?
@@ -323,6 +339,7 @@ final class HomeViewModel {
 		}
 
 		let replacingSnapshot = isShowingCachedSnapshot && requestedFreshIdx == 1
+		await contentFilterStore.ensureLoaded()
 		do {
 			try Task.checkCancellation()
 			let result = try await fetchRecommendations(requestedFreshIdx, 30)
@@ -420,10 +437,16 @@ final class HomeViewModel {
 			}
 			let incomingPopular = result.list ?? []
 			Self.recordPopularMetadata(incomingPopular)
+			let previousCount = rawPopularItems.count
 			FeedCollectionPolicy.appendDeduplicated(
 				to: &rawPopularItems, incoming: incomingPopular, id: \.id
 			)
-			popularItems = rawPopularItems.filter { !shouldHidePopularItem($0) }
+			let tail = rawPopularItems.dropFirst(previousCount).filter { !shouldHidePopularItem($0) }
+			if !tail.isEmpty {
+				extendingPopular = true
+				popularItems.append(contentsOf: tail)
+				extendingPopular = false
+			}
 			noMorePopular = result.noMore ?? false
 			popularPage = max(popularPage, requestedPage + 1)
 			if wasEmpty, !popularItems.isEmpty {

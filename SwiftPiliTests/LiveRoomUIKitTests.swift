@@ -40,6 +40,23 @@ struct LiveRoomUIKitTests {
 		}
 	}
 
+	@Test func backgroundFilterPreservesControlEventsBetweenMessages() async {
+		let first = LiveDanmakuParsedCommand.danmaku(.init(uid: 1, uname: "a", text: "first",
+			medalName: nil, medalLevel: nil, medalColor: nil))
+		let last = LiveDanmakuParsedCommand.danmaku(.init(uid: 2, uname: "b", text: "last",
+			medalName: nil, medalLevel: nil, medalColor: nil))
+		let input: [LiveDanmakuParsedCommand] = [first, .roomStatus(.startedLive), .deleteSuperChat([1]), last]
+		let settings = UserDefaults(suiteName: "LiveRoomUIKitTests.\(UUID().uuidString)")!
+		let output = await LiveRoomViewModel.filterMessages(input, snapshot: .empty, preferences: .load(settings))
+		#expect(output == input)
+
+		let blocked = BlocklistManager.FilterSnapshot(isEnabled: true, mids: [1], receipt: nil)
+		let filtered = await LiveRoomViewModel.filterMessages(
+			input, snapshot: .empty, preferences: .load(settings), blocklist: blocked
+		)
+		#expect(filtered == [.roomStatus(.startedLive), .deleteSuperChat([1]), last])
+	}
+
 	@Test func chatBatchesKeepStatusOrderAndTrimOnlyTheOldestMessages() {
 		let room = LiveRoomViewModel()
 		room.chatMessages = (0..<499).map { ChatMessage(uname: "Viewer", text: "\($0)") }

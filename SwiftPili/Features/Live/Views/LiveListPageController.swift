@@ -13,7 +13,10 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 	private var feeds: [LiveSection: LiveFeedCollectionViewController] = [:]
 	private var recent: [LiveSection] = []
 	private var active: LiveSection?
-	private var feedObservationGeneration = 0
+	private let headerBinder = ObservationBinder<Void>()
+	private let feedBinder = ObservationBinder<Void>()
+	private var covered = false
+	private var canRenderFeed: Bool { !retired && !covered && environment.isActive && environment.isTabSelected }
 	private var lastFailure: UUID?
 	private var retired = false
 	private var gate = FeedLoadAdmission()
@@ -62,12 +65,26 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 			(page: LiveListPageController, _) in page.updateHeader()
 		}
 		observeHeader()
-		observeFeed()
+		syncFeedObservation()
 	}
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		guard !retired else { return }
+		if covered {
+			covered = false
+			for (section, feed) in feeds { applyEnvironment(to: feed, section: section, selected: section == active) }
+			syncFeedObservation()
+			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
+				guard let self, ctx.isCancelled, !self.retired else { return }
+				self.covered = true
+				self.headerBinder.suspend()
+				self.feedBinder.suspend()
+				for (section, feed) in self.feeds {
+					self.applyEnvironment(to: feed, section: section, selected: section == self.active)
+				}
+			}
+		}
 		updateHeader()
 		FeedPerformanceSignposts.screenAdmission(.liveList)
 		if !model.hasLoadedPage, model.loadFailure == nil { start(.initial) }
@@ -76,7 +93,9 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 				await model.loadAreas()
 				_ = await pageTask?.value
 				guard let self, !Task.isCancelled, !self.retired else { return }
-				model.warmAdjacentSections(isLoggedIn: self.isLoggedIn())
+				if self.canRenderFeed && UIKitPrefetchCoordinator.allowsCrossPagePreload(for: self.environment.sceneID) {
+					model.warmAdjacentSections(isLoggedIn: self.isLoggedIn())
+				}
 				self.catalogTask = nil
 			}
 		}
@@ -88,12 +107,27 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 		presentFailure()
 	}
 
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		covered = true
+		headerBinder.suspend()
+		feedBinder.suspend()
+		for (section, feed) in feeds { applyEnvironment(to: feed, section: section, selected: section == active) }
+	}
+
 	private func observeHeader() {
 		guard !retired else { return }
-		withObservationTracking {
-			updateHeader()
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observeHeader() }
+		if !headerBinder.isActive {
+			headerBinder.start(initiallySuspended: !canRenderFeed, derive: { [model] in
+				_ = model.section
+				_ = model.areas
+			}, apply: { [weak self] _, _ in
+				self?.updateHeader()
+			})
+		} else if canRenderFeed {
+			headerBinder.resume(forceApply: true)
+		} else {
+			headerBinder.suspend()
 		}
 	}
 
@@ -125,22 +159,34 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 		pageTask = nil
 		gate.supersede()
 		let needsLoad = model.selectSection(section)
-		observeFeed()
+		syncFeedObservation(forceApply: true)
 		if needsLoad { start(.initial) }
 	}
 
-	private func observeFeed() {
+	private func syncFeedObservation(forceApply: Bool = false) {
 		guard !retired else { return }
-		// A synchronous selection supersedes the previous section's queued callback.
-		feedObservationGeneration += 1
-		let generation = feedObservationGeneration
-		withObservationTracking {
-			renderFeed()
-		} onChange: { [weak self] in
-			Task { @MainActor in
-				guard let self, self.feedObservationGeneration == generation else { return }
-				self.observeFeed()
+		if canRenderFeed {
+			observeHeader()
+			if !feedBinder.isActive {
+				feedBinder.start(derive: { [model] in
+					let section = model.section
+					let state = model.state(for: section)
+					_ = state.cards
+					_ = state.isLoading
+					_ = state.hasLoadedPage
+					_ = state.loadFailure
+					_ = state.hasMore
+				}, apply: { [weak self] _, _ in
+					self?.renderFeed()
+				})
+			} else if feedBinder.isSuspended {
+				feedBinder.resume(forceApply: true)
+			} else if forceApply {
+				feedBinder.invalidate(forceApply: true)
 			}
+		} else {
+			headerBinder.suspend()
+			feedBinder.suspend()
 		}
 	}
 
@@ -224,7 +270,7 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 	}
 
 	private func acceptsInput(_ section: LiveSection) -> Bool {
-		!retired && section == model.section && environment.isActive && environment.isTabSelected
+		canRenderFeed && section == model.section
 	}
 
 	private func presentFailure() {
@@ -277,15 +323,17 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
 		guard !retired else { return }
+		let wasActive = canRenderFeed
 		self.environment = environment
 		loadViewIfNeeded()
+		if canRenderFeed != wasActive { syncFeedObservation() }
 		for (section, feed) in feeds { applyEnvironment(to: feed, section: section, selected: section == active) }
 		presentFailure()
 	}
 
 	private func applyEnvironment(to feed: LiveFeedCollectionViewController, section: LiveSection, selected: Bool) {
 		var env = environment
-		env.isActive = selected && environment.isActive
+		env.isActive = selected && environment.isActive && !covered
 		env.onRefresh = { [weak self] in
 			guard let self, self.acceptsInput(section), let task = self.start(.refresh) else { return false }
 			return await task.value
@@ -303,6 +351,8 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 	func tearDown() {
 		guard !retired else { return }
 		retired = true
+		headerBinder.stop()
+		feedBinder.stop()
 		gate.supersede()
 		catalogTask?.cancel()
 		pageTask?.cancel()

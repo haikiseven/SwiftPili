@@ -118,67 +118,96 @@ final class HomeFeedSnapshotStore: Sendable {
 		self.maxAge = maxAge
 	}
 
+	func loadIfCached(
+		forAccountScope accountScope: String = HomeFeedSnapshotStore.currentAccountScope,
+		now: Date = Date()
+	) -> [RecommendResult.RecommendItem]? {
+		let fastState = stateLock.withLock { $0 }
+		guard fastState.hasLoadedFromDisk else { return nil }
+		guard let payload = fastState.payload else { return [] }
+		if isUsable(payload, forAccountScope: accountScope, now: now) {
+			return payload.items.prefix(maxItemCount).map { $0.toRecommendItem() }
+		}
+		clear()
+		return []
+	}
+
+	func loadAsync(
+		forAccountScope accountScope: String = HomeFeedSnapshotStore.currentAccountScope,
+		now: Date = Date()
+	) async -> [RecommendResult.RecommendItem] {
+		if let cached = loadIfCached(forAccountScope: accountScope, now: now) {
+			return cached
+		}
+		return await withCheckedContinuation { continuation in
+			Self.ioQueue.async { [self] in
+				let items = self.loadOnIOQueue(forAccountScope: accountScope, now: now)
+				continuation.resume(returning: items)
+			}
+		}
+	}
+
 	func load(
 		forAccountScope accountScope: String = HomeFeedSnapshotStore.currentAccountScope,
 		now: Date = Date()
 	) -> [RecommendResult.RecommendItem] {
-		let fastState = stateLock.withLock { $0 }
-		if fastState.hasLoadedFromDisk {
-			guard let payload = fastState.payload else { return [] }
+		if let cached = loadIfCached(forAccountScope: accountScope, now: now) {
+			return cached
+		}
+		return Self.ioQueue.sync {
+			loadOnIOQueue(forAccountScope: accountScope, now: now)
+		}
+	}
+
+	private func loadOnIOQueue(
+		forAccountScope accountScope: String,
+		now: Date
+	) -> [RecommendResult.RecommendItem] {
+		let current = stateLock.withLock { $0 }
+		if current.hasLoadedFromDisk {
+			guard let payload = current.payload else { return [] }
 			if isUsable(payload, forAccountScope: accountScope, now: now) {
 				return payload.items.prefix(maxItemCount).map { $0.toRecommendItem() }
 			}
-			clear()
+			stateLock.withLock { state in
+				state.generation &+= 1
+				state.payload = nil
+				state.hasLoadedFromDisk = true
+			}
+			try? FileManager.default.removeItem(at: fileURL)
 			return []
 		}
 
-		return Self.ioQueue.sync {
-			let current = stateLock.withLock { $0 }
-			if current.hasLoadedFromDisk {
-				guard let payload = current.payload else { return [] }
-				if isUsable(payload, forAccountScope: accountScope, now: now) {
-					return payload.items.prefix(maxItemCount).map { $0.toRecommendItem() }
-				}
-				stateLock.withLock { state in
-					state.generation &+= 1
-					state.payload = nil
-					state.hasLoadedFromDisk = true
-				}
-				try? FileManager.default.removeItem(at: fileURL)
-				return []
-			}
-
-			let readGeneration = current.generation
-			guard let data = try? Data(contentsOf: fileURL),
-				  let payload = try? JSONDecoder().decode(HomeFeedSnapshotPayload.self, from: data) else {
-				stateLock.withLock { state in
-					if state.generation == readGeneration {
-						state.hasLoadedFromDisk = true
-						state.payload = nil
-					}
-				}
-				return []
-			}
-
-			guard isUsable(payload, forAccountScope: accountScope, now: now) else {
-				try? FileManager.default.removeItem(at: fileURL)
-				stateLock.withLock { state in
-					if state.generation == readGeneration {
-						state.hasLoadedFromDisk = true
-						state.payload = nil
-					}
-				}
-				return []
-			}
-
+		let readGeneration = current.generation
+		guard let data = try? Data(contentsOf: fileURL),
+			  let payload = try? JSONDecoder().decode(HomeFeedSnapshotPayload.self, from: data) else {
 			stateLock.withLock { state in
 				if state.generation == readGeneration {
 					state.hasLoadedFromDisk = true
-					state.payload = payload
+					state.payload = nil
 				}
 			}
-			return payload.items.prefix(maxItemCount).map { $0.toRecommendItem() }
+			return []
 		}
+
+		guard isUsable(payload, forAccountScope: accountScope, now: now) else {
+			try? FileManager.default.removeItem(at: fileURL)
+			stateLock.withLock { state in
+				if state.generation == readGeneration {
+					state.hasLoadedFromDisk = true
+					state.payload = nil
+				}
+			}
+			return []
+		}
+
+		stateLock.withLock { state in
+			if state.generation == readGeneration {
+				state.hasLoadedFromDisk = true
+				state.payload = payload
+			}
+		}
+		return payload.items.prefix(maxItemCount).map { $0.toRecommendItem() }
 	}
 
 	func save(

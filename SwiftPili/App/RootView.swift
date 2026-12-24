@@ -18,12 +18,83 @@ final class RootShellController: UIViewController {
 	private var lastCoverRoot: DetailRouteOccurrence?
 	private var lastBottomInset: CGFloat = 0
 	private var verticalBar = false
+	private var lastTabsKey: TabsUpdateKey?
+	private var lastOverlayKey: OverlayUpdateKey?
+	private var lastCoverKey: CoverUpdateKey?
 	private let binder = ObservationBinder<Snapshot>()
 	private var detached = false
+
+	private struct TraitFingerprint: Equatable {
+		let horizontalSizeClass: UserInterfaceSizeClass?
+		let verticalSizeClass: UIUserInterfaceSizeClass
+		let colorScheme: ColorScheme
+		let displayScale: CGFloat
+		let layoutDirection: UITraitEnvironmentLayoutDirection
+		let dynamicTypeSize: DynamicTypeSize
+		let accessibilityContrast: UIAccessibilityContrast
+		let reduceTransparency: Bool
+		let darkerSystemColors: Bool
+		let voiceOver: Bool
+		let reducesMotion: Bool
+		let isSceneActive: Bool
+	}
+
+	private struct TabsUpdateKey: Equatable {
+		let account: UInt64
+		let authGen: UUID
+		let selection: SidebarSelection
+		let navigationRevision: UInt64
+		let scrollTick: Int
+		let refreshTick: Int
+		let shellRevision: UInt64
+		let projectionHeld: Bool
+		let layout: AppSceneSession.ShellLayout
+		let bottomInset: CGFloat
+		let covers: CoverPresentation
+		let traits: TraitFingerprint
+		let isLoggedIn: Bool
+	}
+
+	private struct OverlayUpdateKey: Equatable {
+		let account: UInt64
+		let authGen: UUID
+		let shellRevision: UInt64
+		let activeDetailRoute: Route?
+		let hasBottomChrome: Bool
+		let showsMini: Bool
+		let covered: Bool
+		let blocked: Bool
+		let layout: AppSceneSession.ShellLayout
+		let bottomInset: CGFloat
+		let covers: CoverPresentation
+		let traits: TraitFingerprint
+	}
+
+	private struct CoverUpdateKey: Equatable {
+		let navigationRevision: UInt64
+		let generation: Int
+		let cycle: UInt64
+		let account: UInt64
+		let authGen: UUID
+		let coverPresented: Bool
+		let coverRoot: DetailRouteOccurrence?
+		let coverLinksID: UUID?
+		let coverPushed: [DetailRouteOccurrence]
+		let scrollTick: Int
+		let covers: CoverPresentation
+		let isFullscreen: Bool
+		let liveImmersive: Bool
+		let bangumiShowsNotice: Bool
+		let activePlayerDestination: PlayerRouteDestination?
+		let traits: TraitFingerprint
+	}
 
 	private struct Snapshot {
 		let account: UInt64
 		let authGen: UUID
+		let shellSelection: SidebarSelection
+		let navigationRevision: UInt64
+		let shellRevision: UInt64
 		let scrollTick: Int
 		let refreshTick: Int
 		let activeDetailRoute: Route?
@@ -39,10 +110,9 @@ final class RootShellController: UIViewController {
 		let tint: Color?
 		let covers: CoverPresentation
 		let isFullscreen: Bool
-		let liveOwnsTouch: Bool
 		let liveImmersive: Bool
-		let bangumiOwnsTouch: Bool
 		let bangumiShowsNotice: Bool
+		let isLoggedIn: Bool
 	}
 
 	init(modelContainer: ModelContainer, session: AppSceneSession) {
@@ -75,9 +145,7 @@ final class RootShellController: UIViewController {
 			let blocksRoot = self.coverAnchor.blocksRootInteraction
 			self.tabs.view.isUserInteractionEnabled = !blocksRoot
 			self.tabs.view.accessibilityElementsHidden = blocksRoot
-			if !blocksRoot {
-				self.refresh()
-			}
+			self.refresh()
 		}
 		view.addSubview(coverAnchor)
 
@@ -102,6 +170,10 @@ final class RootShellController: UIViewController {
 			UITraitPreferredContentSizeCategory.self,
 			UITraitLayoutDirection.self,
 		]) { (self: Self, _) in
+			self.session.syncShellWidthIfAttached(
+				self.traitCollection.horizontalSizeClass,
+				supportsSidebar: self.traitCollection.userInterfaceIdiom == .pad
+			)
 			self.refresh()
 		}
 		#if canImport(UIKit, _version: 9127.0.85)
@@ -171,6 +243,14 @@ final class RootShellController: UIViewController {
 		controller.onSelectionCommitted = { [weak self] in
 			self?.refresh()
 		}
+		controller.onHorizontalSizeClassChanged = { [weak self] in
+			guard let self else { return }
+			self.session.syncShellWidthIfAttached(
+				self.traitCollection.horizontalSizeClass,
+				supportsSidebar: self.traitCollection.userInterfaceIdiom == .pad
+			)
+			self.refresh()
+		}
 		addChild(controller)
 		controller.view.frame = view.bounds
 		controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -232,17 +312,21 @@ final class RootShellController: UIViewController {
 	}
 
 	private func deriveSnapshot() -> Snapshot {
+		let trace = FeedPerformanceSignposts.start("ShellDerive")
+		defer { FeedPerformanceSignposts.finish("ShellDerive", trace) }
 		let account = AccountManager.shared.identityRevision
 		let authGen = AuthManager.shared.sessionGeneration
+		let isLoggedIn = AuthManager.shared.isLoggedIn
 		let coordinator = session.coordinator
-		_ = coordinator.shellSelection
+		let shellSelection = coordinator.shellSelection
+		let navigationRevision = coordinator.contentLinkNavigationRevision
 		let scrollTick = coordinator.scrollToTopTick
 		let refreshTick = coordinator.refreshTick
 		let activeDetailRoute = coordinator.activeDetailRoute
 		let activePlayerDestination = coordinator.activePlayerDestination
 		let hasBottomChrome = session.hasBottomChrome
 		let detailPresentation = session.detailPresentation
-		_ = detailPresentation.shellRevision
+		let shellRevision = detailPresentation.shellRevision
 		let projectionHeld = detailPresentation.projectionHeld
 		var layout = session.shellLayout(fallbackRegularWidth: traitCollection.horizontalSizeClass == .regular)
 		layout.verticalBar = verticalBar
@@ -256,29 +340,33 @@ final class RootShellController: UIViewController {
 		let isFullscreen = PlayerViewModel.existingShared.map {
 			$0.isFullscreen && $0.matchesScene(session.id)
 		} ?? false
-		let liveOwnsTouch = liveFlags.ownsTouch
 		let liveImmersive = liveFlags.immersive
-		let bangumiOwnsTouch = bangumiFlags.ownsTouch
 		let bangumiShowsNotice = bangumiFlags.showsNotice
 		return Snapshot(
-			account: account, authGen: authGen, scrollTick: scrollTick, refreshTick: refreshTick,
+			account: account, authGen: authGen, shellSelection: shellSelection,
+			navigationRevision: navigationRevision, shellRevision: shellRevision,
+			scrollTick: scrollTick, refreshTick: refreshTick,
 			activeDetailRoute: activeDetailRoute, activePlayerDestination: activePlayerDestination,
 			hasBottomChrome: hasBottomChrome, projectionHeld: projectionHeld,
 			layout: layout, cover: cover, coverPresented: coverPresented,
 			coverRoot: coverRoot, coverLinks: coverLinks, coverPushed: coverPushed,
 			tint: tint, covers: covers, isFullscreen: isFullscreen,
-			liveOwnsTouch: liveOwnsTouch, liveImmersive: liveImmersive,
-			bangumiOwnsTouch: bangumiOwnsTouch, bangumiShowsNotice: bangumiShowsNotice
+			liveImmersive: liveImmersive, bangumiShowsNotice: bangumiShowsNotice, isLoggedIn: isLoggedIn
 		)
 	}
 
 	private func applySnapshot(_ snapshot: Snapshot) {
+		let trace = FeedPerformanceSignposts.start("ShellApply")
+		defer { FeedPerformanceSignposts.finish("ShellApply", trace) }
 		let motion = AppMotionPreferences.current
 		let rootLinkContext = session.rootLinks.capture()
 
 		if let prevAccount = lastAccount, let prevAuth = lastAuthGeneration,
 		   prevAccount != snapshot.account || prevAuth != snapshot.authGen {
 			replaceTabs()
+			lastTabsKey = nil
+			lastOverlayKey = nil
+			lastCoverKey = nil
 		}
 		lastAccount = snapshot.account
 		lastAuthGeneration = snapshot.authGen
@@ -289,58 +377,104 @@ final class RootShellController: UIViewController {
 			bangumiFlags = BangumiPresentationFlags()
 		}
 
-		view.tintColor = snapshot.tint.map { UIColor($0) }
+		let desiredTint = snapshot.tint.map { UIColor($0) }
+		if view.tintColor != desiredTint { view.tintColor = desiredTint }
 
 		let env = makeEnvironment(account: snapshot.account, linkContext: rootLinkContext)
-		tabs.update(
-			session: session, account: snapshot.account, showsSidebar: snapshot.layout.sidebar,
-			sessions: sessions, environment: env, motion: motion, bottom: lastBottomInset
+		let traits = TraitFingerprint(
+			horizontalSizeClass: env.horizontalSizeClass,
+			verticalSizeClass: traitCollection.verticalSizeClass,
+			colorScheme: env.colorScheme,
+			displayScale: traitCollection.displayScale,
+			layoutDirection: traitCollection.layoutDirection,
+			dynamicTypeSize: env.dynamicTypeSize,
+			accessibilityContrast: traitCollection.accessibilityContrast,
+			reduceTransparency: env.effectiveReduceTransparency,
+			darkerSystemColors: UIAccessibility.isDarkerSystemColorsEnabled,
+			voiceOver: UIAccessibility.isVoiceOverRunning,
+			reducesMotion: motion.reducesGeometry,
+			isSceneActive: env.isSceneActive
 		)
+		let tabsKey = TabsUpdateKey(
+			account: snapshot.account, authGen: snapshot.authGen, selection: snapshot.shellSelection,
+			navigationRevision: snapshot.navigationRevision,
+			scrollTick: snapshot.scrollTick, refreshTick: snapshot.refreshTick,
+			shellRevision: snapshot.shellRevision, projectionHeld: snapshot.projectionHeld,
+			layout: snapshot.layout, bottomInset: lastBottomInset, covers: snapshot.covers,
+			traits: traits, isLoggedIn: snapshot.isLoggedIn
+		)
+		if lastTabsKey != tabsKey {
+			lastTabsKey = tabsKey
+			tabs.update(
+				session: session, account: snapshot.account, showsSidebar: snapshot.layout.sidebar,
+				sessions: sessions, environment: env, motion: motion, bottom: lastBottomInset
+			)
+		}
 		let blocksRoot = coverAnchor.blocksRootInteraction
 		tabs.view.isUserInteractionEnabled = !blocksRoot
 		tabs.view.accessibilityElementsHidden = blocksRoot
 
-		let rootOverlay = ShellOverlayMount(
-			session: session, links: rootLinkContext, layout: snapshot.layout,
-			activeDetailRoute: snapshot.activeDetailRoute,
-			bottomChrome: snapshot.hasBottomChrome, showsMini: snapshot.coverRoot == nil,
-			covered: snapshot.coverPresented, blocked: blocksRoot, motion: motion
+		let overlayKey = OverlayUpdateKey(
+			account: snapshot.account, authGen: snapshot.authGen, shellRevision: snapshot.shellRevision,
+			activeDetailRoute: snapshot.activeDetailRoute, hasBottomChrome: snapshot.hasBottomChrome,
+			showsMini: snapshot.coverRoot == nil, covered: snapshot.coverPresented, blocked: blocksRoot,
+			layout: snapshot.layout, bottomInset: lastBottomInset, covers: snapshot.covers, traits: traits
 		)
-		rootOverlay.bind(overlay, environment: env)
-
-		let stack: DetailCoverStack?
-		let coverEnv: AppServiceEnvironment
-		if snapshot.coverPresented, let root = snapshot.coverRoot, let links = snapshot.coverLinks {
-			let coordinator = session.coordinator
-			let top = snapshot.coverPushed.last ?? root
-			let player = PlayerScreenRoute(route: top.route)
-			let active = player.map { coordinator.isActivePlayerRoute($0, position: top.position) } ?? false
-			let isLive = if case .live? = player { true } else { false }
-			let isBangumi = if case .bangumi? = player { true } else { false }
-			let guardsContent = if case .video? = player { true } else { isBangumi }
-			let ownsTouch = (isLive && snapshot.liveOwnsTouch) || (isBangumi && snapshot.bangumiOwnsTouch)
-			let hidesStatus = active && ((isLive && snapshot.liveImmersive) || snapshot.isFullscreen)
-			let linkContext = links.capture()
-			let coverOverlay = ShellOverlayMount(
-				session: session, links: linkContext, layout: nil,
-				activeDetailRoute: top.route, bangumiNotice: isBangumi && snapshot.bangumiShowsNotice,
-				bottomChrome: false, showsMini: true,
-				covered: snapshot.activePlayerDestination != nil, blocked: false, motion: motion
+		if lastOverlayKey != overlayKey {
+			lastOverlayKey = overlayKey
+			let rootOverlay = ShellOverlayMount(
+				session: session, links: rootLinkContext, layout: snapshot.layout,
+				activeDetailRoute: snapshot.activeDetailRoute,
+				bottomChrome: snapshot.hasBottomChrome, showsMini: snapshot.coverRoot == nil,
+				covered: snapshot.coverPresented, blocked: blocksRoot, motion: motion
 			)
-			stack = DetailCoverStack(
-				cover: snapshot.cover, path: [root] + snapshot.coverPushed, motion: motion,
-				scrollTick: snapshot.scrollTick, covers: snapshot.covers,
-				live: isLive ? liveFlags : nil, bangumi: isBangumi ? bangumiFlags : nil,
-				overlay: coverOverlay, hidesStatus: hidesStatus, ownsTouch: ownsTouch,
-				guardsContent: active && guardsContent,
-				identity: .init(account: snapshot.authGen, context: ObjectIdentifier(modelContainer.mainContext))
-			)
-			coverEnv = makeEnvironment(account: snapshot.account, linkContext: linkContext)
-		} else {
-			stack = nil
-			coverEnv = env
+			rootOverlay.bind(overlay, environment: env)
 		}
-		coverAnchor.update(stack, environment: coverEnv, animated: true)
+
+		let coverKey = CoverUpdateKey(
+			navigationRevision: snapshot.cover.request.input.navigationRevision,
+			generation: snapshot.cover.request.generation, cycle: snapshot.cover.cycle,
+			account: snapshot.account, authGen: snapshot.authGen, coverPresented: snapshot.coverPresented,
+			coverRoot: snapshot.coverRoot, coverLinksID: snapshot.coverLinks?.id, coverPushed: snapshot.coverPushed,
+			scrollTick: snapshot.scrollTick, covers: snapshot.covers, isFullscreen: snapshot.isFullscreen,
+			liveImmersive: snapshot.liveImmersive, bangumiShowsNotice: snapshot.bangumiShowsNotice,
+			activePlayerDestination: snapshot.activePlayerDestination, traits: traits
+		)
+		if lastCoverKey != coverKey {
+			lastCoverKey = coverKey
+			let stack: DetailCoverStack?
+			let coverEnv: AppServiceEnvironment
+			if snapshot.coverPresented, let root = snapshot.coverRoot, let links = snapshot.coverLinks {
+				let coordinator = session.coordinator
+				let top = snapshot.coverPushed.last ?? root
+				let player = PlayerScreenRoute(route: top.route)
+				let active = player.map { coordinator.isActivePlayerRoute($0, position: top.position) } ?? false
+				let isLive = if case .live? = player { true } else { false }
+				let isBangumi = if case .bangumi? = player { true } else { false }
+				let guardsContent = if case .video? = player { true } else { isBangumi }
+				let hidesStatus = active && ((isLive && snapshot.liveImmersive) || snapshot.isFullscreen)
+				let linkContext = links.capture()
+				let coverOverlay = ShellOverlayMount(
+					session: session, links: linkContext, layout: nil,
+					activeDetailRoute: top.route, bangumiNotice: isBangumi && snapshot.bangumiShowsNotice,
+					bottomChrome: false, showsMini: true,
+					covered: snapshot.activePlayerDestination != nil, blocked: false, motion: motion
+				)
+				stack = DetailCoverStack(
+					cover: snapshot.cover, path: [root] + snapshot.coverPushed, motion: motion,
+					scrollTick: snapshot.scrollTick, covers: snapshot.covers,
+					live: isLive ? liveFlags : nil, bangumi: isBangumi ? bangumiFlags : nil,
+					overlay: coverOverlay, hidesStatus: hidesStatus,
+					guardsContent: active && guardsContent,
+					identity: .init(account: snapshot.authGen, context: ObjectIdentifier(modelContainer.mainContext))
+				)
+				coverEnv = makeEnvironment(account: snapshot.account, linkContext: linkContext)
+			} else {
+				stack = nil
+				coverEnv = env
+			}
+			coverAnchor.update(stack, environment: coverEnv, animated: true)
+		}
 	}
 
 	func detach() {
@@ -374,7 +508,6 @@ struct DetailCoverStack {
 	let bangumi: BangumiPresentationFlags?
 	let overlay: ShellOverlayMount
 	let hidesStatus: Bool
-	let ownsTouch: Bool
 	let guardsContent: Bool
 	struct Identity: Equatable {
 		let account: UUID

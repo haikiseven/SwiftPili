@@ -241,7 +241,7 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 			  let row = rowByID[folderID] else {
 			return
 		}
-		if row.needsPreview {
+		if row.needsPreview && !prefetchCoordinator.fastScroll {
 			onNeedPreview(folderID)
 		}
 		if let onNearEnd, let index = rowIndexByID[folderID] {
@@ -253,6 +253,16 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 				action: onNearEnd
 			)
 		}
+	}
+
+	override func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+		super.scrollViewDidEndDragging(scrollView, willDecelerate: decelerate)
+		if !decelerate { scheduleVisiblePreviewRequests() }
+	}
+
+	override func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		super.scrollViewDidEndDecelerating(scrollView)
+		scheduleVisiblePreviewRequests()
 	}
 
 	func collectionView(
@@ -286,7 +296,9 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 		onRequestDelete = config.onRequestDelete
 		isMutating = config.isMutating
 
-		let rowsChanged = config.rows != rows
+		var seenIncoming = Set<Int>()
+		let incomingRows = config.rows.filter { seenIncoming.insert($0.id).inserted }
+		let rowsChanged = incomingRows != rows
 		let placeholderChanged = config.placeholderCount != placeholderCount
 			|| config.placeholderLabel != placeholderLabel
 		let presentationChanged = config.coverPresentation != coverPresentation
@@ -298,21 +310,60 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 		// Preview rows reserve their height. A completed request only needs to
 		// update the visible shelf, without applying another whole-list snapshot.
 		if isViewLoaded, !rows.isEmpty, !generationChanged, !presentationChanged, !placeholderChanged,
-		   rows.count == config.rows.count, rows.elementsEqual(config.rows, by: { !$0.folderChanged(from: $1) }) {
-			for (index, next) in config.rows.enumerated() where rows[index] != next {
-				rowByID[next.id] = next
-				let path = IndexPath(item: index, section: 0)
-				guard rows[index].hasVisualDifference(from: next),
-					  let cell = collectionView.cellForItem(at: path) as? FavoriteFolderShelfCell else { continue }
-				configureFolder(cell, at: path, row: next)
+		   rows.count == incomingRows.count, rows.elementsEqual(incomingRows, by: { !$0.folderChanged(from: $1) }) {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			UIView.performWithoutAnimation {
+				for (index, next) in incomingRows.enumerated() where rows[index] != next {
+					rowByID[next.id] = next
+					let path = IndexPath(item: index, section: 0)
+					guard rows[index].hasVisualDifference(from: next),
+						  let cell = collectionView.cellForItem(at: path) as? FavoriteFolderShelfCell else { continue }
+					configureFolder(cell, at: path, row: next)
+				}
 			}
-			rows = config.rows
-			scheduleVisiblePreviewRequests()
+			CATransaction.commit()
+			rows = incomingRows
+			if !prefetchCoordinator.fastScroll { scheduleVisiblePreviewRequests() }
 			return
+		}
+
+		// Fast-path tail pagination for appended folders without rebuilding unchanged rows.
+		if isViewLoaded, !rows.isEmpty, !generationChanged, !presentationChanged, !placeholderChanged,
+		   incomingRows.count > rows.count, let dataSource, currentSections == [.folders],
+		   zip(rows, incomingRows.prefix(rows.count)).allSatisfy({ $0.id == $1.id && !$0.folderChanged(from: $1) }) {
+			let appended = Array(incomingRows.dropFirst(rows.count))
+			var seen = Set<Int>()
+			if appended.allSatisfy({ rowByID[$0.id] == nil && seen.insert($0.id).inserted }) {
+				let oldRows = rows
+				rows = incomingRows
+				for (offset, row) in appended.enumerated() {
+					rowByID[row.id] = row
+					rowIndexByID[row.id] = oldRows.count + offset
+				}
+				resetPaginationGate()
+				CATransaction.begin()
+				CATransaction.setDisableActions(true)
+				UIView.performWithoutAnimation {
+					for (index, next) in incomingRows.prefix(oldRows.count).enumerated() where oldRows[index] != next {
+						rowByID[next.id] = next
+						let path = IndexPath(item: index, section: 0)
+						guard oldRows[index].hasVisualDifference(from: next),
+							  let cell = collectionView.cellForItem(at: path) as? FavoriteFolderShelfCell else { continue }
+						configureFolder(cell, at: path, row: next)
+					}
+					var next = dataSource.snapshot()
+					next.appendItems(appended.map { .folder($0.id) }, toSection: .folders)
+					dataSource.apply(next, animatingDifferences: false)
+				}
+				CATransaction.commit()
+				if !prefetchCoordinator.fastScroll { scheduleVisiblePreviewRequests() }
+				return
+			}
 		}
 		let previousByID = rowByID
 		let wasSkeleton = rows.isEmpty && placeholderCount > 0
-		rows = config.rows
+		rows = incomingRows
 		rowByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
 		rowIndexByID = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
 		placeholderCount = config.placeholderCount

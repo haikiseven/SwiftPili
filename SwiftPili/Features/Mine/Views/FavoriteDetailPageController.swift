@@ -22,7 +22,10 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 	private var installedTitle: String?
 	private var environment = UIKitHostEnvironment()
 	private var bottom: NSLayoutConstraint?
+	private var covered = false
 	private var closed = false
+	private var canObserve: Bool { !closed && !covered && environment.isActive && environment.isTabSelected }
+	private let binder = ObservationBinder<Void>()
 	private let tasks = LibraryPageTasks()
 	var onDismiss: (() -> Void)?
 
@@ -70,7 +73,7 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		toggle.primaryAction = UIAction { [weak self] _ in self?.model.toggleSelectAll() }
 		done.primaryAction = UIAction(title: String(localized: "Done")) { [weak self] _ in self?.model.exitSelectionMode() }
 		done.style = .done
-		observe()
+		syncObservation()
 	}
 
 	override func didMove(toParent parent: UIViewController?) {
@@ -83,6 +86,15 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		super.viewWillAppear(animated)
 		installNavigation()
 		guard !closed else { return }
+		if covered {
+			covered = false
+			syncObservation()
+			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
+				guard let self, ctx.isCancelled, !self.closed else { return }
+				self.covered = true
+				self.syncObservation()
+			}
+		}
 		tasks.appear(model.loadInitial)
 	}
 
@@ -95,7 +107,11 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
-		if presentedViewController == nil { tasks.disappear() }
+		if presentedViewController == nil {
+			covered = true
+			syncObservation()
+			tasks.disappear()
+		}
 	}
 
 	override func viewSafeAreaInsetsDidChange() {
@@ -110,6 +126,7 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 			return false
 		}
 		loadViewIfNeeded()
+		syncObservation()
 		updateInsets()
 	}
 
@@ -129,6 +146,7 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 
 	func tearDown() {
 		closed = true
+		binder.stop()
 		tasks.cancel()
 		onDismiss = nil
 		search.searchBar.delegate = nil
@@ -139,25 +157,61 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		page.removeFromParent()
 	}
 
-	private func observe() {
+	private func syncObservation() {
+		guard !closed else { binder.stop(); return }
+		if !binder.isActive {
+			binder.start(initiallySuspended: !canObserve, derive: { [model] in
+				_ = model.displayedItems
+				_ = model.activeActionID
+				_ = model.isCurrentAccount
+				_ = model.isSelecting
+				_ = model.selectedResourceKeys
+				_ = model.partitions
+				_ = model.selectedTid
+				_ = model.notice
+				_ = model.actionError
+				_ = model.sortOrder
+				_ = model.ownsFolder
+				_ = model.canUnsubscribe
+				_ = model.canEditFolder
+				_ = model.displayTitle
+				_ = model.isSeason
+				_ = model.items
+				_ = model.isLoading
+				_ = model.hasAttempted
+				_ = model.canRetryLoading
+				_ = model.loadError
+				_ = model.activeKeyword
+				_ = model.hasLoaded
+				_ = model.hasMore
+				_ = model.publishedGeneration
+				_ = CoverPresentationStore.shared.presentation
+				_ = AccentStore.shared.semanticAccent
+			}, apply: { [weak self] _, _ in
+				self?.render()
+			})
+		} else if canObserve {
+			binder.resume(forceApply: true)
+		} else {
+			binder.suspend()
+		}
+	}
+
+	private func render() {
 		guard !closed else { return }
-		withObservationTracking {
-			let items = model.displayedItems
-			let busy = model.activeActionID != nil || !model.isCurrentAccount
-			let selecting = model.isSelecting
-			if selection.isHidden != !selecting {
-				selection.isHidden = !selecting
-				updateInsets()
-			}
-			partitions.configure(model.partitions, selected: model.selectedTid, enabled: !busy)
-			updateToolbar(items, busy: busy)
-			updateRows(items, busy: busy)
-			page.configureFeedback(notice: model.notice, error: model.actionError, clearError: model.clearActionError)
-			tasks.updateNotice(model.notice?.id) { [model] id in
-				if model.notice?.id == id { model.notice = nil }
-			}
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observe() }
+		let items = model.displayedItems
+		let busy = model.activeActionID != nil || !model.isCurrentAccount
+		let selecting = model.isSelecting
+		if selection.isHidden != !selecting {
+			selection.isHidden = !selecting
+			updateInsets()
+		}
+		partitions.configure(model.partitions, selected: model.selectedTid, enabled: !busy)
+		updateToolbar(items, busy: busy)
+		updateRows(items, busy: busy)
+		page.configureFeedback(notice: model.notice, error: model.actionError, clearError: model.clearActionError)
+		tasks.updateNotice(model.notice?.id) { [model] id in
+			if model.notice?.id == id { model.notice = nil }
 		}
 	}
 
@@ -171,8 +225,8 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 			owner = next
 		}
 		installedTitle = model.displayTitle
-		item.title = installedTitle
-		item.largeTitleDisplayMode = .never
+		if item.title != installedTitle { item.title = installedTitle }
+		if item.largeTitleDisplayMode != .never { item.largeTitleDisplayMode = .never }
 		navigationSearch.install(on: next)
 		let buttons = model.isSelecting ? [done, toggle] : (model.isSeason ? [more, play] : [more, play, sort])
 		if item.rightBarButtonItems != buttons { item.rightBarButtonItems = buttons }

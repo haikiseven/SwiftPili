@@ -216,6 +216,35 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 	private var makeContextMenu: ((MineRowID) -> UIMenu?)?
 	private var onSwipeDelete: ((MineRowID) -> Void)?
 	private var geometryTask: Task<Void, Never>?
+	private var pendingFooterLayoutInvalidation = false
+
+	private func invalidateLayoutForFooterIfIdle() {
+		if collectionView.isDragging || collectionView.isDecelerating {
+			pendingFooterLayoutInvalidation = true
+			return
+		}
+		pendingFooterLayoutInvalidation = false
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		UIView.performWithoutAnimation {
+			collectionView.collectionViewLayout.invalidateLayout()
+		}
+		CATransaction.commit()
+	}
+
+	override func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+		super.scrollViewDidEndDragging(scrollView, willDecelerate: decelerate)
+		if !decelerate && pendingFooterLayoutInvalidation {
+			invalidateLayoutForFooterIfIdle()
+		}
+	}
+
+	override func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		super.scrollViewDidEndDecelerating(scrollView)
+		if pendingFooterLayoutInvalidation {
+			invalidateLayoutForFooterIfIdle()
+		}
+	}
 
 	private static func resolvedInsets(
 		for totalWidth: CGFloat
@@ -361,6 +390,95 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 			return
 		}
 
+		if !sectionsChanged, !flatItems.isEmpty, !presentationChanged, !swipeHandlerChanged {
+			placeholderCount = config.placeholderCount
+			placeholderLabel = config.placeholderLabel
+			let hadFooter = footerState != .none
+			footerState = config.footerState
+			if isViewLoaded, footerChanged {
+				if hadFooter != (footerState != .none) { invalidateLayoutForFooterIfIdle() }
+				if footerState != .none { updateVisibleFooter() }
+			}
+			return
+		}
+
+		// Fast-path tail pagination (extending the last section and/or appending new trailing sections).
+		if isViewLoaded, !presentationChanged, !swipeHandlerChanged, !sections.isEmpty,
+		   nonEmptySections.count >= sections.count, let dataSource {
+			let oldCount = sections.count
+			let prefixUnchanged = zip(sections.dropLast(), nonEmptySections.prefix(oldCount - 1)).allSatisfy { $0 == $1 }
+			let lastOld = sections[oldCount - 1]
+			let lastNew = nonEmptySections[oldCount - 1]
+			let lastExtends = lastOld.id == lastNew.id && lastOld.title == lastNew.title
+				&& lastNew.items.count >= lastOld.items.count
+				&& zip(lastOld.items, lastNew.items.prefix(lastOld.items.count)).allSatisfy { $0 == $1 }
+			if prefixUnchanged && lastExtends {
+				let appendedInLast = Array(lastNew.items.dropFirst(lastOld.items.count))
+				let newTrailingSections = Array(nonEmptySections.dropFirst(oldCount))
+				var seen = Set<MineRowID>()
+				let tailItems = appendedInLast + newTrailingSections.flatMap(\.items)
+				let allFresh = !tailItems.isEmpty
+					&& tailItems.allSatisfy { itemByID[$0.id] == nil && seen.insert($0.id).inserted }
+				if allFresh {
+					let trace = FeedPerformanceSignposts.start("LibraryAppend", stage: .ui, count: tailItems.count)
+					defer { FeedPerformanceSignposts.finish("LibraryAppend", trace, stage: .ui, count: tailItems.count) }
+					let hadFooter = footerState != .none && !flatItems.isEmpty
+					let previousSwipeAllowed = anyItemAllowsSwipeDelete
+					sections = nonEmptySections
+					placeholderCount = config.placeholderCount
+					placeholderLabel = config.placeholderLabel
+					footerState = config.footerState
+					var next = dataSource.snapshot()
+					if !appendedInLast.isEmpty {
+						for item in appendedInLast {
+							itemIndexByID[item.id] = flatItems.count
+							flatItems.append(item)
+							itemByID[item.id] = item
+							if item.allowsSwipeDelete { anyItemAllowsSwipeDelete = true }
+						}
+						next.appendItems(appendedInLast.map { .item($0.id) }, toSection: .section(lastOld.id))
+					}
+					var addedHeader = false
+					for sec in newTrailingSections {
+						if let title = sec.title, !title.isEmpty {
+							sectionTitleByID[sec.id] = title
+							addedHeader = true
+						}
+						let key = MineRowSectionKey.section(sec.id)
+						next.appendSections([key])
+						var keys: [MineRowCellKey] = []
+						keys.reserveCapacity(sec.items.count)
+						for item in sec.items {
+							itemIndexByID[item.id] = flatItems.count
+							flatItems.append(item)
+							itemByID[item.id] = item
+							if item.allowsSwipeDelete { anyItemAllowsSwipeDelete = true }
+							keys.append(.item(item.id))
+						}
+						next.appendItems(keys, toSection: key)
+					}
+					resetPaginationGate()
+					currentSections = next.sectionIdentifiers
+					CATransaction.begin()
+					CATransaction.setDisableActions(true)
+					UIView.performWithoutAnimation {
+						dataSource.apply(next, animatingDifferences: false)
+					}
+					CATransaction.commit()
+					let hasFooter = footerState != .none && !flatItems.isEmpty
+					let footerSectionMoved = !newTrailingSections.isEmpty && (hadFooter || hasFooter)
+					if addedHeader || previousSwipeAllowed != anyItemAllowsSwipeDelete || footerSectionMoved {
+						collectionView.collectionViewLayout.invalidateLayout()
+					} else if hadFooter != hasFooter {
+						invalidateLayoutForFooterIfIdle()
+					}
+					if oldCount == 1 && sections.count > 1 { updateVisibleHeaders() }
+					if footerChanged, hasFooter { updateVisibleFooter() }
+					return
+				}
+			}
+		}
+
 		let previousCount = flatItems.count
 		let previousByID = itemByID
 		let previousTitles = sectionTitleByID
@@ -406,7 +524,7 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 		let headerPresenceChanged = Set(previousTitles.keys) != Set(nextTitleByID.keys)
 		let headerTextChanged = previousTitles != nextTitleByID
 		let swipeLayoutChanged = swipeHandlerChanged || previousSwipeAllowed != nextSwipeAllowed
-		let boundaryChanged = headerPresenceChanged || (hadFooter != hasFooter) || swipeLayoutChanged
+		let structuralLayoutChanged = headerPresenceChanged || swipeLayoutChanged
 
 		if isViewLoaded {
 			var reconfigureIDs: [MineRowCellKey] = []
@@ -416,8 +534,10 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 				}
 			}
 			applySnapshot(reconfigureKeys: reconfigureIDs, reconfigureAll: presentationChanged)
-			if boundaryChanged || presentationChanged {
+			if structuralLayoutChanged || presentationChanged {
 				collectionView.collectionViewLayout.invalidateLayout()
+			} else if hadFooter != hasFooter {
+				invalidateLayoutForFooterIfIdle()
 			}
 			if headerTextChanged {
 				updateVisibleHeaders()
@@ -480,7 +600,7 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 	// MARK: - UICollectionViewDataSourcePrefetching
 
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			self?.coverRequest(for: indexPath)
 		}
 	}
@@ -783,10 +903,14 @@ private extension MineLibraryRowFeedController {
 			forElementKind: UICollectionView.elementKindSectionFooter,
 			at: indexPath
 		) as? MineFeedFooterView {
+			let oldHeight = footer.bounds.height
 			footer.configure(state: footerState, onAction: { [weak self] in
 				self?.onFooterAction?()
 			})
-			collectionView.collectionViewLayout.invalidateLayout()
+			let newHeight = footer.sizeThatFits(CGSize(width: max(1, footer.bounds.width), height: .greatestFiniteMagnitude)).height
+			if abs(newHeight - oldHeight) > 1 {
+				invalidateLayoutForFooterIfIdle()
+			}
 		}
 	}
 

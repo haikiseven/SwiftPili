@@ -23,7 +23,8 @@ struct ShellRootInput: NativePageInput {
 	var refreshTick: Int = 0
 
 	var host: UIKitHostEnvironment {
-		.init(isTabSelected: selected, scrollToTopTick: scrollTick, refreshTick: refreshTick,
+		.init(isActive: environment.isSceneActive, isTabSelected: selected, sceneID: environment.appSceneID,
+			  scrollToTopTick: scrollTick, refreshTick: refreshTick,
 			  bottomSafeAreaInset: bottomInset,
 			  keyboardDismissMode: tab == .search ? .interactive : .onDrag)
 	}
@@ -576,12 +577,16 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 	let profileSheet = PageNavigationSheet()
 	private var sessions: ShellTabSessions?
 	private var sidebarMode: Bool?
+	private var lastSelected: SidebarSelection?
+	private var lastSceneActive: Bool?
+	private var boundOrigins: [SidebarSelection: [Route]] = [:]
 	private var pendingSidebarTabs: [UITab]?
 	private var synchronizing = false
 	private var select: ((SidebarSelection) -> Void)?
 	private var bindStack: ((SidebarSelection, ShellTabSessions.Stack) -> Void)?
 	private let focusBinder = ObservationBinder<Set<AppTab>>()
 	var onSelectionCommitted: (() -> Void)?
+	var onHorizontalSizeClassChanged: (() -> Void)?
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
@@ -591,6 +596,9 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		customizationIdentifier = "SwiftPili.root.tabs"
 		if #unavailable(iOS 26.0) {
 			LegacyBarAppearance.applyTabBar(tabBar)
+		}
+		registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (controller: ShellTabController, _) in
+			controller.onHorizontalSizeClassChanged?()
 		}
 	}
 
@@ -629,10 +637,11 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 			session?.selectShell(selection, account: account, sidebar: showsSidebar, shellRevision: revision)
 		}
 		let supportsSidebar = DeviceCapability.supportsSidebarNavigation || showsSidebar
-		bindStack = { [weak session, weak profile] selection, stack in
-			guard let session else { return }
+		bindStack = { [weak self, weak session, weak profile] selection, stack in
+			guard let self, let session else { return }
 			if case .row = selection, !showsSidebar { return }
 			let request = session.shellPathRequest(for: selection, account: account)
+			self.boundOrigins[selection] = request.origin
 			let path = supportsSidebar ? NavigationProjection.contentStack(from: request.origin) : request.origin
 			let nav = stack.controller
 			switch selection {
@@ -691,8 +700,8 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 				}
 			}
 		}
-		let selection = session.coordinator.shellSelection
-		if let target = NativeTabCatalog.tab(for: selection, in: tabs), target !== selectedTab {
+		if let target = NativeTabCatalog.tab(for: session.coordinator.shellSelection, in: tabs),
+		   target !== selectedTab {
 			selectedTab = target
 		}
 		if !focusBinder.isObserving {
@@ -702,7 +711,21 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		} else {
 			applyFocusHiddenTabs(FocusFilterState.shared.hiddenTabs)
 		}
-		for (key, stack) in sessions.stacks { bindStack?(key, stack) }
+		let selection = session.coordinator.shellSelection
+		if let target = NativeTabCatalog.tab(for: selection, in: tabs), target !== selectedTab {
+			selectedTab = target
+		}
+		let modeChanged = previousMode != nil && previousMode != showsSidebar
+		let sceneActivityChanged = lastSceneActive != nil && lastSceneActive != environment.isSceneActive
+		lastSceneActive = environment.isSceneActive
+		let previousSelection = lastSelected
+		lastSelected = selection
+		for (key, stack) in sessions.stacks {
+			if key == selection || key == previousSelection || modeChanged || sceneActivityChanged
+				|| boundOrigins[key] != session.shellPathRequest(for: key, account: account).origin {
+				bindStack?(key, stack)
+			}
+		}
 		accessory.update(on: self, session: session, account: account, motion: motion)
 	}
 
@@ -717,6 +740,7 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 			  let fallback = NativeTabCatalog.tab(for: .tab(.mine), in: tabs) else { return }
 		selectedTab = fallback
 		select?(.tab(.mine))
+		if !synchronizing { onSelectionCommitted?() }
 	}
 
 	func tabBarController(_ tabBarController: UITabBarController, didSelectTab tab: UITab, previousTab: UITab?) {
@@ -730,11 +754,15 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		delegate = nil
 		sidebar.delegate = nil
 		pendingSidebarTabs = nil
+		lastSelected = nil
+		lastSceneActive = nil
+		boundOrigins.removeAll()
 		profileSheet.dismiss(animated: false)
 		focusBinder.stop()
 		select = nil
 		bindStack = nil
 		onSelectionCommitted = nil
+		onHorizontalSizeClassChanged = nil
 		accessory.detach()
 		profile.detach()
 		if let sessions, sessions.owner === self {

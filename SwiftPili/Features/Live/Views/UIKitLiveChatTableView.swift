@@ -192,9 +192,12 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 		}
 		if coalesce, let last = lastFlush {
 			let elapsed = ContinuousClock.now - last
-			if elapsed < Self.messageFlushInterval {
+			let previous = self.messages.last?.id
+			let burst = messages.count > 24 && !messages.suffix(24).contains { $0.id == previous }
+			let interval = burst ? Self.messageFlushInterval * 2 : Self.messageFlushInterval
+			if elapsed < interval {
 				guard pendingFlush == nil else { return }
-				let delay = Self.messageFlushInterval - elapsed
+				let delay = interval - elapsed
 				pendingFlush = Task { @MainActor [weak self] in
 					do { try await Task.sleep(for: delay) } catch { return }
 					guard !Task.isCancelled, let self, id == self.observationID else { return }
@@ -258,7 +261,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 				&& !diff.insertions.isEmpty
 				&& diff.insertions.count <= 6
 				&& isPinnedToBottom
-				&& !UIAccessibility.isReduceMotionEnabled
+				&& !UIAccessibility.isReduceMotionEnabled && AppMotionPreferences.permitsOptionalEffects
 
 			UIView.performWithoutAnimation {
 				tableView.performBatchUpdates({

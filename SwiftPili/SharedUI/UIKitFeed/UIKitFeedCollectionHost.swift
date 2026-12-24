@@ -5,6 +5,7 @@ import UIKit
 struct UIKitHostEnvironment {
 	var isActive: Bool = true
 	var isTabSelected: Bool = true
+	var sceneID: UUID? = nil
 	var scrollToTopTick: Int = 0
 	var refreshTick: Int = 0
 	var bottomSafeAreaInset: CGFloat = 0
@@ -116,6 +117,11 @@ class UIKitBaseCollectionViewController: UIViewController,
 		view.trackDivisionLayout()
 	}
 
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		prefetchCoordinator.endScrolling()
+	}
+
 	override func viewSafeAreaInsetsDidChange() {
 		super.viewSafeAreaInsetsDidChange()
 		syncBottomSafeAreaIfNeeded()
@@ -164,6 +170,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
 		isHostActive = environment.isActive
 		isHostTabSelected = environment.isTabSelected
+		prefetchCoordinator.sceneID = environment.sceneID
 		prefetchCoordinator.isActive = isHostActive && isHostTabSelected
 		let targetScrollsToTop = environment.isActive && environment.isTabSelected
 		pendingScrollsToTop = targetScrollsToTop
@@ -210,7 +217,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 		refreshTask?.cancel()
 		refreshTask = nil
 		cancelPendingRefreshScrollToTop()
-		prefetchCoordinator.cancelAll()
+		prefetchCoordinator.isActive = false
 	}
 
 	/// Resting top content offset excluding any temporary `UIRefreshControl` inset expansion.
@@ -219,6 +226,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 	}
 
 	@objc dynamic func scrollToTop(animated: Bool) {
+		prefetchCoordinator.endScrolling()
 		cancelPendingRefreshScrollToTop()
 		let topOffset = CGPoint(x: -collectionView.adjustedContentInset.left, y: restingTopContentOffsetY)
 		collectionView.setContentOffset(topOffset, animated: animated)
@@ -226,6 +234,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 
 	@objc dynamic func triggerProgrammaticRefresh() {
 		guard isViewLoaded, onRefreshHandler != nil else { return }
+		prefetchCoordinator.endScrolling()
 		let animated = !UIAccessibility.isReduceMotionEnabled
 		guard activeRefreshToken == nil else {
 			scrollToTop(animated: animated)
@@ -342,23 +351,40 @@ class UIKitBaseCollectionViewController: UIViewController,
 		willDisplayItem(at: indexPath)
 	}
 
+	func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+								   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
+	}
+
 	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		prefetchCoordinator.beginDragging(scrollView)
 		cancelPendingRefreshScrollToTop()
 	}
 
 	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
 		if !decelerate {
+			prefetchCoordinator.endScrolling()
 			flushPendingBottomSafeAreaSyncIfIdle()
 		}
 	}
 
 	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+		flushPendingBottomSafeAreaSyncIfIdle()
+	}
+
+	func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
 		flushPendingBottomSafeAreaSyncIfIdle()
 	}
 
 	func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
 		// UIRefreshControl reports the end of its inset collapse through this callback.
-		guard refreshCollapsePending else { return }
+		guard refreshCollapsePending else {
+			flushPendingBottomSafeAreaSyncIfIdle()
+			return
+		}
 		refreshCollapsePending = false
 		scrollToRestingTopIfIdle()
 	}

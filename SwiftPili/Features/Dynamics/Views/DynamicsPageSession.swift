@@ -13,8 +13,8 @@ private extension DynamicsFeedSnapshot {
 		let tabItems = viewModel.displayedItems(for: tabSelection)
 		let sourceRevision = viewModel.itemsRevision
 		let isLoggedIn = AuthManager.shared.isLoggedIn
-		let showsPeopleRail = isLoggedIn && primaryTab == .all
-		let feedbackState: DynamicsEmptyFeedbackState = if !isLoggedIn {
+		let showsPeopleRail = isLoggedIn && primaryTab == .all && !PerformanceFixture.isEnabled
+		let feedbackState: DynamicsEmptyFeedbackState = if !isLoggedIn && !PerformanceFixture.isEnabled {
 			.signIn
 		} else if tabItems.isEmpty, let tabError = viewModel.displayedError(for: tabSelection) {
 			.error(tabSelection == .category(.bangumi)
@@ -93,16 +93,26 @@ final class DynamicsPageSession {
 	private var reducesMotion = false
 	private var initialTask: Task<Void, Never>?
 	private var groupTask: Task<Void, Never>?
-	private var revision = 0
+	private let binder = ObservationBinder<RenderState>()
+
+	private struct RenderState {
+		let header: DynamicsPageHeader
+		let picker: DynamicsFollowingPickerState
+		let snapshot: DynamicsFeedSnapshot
+		let accent: UIColor
+		let selection: DynamicFeedSelection
+		let reduceTransparency: Bool
+	}
 
 	init(page: DynamicsPageController, account: DynamicsPageAccount, coordinator: AppCoordinator) {
 		self.page = page
 		self.account = account
 		self.coordinator = coordinator
+		if PerformanceFixture.isEnabled { model.items = PerformanceFixture.makeDynamicsItems(count: 80) }
 	}
 
 	func start() {
-		guard page != nil, initialTask == nil else { return }
+		guard !PerformanceFixture.isEnabled, page?.canRenderFeed == true, initialTask == nil else { return }
 		FeedPerformanceSignposts.screenAdmission(.dynamics)
 		initialTask = Task { [account, model, people, groups] in
 			guard !Task.isCancelled, account.isCurrent else { return }
@@ -114,6 +124,7 @@ final class DynamicsPageSession {
 	}
 
 	func stop() {
+		binder.stop()
 		page = nil
 		initialTask?.cancel()
 		groupTask?.cancel()
@@ -130,48 +141,78 @@ final class DynamicsPageSession {
 		self.defersLinks = defersLinks
 		self.reducesMotion = reducesMotion
 		comments?.update(environment, parentLink: parentLink, reducesMotion: reducesMotion, defersLinks: defersLinks)
-		render()
+		syncObservation()
 	}
 
-	private func render() {
-		guard let page, account == .capture() else { return }
-		revision += 1
-		let current = revision
-		let traits = environment.snapshot
-		let (header, picker, snapshot, accent) = withObservationTracking {
-			let selection = model.selection
-			let tab = DynamicsPrimaryTab(selection: selection)
-			let header = DynamicsPageHeader(
-				activeTab: tab, showsCompose: account.loggedIn && DynamicsPageHeader.inlineCompose(
-					idiom: page.traitCollection.userInterfaceIdiom, regular: traits.horizontalSizeClass == .regular
-				),
-				tags: account.loggedIn && tab == .all && author.mid == nil ? groups.tags : [],
-				selectedTag: groups.selectedTag, loading: groups.isLoadingMembers,
-				showsSort: account.loggedIn && tab == .all,
-				sortOrder: people.sortOrder,
-				onSelectTab: { [weak self] in self?.selectTab($0) },
-				onSelectGroup: { [weak self] in self?.selectGroup($0) },
-				onSelectSort: { [weak self] in self?.people.sortOrder = $0 },
-				onCompose: { [weak page] in page?.compose() }
-			)
-			let picker = DynamicsFollowingPickerState(catalog: people, selectedMID: selection.authorMID)
-			let snapshot = DynamicsFeedSnapshot.make(
-				primaryTab: tab, tabSelection: selection, viewModel: model, peopleCatalog: people,
-				isAccessibilitySize: traits.dynamicTypeSize.isAccessibilityCategory
-			)
-			return (header, picker, snapshot, UIColor.biliAccent)
-		} onChange: { [weak self] in
-			Task { @MainActor in
-				guard let self, self.revision == current else { return }
-				self.render()
-			}
+	func suspend() {
+		binder.suspend()
+	}
+
+	func resume() {
+		syncObservation()
+		start()
+	}
+
+	private func syncObservation() {
+		guard let page, page.canRenderFeed, account == .capture() else {
+			binder.suspend()
+			return
 		}
+		if !binder.isActive {
+			binder.start(derive: { [unowned self] in
+				self.deriveState()
+			}, apply: { [weak self] state, _ in
+				self?.applyState(state)
+			})
+		} else if binder.isSuspended {
+			binder.resume(forceApply: true)
+		} else {
+			binder.invalidate(forceApply: true)
+		}
+	}
+
+	private func deriveState() -> RenderState {
+		let traits = environment.snapshot
 		let selection = model.selection
+		let tab = DynamicsPrimaryTab(selection: selection)
+		let idiom = page?.traitCollection.userInterfaceIdiom ?? .phone
+		let header = DynamicsPageHeader(
+			activeTab: tab, showsCompose: account.loggedIn && DynamicsPageHeader.inlineCompose(
+				idiom: idiom, regular: traits.horizontalSizeClass == .regular
+			),
+			tags: account.loggedIn && tab == .all && author.mid == nil ? groups.tags : [],
+			selectedTag: groups.selectedTag, loading: groups.isLoadingMembers,
+			showsSort: account.loggedIn && tab == .all,
+			sortOrder: people.sortOrder,
+			onSelectTab: { [weak self] in self?.selectTab($0) },
+			onSelectGroup: { [weak self] in self?.selectGroup($0) },
+			onSelectSort: { [weak self] in self?.people.sortOrder = $0 },
+			onCompose: { [weak page] in page?.compose() }
+		)
+		let picker = DynamicsFollowingPickerState(catalog: people, selectedMID: selection.authorMID)
+		let snapshot = DynamicsFeedSnapshot.make(
+			primaryTab: tab, tabSelection: selection, viewModel: model, peopleCatalog: people,
+			isAccessibilitySize: traits.dynamicTypeSize.isAccessibilityCategory
+		)
+		return RenderState(
+			header: header, picker: picker, snapshot: snapshot,
+			accent: UIColor.biliAccent, selection: selection,
+			reduceTransparency: traits.accessibilityReduceTransparency
+		)
+	}
+
+	private func applyState(_ state: RenderState) {
+		guard let page, page.canRenderFeed, account == .capture() else {
+			binder.suspend()
+			return
+		}
+		let selection = state.selection
 		let actions = actions(for: selection)
 		page.setRefresh(actions.onRefresh)
-		page.updateAccount(account, model: model, picker: picker)
-		page.render(header, accent: accent, reduceTransparency: traits.accessibilityReduceTransparency)
-		page.activeFeed?.update(snapshot: snapshot, interactionStore: model.interactions, actions: actions,
+		page.updateAccount(account, model: model, picker: state.picker)
+		page.render(state.header, accent: state.accent, reduceTransparency: state.reduceTransparency)
+		if PerformanceFixture.isEnabled { page.activeFeed?.collectionView.accessibilityIdentifier = "fixture.dynamics" }
+		page.activeFeed?.update(snapshot: state.snapshot, interactionStore: model.interactions, actions: actions,
 								onOpenURL: { [weak self] in self?.openURL($0, selection: selection) })
 		page.didFinishHostUpdate()
 	}
@@ -242,6 +283,7 @@ final class DynamicsPageSession {
 				return false
 			},
 			onNearEndAppear: {
+				guard !PerformanceFixture.isEnabled else { return }
 				Task { if account.isCurrent, model.selection == selection { await model.load() } }
 			},
 			onOpenPost: { coordinator.navigate(to: .momentDetail($0)) },
