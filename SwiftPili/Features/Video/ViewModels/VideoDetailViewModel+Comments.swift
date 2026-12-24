@@ -211,7 +211,7 @@ extension VideoDetailViewModel {
 				result, for: request, preparedAppend: preparedAppend, preparedTotal: preparedTotal
 			)
 		case .failure(let error):
-			guard !error.isCancellation else { return false }
+			guard !Task.isCancelled else { return false }
 			commentFeedback.failed(page: request.page)
 			if request.purpose == .acceptedPost { return false }
 			if request.purpose == .append {
@@ -246,7 +246,7 @@ extension VideoDetailViewModel {
 		let nextTotal = preparedTotal ?? result.page?.count ?? (request.purpose == .initial ? 0 : commentTotal)
 		if commentTotal != nextTotal { commentTotal = nextTotal }
 		commentPage = request.page + 1
-		commentsHaveMore = !(result.replies ?? []).isEmpty
+		commentsHaveMore = result.cursorIsEnd != true && !(result.replies ?? []).isEmpty
 		if commentsClosed { commentsClosed = false }
 		commentsLoadedAid = request.source.aid
 		commentFeedback.succeeded()

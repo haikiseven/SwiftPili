@@ -167,17 +167,19 @@ private final class PhotoTileView: UIView {
 		self.onRemove = onRemove
 		self.isInteractive = isEnabled
 
-		let url = URL(string: picture.imgSrc.httpsURL)
+		let scale = max(1, traitCollection.displayScale)
+		let px = CGSize(width: 56 * scale, height: 56 * scale)
+		let url = URL(string: picture.imgSrc.biliResized(toPixel: px, crop: true))
 		if currentURL != url {
 			currentURL = url
 			if let url {
-				let scale = max(1, traitCollection.displayScale)
 				imageButton.kf.setImage(
 					with: url,
 					for: .normal,
 					options: [
 						.processor(DownsamplingImageProcessor(size: CGSize(width: 56, height: 56))),
 						.scaleFactor(scale),
+						.onlyLoadFirstFrame,
 						.backgroundDecode,
 					]
 				)
@@ -342,7 +344,21 @@ final class CommentPhotoPreviewController: UIViewController {
 
 		if let url {
 			spinner.startAnimating()
-			imageView.kf.setImage(with: url) { [weak self] _ in
+			let scale = max(1, traitCollection.displayScale)
+			let previewBounds = view.bounds.size
+			let targetSize = CGSize(
+				width: max(previewBounds.width, 430),
+				height: max(previewBounds.height, 932)
+			)
+			imageView.kf.setImage(
+				with: url,
+				options: [
+					.processor(DownsamplingImageProcessor(size: targetSize)),
+					.scaleFactor(scale),
+					.onlyLoadFirstFrame,
+					.backgroundDecode,
+				]
+			) { [weak self] _ in
 				self?.spinner.stopAnimating()
 			}
 		}

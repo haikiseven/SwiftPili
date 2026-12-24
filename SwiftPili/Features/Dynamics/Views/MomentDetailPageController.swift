@@ -33,8 +33,13 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
 	private var environment = CommentFeedEnvironment()
 	private var linkState: ContentLinkStateKey?
 	private var reduceMotion = false
+	private struct RenderSnapshot {
+		let content: MomentDetailCollectionView
+		let menu: MenuState
+	}
+
 	private var onDismiss: (@MainActor () -> Void)?
-	private var revision = 0
+	private let renderBinder = ObservationBinder<RenderSnapshot?>()
 	private var stopped = false
 	var isCurrent: Bool { !stopped && account == .capture() }
 
@@ -70,6 +75,7 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		installNavigation()
+		if renderBinder.isSuspended { renderBinder.resume(forceApply: true) }
 		guard loadTask == nil, isCurrent else { return }
 		loadTask = Task { [model, dynamicId, account] in
 			guard !Task.isCancelled, account == .capture() else { return }
@@ -84,6 +90,12 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		installNavigation()
+		if renderBinder.isSuspended { renderBinder.resume(forceApply: true) }
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		renderBinder.suspend()
 	}
 
 	func update(environment: CommentFeedEnvironment, linkState: ContentLinkStateKey?,
@@ -152,31 +164,48 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
 	}
 
 	private func render() {
-		guard isCurrent, let coordinator = environment.coordinator else { return }
-		revision += 1
-		let current = revision
-		let (content, menu) = withObservationTracking {
-			let builder = MomentDetailContent(page: self, viewModel: model, dynamicId: dynamicId,
-											  composerState: composer, coordinator: coordinator, section: section,
-											  usesSplit: split != nil, traits: environment.snapshot, reduceMotion: reduceMotion,
-											  snapshotCache: snapshotCache)
-			return (builder.collection(), MenuState(body: model.copyableBodyText, mid: model.authorMid,
-													own: model.isOwnMoment, deleting: deletion != nil))
-		} onChange: { [weak self] in
-			Task { @MainActor in
-				guard let self, self.revision == current else { return }
-				self.render()
+		guard isCurrent, environment.coordinator != nil else { return }
+		if renderBinder.isActive {
+			if !renderBinder.isSuspended {
+				renderBinder.invalidate(forceApply: true)
 			}
+			return
 		}
-		let author = content.item?.modules?.moduleAuthor
-		principal.configure(authorMid: author?.mid, authorName: author?.name, authorFace: author?.face,
-							showsAuthor: showsAuthor) { [weak self] in self?.openProfile($0) }
-		if menu != menuState {
-			menuState = menu
-			more.menu = makeMenu(menu)
-		}
-		single?.apply(view: content, hostEnvironment: environment, linkState: linkState, externalBottomSafeAreaInset: 0)
-		split?.apply(content, environment: .init(linkState: linkState), feedEnvironment: environment)
+		renderBinder.start(derive: { [weak self] in
+			guard let self, self.isCurrent, let coordinator = self.environment.coordinator else { return nil }
+			let builder = MomentDetailContent(
+				page: self,
+				viewModel: self.model,
+				dynamicId: self.dynamicId,
+				composerState: self.composer,
+				coordinator: coordinator,
+				section: self.section,
+				usesSplit: self.split != nil,
+				traits: self.environment.snapshot,
+				reduceMotion: self.reduceMotion,
+				snapshotCache: self.snapshotCache
+			)
+			let menu = MenuState(
+				body: self.model.copyableBodyText,
+				mid: self.model.authorMid,
+				own: self.model.isOwnMoment,
+				deleting: self.deletion != nil
+			)
+			return RenderSnapshot(content: builder.collection(), menu: menu)
+		}, apply: { [weak self] snapshot, _ in
+			guard let self, let snapshot else { return }
+			let content = snapshot.content
+			let menu = snapshot.menu
+			let author = content.item?.modules?.moduleAuthor
+			self.principal.configure(authorMid: author?.mid, authorName: author?.name, authorFace: author?.face,
+									 showsAuthor: self.showsAuthor) { [weak self] in self?.openProfile($0) }
+			if menu != self.menuState {
+				self.menuState = menu
+				self.more.menu = self.makeMenu(menu)
+			}
+			self.single?.apply(view: content, hostEnvironment: self.environment, linkState: self.linkState, externalBottomSafeAreaInset: 0)
+			self.split?.apply(content, environment: .init(linkState: self.linkState), feedEnvironment: self.environment)
+		})
 	}
 
 	func selectSection(_ next: MomentDetailView.InteractionSection) {
@@ -321,6 +350,7 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
 
 	func teardown() {
 		stopped = true
+		renderBinder.stop()
 		detailLinks.deactivate()
 		environment.coordinator?.contentLinks.cancel(lifetimeID: detailLinks.id)
 		loadTask?.cancel()

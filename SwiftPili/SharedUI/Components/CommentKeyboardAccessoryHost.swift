@@ -180,8 +180,15 @@ enum CommentKeyboardAccessoryPresenter {
 		override func didMoveToWindow() {
 			super.didMoveToWindow()
 			if window == nil {
-				if overlayController?.mode != .modalPicker {
+				let keepsActivePicker = overlayController?.mode == .modalPicker
+					&& overlayController?.presentedViewController != nil
+				if !keepsActivePicker {
+					let wasPresented = isPresented
+					isPresented = false
 					dismissOverlay(animated: false, force: true)
+					if wasPresented {
+						dockSlot.onKeyboardWillHide?()
+					}
 				}
 			} else {
 				dockSlot.coordinator = self
@@ -207,7 +214,7 @@ enum CommentKeyboardAccessoryPresenter {
 
 			if isPresented {
 				syncColumnGeometry()
-				if !wasPresented || overlayController?.presentingViewController == nil {
+				if !wasPresented || overlayController?.isMountedInHost != true {
 					presentOverlayIfNeeded()
 				}
 			} else if wasPresented {
@@ -226,6 +233,11 @@ enum CommentKeyboardAccessoryPresenter {
 			overlayController?.unmountPanel(panel)
 		}
 
+		func forceDismissFromScrim() {
+			isPresented = false
+			dismissOverlay(animated: false, force: true)
+		}
+
 		func tearDown() {
 			isPresented = false
 			if dockSlot.coordinator === self {
@@ -241,17 +253,12 @@ enum CommentKeyboardAccessoryPresenter {
 			controller.overrideUserInterfaceStyle = preferredInterfaceStyle
 			controller.updateMaxWidth(currentMaxWidth)
 			controller.setKeyboardBackdropColor(backdropColor)
-			syncColumnGeometry()
+			controller.setScrimInteractive(true)
 			if let panel = dockSlot.panel {
 				controller.mountPanel(panel)
 			}
 
-			if controller.presentingViewController != nil {
-				controller.prepareForKeyboardPresentation()
-				return
-			}
-
-			guard let presenter = resolvePresenter(excluding: controller) else {
+			guard let host = resolveOverlayHost() else {
 				if !pendingPresentRetry {
 					pendingPresentRetry = true
 					DispatchQueue.main.async { [weak self] in
@@ -265,7 +272,17 @@ enum CommentKeyboardAccessoryPresenter {
 				return
 			}
 
-			presenter.present(controller, animated: false)
+			if controller.parent !== host || controller.viewIfLoaded?.superview !== host.view {
+				unmountOverlay(controller)
+				host.addChild(controller)
+				controller.view.frame = host.view.bounds
+				controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+				host.view.addSubview(controller.view)
+				controller.didMove(toParent: host)
+			} else {
+				host.view.bringSubviewToFront(controller.view)
+			}
+			syncColumnGeometry()
 			controller.prepareForKeyboardPresentation()
 		}
 
@@ -280,44 +297,67 @@ enum CommentKeyboardAccessoryPresenter {
 				} else if let self, self.overlayController !== controller {
 					return
 				}
-				controller.presentingViewController?.dismiss(animated: false)
+				self?.unmountOverlay(controller)
 			}
 		}
 
+		private func unmountOverlay(_ controller: CommentComposerOverlayController) {
+			if controller.presentedViewController != nil {
+				controller.dismiss(animated: false)
+			}
+			guard controller.parent != nil || controller.viewIfLoaded?.superview != nil else { return }
+			controller.willMove(toParent: nil)
+			controller.viewIfLoaded?.removeFromSuperview()
+			controller.removeFromParent()
+		}
+
 		private func makeOverlayController() -> CommentComposerOverlayController {
-			let vc = CommentComposerOverlayController(dockSlot: dockSlot)
-			vc.modalPresentationStyle = .overFullScreen
-			vc.modalTransitionStyle = .crossDissolve
-			vc.definesPresentationContext = true
-			return vc
+			CommentComposerOverlayController(dockSlot: dockSlot)
 		}
 
 		private func syncColumnGeometry() {
-			guard let window, let controller = overlayController, window.bounds.width > 0 else { return }
+			guard let controller = overlayController,
+				  let hostView = controller.viewIfLoaded?.superview ?? window,
+				  hostView.bounds.width > 0 else { return }
 			let span: (leading: CGFloat, width: CGFloat)
 			if bounds.width > 0 {
-				let rectInWindow = convert(bounds, to: window)
+				let rectInHost = convert(bounds, to: hostView)
 				span = CommentKeyboardAccessoryPolicy.resolvedHorizontalSpan(
-					anchorFrameInHost: rectInWindow,
-					hostBounds: window.bounds
+					anchorFrameInHost: rectInHost,
+					hostBounds: hostView.bounds
 				)
 			} else {
-				span = (0, window.bounds.width)
+				span = (0, hostView.bounds.width)
 			}
 			controller.updateColumnSpan(leading: span.leading, width: span.width)
 		}
 
-		private func resolvePresenter(excluding overlay: UIViewController) -> UIViewController? {
-			guard let window, var presenter = window.rootViewController else { return nil }
-			while let presented = presenter.presentedViewController {
-				if presented === overlay { return presenter }
-				if presented.isBeingDismissed || presented.isBeingPresented { return nil }
-				presenter = presented
+		/// Mount inside the enclosing route or sheet root VC instead of presenting a global
+		/// `.overFullScreen` modal on `window.rootViewController`, so navigation pushes and
+		/// edge-pop gestures stay unaffected and the overlay follows the route lifecycle.
+		private func resolveOverlayHost() -> UIViewController? {
+			var responder: UIResponder? = self
+			var nearest: UIViewController?
+			while let current = responder {
+				if let vc = current as? UIViewController {
+					nearest = vc
+					break
+				}
+				responder = current.next
 			}
-			guard presenter.viewIfLoaded?.window === window,
-				  !presenter.isBeingDismissed,
-				  !presenter.isBeingPresented else { return nil }
-			return presenter
+			guard var host = nearest else { return nil }
+			while let parent = host.parent {
+				if parent is UITabBarController || parent is UISplitViewController {
+					break
+				}
+				if let nav = parent as? UINavigationController, !(nav is CommentReplyNavigationController) {
+					break
+				}
+				host = parent
+			}
+			guard host.viewIfLoaded?.window === window,
+				  !host.isBeingDismissed else { return nil }
+			return host
 		}
 	}
 }
@@ -359,6 +399,7 @@ final class CommentComposerOverlayController: UIViewController {
 
 	let dockSlot: CommentComposerDockSlot
 	private(set) var mode: Mode = .hidden
+	var isMountedInHost: Bool { parent != nil && viewIfLoaded?.superview != nil }
 
 	private let scrimView = UIView()
 	private let columnContainer = PassthroughColumnView()
@@ -384,10 +425,9 @@ final class CommentComposerOverlayController: UIViewController {
 	private var transitionGeneration: UInt64 = 0
 	private nonisolated(unsafe) var keyboardTokens: [NSObjectProtocol] = []
 
-	// The presenter is not a child: UIKit would follow its presentation back to this overlay.
 	private func resolvedStatusBarOwner() -> UIViewController? {
-		var current = presentingViewController
-		while let next = current?.childForStatusBarStyle {
+		var current = parent ?? presentingViewController
+		while let next = current?.childForStatusBarStyle, next !== self {
 			current = next
 		}
 		return current
@@ -397,14 +437,14 @@ final class CommentComposerOverlayController: UIViewController {
 		resolvedStatusBarOwner()?.preferredStatusBarStyle ?? .default
 	}
 	override var prefersStatusBarHidden: Bool {
-		var current = presentingViewController
-		while let next = current?.childForStatusBarHidden {
+		var current = parent ?? presentingViewController
+		while let next = current?.childForStatusBarHidden, next !== self {
 			current = next
 		}
 		return current?.prefersStatusBarHidden ?? false
 	}
 	override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-		presentingViewController?.supportedInterfaceOrientations ?? .all
+		(parent ?? presentingViewController)?.supportedInterfaceOrientations ?? .all
 	}
 
 	init(dockSlot: CommentComposerDockSlot) {
@@ -496,12 +536,23 @@ final class CommentComposerOverlayController: UIViewController {
 		keyboardBackdrop.isHidden = backdropColor == nil || backdropHeightConstraint.constant < 1
 	}
 
+	func setScrimInteractive(_ interactive: Bool) {
+		guard isViewLoaded else { return }
+		view.isUserInteractionEnabled = interactive
+		scrimView.isHidden = !interactive
+		scrimView.isUserInteractionEnabled = interactive
+	}
+
 	@objc private func handleScrimTap() {
 		guard mode != .modalPicker else { return }
+		setScrimInteractive(false)
 		if let mountedPanel {
 			mountedPanel.requestCollapseFromOverlay()
 		} else {
 			dockSlot.onKeyboardWillHide?()
+		}
+		if mode != .hidden {
+			dockSlot.coordinator?.forceDismissFromScrim()
 		}
 	}
 
@@ -638,6 +689,7 @@ final class CommentComposerOverlayController: UIViewController {
 		transitionGeneration &+= 1
 		let generation = transitionGeneration
 		mode = .hidden
+		setScrimInteractive(false)
 		mountedPanel?.endEditing(true)
 		mountedPanel?.isUserInteractionEnabled = false
 		mountedEmoteView?.isUserInteractionEnabled = false
@@ -968,14 +1020,17 @@ final class CommentComposerOverlayController: UIViewController {
 		lastKnownKeyboardEndFrameInScreen = screenEndFrame
 
 		let endInWindow = window.convert(screenEndFrame, from: window.screen.coordinateSpace)
-		guard let overlap = CommentKeyboardAccessoryPolicy.resolvedKeyboardOverlap(
+		guard let windowOverlap = CommentKeyboardAccessoryPolicy.resolvedKeyboardOverlap(
 			endFrameInWindow: endInWindow,
 			windowBounds: window.bounds,
 			containerTopSafeArea: view.safeAreaInsets.top
 		) else { return }
+		let hostFrameInWindow = view.convert(view.bounds, to: window)
+		let bottomInsetFromWindow = max(0, window.bounds.maxY - hostFrameInWindow.maxY)
+		let overlap = max(0, windowOverlap - bottomInsetFromWindow)
 
-		if overlap > 0 {
-			dockSlot.recordKeyboardHeight(overlap, in: window)
+		if windowOverlap > 0 {
+			dockSlot.recordKeyboardHeight(windowOverlap, in: window)
 		}
 
 		let resolvedDuration = CommentKeyboardAccessoryPolicy.resolvedDuration(duration)

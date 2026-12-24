@@ -71,32 +71,51 @@ private extension ArticleReaderPageController {
 
 	func bindReader(cvid: Int, coordinator: AppCoordinator, animated: Bool,
 					values: AppServiceEnvironment, state: ArticleRouteState, nativeStack: Bool) {
-		refreshReader = { [weak self, weak coordinator] in
-			guard let self, let coordinator else { return }
-			self.readerRevision &+= 1
-			let revision = self.readerRevision
-			let (capture, content, scope, environment, title) = withObservationTracking {
-				let account = BlocklistManager.AccountSource.capture()
-				self.prepareReader(cvid: cvid, account: account)
-				let context = CommentFeedContext()
-				let capture = ArticleSourceCapture(
-					model: self.readerModel, requestedCvid: cvid, source: self.readerModel.source(for: cvid),
-					relationship: self.readerRelationship, presentation: self.readerPresentation,
-					coordinator: coordinator, accessibilitySize: values.dynamicTypeSize.isAccessibilitySize,
-					reduceTransparency: values.effectiveReduceTransparency, animated: animated
-				)
-				return (capture, Self.readerContent(capture, context: context), capture.authorScope,
-						context.environment(values, coordinator: coordinator), self.readerModel.header.title)
-			} onChange: { [weak self] in
-				Task { @MainActor in
-					self?.refreshIfCurrent(revision)
-				}
+		readerGeneration &+= 1
+		let generation = readerGeneration
+		prepareReader(cvid: cvid, account: BlocklistManager.AccountSource.capture())
+		var pending: (
+			account: BlocklistManager.AccountSource?,
+			capture: ArticleSourceCapture,
+			content: ArticleReaderContent?,
+			scope: DetailAuthorRelationship.Scope?,
+			environment: CommentFeedEnvironment,
+			title: String?
+		)?
+		readerBinder.start(derive: { [weak self, weak coordinator] in
+			guard let self, let coordinator else {
+				pending = nil
+				return
+			}
+			let account = BlocklistManager.AccountSource.capture()
+			let context = CommentFeedContext()
+			let capture = ArticleSourceCapture(
+				model: self.readerModel, requestedCvid: cvid, source: self.readerModel.source(for: cvid),
+				relationship: self.readerRelationship, presentation: self.readerPresentation,
+				coordinator: coordinator, accessibilitySize: values.dynamicTypeSize.isAccessibilitySize,
+				reduceTransparency: values.effectiveReduceTransparency, animated: animated
+			)
+			pending = (
+				account,
+				capture,
+				Self.readerContent(capture, context: context),
+				capture.authorScope,
+				context.environment(values, coordinator: coordinator),
+				self.readerModel.header.title
+			)
+		}, apply: { [weak self, weak coordinator] _, _ in
+			guard let self, let coordinator, let result = pending else { return }
+			pending = nil
+			if self.readerID != cvid || self.readerAccount != result.account {
+				self.prepareReader(cvid: cvid, account: result.account)
+				self.readerBinder.invalidate(forceApply: true)
+				return
 			}
 			self.parentLink = values.contentLinkContext
-			var scoped = environment
+			var scoped = result.environment
 			if nativeStack {
 				self.parentLink = self.readerLinkContext(parent: self.parentLink)
-				scoped.openURL = { [weak coordinator, origin = self.parentLink, upstream = environment.openURL,
+				scoped.openURL = { [weak coordinator, origin = self.parentLink, upstream = result.environment.openURL,
 									deferred = self.defersLinks] url in
 					guard let origin, origin.isCurrent(), let coordinator else { return }
 					if !deferred && BiliURLParser.handlesContent(url) {
@@ -106,15 +125,16 @@ private extension ArticleReaderPageController {
 					}
 				}
 			}
-			self.updateReader(capture, content: content, scope: scope, environment: scoped)
+			self.updateReader(result.capture, content: result.content, scope: result.scope, environment: scoped)
+			let presentation = result.capture.presentation
+			let title = result.title
 			// Publish only navigation metadata, outside the representable update.
-			Task { @MainActor [weak self, weak presentation = capture.presentation] in
-				guard self?.readerRevision == revision, let presentation,
+			Task { @MainActor [weak self, weak presentation] in
+				guard self?.readerGeneration == generation, let presentation,
 					  presentation.isCurrentAccount else { return }
 				state.update(cvid: cvid, title: title, presentation: presentation)
 			}
-		}
-		refreshReader?()
+		})
 	}
 
 	func updateReader(_ capture: ArticleSourceCapture, content: ArticleReaderContent?,
@@ -246,7 +266,8 @@ private extension ArticleReaderPageController {
 		guard !model.blocks.isEmpty else { return nil }
 		if model.commentsClosed {
 			return ArticleFooterFingerprint(
-				source: source, commentsClosed: true, isLoading: false, isEmpty: false, hasLoaded: true, failure: nil
+				source: source, receipt: model.commentListReceipt, commentsClosed: true,
+				isLoading: false, isEmpty: false, hasLoaded: true, failure: nil
 			)
 		}
 		guard !showsInitialSkeletons else { return nil }
@@ -254,6 +275,7 @@ private extension ArticleReaderPageController {
 		guard needsFeedback else { return nil }
 		return ArticleFooterFingerprint(
 			source: source,
+			receipt: model.commentListReceipt,
 			commentsClosed: false,
 			isLoading: model.isLoadingComments,
 			isEmpty: model.comments.isEmpty,
@@ -304,7 +326,7 @@ private extension ArticleReaderPageController {
 			},
 			onDelete: {
 				guard sourceIsCurrent(capture) else { return }
-				model.comments.removeAll { $0.rpid == comment.rpid }
+				model.removeComment(rpid: comment.rpid)
 			}
 		)
 	}
@@ -338,10 +360,10 @@ private extension ArticleReaderPageController {
 			feedback: model.commentFeedback, isLoading: model.isLoadingComments,
 			isEmpty: model.comments.isEmpty, retry: {
 				guard capture.isCurrent,
-					  let activeSource = source ?? model.source(for: requestedCvid),
-					  model.source(for: requestedCvid) == activeSource else { return }
+					  let activeSource = model.source(for: requestedCvid) else { return }
+				let liveReceipt = model.commentListReceipt
 				let request = model.commentFeedback.failure == .pagination
-					? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: activeSource)
+					? model.prepareMoreComments(from: liveReceipt) : model.prepareCommentRefresh(from: activeSource)
 				if let request { Task { await model.performCommentRequest(request) } }
 			}
 		)
@@ -570,6 +592,7 @@ private struct ArticleCommentRowFingerprint: Hashable, Sendable {
 
 private struct ArticleFooterFingerprint: Hashable, Sendable {
 	let source: ArticleReaderViewModel.SourceReceipt?
+	let receipt: ArticleReaderViewModel.CommentListReceipt?
 	let commentsClosed, isLoading, isEmpty, hasLoaded: Bool
 	let failure: CommentLoadFeedback.Failure?
 }
@@ -634,7 +657,7 @@ private extension ArticleReaderPageController {
 			&& model.comments.isEmpty
 			&& (model.isLoadingComments
 				|| (!model.commentFeedback.hasLoaded && model.commentFeedback.failure == nil && model.isLoading))
-		let visibleComments = CommentAIFilterEngine.shared.visibleComments(
+		let visibleComments = CommentDisplayPipeline.visibleComments(
 			from: model.comments,
 			upMid: model.info?.mid
 		)
@@ -689,7 +712,7 @@ private extension ArticleReaderPageController {
 		return ArticleReaderContent(
 			article: articleHeaderItems(capture: capture),
 			inlineHeading: model.blocks.isEmpty ? nil : inlineHeading(total: model.commentTotal),
-			comments: context.filtered(commentConfiguration(capture: capture)),
+			comments: commentConfiguration(capture: capture),
 			composer: composerVisible ? articleComposer(capture) : nil,
 			total: model.commentTotal,
 			sort: model.commentsClosed || capture.source == nil ? nil : model.commentSort,

@@ -69,8 +69,8 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
 	var readerModel = ArticleReaderViewModel()
 	var readerRelationship = DetailAuthorRelationship()
 	var readerPresentation = ArticleCommentPresentation(account: nil)
-	var readerRevision: UInt64 = 0
-	var refreshReader: (@MainActor () -> Void)?
+	let readerBinder = ObservationBinder<Void>()
+	var readerGeneration: UInt64 = 0
 	var readerAccount: BlocklistManager.AccountSource?
 	var readerScope: DetailAuthorRelationship.Scope?
 	var readerTask: Task<Void, Never>?
@@ -128,11 +128,6 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
 
 	func openURL(_ url: URL) { environment.openURL?(url) }
 
-	func refreshIfCurrent(_ revision: UInt64) {
-		guard readerRevision == revision else { return }
-		refreshReader?()
-	}
-
 	func prepareReader(cvid: Int, account: BlocklistManager.AccountSource?) {
 		guard readerID != cvid || readerAccount != account else { return }
 		pendingReadingAnchor = nil
@@ -162,8 +157,15 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
 					   isCurrent: @escaping @MainActor @Sendable () -> Bool,
 					   onDismiss: @escaping () -> Void) -> Bool {
 		guard thread == nil, web == nil, isCurrent(), let app = environment.coordinator else { return false }
-		let presentation = ArticleThreadPresentation(target: target, upMid: upMid, animated: animated,
-													app: app, isCurrent: isCurrent, sheet: threadSheet)
+		let presentation = ArticleThreadPresentation(
+			target: target,
+			retainedStore: readerModel.threadStore(for: target),
+			upMid: upMid,
+			animated: animated,
+			app: app,
+			isCurrent: isCurrent,
+			sheet: threadSheet
+		)
 		presentation.update(environment, parent: parentLink, defersLinks: defersLinks)
 		guard threadSheet.present(presentation.page, from: self, form: false, detents: [.large()], cleanup: {
 			[weak self, presentation] in
@@ -212,11 +214,18 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		installTypography()
+		if readerBinder.isSuspended { readerBinder.resume(forceApply: true) }
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		installTypography()
+		if readerBinder.isSuspended { readerBinder.resume(forceApply: true) }
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		readerBinder.suspend()
 	}
 
 	private func installTypography() {
@@ -419,11 +428,11 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
 	}
 
 	func tearDown() {
-		readerRevision &+= 1
+		readerGeneration &+= 1
+		readerBinder.stop()
 		readerLinks.invalidate()
 		parentLink = nil
 		environment = CommentFeedEnvironment()
-		refreshReader = nil
 		readerPresentation.page = nil
 		readerTask?.cancel()
 		authorTask?.cancel()
@@ -451,31 +460,32 @@ private final class ArticleThreadPresentation {
 	private weak var sheet: PageNavigationSheet?
 	private let app: AppCoordinator
 	private let content: CommentThreadContent
+	private let closeItem: UIBarButtonItem
+	private let feedbackBinder = ObservationBinder<Void>()
 	private weak var alert: UIAlertController?
-	private var active = true
 	private let notice = NativeToastView(effect: nil)
 	private let undo = UIButton(type: .system)
 
-	init(target: CommentThreadTarget, upMid: Int?, animated: Bool, app: AppCoordinator,
-		 isCurrent: @escaping @MainActor @Sendable () -> Bool, sheet: PageNavigationSheet) {
+	init(target: CommentThreadTarget, retainedStore: CommentThreadStore, upMid: Int?, animated: Bool,
+		 app: AppCoordinator, isCurrent: @escaping @MainActor @Sendable () -> Bool, sheet: PageNavigationSheet) {
 		self.app = app
 		self.sheet = sheet
+		closeItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak sheet] _ in
+			sheet?.dismiss()
+		})
 		content = CommentThreadContent(
-			thread: CommentThreadStore(), threadContext: .init(oid: target.oid, root: target.root, type: target.type),
-			highlightRpid: target.highlightRpid, upMid: upMid,
+			thread: retainedStore, threadContext: .init(oid: target.oid, root: target.root, type: target.type),
+			highlightRpid: target.highlightRpid, upMid: upMid, isStandalonePage: false,
 			onAvatarTap: { [weak sheet, weak app] mid in
 				guard isCurrent() else { return }
-				sheet?.dismiss()
-				app?.navigate(to: .userSpace(mid))
+				sheet?.dismissThen { app?.navigate(to: .userSpace(mid)) }
 			}, isNavigationCurrent: isCurrent, animated: animated
 		)
 		page.title = String(localized: "Thread")
 		page.navigationItem.largeTitleDisplayMode = .never
 		page.edgesForExtendedLayout = .bottom
 		page.view.backgroundColor = .systemGroupedBackground
-		page.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction {
-			[weak sheet] _ in sheet?.dismiss()
-		})
+		page.navigationItem.leftBarButtonItem = closeItem
 		let feedback = UIStackView(arrangedSubviews: [notice, undo])
 		feedback.axis = .vertical
 		feedback.alignment = .center
@@ -510,13 +520,23 @@ private final class ArticleThreadPresentation {
 	}
 
 	func observeFeedback() {
-		guard active else { return }
+		feedbackBinder.start(derive: { [app] in
+			let notices = AppNoticeCenter.shared
+			_ = app.contentLinks.presentation
+			_ = notices.message
+			_ = notices.alert
+			_ = ContentFilterUndoToastCenter.shared.currentToast
+		}, apply: { [weak self] _, _ in
+			self?.applyFeedback()
+		})
+	}
+
+	private func applyFeedback() {
 		let notices = AppNoticeCenter.shared
-		let (link, message, error, toast) = withObservationTracking {
-			(app.contentLinks.presentation, notices.message, notices.alert, ContentFilterUndoToastCenter.shared.currentToast)
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observeFeedback() }
-		}
+		let link = app.contentLinks.presentation
+		let message = notices.message
+		let error = notices.alert
+		let toast = ContentFilterUndoToastCenter.shared.currentToast
 		notice.isHidden = message == nil
 		notice.configure(message)
 		undo.isHidden = toast == nil
@@ -528,7 +548,7 @@ private final class ArticleThreadPresentation {
 			config.cornerStyle = .capsule
 			undo.configuration = config
 		}
-		page.navigationItem.leftBarButtonItem = nil
+		page.navigationItem.leftBarButtonItem = closeItem
 		guard let link, link.scopeID == links.id else {
 			alert?.dismiss(animated: false)
 			if let error, page.presentedViewController == nil, page.view.window != nil {
@@ -570,7 +590,7 @@ private final class ArticleThreadPresentation {
 	}
 
 	func tearDown() {
-		active = false
+		feedbackBinder.stop()
 		links.deactivate()
 		app.contentLinks.cancel(lifetimeID: links.id)
 		page.tearDown()

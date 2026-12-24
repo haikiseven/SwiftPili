@@ -144,14 +144,9 @@ extension MomentDetailCollectionView {
 	private func companionItems() -> [UIKitCommentFeedItem] {
 		switch input.section {
 		case .comments:
-			let filters = LocalContentFilterStore.shared
 			let extra = AnyHashableSendable(input.commentContext)
-			return comments.compactMap { comment in
-				if !filters.collapseFilteredComments,
-				   filters.shouldHideCommentCompletely(mid: comment.mid, content: comment.content.displayMessage) {
-					return nil
-				}
-				return UIKitCommentFeedItem(comment: comment, extraFingerprint: extra,
+			return comments.map { comment in
+				UIKitCommentFeedItem(comment: comment, extraFingerprint: extra,
 											nativeRow: { [actions] in actions.makeCommentRow(comment) })
 			}
 		case .forwards:

@@ -96,6 +96,8 @@ extension UIKitCommentFeedViewController {
 	) {
 		guard let dataSource else { return }
 		let oldSnapshot = dataSource.snapshot()
+		let trace = FeedPerformanceSignposts.start("CommentSnapshot")
+		defer { FeedPerformanceSignposts.finish("CommentSnapshot", trace) }
 		guard let snapshot = buildSnapshot(
 				  currentSnapshot: oldSnapshot,
 				  reconfigureKeys: reconfigureKeys,
@@ -185,6 +187,46 @@ extension UIKitCommentFeedViewController {
 	) -> NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>? {
 		if !reconfigureAll, reconfigureKeys.isEmpty, snapshotStructureMatches(currentSnapshot) {
 			return nil
+		}
+		if !reconfigureAll, !orderedItemIDs.isEmpty,
+		   currentSnapshot.sectionIdentifiers.contains(.items) {
+			let existingItems = currentSnapshot.itemIdentifiers(inSection: .items)
+			if !existingItems.isEmpty, orderedItemIDs.count > existingItems.count,
+			   existingItems.first == .item(orderedItemIDs[0]),
+			   existingItems.last == .item(orderedItemIDs[existingItems.count - 1]) {
+				let headersMatch: Bool
+				if usesBlockSections {
+					let existingBlocks = currentSnapshot.sectionIdentifiers.compactMap {
+						if case .block(let id) = $0 { return id }
+						return nil
+					}
+					headersMatch = !currentSnapshot.sectionIdentifiers.contains(.header) && existingBlocks == orderedHeaderIDs
+				} else if orderedHeaderIDs.isEmpty {
+					headersMatch = currentSnapshot.sectionIdentifiers.first == .items
+				} else {
+					headersMatch = currentSnapshot.sectionIdentifiers.contains(.header)
+						&& currentSnapshot.itemIdentifiers(inSection: .header) == orderedHeaderIDs.map { .header($0) }
+				}
+				if headersMatch, zip(existingItems, orderedItemIDs.prefix(existingItems.count)).allSatisfy({ $0 == .item($1) }) {
+					var next = currentSnapshot
+					let appended = orderedItemIDs.dropFirst(existingItems.count).map { CommentFeedCellKey.item($0) }
+					next.appendItems(appended, toSection: .items)
+					let hadFooter = next.sectionIdentifiers.contains(.footer)
+					if config.hasFooter && !hadFooter {
+						next.appendSections([.footer])
+						next.appendItems([.footer], toSection: .footer)
+					} else if !config.hasFooter && hadFooter {
+						next.deleteSections([.footer])
+					}
+					var seen: Set<CommentFeedCellKey> = []
+					let targets = reconfigureKeys.filter {
+						currentSnapshot.indexOfItem($0) != nil && next.indexOfItem($0) != nil && seen.insert($0).inserted
+					}
+					next.reloadItems(targets.filter(reloadKeys.contains))
+					next.reconfigureItems(targets.filter { !reloadKeys.contains($0) })
+					return next
+				}
+			}
 		}
 		var snapshot = NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>()
 		if usesBlockSections {
@@ -418,6 +460,7 @@ extension UIKitCommentFeedViewController {
 					else { UIApplication.shared.open(url) }
 				},
 				openProfile: { [weak self] mid in
+					(self?.parent as? CommentFeedPageController)?.collapseComposerUnconditionally()
 					if Int(row.comment.member.mid) == mid {
 						UserSpaceSeedCache.seedProfile(
 							mid: mid, name: row.comment.member.uname, face: row.comment.member.avatar

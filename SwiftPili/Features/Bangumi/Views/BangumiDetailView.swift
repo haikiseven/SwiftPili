@@ -213,13 +213,13 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
-		refresh()
+		resumeRouteObservation()
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		DuoAdaptiveStatusBarController.shared.register(host: self)
-		refresh()
+		resumeRouteObservation()
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
@@ -255,10 +255,21 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 		refresh()
 	}
 
+	private func resumeRouteObservation() {
+		guard input != nil else { return }
+		if routeBinder.isSuspended {
+			routeBinder.resume(forceApply: true)
+		} else {
+			refresh()
+		}
+	}
+
 	private func refresh() {
 		guard input != nil else { return }
-		if routeBinder.isObserving {
-			routeBinder.invalidate(forceApply: true)
+		if routeBinder.isActive {
+			if !routeBinder.isSuspended {
+				routeBinder.invalidate(forceApply: true)
+			}
 			return
 		}
 		routeBinder.start(
@@ -618,6 +629,7 @@ private struct BangumiPageConfiguration {
 				CommentReplyDestination(
 					target: target, header: .init(isWideLayout: isWide, anchors: replyPresentation.anchors,
 												 onBack: closeCommentThread, onClose: closeComments),
+					retainedStore: viewModel.threadStore(for: target),
 					isCurrent: {
 						isActiveBangumiRoute && activeSeasonId == season && source?.aid == target.oid
 							&& viewModel.currentCommentSource == source
@@ -671,10 +683,16 @@ private struct BangumiPageConfiguration {
 		let source = model.commentListSource
 		let requestSource = model.currentCommentSource
 		let receipt = model.commentListReceipt
-		let footer = commentFooter(model: model, requestSource: requestSource, receipt: receipt)
+		let feedItems = commentFeedItems(model: model, source: source)
+		let footer = commentFooter(
+			model: model,
+			requestSource: requestSource,
+			receipt: receipt,
+			visibleCount: feedItems.count
+		)
 		let config = UIKitCommentFeedConfiguration(
 			headerItems: commentHeaderItems(isWide: isWide, model: model, source: requestSource),
-			items: commentFeedItems(model: model, source: source),
+			items: feedItems,
 			nativeFooter: footer.native,
 			footerFingerprint: footer.fingerprint,
 			skeletonCount: isEmptyInitialCommentLoad(model: model) ? 6 : 0,
@@ -704,17 +722,25 @@ private struct BangumiPageConfiguration {
 		)
 		let season = activeSeasonId
 		let episode = model.selectedEpisodeId
-		let composer = showsCommentInput ? model.commentComposer.configuration(
-			bezelAware: !isWide, reduceTransparency: reduceTransparency, animated: !motion.reducesGeometry,
-			isCurrent: {
-				viewModel === model && activeSeasonId == season && model.selectedEpisodeId == episode
-					&& requestSource != nil && model.currentCommentSource == requestSource && isInlineCommentInputEligible
-			}, isVisible: { showsCommentInput && isWide == isWideLayout }
-		) { request in
-			let rpid = await model.postComment(message: request.message, root: request.target,
-											   parent: request.target, pictures: request.pictures)
-			return rpid == nil ? .failed(nil) : .accepted
-		} : nil
+		func composer() -> CommentFeedPageController.Composer? {
+			guard showsCommentInput else { return nil }
+			return model.commentComposer.configuration(
+				bezelAware: !isWide, reduceTransparency: reduceTransparency, animated: !motion.reducesGeometry,
+				isCurrent: {
+					viewModel === model && activeSeasonId == season && model.selectedEpisodeId == episode
+						&& requestSource != nil && model.currentCommentSource == requestSource && isInlineCommentInputEligible
+				}, isVisible: { showsCommentInput && isWide == isWideLayout }
+			) { request in
+				var failure: (CommentSendFailure, BiliError?)?
+				let rpid = await model.postComment(message: request.message, root: request.target,
+												   parent: request.target, pictures: request.pictures) { kind, err in
+					failure = (kind, err)
+				}
+				if rpid != nil { return .accepted }
+				if let failure { return .sendFailed(failure.0, failure.1) }
+				return .failed(nil)
+			}
+		}
 		return CommentReplyRoot(config: config, header: isWide ? nil : commentSurfaceHeader, composer: composer) {
 			source != nil && model.currentCommentSource == source && showThread == nil
 		}
@@ -772,7 +798,7 @@ private struct BangumiPageConfiguration {
 			sourceRevision: source?.revision,
 			sort: model.commentSort
 		))
-		let visibleComments = CommentAIFilterEngine.shared.visibleComments(from: model.comments, upMid: nil)
+		let visibleComments = CommentDisplayPipeline.visibleComments(from: model.comments, upMid: nil)
 		return visibleComments.map { comment in
 			UIKitCommentFeedItem(comment: comment, extraFingerprint: extra, nativeRow: {
 				commentRow(comment, source: source)
@@ -783,7 +809,8 @@ private struct BangumiPageConfiguration {
 	private func commentFooter(
 		model: BangumiViewModel,
 		requestSource: BangumiViewModel.CommentListSource?,
-		receipt: BangumiViewModel.CommentListReceipt?
+		receipt: BangumiViewModel.CommentListReceipt?,
+		visibleCount: Int
 	) -> (native: (@MainActor () -> UIView)?, fingerprint: AnyHashableSendable?) {
 		if model.season == nil {
 			guard let error = model.error, !model.isLoading else { return (nil, nil) }
@@ -803,24 +830,48 @@ private struct BangumiPageConfiguration {
 			return ({ CommentLoadFeedbackView.closed(top: 58) }, AnyHashableSendable(BangumiCommentFooterFingerprint.closed))
 		}
 		if isEmptyInitialCommentLoad(model: model) { return (nil, nil) }
-		if !model.isLoadingComments, model.commentFeedback.failure == nil, !model.comments.isEmpty {
+		let needsFilterMore = CommentDisplayPipeline.shouldShowFilterLoadMore(
+			rawCount: model.comments.count,
+			visibleCount: visibleCount,
+			closed: model.commentsClosed,
+			hasMore: model.commentsHaveMore,
+			isLoading: model.isLoadingComments
+		) && receipt != nil
+		if !model.isLoadingComments, model.commentFeedback.failure == nil, !model.comments.isEmpty, !needsFilterMore {
+			if visibleCount == 0 {
+				return (
+					{ CommentLoadFeedbackView.closed("No visible comments", symbol: "line.3.horizontal.decrease.circle", top: 76) },
+					AnyHashableSendable(BangumiCommentFooterFingerprint.filteredEmpty)
+				)
+			}
 			return (nil, nil)
 		}
 		let feedbackView = CommentLoadFeedbackView(
 			feedback: model.commentFeedback,
 			isLoading: model.isLoadingComments,
-			isEmpty: model.comments.isEmpty
+			isEmpty: model.comments.isEmpty,
+			hasMore: model.commentsHaveMore,
+			showsMoreButton: needsFilterMore
 		) {
 			guard viewModel === model else { return }
-			model.retryComments(source: requestSource, receipt: receipt)
+			let liveSource = model.currentCommentSource
+			let liveReceipt = model.commentListReceipt
+			if needsFilterMore, let request = model.prepareMoreComments(from: liveReceipt) {
+				model.startCommentRequest(request)
+			} else {
+				model.retryComments(source: liveSource, receipt: liveReceipt)
+			}
 		}
 		let fingerprint = BangumiCommentFooterFingerprint.feedback(
 			hasLoaded: model.commentFeedback.hasLoaded,
 			failureCode: BangumiCommentFooterFingerprint.failureCode(model.commentFeedback.failure),
 			isLoading: model.isLoadingComments,
 			isEmpty: model.comments.isEmpty,
+			hasMore: model.commentsHaveMore,
+			showsMoreButton: needsFilterMore,
 			sourceAid: requestSource?.aid,
-			sourceRevision: requestSource?.revision
+			sourceRevision: requestSource?.revision,
+			receiptLineage: receipt?.lineage
 		)
 		return ({ feedbackView.makeView() }, AnyHashableSendable(fingerprint))
 	}
@@ -892,13 +943,17 @@ private struct BangumiCommentRowFingerprint: Hashable, Sendable {
 private enum BangumiCommentFooterFingerprint: Hashable, Sendable {
 	case seasonError(Int, String)
 	case closed
+	case filteredEmpty
 	case feedback(
 		hasLoaded: Bool,
 		failureCode: Int?,
 		isLoading: Bool,
 		isEmpty: Bool,
+		hasMore: Bool,
+		showsMoreButton: Bool,
 		sourceAid: Int?,
-		sourceRevision: UInt64?
+		sourceRevision: UInt64?,
+		receiptLineage: UUID?
 	)
 
 	static func failureCode(_ failure: CommentLoadFeedback.Failure?) -> Int? {

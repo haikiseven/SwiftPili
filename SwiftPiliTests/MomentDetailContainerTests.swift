@@ -199,6 +199,9 @@ struct MomentDetailContainerTests {
 			#expect(abs(list.convert(list.bounds, to: nav.view).minY - top) < 1)
 			#expect(abs(rect.minY - top - max(0, AppSpacing.xs - delta)) < 1)
 			if #available(iOS 26.0, *) { #expect(list.topEdgeEffect.isHidden) }
+			// Let the reveal and scroll-edge effects settle before the visual comparison.
+			CATransaction.flush()
+			try await Task.sleep(for: .milliseconds(450))
 			let snap = UIGraphicsImageRenderer(size: CGSize(width: nav.view.bounds.width, height: top + 190), format: format).image {
 				_ = $0
 				nav.view.drawHierarchy(in: nav.view.bounds, afterScreenUpdates: true)

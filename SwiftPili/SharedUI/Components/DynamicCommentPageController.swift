@@ -17,10 +17,19 @@ final class DynamicCommentPageController: CommentFeedPageController {
 		}
 	}
 
+	private struct Snapshot {
+		let presentation: Presentation
+		let items: [UIKitCommentFeedItem]
+		let visible: Bool
+	}
+
 	let state: DynamicCommentPageState
 	private var session: DynamicCommentSession { state.session }
 	private(set) var actions: DynamicCommentPageState.Actions?
-	private var revision: UInt64 = 0
+	private let feedBinder = ObservationBinder<Snapshot?>()
+	private var currentUpMid: Int?
+	private var currentAnimated = false
+	private var currentEnvironment = CommentFeedEnvironment()
 	private let preview = CommentPagePreview()
 	var isCurrent: Bool { session.owns(self) }
 
@@ -46,9 +55,23 @@ final class DynamicCommentPageController: CommentFeedPageController {
 		return message
 	}
 
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		if feedBinder.isSuspended {
+			feedBinder.resume(forceApply: true)
+		}
+		state.resumeComposerObservation()
+	}
+
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		if isCurrent { session.start() }
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		feedBinder.suspend()
+		state.suspendComposerObservation()
 	}
 
 	func showPreview(_ item: ImagePreviewItem) {
@@ -59,22 +82,32 @@ final class DynamicCommentPageController: CommentFeedPageController {
 	func update(upMid: Int?, animated: Bool, environment: CommentFeedEnvironment, actions: DynamicCommentPageState.Actions) {
 		guard isCurrent else { return }
 		self.actions = actions
-		revision &+= 1
-		let current = revision
-		let (presentation, items, visible) = withObservationTracking {
-			(Presentation(session), state.feedItems(upMid: upMid, page: self), state.canCompose)
-		} onChange: { [weak self] in
-			Task { @MainActor in
-				guard let self, self.revision == current, let actions = self.actions else { return }
-				self.update(upMid: upMid, animated: animated, environment: self.feed.hostEnvironment, actions: actions)
+		currentUpMid = upMid
+		currentAnimated = animated
+		currentEnvironment = environment
+		if feedBinder.isActive {
+			if !feedBinder.isSuspended {
+				feedBinder.invalidate(forceApply: true)
 			}
+			return
 		}
-		let composer = state.observeComposer(self, snapshot: environment.snapshot, animated: animated)
-		apply(presentation, items: items, composerVisible: visible, environment: environment,
-			  anchors: state.replies.presentation.anchors, composer: composer) { [weak self] in
-			guard let self, self.isCurrent, self.state.replies.target == nil else { return }
-			self.actions?.close()
-		}
+		feedBinder.start(derive: { [weak self] in
+			guard let self, self.isCurrent else { return nil }
+			return Snapshot(
+				presentation: Presentation(self.session),
+				items: self.state.feedItems(upMid: self.currentUpMid, page: self),
+				visible: self.state.canCompose
+			)
+		}, apply: { [weak self] snapshot, _ in
+			guard let self, let snapshot, self.isCurrent else { return }
+			let env = self.currentEnvironment
+			let composer = self.state.observeComposer(self, snapshot: env.snapshot, animated: self.currentAnimated)
+			self.apply(snapshot.presentation, items: snapshot.items, composerVisible: snapshot.visible,
+					   environment: env, anchors: self.state.replies.presentation.anchors, composer: composer) { [weak self] in
+				guard let self, self.isCurrent, self.state.replies.target == nil else { return }
+				self.actions?.close()
+			}
+		})
 	}
 
 	func apply(_ state: Presentation, items: [UIKitCommentFeedItem], composerVisible: Bool, environment: CommentFeedEnvironment,
@@ -111,7 +144,7 @@ final class DynamicCommentPageController: CommentFeedPageController {
 	}
 
 	override func tearDown() {
-		revision &+= 1
+		feedBinder.stop()
 		actions = nil
 		state.detach(self)
 		preview.dismiss()

@@ -69,6 +69,8 @@ class CommentFeedPageController: UIViewController {
 	}
 	private var threadLoader: CommentThreadLoader?
 	private var visible = false
+	private let rootComposer = ObservationBinder<Composer?>()
+	private var rootCovered = false
 	private var suppliedBottomInset: CGFloat = 0
 	private var bottomInset: CGFloat { resolvedBottomInset(for: feed.config) }
 
@@ -89,12 +91,21 @@ class CommentFeedPageController: UIViewController {
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		visible = true
+		rootCovered = false
+		rootComposer.resume()
 		threadLoader?.start()
+	}
+
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		collapseComposerUnconditionally()
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
 		visible = false
+		rootCovered = true
+		rootComposer.suspend()
 		threadLoader?.stop()
 		updateThreadPresentation()
 	}
@@ -113,7 +124,9 @@ class CommentFeedPageController: UIViewController {
 		dismissArea.translatesAutoresizingMaskIntoConstraints = false
 		dismissArea.isHidden = true
 		dismissArea.isAccessibilityElement = false
-		dismissArea.addAction(UIAction { [weak self] _ in self?.onDismissComposer?() }, for: .touchUpInside)
+		dismissArea.addAction(UIAction { [weak self] _ in
+			self?.collapseComposerUnconditionally()
+		}, for: .touchUpInside)
 		view.addSubview(dismissArea)
 		NSLayoutConstraint.activate([
 			bodyView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -125,6 +138,18 @@ class CommentFeedPageController: UIViewController {
 			dismissArea.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor),
 		])
 		if feed.parent === self { feed.didMove(toParent: self) }
+	}
+
+	func bindRootComposer(style: UIUserInterfaceStyle, _ derive: @escaping () -> Composer?) -> Composer? {
+		var first: Composer?
+		var initial = true
+		rootComposer.start(initiallySuspended: rootCovered, derive: derive, apply: { [weak self] value, _ in
+			if initial { first = value }
+			else { self?.applyComposer(value, style: style) }
+		})
+		initial = false
+		defer { first = nil }
+		return first
 	}
 
 	func apply(config: UIKitCommentFeedConfiguration, environment: CommentFeedEnvironment,
@@ -147,6 +172,14 @@ class CommentFeedPageController: UIViewController {
 		render(config, environment: environment, locating: locating)
 		updateToast(toast, animated: !environment.snapshot.accessibilityReduceMotion)
 		applyComposer(composer, style: environment.snapshot.colorScheme)
+	}
+
+	func collapseComposerUnconditionally() {
+		dismissArea.isHidden = true
+		view.endEditing(true)
+		let dismiss = onDismissComposer
+		onDismissComposer = nil
+		dismiss?()
 	}
 
 	func applyComposer(_ composer: Composer?, style: UIUserInterfaceStyle) {
@@ -354,6 +387,7 @@ class CommentFeedPageController: UIViewController {
 	}
 
 	func tearDown() {
+		rootComposer.stop()
 		updateToast(nil, animated: false)
 		updateComposer(nil, style: .unspecified)
 		visible = false

@@ -87,10 +87,11 @@ struct ArticleReaderPageTests {
 
 	@Test func tearDownCancelsReaderTasks() {
 		let page = ArticleReaderPageController()
-		let revision = page.readerRevision
+		let generation = page.readerGeneration
 		var refreshes = 0
-		page.refreshReader = { refreshes += 1 }
-		page.refreshIfCurrent(revision)
+		page.readerBinder.start(derive: {}, apply: { _, _ in refreshes += 1 })
+		#expect(refreshes == 1)
+		#expect(page.readerBinder.isActive)
 		let reader = Task { @MainActor in await Task.yield() }
 		let author = Task { @MainActor in await Task.yield() }
 		page.readerID = 42
@@ -99,10 +100,10 @@ struct ArticleReaderPageTests {
 
 		page.tearDown()
 
-		page.refreshIfCurrent(revision)
+		page.readerBinder.invalidate(forceApply: true)
 		#expect(refreshes == 1)
-		#expect(page.readerRevision != revision)
-		#expect(page.refreshReader == nil)
+		#expect(!page.readerBinder.isActive)
+		#expect(page.readerGeneration != generation)
 		#expect(reader.isCancelled)
 		#expect(author.isCancelled)
 		#expect(page.readerTask == nil)

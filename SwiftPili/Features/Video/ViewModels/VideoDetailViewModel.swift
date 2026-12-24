@@ -148,7 +148,7 @@ final class VideoDetailViewModel {
 		var hasLoadedRelated: Bool
 	}
 
-	private var loadedID: VideoID?
+	var loadedID: VideoID?
 
 	func matchesLoadedVideo(_ id: VideoID) -> Bool {
 		loadedID == id && videoInfo != nil
@@ -693,16 +693,35 @@ final class VideoDetailViewModel {
 				&& player.error == nil
 				&& player.unavailability == nil
 				&& !player.terminalOpenFailure
+			let speculativePlayURL: PlayerViewModel.SpeculativePlayURL?
 			let resumeMetadata: ServerResumeMetadata
 			if offlineStart != nil {
+				speculativePlayURL = nil
 				resumeMetadata = .noHistory
 			} else if isLiveMiniPlayerReturn || isAlreadyPlayingTargetVOD {
 				PlayerLog.log(
 					"[VideoDetailVM] skipping serverResumePoint for live session " +
 					"aid=\(info.aid) cid=\(initialCid)"
 				)
+				speculativePlayURL = nil
 				resumeMetadata = .noHistory
 			} else {
+				let speculatedQuality = PlayerViewModel.preferredQuality
+				let aidForSpec = info.aid
+				let cidForSpec = initialCid
+				speculativePlayURL = PlayerViewModel.SpeculativePlayURL(
+					aid: aidForSpec,
+					cid: cidForSpec,
+					quality: speculatedQuality,
+					task: Task {
+						try? await VideoAPI.getPlayURL(
+							aid: aidForSpec,
+							cid: cidForSpec,
+							quality: speculatedQuality,
+							fnval: 4048
+						)
+					}
+				)
 				resumeMetadata = await PlayerViewModel.serverResumeMetadata(
 					aid: info.aid,
 					cid: initialCid,
@@ -711,6 +730,7 @@ final class VideoDetailViewModel {
 				)
 			}
 			guard ownsCurrentLoad(request, lease: lease) else {
+				speculativePlayURL?.task.cancel()
 				StartupTrace.abort("stale-page-request", token: traceToken)
 				return false
 			}
@@ -735,6 +755,7 @@ final class VideoDetailViewModel {
 					)
 				} else {
 					guard case .load(let rawResumeAt) = resumeMetadata.lookup.loadDecision() else {
+						speculativePlayURL?.task.cancel()
 						StartupTrace.abort("resume-lookup-cancelled", token: traceToken)
 						PlayerLog.log(
 							"[VideoDetailVM] load aborted — resume lookup cancelled aid=\(info.aid) cid=\(initialCid)"
@@ -840,6 +861,13 @@ final class VideoDetailViewModel {
 						?? info.dimension?.effectiveAspectRatio
 						?? self.initialAspectRatioHint
 					let targetCid = effectiveCid
+					let matchedPrefetch: PlayerViewModel.SpeculativePlayURL?
+					if let speculativePlayURL, speculativePlayURL.cid == targetCid {
+						matchedPrefetch = speculativePlayURL
+					} else {
+						speculativePlayURL?.task.cancel()
+						matchedPrefetch = nil
+					}
 					installInteractiveBranchHandler()
 					StartupTrace.mark("resume-point-ready", token: traceToken)
 					await PlayerViewModel.shared.loadVOD(
@@ -858,11 +886,13 @@ final class VideoDetailViewModel {
 								&& self.partAdmission.admits(initialPartBaseline)
 								&& self.currentCid == targetCid
 								&& self.partSwitchInFlight == nil
-						}
+						},
+						prefetchedPlayURL: matchedPrefetch
 					)
 					offlineStart?.watchOpening(player: player, lease: lease)
 				}
 			} else {
+				speculativePlayURL?.task.cancel()
 				StartupTrace.abort("superseded-by-part-switch", token: traceToken)
 				let cidDesc = self.currentCid ?? -1
 				PlayerLog.log(
@@ -1292,13 +1322,36 @@ final class VideoDetailViewModel {
 	func revokeLoadForRouteDeparture() {
 		retireRetainedPlayback(reason: "route-departed")
 		if isLoading {
+			let previousSource = commentMetadataSource
+			let previousReceipt = commentListReceipt
 			loadAdmission.revoke()
 			commentUpload.retire()
-			commentRevocationWitness = commentMetadataSource.map {
-				CommentRevocationWitness(source: $0, generation: loadAdmission.currentRequest)
-			}
 			retireCommentRequests()
 			isLoading = false
+			// Keep the comment source alive for the already-loaded video so returning from a
+			// pushed route (or tapping "Load comments" / pull-to-refresh) never hits a dead nil source.
+			if let previousSource,
+			   previousSource.videoID == loadedID,
+			   previousSource.aid == videoInfo?.aid {
+				let refreshed = CommentSource(
+					videoID: previousSource.videoID,
+					aid: previousSource.aid,
+					generation: commentSourceGeneration
+				)
+				commentMetadataSource = refreshed
+				commentRevocationWitness = nil
+				if let previousReceipt, previousReceipt.source == previousSource {
+					commentListReceipt = CommentListReceipt(
+						source: refreshed,
+						sort: previousReceipt.sort,
+						lineage: previousReceipt.lineage
+					)
+				}
+			} else {
+				commentRevocationWitness = previousSource.map {
+					CommentRevocationWitness(source: $0, generation: loadAdmission.currentRequest)
+				}
+			}
 			if let token = startupTraceToken {
 				StartupTrace.abort("route-departed", token: token)
 			}

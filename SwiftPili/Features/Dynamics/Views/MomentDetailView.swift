@@ -132,7 +132,7 @@ struct MomentDetailContent {
 	}
 
 	private var visibleComments: [CommentResult.CommentItem] {
-		CommentAIFilterEngine.shared.visibleComments(
+		CommentDisplayPipeline.visibleComments(
 			from: viewModel.comments,
 			upMid: viewModel.authorMid
 		)
@@ -218,7 +218,9 @@ struct MomentDetailContent {
 				loading: viewModel.isLoadingComments,
 				empty: viewModel.comments.isEmpty,
 				loaded: viewModel.commentFeedback.hasLoaded,
-				failure: viewModel.commentFeedback.failure
+				failure: viewModel.commentFeedback.failure,
+				source: viewModel.readyCommentSource,
+				lineage: viewModel.commentListLineage
 			))
 		case .forwards:
 			let hasFooter = viewModel.isLoadingForwards
@@ -443,10 +445,9 @@ struct MomentDetailContent {
 			feedback: viewModel.commentFeedback, isLoading: viewModel.isLoadingComments,
 			isEmpty: viewModel.comments.isEmpty, retry: {
 				Task {
-					let activeSource = source ?? viewModel.readyCommentSource
-					guard let activeSource, viewModel.readyCommentSource == activeSource else { return }
+					guard let activeSource = viewModel.readyCommentSource else { return }
 					if viewModel.commentFeedback.failure == .pagination,
-					   viewModel.commentListLineage == lineage {
+					   viewModel.commentListLineage != nil {
 						await viewModel.loadMoreComments()
 					} else {
 						await viewModel.refreshComments(from: activeSource)

@@ -32,6 +32,44 @@ struct CommentPresentationTests {
 		#expect(lists.allSatisfy { $0.updates == 1 })
 	}
 
+	@Test func paginationReconfiguresTheOldLastDividerAndPreservesReadingWhenFiltered() async throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let controller = UIKitCommentFeedViewController()
+		window.rootViewController = controller
+		window.isHidden = false
+		defer { controller.tearDown(); window.isHidden = true }
+		let rows = PerformanceFixture.makeCommentItems(count: 60).map { comment in
+			UIKitCommentFeedItem(comment: comment, nativeRow: {
+				CommentRowView(comment: comment, bypassContentFilter: true)
+			})
+		}
+		func show(_ items: [UIKitCommentFeedItem], footer: Bool) {
+			var config = UIKitCommentFeedConfiguration(items: items, showsItemDividers: true)
+			if footer { config.nativeFooter = { UIView() } }
+			controller.apply(config: config, environment: .init(), externalBottomSafeAreaInset: 0)
+			window.layoutIfNeeded()
+			controller.collectionView.layoutIfNeeded()
+		}
+		show(Array(rows.prefix(30)), footer: true)
+		let list = controller.collectionView
+		let source = try #require(controller.dataSource)
+		let last = try #require(source.indexPath(for: .item(rows[29].id)))
+		list.scrollToItem(at: last, at: .bottom, animated: false)
+		list.layoutIfNeeded()
+		let cell = try #require(list.cellForItem(at: last))
+		show(rows, footer: false)
+		#expect(list.numberOfSections == 1 && list.numberOfItems(inSection: 0) == 60)
+		#expect(list.cellForItem(at: last) === cell)
+		#expect((cell.contentConfiguration as? NativeCommentCellConfiguration)?.divider == true)
+		let anchor = try #require(controller.captureReadingAnchor())
+		let next = try #require(anchor.fallbackIDs.first)
+		show(rows.filter { $0.id != anchor.id }, footer: false)
+		for _ in 0..<50 where controller.readingAnchor != nil { await Task.yield() }
+		list.layoutIfNeeded()
+		#expect(controller.captureReadingAnchor()?.id == next)
+	}
+
 	@Test func leadingEdgeDistinguishesZoomAndPanInBothDirections() {
 		for rtl in [false, true] {
 			func accepts(_ gesture: CommentPresentationPop, inset: CGFloat, speed: CGFloat = 100) -> Bool {

@@ -41,12 +41,12 @@ struct CommentReplyRoot {
 	}
 
 	init(config: UIKitCommentFeedConfiguration, header: CommentSheetListHeader? = nil,
-		 composer: CommentFeedPageController.Composer? = nil, toast: ToastMessage? = nil,
+		 composer: @escaping () -> CommentFeedPageController.Composer? = { nil }, toast: ToastMessage? = nil,
 		 linksCurrent: @escaping @MainActor @Sendable () -> Bool) {
-		let filtered = CommentFeedContext().filtered(config)
 		self.init(make: { CommentFeedPageController() }, linksCurrent: linksCurrent) { page, environment in
-			page.apply(config: filtered, environment: environment, header: header.map(CommentFeedPageController.Header.sheet),
-					   locating: false, bottomInset: 0, composer: composer, toast: toast)
+			let editor = page.bindRootComposer(style: environment.snapshot.colorScheme, composer)
+			page.apply(config: config, environment: environment, header: header.map(CommentFeedPageController.Header.sheet),
+					   locating: false, bottomInset: 0, composer: editor, toast: toast)
 		}
 	}
 }
@@ -63,7 +63,7 @@ struct CommentReplyDestination {
 	var openLink: ((URL, ContentLinkContext) -> Void)?
 }
 
-private typealias ReplyZoomContext = UIViewController.Transition.ZoomSourceViewProviderContext
+private extension CommentReplyStack {}
 
 extension CommentReplyStack {
 	@MainActor
@@ -94,8 +94,6 @@ extension CommentReplyStack {
 		private var hasCommittedPop = false
 		private var isRetired = false
 		private var pendingAction: (destination: ObjectIdentifier, perform: @MainActor () -> Void)?
-
-		private var rootVisibility: CommentReplyRootVisibility?
 
 		func update(
 			navigation: UINavigationController, intent: CommentZoomPresentation,
@@ -146,13 +144,13 @@ extension CommentReplyStack {
 			}
 			let origin = parentLink?.joining(rootContext, presentsFeedback: false) ?? rootContext
 			root.update(controller, linkEnvironment(origin: origin, handoff: root.openLink))
-			let rootVisible = destination == nil && self.destination == nil
-			controller.view.isUserInteractionEnabled = rootVisible
-			controller.view.accessibilityElementsHidden = !rootVisible
 			if self.root == nil {
 				self.root = controller
 				navigation.setViewControllers([controller], animated: false)
 			}
+			let rootVisible = navigation.topViewController === controller
+			controller.view.isUserInteractionEnabled = rootVisible
+			controller.view.accessibilityElementsHidden = !rootVisible
 			reconcile()
 		}
 
@@ -168,6 +166,8 @@ extension CommentReplyStack {
 				destination = controller
 				isProgrammaticPop = false
 				isTransitioning = true
+				root.view.isUserInteractionEnabled = false
+				root.view.accessibilityElementsHidden = true
 				navigation.pushViewController(
 					controller, animated: animated
 				)
@@ -360,34 +360,6 @@ extension CommentReplyStack {
 			controller.view.backgroundColor = commentReplyDestinationSurface(
 				ownsKeyboardSafeArea: ownsKeyboardSafeArea
 			)
-			guard ownsKeyboardSafeArea else { return controller }
-			let options = UIViewController.Transition.ZoomOptions()
-			options.dimmingColor = .clear
-			let origin = CommentZoomTouchOrigin(anchors: anchors)
-			controller.view.addGestureRecognizer(origin)
-			options.interactiveDismissShouldBegin = { [weak self, weak origin, weak controller] context in
-				guard let self, !self.reducesMotion else { return false }
-				if origin?.permitsDismissal == true, context.velocity.dy > abs(context.velocity.dx) {
-					return true
-				}
-				guard let view = controller?.viewIfLoaded else { return false }
-				return CommentPresentationPop.zoom.startsAtLeadingEdge(
-					x: context.location.x, width: view.bounds.width,
-					isRTL: view.effectiveUserInterfaceLayoutDirection == .rightToLeft,
-					velocityX: context.velocity.dx, velocityY: context.velocity.dy
-				)
-			}
-			if !reducesMotion, let sourceController = root, let source = anchors.transitionSource,
-			   source.isDescendant(of: sourceController.view) {
-				let sourceRoot = sourceController
-				let provider: (ReplyZoomContext) -> UIView? = { [weak anchors, weak sourceRoot] context in
-					guard let source = anchors?.transitionSource, let sourceRoot,
-						  context.sourceViewController === sourceRoot,
-						  source.isDescendant(of: sourceRoot.view) else { return nil }
-					return source
-				}
-				controller.preferredTransition = .zoom(options: options, sourceViewProvider: provider)
-			}
 			return controller
 		}
 
@@ -399,9 +371,7 @@ extension CommentReplyStack {
 		) -> (any UIViewControllerAnimatedTransitioning)? {
 			guard !isRetired, navigationController === navigation,
 				  !ownsKeyboardSafeArea,
-				  operation == .push || operation == .pop,
-				  fromVC.preferredTransition == nil,
-				  toVC.preferredTransition == nil else {
+				  operation == .push || operation == .pop else {
 				return nil
 			}
 			let interaction = embeddedPopInteraction
@@ -437,11 +407,9 @@ extension CommentReplyStack {
 					self.restoreCancelledPop()
 				}
 			}
-			coordinateRootVisibility(in: navigationController, showing: viewController, animated: animated)
 		}
 
 		private func restoreCancelledPop() {
-			restoreRootVisibility()
 			embeddedPopInteraction = nil
 			transitionTarget = nil
 			isProgrammaticPop = false
@@ -450,83 +418,11 @@ extension CommentReplyStack {
 			Task { @MainActor [weak self] in self?.reconcile() }
 		}
 
-		private func coordinateRootVisibility(
-			in navigation: UINavigationController, showing controller: UIViewController, animated: Bool
-		) {
-			guard let transition = navigation.transitionCoordinator else {
-				restoreRootVisibility()
-				return
-			}
-			let transitionID = ObjectIdentifier(transition)
-			if rootVisibility?.transitionID == transitionID { return }
-			restoreRootVisibility()
-			guard ownsKeyboardSafeArea, animated, !reducesMotion, let root, let destination,
-				  let fromController = transition.viewController(forKey: .from),
-				  let toController = transition.viewController(forKey: .to), toController === controller,
-				  (fromController === root && toController === destination)
-					|| (fromController === destination && toController === root),
-				  let view = root.viewIfLoaded else { return }
-			let revealsRoot = toController === root
-			if destination.preferredTransition != nil,
-			   view.mask == nil,
-			   let source = intent?.anchors.transitionSource,
-			   source.isDescendant(of: view) {
-				installZoomRootMask(
-					in: transition, transitionID: transitionID, view: view, revealsRoot: revealsRoot
-				)
-				return
-			}
-		}
-
-		private func installZoomRootMask(
-			in transition: UIViewControllerTransitionCoordinator,
-			transitionID: ObjectIdentifier,
-			view: UIView,
-			revealsRoot: Bool
-		) {
-			let bounds = view.bounds
-			guard bounds.origin.x.isFinite, bounds.origin.y.isFinite,
-				  bounds.width.isFinite, bounds.height.isFinite,
-				  !bounds.isEmpty else { return }
-			let mask = UIView(frame: bounds)
-			mask.backgroundColor = .white
-			mask.alpha = 0
-			let visibility = CommentReplyRootVisibility(
-				transitionID: transitionID, view: view, mask: mask, originalMask: view.mask
-			)
-			rootVisibility = visibility
-			let queued = transition.animateAlongsideTransition(in: mask, animation: { [weak self] _ in
-				guard let self, self.rootVisibility?.id == visibility.id else { return }
-				guard visibility.view.mask === visibility.originalMask else {
-					self.restoreRootVisibility(id: visibility.id)
-					return
-				}
-				UIView.performWithoutAnimation {
-					visibility.mask.alpha = 0
-					visibility.view.mask = visibility.mask
-				}
-				if revealsRoot { visibility.mask.alpha = 1 }
-			}, completion: { [weak self] _ in
-				self?.restoreRootVisibility(id: visibility.id)
-			})
-			if !queued { restoreRootVisibility(id: visibility.id) }
-		}
-
-		private func restoreRootVisibility(id: UUID? = nil) {
-			root?.viewIfLoaded?.alpha = 1
-			guard let visibility = rootVisibility,
-				  id == nil || visibility.id == id else { return }
-			rootVisibility = nil
-			if visibility.view.mask === visibility.mask {
-				UIView.performWithoutAnimation { visibility.view.mask = visibility.originalMask }
-			}
-		}
-
 		func navigationController(
 			_ navigationController: UINavigationController,
 			didShow viewController: UIViewController, animated: Bool
 		) {
-			guard !isRetired, navigationController === navigation, let intent else { return }
+			guard !isRetired, navigationController === navigation else { return }
 			if let destination, viewController === destination,
 			   let root, transitionTarget == ObjectIdentifier(root) {
 				restoreCancelledPop()
@@ -536,20 +432,21 @@ extension CommentReplyStack {
 			transitionTarget = nil
 			embeddedPopInteraction = nil
 			if let destination, viewController === destination {
+				root?.view.isUserInteractionEnabled = false
+				root?.view.accessibilityElementsHidden = true
 				isProgrammaticPop = false
 				reconcile()
 				return
 			}
 			if viewController === root {
-				// Guarantee root is never left masked to alpha 0 if an interactive zoom transition
-				// completion callback was skipped or raced.
-				restoreRootVisibility()
+				root?.view.isUserInteractionEnabled = true
+				root?.view.accessibilityElementsHidden = false
 			}
 			guard viewController === root, let destination,
 				  !navigationController.viewControllers.contains(where: { $0 === destination }) else { return }
 			// Some system transitions only report completion through didShow.
 			commitPop()
-			let reopen = intent.isPresented
+			let reopen = intent?.isPresented == true
 			let action = !reopen && pendingAction?.destination == ObjectIdentifier(destination)
 				? pendingAction?.perform : nil
 			cancelPendingAction()
@@ -566,7 +463,7 @@ extension CommentReplyStack {
 				destinationContent = nil
 				root?.view.isUserInteractionEnabled = true
 				root?.view.accessibilityElementsHidden = false
-				intent.isPresented = false
+				intent?.isPresented = false
 				onDismissed?()
 				action?()
 			}
@@ -574,7 +471,6 @@ extension CommentReplyStack {
 
 		func retire() {
 			guard !isRetired else { return }
-			restoreRootVisibility()
 			isRetired = true
 			destinationSession?.end()
 			destinationSession = nil
@@ -599,14 +495,6 @@ extension CommentReplyStack {
 			navigation = nil
 		}
 	}
-}
-
-private struct CommentReplyRootVisibility {
-	let id = UUID()
-	let transitionID: ObjectIdentifier
-	let view: UIView
-	let mask: UIView
-	let originalMask: UIView?
 }
 
 @MainActor

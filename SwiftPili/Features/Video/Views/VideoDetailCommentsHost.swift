@@ -37,20 +37,8 @@ final class VideoCommentReadingPosition {
 	private func remember(lineage: UUID?) {
 		guard lineage != nil, lineage == self.lineage, let feed, feed.isViewLoaded,
 			  feed.readingAnchor == nil else { return }
-		let list = feed.collectionView
-		guard list.bounds.height > 0, list.bounds.width > 0 else { return }
-		let top = list.contentOffset.y + list.adjustedContentInset.top
-		guard top > 1 else {
-			anchor = nil
-			return
-		}
-		for path in list.indexPathsForVisibleItems.sorted() {
-			guard case .item(let id) = feed.dataSource?.itemIdentifier(for: path),
-				  let frame = list.layoutAttributesForItem(at: path)?.frame,
-				  frame.maxY > top, frame.height > 0 else { continue }
-			anchor = .init(id: id, fraction: max(0, top - frame.minY) / frame.height)
-			return
-		}
+		guard !feed.collectionView.isTracking, !feed.collectionView.isDecelerating else { return }
+		anchor = feed.captureReadingAnchor()
 	}
 
 	func restoredID(lineage: UUID?) -> AnyHashableSendable? {
@@ -69,11 +57,25 @@ final class VideoWideCommentsController: UIViewController {
 	private let replies = CommentReplyNavigationController()
 	private let links = ContentLinkLifetime()
 	private let feedback = ContentLinkFeedbackController()
+	private let panelBinder = ObservationBinder<Void>()
+	private var latestDetail: VideoDetailView?
 	private lazy var width = view.widthAnchor.constraint(equalToConstant: 0)
 	private var bottom: NSLayoutConstraint?
 	private var keyboard: NSLayoutConstraint?
 
 	private var panelEdges: (top: NSLayoutConstraint, trailing: NSLayoutConstraint)?
+
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		if panelBinder.isSuspended {
+			panelBinder.resume(forceApply: true)
+		}
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		panelBinder.suspend()
+	}
 
 	func updatePanelPosition() {
 		if let host = view.superview, let panelEdges {
@@ -110,45 +112,87 @@ final class VideoWideCommentsController: UIViewController {
 		replies.didMove(toParent: self)
 	}
 
+	private typealias PanelConfig = (content: CommentReplyContent, isStage: Bool, isKeyboardDocked: Bool)
+
 	func update(_ detail: VideoDetailView, animate: (@escaping () -> Void) -> Void) {
+		latestDetail = detail
 		updatePanelPosition()
-		let config = detail.wideCommentPanelConfiguration(model: detail.viewModel)
-		let env = detail.environment
-		let panelWidth = detail.stageGeometry.panelWidth
-		let visible = config.isStage
-		width.constant = panelWidth
-		if keyboard?.isActive != config.isKeyboardDocked {
-			keyboard?.isActive = false
-			bottom?.isActive = !config.isKeyboardDocked
-			keyboard?.isActive = config.isKeyboardDocked
+		var observedConfig: PanelConfig?
+		let applyObserved: @MainActor (PanelConfig, (@escaping () -> Void) -> Void) -> Void = {
+			[weak self] config, runAnimation in
+			guard let self, let current = self.latestDetail else { return }
+			let env = current.environment
+			let panelWidth = current.stageGeometry.panelWidth
+			let visible = config.isStage
+			self.width.constant = panelWidth
+			if self.keyboard?.isActive != config.isKeyboardDocked {
+				self.keyboard?.isActive = false
+				self.bottom?.isActive = !config.isKeyboardDocked
+				self.keyboard?.isActive = config.isKeyboardDocked
+			}
+			DetailCompanionPanel.style(self.view, cinematic: true, reduced: env.effectiveReduceTransparency)
+			self.replies.apply(CommentReplyStack(
+				content: config.content, reducesMotion: current.motion.reducesGeometry,
+				environment: CommentFeedContext().environment(env, coordinator: current.coordinator),
+				parentLink: env.contentLinkContext, defersLinks: env.contentLinkDefersToParent,
+				threadLinks: self.links, presentsThreadUndo: true
+			))
+			let interactive = visible && current.isActiveVideoRoute && !current.player.isFullscreenPresentationActive
+			if interactive, config.content.destination != nil {
+				self.feedback.mount(on: self, notices: env.appNoticeCenter ?? .shared,
+									links: current.coordinator.contentLinks, context: self.links.capture(), bottomPadding: 64)
+			} else { self.feedback.detach() }
+			if !interactive && self.view.isUserInteractionEnabled { self.view.endEditing(true) }
+			self.view.isUserInteractionEnabled = interactive
+			self.view.accessibilityElementsHidden = !interactive
+			let offset = panelWidth + DetailStageLayout.outerMargin * 2
+			let rtl = self.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+			let hidden = CGAffineTransform(translationX: rtl ? -offset : offset, y: 0)
+			let transform = visible || current.motion.reducesGeometry ? CGAffineTransform.identity : hidden
+			runAnimation { [weak self] in
+				guard let self else { return }
+				self.view.alpha = visible ? 1 : 0
+				self.view.transform = transform
+				self.view.superview?.layoutIfNeeded()
+			}
 		}
-		DetailCompanionPanel.style(view, cinematic: true, reduced: env.effectiveReduceTransparency)
-		replies.apply(CommentReplyStack(
-			content: config.content, reducesMotion: detail.motion.reducesGeometry,
-			environment: CommentFeedContext().environment(env, coordinator: detail.coordinator),
-			parentLink: env.contentLinkContext, defersLinks: env.contentLinkDefersToParent,
-			threadLinks: links, presentsThreadUndo: true
-		))
-		let interactive = visible && detail.isActiveVideoRoute && !detail.player.isFullscreenPresentationActive
-		if interactive, config.content.destination != nil {
-			feedback.mount(on: self, notices: env.appNoticeCenter ?? .shared,
-						   links: detail.coordinator.contentLinks, context: links.capture(), bottomPadding: 64)
-		} else { feedback.detach() }
-		if !interactive && view.isUserInteractionEnabled { view.endEditing(true) }
-		view.isUserInteractionEnabled = interactive
-		view.accessibilityElementsHidden = !interactive
-		let offset = panelWidth + DetailStageLayout.outerMargin * 2
-		let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
-		let hidden = CGAffineTransform(translationX: rtl ? -offset : offset, y: 0)
-		let transform = visible || detail.motion.reducesGeometry ? CGAffineTransform.identity : hidden
-		animate { [self] in
-			view.alpha = visible ? 1 : 0
-			view.transform = transform
-			view.superview?.layoutIfNeeded()
+		var initialRun = true
+		var initialConfig: PanelConfig?
+		panelBinder.start(derive: { [weak self] in
+			guard let self, let current = self.latestDetail else {
+				observedConfig = nil
+				return
+			}
+			let model = current.viewModel
+			_ = model.comments
+			_ = model.commentTotal
+			_ = model.commentFeedback
+			_ = model.commentsClosed
+			_ = model.commentsHaveMore
+			_ = model.commentSort
+			_ = model.isLoadingComments
+			_ = model.commentsAwaitingInitialResponse
+			_ = model.commentListReceipt
+			_ = model.currentCommentSource
+			observedConfig = current.wideCommentPanelConfiguration(model: model)
+		}, apply: { _, _ in
+			guard let config = observedConfig else { return }
+			observedConfig = nil
+			if initialRun {
+				initialConfig = config
+			} else {
+				applyObserved(config, { $0() })
+			}
+		})
+		initialRun = false
+		if let initialConfig {
+			applyObserved(initialConfig, animate)
 		}
 	}
 
 	func detach() {
+		panelBinder.stop()
+		latestDetail = nil
 		view.endEditing(true)
 		feedback.detach()
 		links.invalidate()
@@ -539,7 +583,7 @@ extension VideoDetailView {
 		let root = CommentReplyRoot(
 			config: config,
 			header: isWide ? nil : commentPageHeader(model: model),
-			composer: composer.configuration(reduceTransparency: commentReduceTransparency, animated: !motion.reducesGeometry),
+			composer: { composer.configuration(reduceTransparency: commentReduceTransparency, animated: !motion.reducesGeometry) },
 			toast: showsToast ? model.toast.flatMap { $0.style == .error ? nil : $0 } : nil,
 			linksCurrent: {
 				guard lifetime.isCurrent(), !player.isFullscreen, lifecycle.showThread == nil,
@@ -773,7 +817,7 @@ enum PortraitFullscreenCommentsSheet {
 		private var environment = AppServiceEnvironment()
 		private var noticeCenter: AppNoticeCenter?
 		private var shown = false
-		private var revision = 0
+		private let renderBinder = ObservationBinder<Void>()
 		private var retired = false
 
 		func mount(in parent: UIViewController, container: UIView) {
@@ -841,68 +885,97 @@ enum PortraitFullscreenCommentsSheet {
 		}
 
 		private func refresh() {
-			guard !retired, let client else { return }
-			revision &+= 1
-			let token = revision
-			withObservationTracking {
-				var values = environment
+			guard !retired, client != nil else { return }
+			if renderBinder.isActive {
+				renderBinder.invalidate(forceApply: true)
+				return
+			}
+			renderBinder.start(derive: { [weak self] in
+				guard let self, !self.retired, let client = self.client else { return }
+				_ = AccentStore.shared.contentTint
+				_ = client.isRouteActive()
+				_ = client.isContainerPresented
+				_ = client.isFeedActivated
+				_ = client.showThread
+				_ = client.replyPresentation.isPresented
+				_ = client.composer.isExpanded
+				_ = client.composer.presentation.isExpanded
+				_ = client.composer.focus.command
+				let model = client.model
+				_ = model.comments
+				_ = model.commentTotal
+				_ = model.commentFeedback
+				_ = model.commentsClosed
+				_ = model.commentsHaveMore
+				_ = model.commentSort
+				_ = model.isLoadingComments
+				_ = model.commentsAwaitingInitialResponse
+				_ = model.currentCommentSource
+				_ = model.commentListReceipt
+				_ = client.coordinator.contentLinks.presentation
+				_ = LocalContentFilterStore.shared.revision
+				_ = LocalContentFilterStore.shared.collapseFilteredComments
+				_ = BlocklistManager.shared.isEnabled
+				_ = BlocklistManager.shared.blockedMids.count
+				_ = CommentAIFilterEngine.shared.isEnabled
+				if CommentAIFilterEngine.shared.isEnabled {
+					_ = CommentAIFilterEngine.shared.refinementVersion
+				}
+			}, apply: { [weak self] _, _ in
+				guard let self, !self.retired, let client = self.client else { return }
+				var values = self.environment
 				let style: UIUserInterfaceStyle = values.colorScheme == .dark ? .dark : .light
-				controller.overrideUserInterfaceStyle = style
-				controller.view.tintColor = AccentStore.shared.contentTint.map { UIColor($0) }
-				let active = shown && controller.parent != nil && client.isRouteActive()
+				self.controller.overrideUserInterfaceStyle = style
+				self.controller.view.tintColor = AccentStore.shared.contentTint.map { UIColor($0) }
+				let active = self.shown && self.controller.parent != nil && client.isRouteActive()
 				if active {
-					if !linksActive {
-						rootLinks.activate()
-						linksActive = true
+					if !self.linksActive {
+						self.rootLinks.activate()
+						self.linksActive = true
 					}
-					let scope = rootLinks.capture().guarded(by: {
+					let scope = self.rootLinks.capture().guarded(by: {
 						client.isContainerPresented && client.isRouteActive()
 					})
-					let origin = environment.contentLinkContext?.joining(scope, presentsFeedback: true) ?? scope
+					let origin = self.environment.contentLinkContext?.joining(scope, presentsFeedback: true) ?? scope
 					values.contentLinkContext = origin
-					let upstream = environment.openURL
+					let upstream = self.environment.openURL
 					let links = client.coordinator.contentLinks
-					let lifetimeID = rootLinks.id
+					let lifetimeID = self.rootLinks.id
 					values.openURL = OpenURLAction { url in
 						guard origin.isCurrent() else { return .discarded }
 						links.cancel(lifetimeID: lifetimeID)
 						upstream(url)
 						return .handled
 					}
-				} else if linksActive {
-					endLinks()
+				} else if self.linksActive {
+					self.endLinks()
 				}
-				session.render(client, in: controller, values: values,
-							   style: style,
-							   reduceMotion: environment.effectiveReduceMotion)
-				guard active, controller.parent != nil, client.isContainerPresented, client.isFeedActivated,
+				self.session.render(client, in: self.controller, values: values,
+									style: style,
+									reduceMotion: self.environment.effectiveReduceMotion)
+				guard active, self.controller.parent != nil, client.isContainerPresented, client.isFeedActivated,
 					  let origin = values.contentLinkContext, origin.isCurrent() else {
-					if replyFeedback.parent != nil { replyFeedback.detach() }
-					feedback.update(nil)
+					if self.replyFeedback.parent != nil { self.replyFeedback.detach() }
+					self.feedback.update(nil)
 					return
 				}
 				if client.showThread != nil, client.replyPresentation.isPresented {
-					feedback.update(nil)
-					let thread = origin.joining(state.threadLinks.capture(), presentsFeedback: true)
-					replyFeedback.mount(on: controller, notices: Self.noticeCenterForPage(noticeCenter, values: values),
-										links: client.coordinator.contentLinks, context: thread, bottomPadding: 64)
+					self.feedback.update(nil)
+					let thread = origin.joining(self.state.threadLinks.capture(), presentsFeedback: true)
+					self.replyFeedback.mount(on: self.controller, notices: Self.noticeCenterForPage(self.noticeCenter, values: values),
+											 links: client.coordinator.contentLinks, context: thread, bottomPadding: 64)
 				} else {
-					if replyFeedback.parent != nil { replyFeedback.detach() }
-					feedback.update(ContentLinkFeedback(controller: client.coordinator.contentLinks,
-						scopeID: rootLinks.id, bottomPadding: 0, reducesMotion: client.reducesGeometry))
+					if self.replyFeedback.parent != nil { self.replyFeedback.detach() }
+					self.feedback.update(ContentLinkFeedback(controller: client.coordinator.contentLinks,
+						scopeID: self.rootLinks.id, bottomPadding: 0, reducesMotion: client.reducesGeometry))
 				}
-			} onChange: { [weak self] in
-				Task { @MainActor [weak self] in
-					guard let self, self.revision == token else { return }
-					self.refresh()
-				}
-			}
+			})
 		}
 
 		func tearDown() {
 			guard !retired else { return }
 			retired = true
-			revision &+= 1
+			renderBinder.stop()
 			shown = false
 			endLinks()
 			if feedback.parent != nil {
@@ -928,7 +1001,7 @@ enum PortraitFullscreenCommentsSheet {
 		private var activation: Task<Void, Never>?
 		private var cleanup: Task<Void, Never>?
 		private let highlight = VideoDetailErrorController.CommentHighlight()
-		private var previous: Signals?
+		private let signalsBinder = ObservationBinder<Signals?>()
 
 		struct Signals: Equatable {
 			let source: VideoDetailViewModel.CommentSource?
@@ -1025,32 +1098,35 @@ enum PortraitFullscreenCommentsSheet {
 		}
 
 		private func observe(_ token: UInt64) {
-			guard let page = current(token) else { return }
-			let signals = withObservationTracking {
-				Signals(source: page.model.currentCommentSource, count: page.model.commentTotal,
-						expanded: page.composer.isExpanded, seek: PlayerViewModel.shared.pendingSeekTarget)
-			} onChange: { [weak self] in
-				Task { @MainActor in self?.observe(token) }
-			}
-			let old = previous
-			previous = signals
-			if old == nil || old?.source != signals.source {
-				page.handleCommentSourceChange(signals.source)
-			}
-			guard page.isRouteActive() else { return }
-			signals.deliverChanges(from: old, expand: {
-				if page.isContainerPresented { page.portraitDrawer.setExpanded(true) }
-			}, notifyCount: { page.request.onCommentCountChanged() },
-			   seekChanged: page.handleObservedSeekTargetChange)
+			signalsBinder.start(derive: { [weak self] in
+				guard let page = self?.current(token) else { return nil }
+				return Signals(
+					source: page.model.currentCommentSource,
+					count: page.model.commentTotal,
+					expanded: page.composer.isExpanded,
+					seek: PlayerViewModel.shared.pendingSeekTarget
+				)
+			}, apply: { [weak self] signals, old in
+				guard let self, let signals, let page = self.current(token) else { return }
+				let previous = old ?? nil
+				if previous == nil || previous?.source != signals.source {
+					page.handleCommentSourceChange(signals.source)
+				}
+				guard page.isRouteActive() else { return }
+				signals.deliverChanges(from: previous, expand: {
+					if page.isContainerPresented { page.portraitDrawer.setExpanded(true) }
+				}, notifyCount: { page.request.onCommentCountChanged() },
+				   seekChanged: page.handleObservedSeekTargetChange)
+			})
 		}
 
 		func stop() {
 			guard let old = sheet else { return }
 			generation &+= 1
+			signalsBinder.stop()
 			activation?.cancel()
 			activation = nil
 			highlight.cancel()
-			previous = nil
 			sheet = nil
 			old.state.preview.dismiss()
 			old.commentLinkLifetime.invalidate()
@@ -1240,8 +1316,10 @@ fileprivate struct PortraitCommentPage {
 		let lifetime = commentLinkLifetime.capture()
 		var root = CommentReplyRoot(
 			config: list.configuration(cinematic: cinematic), header: portraitCommentSheetHeader(model: model),
-			composer: portraitComposerBar(model: model).configuration(reduceTransparency: reduceTransparency,
-																	  animated: !reducesGeometry),
+			composer: {
+				portraitComposerBar(model: model).configuration(reduceTransparency: reduceTransparency,
+																  animated: !reducesGeometry)
+			},
 			toast: model.toast.flatMap { $0.style == .error ? nil : $0 },
 			linksCurrent: { lifetime.isCurrent() && isContainerPresented && showThread == nil && validator() }
 		)

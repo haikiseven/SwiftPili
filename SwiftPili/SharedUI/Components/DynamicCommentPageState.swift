@@ -46,7 +46,9 @@ final class DynamicCommentNavigation {
 					target: target, header: .init(isWideLayout: false, anchors: replies.presentation.anchors,
 						onBack: { [replies] in if active() { replies.close() } },
 						onClose: { [weak self] in if active() { self?.page?.actions?.close() } }),
-					upMid: upMid, onAvatarTap: { [weak self] mid in
+					upMid: upMid,
+					retainedStore: self.page?.state.threadStore(for: target),
+					onAvatarTap: { [weak self] mid in
 						if active() { self?.page?.actions?.openProfile(mid) }
 					}, isCurrent: active
 				)
@@ -72,13 +74,38 @@ final class DynamicCommentPageState {
 	let session: DynamicCommentSession
 	let draft = SingleDraftCommentComposer()
 	private let navigation: DynamicCommentNavigation
+	private var threadStores: [CommentThreadTarget.Identity: CommentThreadStore] = [:]
+	private var threadStoreSession: UUID?
 	var replies: InlineCommentReplyState { navigation.replies }
 
+	func threadStore(for target: CommentThreadTarget) -> CommentThreadStore {
+		let currentSession = AuthManager.shared.sessionGeneration
+		if threadStoreSession != currentSession {
+			threadStores.removeAll()
+			threadStoreSession = currentSession
+		}
+		if let existing = threadStores[target.id] { return existing }
+		let store = CommentThreadStore()
+		threadStores[target.id] = store
+		return store
+	}
+
 	func detach(_ page: DynamicCommentPageController) {
+		composerBinder.stop()
 		navigation.detach(page)
 	}
 	private let isLoggedIn: () -> Bool
-	private var editorRevision: UInt64 = 0
+	private let composerBinder = ObservationBinder<CommentFeedPageController.Composer?>()
+
+	func suspendComposerObservation() {
+		composerBinder.suspend()
+	}
+
+	func resumeComposerObservation() {
+		if composerBinder.isSuspended {
+			composerBinder.resume(forceApply: true)
+		}
+	}
 
 	init(session: DynamicCommentSession, navigation: DynamicCommentNavigation = DynamicCommentNavigation(),
 		 isLoggedIn: @escaping () -> Bool = { AuthManager.shared.isLoggedIn }) {
@@ -108,8 +135,8 @@ final class DynamicCommentPageState {
 		let fingerprint = AnyHashableSendable(CommentListRowFingerprint(
 			upMid: upMid, oid: source.oid, type: source.type, sort: session.sort, lineage: lineage, composer: context
 		))
-		let visible = CommentAIFilterEngine.shared.visibleComments(from: session.comments, upMid: upMid)
-		return CommentFeedContext().filteredItems(visible.map { comment in
+		let visible = CommentDisplayPipeline.visibleComments(from: session.comments, upMid: upMid)
+		return visible.map { comment in
 			UIKitCommentFeedItem(comment: comment, extraFingerprint: fingerprint, nativeRow: { [self, weak page] in
 				let active = { [weak page] in
 					page?.isCurrent == true && self.rootActive && self.session.lineage == lineage
@@ -136,31 +163,40 @@ final class DynamicCommentPageState {
 					}
 				)
 			})
-		})
+		}
 	}
 
 	// Typing updates only the native dock. A new list or thread presentation supersedes the old observer.
 	func observeComposer(_ page: DynamicCommentPageController, snapshot: CommentFeedEnvironmentSnapshot,
 						 animated: Bool) -> CommentFeedPageController.Composer? {
-		editorRevision &+= 1
-		let revision = editorRevision
-		guard canCompose, replies.target == nil, let source = session.source else { return nil }
-		let context = draft.context
-		return withObservationTracking {
-			draft.configuration(bezelAware: false, reduceTransparency: snapshot.accessibilityReduceTransparency,
-								animated: animated, isCurrent: { [self, weak page] in
-									page?.isCurrent == true && canCompose && draft.context == context
-								},
-								isVisible: { [replies] in replies.target == nil }) { [self] request in
-				await post(request, to: source)
-			}
-		} onChange: { [weak self, weak page] in
-			Task { @MainActor in
-				guard let self, self.editorRevision == revision, let page, page.isCurrent, page.dock != nil else { return }
-				page.applyComposer(self.observeComposer(page, snapshot: snapshot, animated: animated),
-								   style: snapshot.colorScheme)
-			}
+		guard !composerBinder.isSuspended else { return nil }
+		guard canCompose, replies.target == nil, let source = session.source else {
+			composerBinder.stop()
+			return nil
 		}
+		let context = draft.context
+		var latest: CommentFeedPageController.Composer?
+		var isInitial = true
+		composerBinder.start(derive: { [weak self, weak page] in
+			guard let self, self.canCompose, self.replies.target == nil else { return nil }
+			return self.draft.configuration(
+				bezelAware: false,
+				reduceTransparency: snapshot.accessibilityReduceTransparency,
+				animated: animated,
+				isCurrent: { [self, weak page] in
+					page?.isCurrent == true && self.canCompose && self.draft.context == context
+				},
+				isVisible: { [replies = self.replies] in replies.target == nil }
+			) { [self] request in
+				await self.post(request, to: source)
+			}
+		}, apply: { [weak page] composer, _ in
+			latest = composer
+			guard !isInitial, let page, page.isCurrent, page.dock != nil else { return }
+			page.applyComposer(composer, style: snapshot.colorScheme)
+		})
+		isInitial = false
+		return latest
 	}
 
 	private func post(_ request: SingleDraftCommentComposer.Post, to source: Source) async -> SingleDraftCommentComposer.Outcome {
@@ -171,15 +207,16 @@ final class DynamicCommentPageState {
 				root: request.target, parent: request.target, pictures: request.pictures
 			)
 			guard !Task.isCancelled, canCompose else { return .failed(nil) }
-			if let rpid = result.rpid, rpid > 0 {
-				CommentVisibilityChecker.verifyAfterPosting(oid: source.oid, type: source.type, rpid: rpid,
-															root: request.target, verification: verification)
+			guard let rpid = result.rpid, rpid > 0 else {
+				return .sendFailed(.unconfirmed, nil)
 			}
+			CommentVisibilityChecker.verifyAfterPosting(oid: source.oid, type: source.type, rpid: rpid,
+														root: request.target, verification: verification)
 			guard let refresh = session.refresh() else { return .accepted }
 			Task { [weak self] in
 				await refresh.value
 				guard !refresh.isCancelled, let self, self.canCompose,
-					  let created = result.acceptedTopLevelReply(matching: result.rpid, root: request.target,
+					  let created = result.acceptedTopLevelReply(matching: rpid, root: request.target,
 																parent: request.target) else { return }
 				self.session.insertAccepted(created)
 			}
@@ -187,7 +224,7 @@ final class DynamicCommentPageState {
 		} catch {
 			guard !Task.isCancelled, !error.isCancellation else { return .failed(nil) }
 			PlayerLog.log("[DynamicComments] post failed: \(error)")
-			return .failed(String(format: String(localized: "Failed to post: %@"), error.localizedDescription))
+			return .sendFailed(CommentSendFailure(error), error)
 		}
 	}
 }

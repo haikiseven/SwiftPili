@@ -172,20 +172,12 @@ private enum VideoCommentVisibleFilterCache {
 		if lastKey == key {
 			return lastResult
 		}
-		let afterAI = aiHide
-			? aiEngine.visibleComments(from: comments, upMid: upMid)
-			: comments
-		let result: [CommentResult.CommentItem]
-		if !filterStore.collapseFilteredComments {
-			result = afterAI.filter {
-				!filterStore.shouldHideCommentCompletely(
-					mid: $0.mid,
-					content: $0.content.displayMessage
-				)
-			}
-		} else {
-			result = afterAI
-		}
+		let result = CommentDisplayPipeline.visibleComments(
+			from: comments,
+			upMid: upMid,
+			filterStore: filterStore,
+			aiEngine: aiEngine
+		)
 		lastKey = key
 		lastResult = result
 		return result
@@ -403,10 +395,10 @@ struct VideoDetailCommentList {
 			guard actions.isRouteActive(), actions.currentVideoID() == requestedID,
 				  model.hasCommentSource(for: requestedID),
 				  let activeSource = model.currentCommentSource else { return }
-			if let source, source != activeSource { return }
+			let currentReceipt = model.commentListReceipt
 			let appends = model.commentFeedback.failure == .pagination
-				|| (model.commentFeedback.failure == nil && receipt != nil && hasMore && !model.comments.isEmpty)
-			let request = appends ? model.prepareMoreComments(from: receipt) : model.prepareCommentRefresh(from: activeSource)
+				|| (model.commentFeedback.failure == nil && currentReceipt != nil && model.commentsHaveMore && !model.comments.isEmpty)
+			let request = appends ? model.prepareMoreComments(from: currentReceipt) : model.prepareCommentRefresh(from: activeSource)
 			if let request { Task { await model.performCommentRequest(request) } }
 		}
 		let fingerprint = VideoCommentFooterFingerprint.feedback(

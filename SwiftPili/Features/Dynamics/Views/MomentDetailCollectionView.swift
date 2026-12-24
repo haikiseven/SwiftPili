@@ -123,6 +123,8 @@ struct MomentDetailSnapshotInput: Equatable {
 		let empty: Bool
 		let loaded: Bool
 		let failure: CommentLoadFeedback.Failure?
+		let source: MomentDetailViewModel.CommentSourceReceipt?
+		let lineage: UUID?
 	}
 
 	struct ForwardsFooterState: Equatable, Hashable, Sendable {

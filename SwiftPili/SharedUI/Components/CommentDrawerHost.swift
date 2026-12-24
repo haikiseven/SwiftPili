@@ -7,15 +7,88 @@ final class CommentDrawerPassthroughView: UIView {
 	}
 }
 
+/// Shared lifecycle, reply-stack hosting, and spring transition base for compact and portrait
+/// fullscreen comment drawers.
 @MainActor
-final class CommentDrawerViewController: UIViewController,
-	UIGestureRecognizerDelegate, CommentZoomDismissalHost {
+class CommentDrawerHostBase: UIViewController, UIGestureRecognizerDelegate {
+	var stack: CommentReplyStack?
+	var host: CommentReplyNavigationController?
+	var isShown = false
+	var isAnimating = false
+	var isDragging = false
+	var transitionToken: UInt64 = 0
+
+	var isBusy: Bool { isAnimating || isDragging }
+
+	@discardableResult
+	func mountReplyHost(
+		_ stack: CommentReplyStack,
+		in container: UIView,
+		below sibling: UIView? = nil,
+		backgroundColor: UIColor,
+		interfaceStyle: UIUserInterfaceStyle
+	) -> CommentReplyNavigationController {
+		let controller = CommentReplyNavigationController()
+		controller.apply(stack)
+		controller.view.backgroundColor = backgroundColor
+		controller.overrideUserInterfaceStyle = interfaceStyle
+		controller.view.overrideUserInterfaceStyle = interfaceStyle
+		controller.mount(in: self, container: container, below: sibling)
+		host = controller
+		return controller
+	}
+
+	func evictReplyHost() {
+		guard let host else { return }
+		self.host = nil
+		if host.parent === self {
+			host.evictFromDrawer()
+		}
+	}
+
+	func animateDrawerTransition(
+		reduces: Bool,
+		bounce: CGFloat = 0.05,
+		initialVelocity: CGFloat = 0,
+		token: UInt64,
+		animations: @escaping () -> Void,
+		completion: @escaping @MainActor () -> Void
+	) {
+		let options: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction]
+		let done: (Bool) -> Void = { [weak self] _ in
+			MainActor.assumeIsolated {
+				guard let self, self.transitionToken == token else { return }
+				completion()
+			}
+		}
+		if reduces {
+			UIView.animate(
+				withDuration: 0.18,
+				delay: 0,
+				options: options.union(.curveEaseInOut),
+				animations: animations,
+				completion: done
+			)
+		} else {
+			UIView.animate(
+				springDuration: 0.34,
+				bounce: bounce,
+				initialSpringVelocity: initialVelocity,
+				delay: 0,
+				options: options,
+				animations: animations,
+				completion: done
+			)
+		}
+	}
+}
+
+@MainActor
+final class CommentDrawerViewController: CommentDrawerHostBase, CommentZoomDismissalHost {
 	private static var detachedTopCornerRadius: CGFloat { 20 }
 	private static var maxScrimAlpha: CGFloat { 0.28 }
 
 	private var props: CommentDrawerConfiguration?
-	private var stack: CommentReplyStack?
-	private var host: CommentReplyNavigationController?
 	private let scrimView: UIView = {
 		let view = UIView()
 		view.backgroundColor = .black
@@ -32,13 +105,8 @@ final class CommentDrawerViewController: UIViewController,
 	private var lastPresented: Bool?
 	private var lastAllowsInteractiveDismissal: Bool?
 	private var lastInterfaceStyle: UIUserInterfaceStyle?
-	private var isShown = false
-	private var isAnimating = false
-	private var isDragging = false
 	private var isDetachingDrawer = false
-	private var transitionToken: UInt64 = 0
 
-	private var isBusy: Bool { isAnimating || isDragging }
 	private var hiddenOffset: CGFloat { max(view.bounds.height, 480) }
 	private var isMounted: Bool { host.map { !$0.view.isHidden } ?? false }
 
@@ -122,6 +190,9 @@ final class CommentDrawerViewController: UIViewController,
 			} else {
 				dismiss()
 			}
+		} else if new.isPresented && !isShown && !isAnimating {
+			cancelPendingAction()
+			present()
 		} else if isShown {
 			let needsImmediateFlush = previousAllowsInteractiveDismissal != new.allowsInteractiveDismissal
 				|| previousInterfaceStyle != new.interfaceStyle
@@ -195,29 +266,27 @@ final class CommentDrawerViewController: UIViewController,
 	}
 
 	private func evictHost() {
-		guard let host else { return }
-		self.host = nil
-		if host.parent === self { host.evictFromDrawer() }
+		evictReplyHost()
 	}
 
 	private func mountHostIfNeeded(_ props: CommentDrawerConfiguration) -> Bool {
 		guard host == nil, needsRootFlush, let stack else { return false }
 		needsRootFlush = false
-		let controller = CommentReplyNavigationController()
-		controller.apply(stack)
 		// Keep the drawer surface opaque so underlying VideoDetail related videos can never
 		// bleed through behind iOS 26's translucent Liquid Glass keyboard.
-		controller.view.backgroundColor = .secondarySystemGroupedBackground
-		controller.view.overrideUserInterfaceStyle = props.interfaceStyle
+		let controller = mountReplyHost(
+			stack,
+			in: view,
+			backgroundColor: .secondarySystemGroupedBackground,
+			interfaceStyle: props.interfaceStyle
+		)
 		controller.view.layer.cornerRadius = 0
 		controller.view.layer.cornerCurve = .continuous
 		controller.view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
 		controller.view.layer.masksToBounds = true
-		controller.mount(in: self, container: view)
 		let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
 		pan.delegate = self
 		controller.view.addGestureRecognizer(pan)
-		host = controller
 		return true
 	}
 
@@ -309,29 +378,21 @@ final class CommentDrawerViewController: UIViewController,
 		completion: @escaping @MainActor () -> Void
 	) {
 		guard let host else { return }
-		let options: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction]
-		let animations = {
-			if reduces {
-				host.view.alpha = alpha
-			} else {
-				host.view.transform = transform
-				host.view.layer.cornerRadius = cornerRadius
-			}
-			self.scrimView.alpha = scrimAlpha
-		}
-		let done: (Bool) -> Void = { [weak self] _ in
-			MainActor.assumeIsolated {
-				guard let self, self.transitionToken == token else { return }
-				completion()
-			}
-		}
-		if reduces {
-			UIView.animate(withDuration: 0.18, delay: 0, options: options.union(.curveEaseInOut),
-						   animations: animations, completion: done)
-		} else {
-			UIView.animate(springDuration: 0.34, bounce: 0.05, initialSpringVelocity: 0,
-						   delay: 0, options: options, animations: animations, completion: done)
-		}
+		animateDrawerTransition(
+			reduces: reduces,
+			bounce: 0.05,
+			token: token,
+			animations: {
+				if reduces {
+					host.view.alpha = alpha
+				} else {
+					host.view.transform = transform
+					host.view.layer.cornerRadius = cornerRadius
+				}
+				self.scrimView.alpha = scrimAlpha
+			},
+			completion: completion
+		)
 	}
 
 	private func finishSettling() {
@@ -347,8 +408,8 @@ final class CommentDrawerViewController: UIViewController,
 	// MARK: Interactive dismissal
 
 	func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-		guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
-			  let props, let window = view.window else { return true }
+		guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+		guard let props, let window = view.window else { return false }
 		let velocity = pan.velocity(in: view)
 		return props.allowsInteractiveDismissal
 			&& !props.reducesMotion

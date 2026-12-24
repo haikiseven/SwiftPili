@@ -34,7 +34,7 @@ final class PortraitCommentsDrawerController {
 }
 
 @MainActor
-final class PortraitCommentsDrawerViewController: UIViewController, UIGestureRecognizerDelegate {
+final class PortraitCommentsDrawerViewController: CommentDrawerHostBase {
 	static let compactHeightFraction: CGFloat = 0.70
 	private static let expandedHeightFraction: CGFloat = 0.92
 	private static let cornerRadius: CGFloat = 24
@@ -42,8 +42,6 @@ final class PortraitCommentsDrawerViewController: UIViewController, UIGestureRec
 	private static let headerDragZoneHeight: CGFloat = 68
 
 	private var props: PortraitCommentsDrawerConfiguration?
-	private var stack: CommentReplyStack?
-	private var host: CommentReplyNavigationController?
 	private var mountedContentKey: Int?
 	private var needsContentUpdate = false
 
@@ -86,13 +84,9 @@ final class PortraitCommentsDrawerViewController: UIViewController, UIGestureRec
 	private var drawerWidthConstraint: NSLayoutConstraint!
 
 	private var lastPresented: Bool = false
-	private var isShown = false
 	private var isExpanded = false
-	private var isAnimating = false
-	private var isDragging = false
 	private var dragStartedInHeader = false
 	private weak var trackedScrollView: UIScrollView?
-	private var transitionToken: UInt64 = 0
 	private var lastLayoutSize: CGSize = .zero
 
 	private var hiddenOffset: CGFloat {
@@ -286,12 +280,13 @@ final class PortraitCommentsDrawerViewController: UIViewController, UIGestureRec
 	@discardableResult
 	private func mountHostIfNeeded(_ props: PortraitCommentsDrawerConfiguration) -> Bool {
 		guard host == nil, let stack else { return false }
-		let controller = CommentReplyNavigationController()
-		controller.apply(stack)
-		controller.view.backgroundColor = .systemBackground
-		controller.overrideUserInterfaceStyle = props.interfaceStyle
-		controller.mount(in: self, container: drawerContainer, below: grabberView)
-		host = controller
+		mountReplyHost(
+			stack,
+			in: drawerContainer,
+			below: grabberView,
+			backgroundColor: .systemBackground,
+			interfaceStyle: props.interfaceStyle
+		)
 		mountedContentKey = props.contentKey
 		applyInterfaceStyle(props.interfaceStyle)
 		return true
@@ -299,8 +294,7 @@ final class PortraitCommentsDrawerViewController: UIViewController, UIGestureRec
 
 	private func evictHost() {
 		needsContentUpdate = false
-		host?.evictFromDrawer()
-		host = nil
+		evictReplyHost()
 		mountedContentKey = nil
 	}
 
@@ -420,40 +414,21 @@ final class PortraitCommentsDrawerViewController: UIViewController, UIGestureRec
 		token: UInt64,
 		completion: @escaping @MainActor () -> Void
 	) {
-		let options: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction]
-		let animations = {
-			if reduces {
-				self.drawerContainer.alpha = alpha
-			} else {
-				self.drawerContainer.transform = transform
-			}
-			self.scrimView.alpha = scrimAlpha
-		}
-		let done: (Bool) -> Void = { [weak self] _ in
-			MainActor.assumeIsolated {
-				guard let self, self.transitionToken == token else { return }
-				completion()
-			}
-		}
-		if reduces {
-			UIView.animate(
-				withDuration: 0.18,
-				delay: 0,
-				options: options.union(.curveEaseInOut),
-				animations: animations,
-				completion: done
-			)
-		} else {
-			UIView.animate(
-				springDuration: 0.34,
-				bounce: 0.04,
-				initialSpringVelocity: initialVelocity,
-				delay: 0,
-				options: options,
-				animations: animations,
-				completion: done
-			)
-		}
+		animateDrawerTransition(
+			reduces: reduces,
+			bounce: 0.04,
+			initialVelocity: initialVelocity,
+			token: token,
+			animations: {
+				if reduces {
+					self.drawerContainer.alpha = alpha
+				} else {
+					self.drawerContainer.transform = transform
+				}
+				self.scrimView.alpha = scrimAlpha
+			},
+			completion: completion
+		)
 	}
 
 	// MARK: - Gestures

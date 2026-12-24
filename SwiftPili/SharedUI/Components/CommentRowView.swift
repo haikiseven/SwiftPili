@@ -464,6 +464,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	private var currentHasRareReplyExtras = false
 	private var currentShowsAllReplies = false
 	private var currentSubReplyAIBadgeMask = 0
+	private var translationRow: CommentTranslationStore.Row?
+	private var autoTranslation: Task<Void, Never>?
 	private var currentTranslationSignature = 0
 	private var isRendering = false
 
@@ -832,11 +834,27 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	override func didMoveToWindow() {
 		super.didMoveToWindow()
 		if window == nil {
+			autoTranslation?.cancel()
+			autoTranslation = nil
 			videoPreviewTask?.cancel()
 			videoPreviewTask = nil
+		} else {
+			scheduleTranslation()
 		}
 		syncRefinement()
 		presentPendingReportResult()
+	}
+
+	private func scheduleTranslation() {
+		autoTranslation?.cancel()
+		autoTranslation = nil
+		guard window != nil, CommentTranslationStore.shared.wantsAutomaticTranslation(comment) else { return }
+		let id = comment.rpid
+		autoTranslation = Task { @MainActor [weak self] in
+			do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+			guard let self, window != nil, !needsRebind, comment.rpid == id else { return }
+			CommentTranslationStore.shared.requestAutomaticTranslation(comment)
+		}
 	}
 
 	private func syncRefinement() {
@@ -856,6 +874,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	}
 
 	private func refresh(animateHighlightChange: Bool = false) {
+		translationRow = CommentTranslationStore.shared.row(for: comment.rpid)
 		syncRefinement()
 		let engine = CommentAIFilterEngine.shared
 		if engine.isEnabled {
@@ -913,15 +932,35 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		videoPreviewTask?.cancel()
 		videoPreviewTask = nil
 
+		let decision = CommentDisplayPipeline.decision(
+			for: comment,
+			upMid: row.upMid,
+			bypassContentFilter: row.bypassContentFilter,
+			revision: replyRevisions[comment.rpid]
+		)
+		let assessment: CommentAIAssessment?
+		let matchesAI: Bool
+		let isLocal: Bool
+		switch decision {
+		case .hidden:
+			assessment = nil
+			matchesAI = false
+			isLocal = !row.bypassContentFilter
+				&& LocalContentFilterStore.shared.matchComment(mid: comment.mid, content: comment.content.displayMessage) != nil
+		case .collapsedLocal:
+			assessment = nil
+			matchesAI = false
+			isLocal = true
+		case .collapsedAI(let a):
+			assessment = a
+			matchesAI = true
+			isLocal = false
+		case .visible(let a, let showsAIBadge):
+			assessment = a
+			matchesAI = showsAIBadge
+			isLocal = false
+		}
 		let engine = CommentAIFilterEngine.shared
-		let filter = LocalContentFilterStore.shared
-		let aiEnabled = engine.isEnabled
-		let assessment = aiEnabled
-			? engine.assessment(for: comment, upMid: row.upMid, revision: replyRevisions[comment.rpid])
-			: nil
-		let matchesAI = assessment?.matches(engine.config) == true
-		let isLocal = !row.bypassContentFilter
-			&& filter.matchComment(mid: comment.mid, content: comment.content.displayMessage) != nil
 
 		let margins = NSDirectionalEdgeInsets(
 			top: config.topInset + row.inset,
@@ -1099,13 +1138,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		signature.combine(translated)
 		signature.combine(replaces)
 		currentTranslationSignature = signature.finalize()
-		if translation.wantsAutomaticTranslation(comment) {
-			let target = comment
-			scheduleMainRunloopTurn { [weak self] in
-				guard let self, self.window != nil, self.comment.rpid == target.rpid else { return }
-				CommentTranslationStore.shared.requestAutomaticTranslation(target)
-			}
-		}
+		if translation.wantsAutomaticTranslation(comment) { scheduleTranslation() }
 
 		let showUpLiked = comment.upAction?.like == true
 		if upLikedRow.isHidden != !showUpLiked {
@@ -1420,44 +1453,48 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 			}
 		}
 
-		let filter = LocalContentFilterStore.shared
 		let actionFont = roleFont(.commentAction, weight: .medium)
 		var usedPreviewCount = 0
 		var hasRareExtras = false
 		var subReplyAIMask = 0
 
 		for reply in entries {
-			let filtered = filter.matchComment(mid: reply.mid, content: reply.content.displayMessage) != nil
-			if filtered, !config.interactionState.isPreviewRevealed(reply.rpid) {
-				if filter.collapseFilteredComments {
-					let btn = CommentLiteActionButton(trailingSymbol: false, hugsContent: false)
-					btn.configure(title: Self.localizedLocalFiltered, symbol: "eye.slash", font: actionFont, color: accent, horizontalPadding: 4) { [weak self] in
-						guard let self else { return }
-						self.config.interactionState.markPreviewRevealed(reply.rpid)
-						Self.invalidateCachedHeights(for: self.comment.rpid)
-						self.refresh()
-						self.invalidateFittedSize()
-					}
-					repliesExtrasStack.addArrangedSubview(btn)
-					hasRareExtras = true
+			let replyDecision = CommentDisplayPipeline.decision(
+				for: reply,
+				upMid: row.upMid,
+				revision: replyRevisions[reply.rpid]
+			)
+			switch replyDecision {
+			case .hidden:
+				continue
+			case .collapsedLocal where !config.interactionState.isPreviewRevealed(reply.rpid):
+				let btn = CommentLiteActionButton(trailingSymbol: false, hugsContent: false)
+				btn.configure(title: Self.localizedLocalFiltered, symbol: "eye.slash", font: actionFont, color: accent, horizontalPadding: 4) { [weak self] in
+					guard let self else { return }
+					self.config.interactionState.markPreviewRevealed(reply.rpid)
+					Self.invalidateCachedHeights(for: self.comment.rpid)
+					self.refresh()
+					self.invalidateFittedSize()
 				}
-			} else if aiEnabled,
-					  engine.config.mode == .autoCollapse,
-					  engine.assessment(for: reply, upMid: row.upMid, revision: replyRevisions[reply.rpid])?.matches(engine.config) == true {
+				repliesExtrasStack.addArrangedSubview(btn)
+				hasRareExtras = true
+			case .collapsedAI:
 				let btn = CommentLiteActionButton(trailingSymbol: false, hugsContent: false)
 				btn.configure(title: Self.localizedSuspectedAIReply, symbol: "sparkles", font: actionFont, color: accent, horizontalPadding: 4) { [weak self] in
 					self?.openReply(reply.rpid)
 				}
 				repliesExtrasStack.addArrangedSubview(btn)
 				hasRareExtras = true
-			} else {
+			case .collapsedLocal, .visible:
+				let showsSubReplyAI: Bool
+				if case .visible(_, let badge) = replyDecision {
+					showsSubReplyAI = badge
+				} else {
+					showsSubReplyAI = false
+				}
 				let slotIndex = usedPreviewCount
 				let slot = previewSlot(at: slotIndex)
 				usedPreviewCount += 1
-				let assessment = aiEnabled
-					? engine.assessment(for: reply, upMid: row.upMid, revision: replyRevisions[reply.rpid])
-					: nil
-				let showsSubReplyAI = aiEnabled && engine.config.mode == .badgeOnly && assessment?.matches(engine.config) == true
 				if showsSubReplyAI { subReplyAIMask |= (1 << slotIndex) }
 				let prefix = NativeCommentMessage.AuthorPrefix(
 					name: reply.member.uname,
@@ -1731,6 +1768,13 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	}
 
 	func prepareMediaForReuse() {
+		if let refinementID {
+			CommentAIFilterEngine.shared.cancelRefinement(for: refinementID)
+			self.refinementID = nil
+		}
+		translationRow = nil
+		autoTranslation?.cancel()
+		autoTranslation = nil
 		needsRebind = true
 		observationGeneration &+= 1
 		videoPreviewTask?.cancel()
@@ -2039,6 +2083,14 @@ private final class NativeCommentMessage: UIView {
 		let layoutID: UInt64
 		let attributed: NSAttributedString
 		let hasLinks: Bool
+		let estimatedBytes: Int
+
+		init(layoutID: UInt64, attributed: NSAttributedString, hasLinks: Bool, emoteCount: Int = 0) {
+			self.layoutID = layoutID
+			self.attributed = attributed
+			self.hasLinks = hasLinks
+			self.estimatedBytes = max(256, attributed.length * 4 + emoteCount * 2048 + 256)
+		}
 	}
 
 	// Reuse the identity of the exact rendered text, including author prefix, links and emotes,
@@ -2046,7 +2098,78 @@ private final class NativeCommentMessage: UIView {
 	private static var nextLayoutID: UInt64 = 0
 	private(set) var layoutID: UInt64 = 0
 	private static let linkAttributeKey = NSAttributedString.Key("SwiftPiliCommentLinkURL")
-	private static var messageCache: [AttributedCacheKey: CachedMessage] = [:]
+	static let maxMessageCacheCount = 512
+	static let maxMessageCacheBytes = 4 * 1024 * 1024
+	private final class MessageEntry {
+		let key: AttributedCacheKey
+		let message: CachedMessage
+		weak var previous: MessageEntry?
+		var next: MessageEntry?
+
+		init(_ message: CachedMessage, key: AttributedCacheKey) {
+			self.key = key
+			self.message = message
+		}
+	}
+
+	private static var messageCache: [AttributedCacheKey: MessageEntry] = [:]
+	private static var messageCacheBytes = 0
+	private static var oldest: MessageEntry?
+	private static var newest: MessageEntry?
+	private static let memoryWarning = NotificationCenter.default.addObserver(
+		forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+	) { _ in
+		Task { @MainActor in
+			resetMessageCache()
+		}
+	}
+
+	static var messageCacheCount: Int { messageCache.count }
+	static var messageCacheTotalBytes: Int { messageCacheBytes }
+
+	static func resetMessageCache() {
+		messageCache.removeAll()
+		messageCacheBytes = 0
+		oldest = nil
+		newest = nil
+	}
+
+	private static func unlink(_ entry: MessageEntry) {
+		if oldest === entry { oldest = entry.next }
+		if newest === entry { newest = entry.previous }
+		entry.previous?.next = entry.next
+		entry.next?.previous = entry.previous
+		entry.previous = nil
+		entry.next = nil
+	}
+
+	private static func touch(_ entry: MessageEntry) {
+		guard newest !== entry else { return }
+		unlink(entry)
+		entry.previous = newest
+		newest?.next = entry
+		newest = entry
+		if oldest == nil { oldest = entry }
+	}
+
+	private static func evict(_ entry: MessageEntry) {
+		unlink(entry)
+		messageCache[entry.key] = nil
+		messageCacheBytes -= entry.message.estimatedBytes
+	}
+
+	private static func store(_ message: CachedMessage, for key: AttributedCacheKey) {
+		_ = memoryWarning
+		guard message.estimatedBytes <= maxMessageCacheBytes else { return }
+		if let existing = messageCache[key] { evict(existing) }
+		while let entry = oldest, messageCache.count >= maxMessageCacheCount || messageCacheBytes + message.estimatedBytes > maxMessageCacheBytes {
+			evict(entry)
+		}
+		let entry = MessageEntry(message, key: key)
+		messageCache[key] = entry
+		messageCacheBytes += message.estimatedBytes
+		touch(entry)
+	}
 
 	private let label = UILabel()
 	private let more: UIButton?
@@ -2245,7 +2368,9 @@ private final class NativeCommentMessage: UIView {
 			isDark: traitCollection.userInterfaceStyle == .dark
 		)
 
-		if !hasPendingEmotes, let cached = Self.messageCache[cacheKey] {
+		if !hasPendingEmotes, let entry = Self.messageCache[cacheKey] {
+			Self.touch(entry)
+			let cached = entry.message
 			layoutID = cached.layoutID
 			renderedAttributed = cached.attributed
 			hasLinks = cached.hasLinks
@@ -2318,10 +2443,10 @@ private final class NativeCommentMessage: UIView {
 		renderedAttributed = result
 		hasLinks = foundLink
 		if !hasPendingEmotes {
-			if Self.messageCache.count >= 512 {
-				Self.messageCache.removeAll(keepingCapacity: true)
-			}
-			Self.messageCache[cacheKey] = CachedMessage(layoutID: layoutID, attributed: result, hasLinks: foundLink)
+			Self.store(
+				CachedMessage(layoutID: layoutID, attributed: result, hasLinks: foundLink, emoteCount: emoteAttachments.count),
+				for: cacheKey
+			)
 		}
 		label.attributedText = result
 		updateLimit(width: measuredWidth)

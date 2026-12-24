@@ -121,14 +121,42 @@ final class CommentTranslationStore {
 		didSet {
 			defaults.set(language.rawValue, forKey: Keys.language)
 			guard oldValue != language else { return }
+			generation &+= 1
+			autoRequested.removeAll()
+			manualRequests.removeAll()
+			queue.removeAll()
 			visible.removeAll()
 			loading.removeAll()
+			for row in rows.values { row.value?.revision &+= 1 }
 		}
 	}
 	var autoTranslate: Bool { didSet { defaults.set(autoTranslate, forKey: Keys.autoTranslate) } }
 
-	private(set) var visible: Set<Int> = []
-	private(set) var loading: Set<Int> = []
+	@Observable final class Row {
+		fileprivate var revision = 0
+	}
+
+	private struct WeakRow {
+		weak var value: Row?
+	}
+
+	@ObservationIgnored private var rows: [Int: WeakRow] = [:]
+	@ObservationIgnored private var generation: UInt64 = 0
+	@ObservationIgnored private var visible: Set<Int> = []
+	@ObservationIgnored private var loading: Set<Int> = []
+
+	func row(for id: Int) -> Row {
+		if let existing = rows[id]?.value { return existing }
+		if rows.count >= Self.cacheLimit { rows = rows.filter { $0.value.value != nil } }
+		let result = Row()
+		rows[id] = WeakRow(value: result)
+		return result
+	}
+
+	private func publish(_ id: Int) {
+		rows[id]?.value?.revision &+= 1
+	}
+
 	@ObservationIgnored private var results: [ResultKey: String?] = [:]
 	@ObservationIgnored private var autoRequested: Set<Int> = []
 	@ObservationIgnored private var manualRequests: Set<Int> = []
@@ -165,6 +193,7 @@ final class CommentTranslationStore {
 
 	/// Pure read; safe inside observation-tracked rendering.
 	func display(for comment: CommentResult.CommentItem) -> Display {
+		_ = rows[comment.rpid]?.value?.revision
 		guard isEnabled, visible.contains(comment.rpid) else { return .original }
 		if loading.contains(comment.rpid) { return .loading }
 		guard let cached = results[ResultKey(rpid: comment.rpid, locale: localeID)], let text = cached else {
@@ -182,6 +211,7 @@ final class CommentTranslationStore {
 		guard canTranslate(comment) else { return }
 		if visible.contains(comment.rpid) {
 			visible.remove(comment.rpid)
+			publish(comment.rpid)
 			return
 		}
 		show(comment, announceNoResult: true)
@@ -196,6 +226,7 @@ final class CommentTranslationStore {
 	private func show(_ comment: CommentResult.CommentItem, announceNoResult: Bool) {
 		guard let oid = comment.oid else { return }
 		let key = ResultKey(rpid: comment.rpid, locale: localeID)
+		defer { publish(comment.rpid) }
 		if let cached = results[key] {
 			if cached == nil {
 				if announceNoResult { announceUnavailable() }
@@ -229,17 +260,16 @@ final class CommentTranslationStore {
 		queue.removeAll()
 		let locale = language.locale()
 		for (subject, rpids) in pending {
-			var unique: [Int] = []
-			for rpid in rpids where !unique.contains(rpid) { unique.append(rpid) }
-			for start in stride(from: 0, to: unique.count, by: Self.batchLimit) {
-				let batch = Array(unique[start ..< min(start + Self.batchLimit, unique.count)])
+			for start in stride(from: 0, to: rpids.count, by: Self.batchLimit) {
+				let batch = Array(rpids[start ..< min(start + Self.batchLimit, rpids.count)])
 				request(batch, subject: subject, locale: locale)
 			}
 		}
 	}
 
-	private func request(_ rpids: [Int], subject: Subject, locale: BiliGRPCLocale) {
+	private func request(_ rpids: [Int], subject: Subject, locale: BiliGRPCLocale, retry: Bool = false) {
 		let translator = translator
+		let generation = generation
 		Task { @MainActor [weak self] in
 			let outcome: Result<[Int: String], Error>
 			do {
@@ -247,11 +277,29 @@ final class CommentTranslationStore {
 			} catch {
 				outcome = .failure(error)
 			}
-			self?.finish(rpids, locale: locale, outcome: outcome)
+			guard let self, generation == self.generation, locale.identifier == self.localeID else { return }
+			if case .failure(let error) = outcome, !retry, BiliAPIRetryPolicy.isTransient(error) {
+				let automatic = rpids.filter { !self.manualRequests.contains($0) && self.autoRequested.contains($0) }
+				let other = rpids.filter { !automatic.contains($0) }
+				if !other.isEmpty { self.finish(other, locale: locale, outcome: outcome) }
+				guard !automatic.isEmpty else { return }
+				do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+				guard generation == self.generation, locale.identifier == self.localeID else { return }
+				let pending = automatic.filter {
+					self.isEnabled && self.autoTranslate && self.visible.contains($0)
+						&& (self.rows[$0] == nil || self.rows[$0]?.value != nil)
+				}
+				let expired = automatic.filter { !pending.contains($0) }
+				if !expired.isEmpty { self.finish(expired, locale: locale, outcome: outcome) }
+				if !pending.isEmpty { self.request(pending, subject: subject, locale: locale, retry: true) }
+				return
+			}
+			self.finish(rpids, locale: locale, outcome: outcome)
 		}
 	}
 
 	private func finish(_ rpids: [Int], locale: BiliGRPCLocale, outcome: Result<[Int: String], Error>) {
+		defer { for id in rpids { publish(id) } }
 		let manual = rpids.filter { manualRequests.contains($0) }
 		manualRequests.subtract(rpids)
 		guard locale.identifier == localeID else {
@@ -260,7 +308,19 @@ final class CommentTranslationStore {
 		}
 		switch outcome {
 		case .success(let translations):
-			if results.count > Self.cacheLimit { results.removeAll(keepingCapacity: true) }
+			let overflow = results.count + rpids.count - Self.cacheLimit
+			if overflow > 0 {
+				let expired = results.keys.lazy.filter { key in
+					key.locale != locale.identifier || self.rows[key.rpid]?.value == nil
+				}.prefix(overflow)
+				for key in Array(expired) {
+					results.removeValue(forKey: key)
+					if key.locale == locale.identifier {
+						visible.remove(key.rpid)
+						autoRequested.remove(key.rpid)
+					}
+				}
+			}
 			var unavailable = false
 			for rpid in rpids {
 				let text = translations[rpid]
@@ -275,7 +335,6 @@ final class CommentTranslationStore {
 		case .failure(let error):
 			loading.subtract(rpids)
 			visible.subtract(rpids)
-			autoRequested.subtract(rpids)
 			guard !manual.isEmpty, !BiliAPIRetryPolicy.isCancellation(error) else { return }
 			PlayerLog.log("[CommentTranslation] request failed: \(error)")
 			AppNoticeCenter.shared.showError(String(localized: "Translation failed"))

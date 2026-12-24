@@ -170,6 +170,61 @@ struct CommentTranslationTests {
 		#expect(store.display(for: foreign) == .translated("auto"))
 	}
 
+	@Test func automaticFailureStopsAfterOneRetryAndManualTranslationStillWorks() async throws {
+		let (store, _) = makeStore()
+		let calls = CallLog()
+		let foreign = try comment()
+		store.autoTranslate = true
+		store.translator = { _, _, _, _ in
+			await calls.record("attempt")
+			throw URLError(.timedOut)
+		}
+		store.requestAutomaticTranslation(foreign)
+		await waitUntil { store.display(for: foreign) != .loading }
+		#expect(await calls.entries.count == 2)
+		#expect(!store.wantsAutomaticTranslation(foreign))
+		store.translator = { _, _, ids, _ in [ids[0]: "manual"] }
+		store.toggle(foreign)
+		await waitUntil { store.display(for: foreign) != .loading }
+		#expect(store.display(for: foreign) == .translated("manual"))
+	}
+
+	@Test func oldLanguageCannotFinishTheNewRequestForTheSameReply() async throws {
+		let (store, _) = makeStore()
+		let calls = CallLog()
+		let first = try comment(rpid: 31)
+		let second = try comment(rpid: 32)
+		let row = store.row(for: second.rpid)
+		defer { withExtendedLifetime(row) {} }
+		var updates = 0
+		let binder = ObservationBinder<CommentTranslationStore.Display>()
+		binder.start(derive: { store.display(for: second) }, equals: nil, apply: { _, _ in updates += 1 })
+		defer { binder.stop() }
+		store.language = .english
+		store.translator = { _, _, ids, locale in
+			await calls.record(locale.identifier)
+			if locale.identifier == "en-US" { try await Task.sleep(for: .milliseconds(380)) }
+			return [ids[0]: locale.identifier]
+		}
+		store.toggle(first)
+		for _ in 0..<100 {
+			if await !calls.entries.isEmpty { break }
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(await calls.entries == ["en-US"])
+		store.language = .japanese
+		store.toggle(first)
+		await waitUntil { store.display(for: first) != .loading }
+		let expected = CommentTranslationStore.Display.translated(store.language.locale().identifier)
+		#expect(store.display(for: first) == expected)
+		let unchanged = updates
+		store.toggle(first)
+		store.toggle(first)
+		try await Task.sleep(for: .milliseconds(400))
+		#expect(updates == unchanged)
+		#expect(store.display(for: first) == expected)
+	}
+
 	@Test func communitySettingsExposeTranslationSection() {
 		let page = SettingsCategoryController(screen: .category(.communityPrivacy))
 		defer { page.tearDown() }

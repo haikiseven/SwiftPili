@@ -723,7 +723,6 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
 	// MARK: - Focus & Keyboard
 
 	func requestCollapseFromOverlay() {
-		guard config?.isInteractionCurrent() == true else { return }
 		commitMarkedText()
 		dismissInput()
 		config?.onCollapse()

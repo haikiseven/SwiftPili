@@ -181,11 +181,45 @@ final class CommentAIFilterEngine {
 		return comments.filter { !shouldHide($0, upMid: upMid) }
 	}
 
+	private var interactionDeferCount = 0
+	@ObservationIgnored private var drainTask: Task<Void, Never>?
+	@ObservationIgnored private var deferredRefinements: [(comment: CommentResult.CommentItem, upMid: Int?)] = []
+
+	var isDeferringOptionalWork: Bool { interactionDeferCount > 0 }
+
+	func beginInteractionDeferral() {
+		drainTask?.cancel()
+		drainTask = nil
+		interactionDeferCount += 1
+	}
+
+	func endInteractionDeferral() {
+		guard interactionDeferCount > 0 else { return }
+		interactionDeferCount -= 1
+		guard interactionDeferCount == 0, !deferredRefinements.isEmpty else { return }
+		drainTask = Task { @MainActor [weak self] in
+			guard let self else { return }
+			while !Task.isCancelled, interactionDeferCount == 0, !deferredRefinements.isEmpty {
+				let entry = deferredRefinements.removeFirst()
+				requestRefinementIfNeeded(for: entry.comment, upMid: entry.upMid)
+				do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+			}
+			if !Task.isCancelled { drainTask = nil }
+		}
+	}
+
 	func requestRefinementIfNeeded(
 		for comment: CommentResult.CommentItem,
 		upMid: Int?
 	) {
 		guard isEnabled, !isAllowedAuthor(mid: comment.mid) else { return }
+		if interactionDeferCount > 0 {
+			if !deferredRefinements.contains(where: { $0.comment.rpid == comment.rpid }) {
+				if deferredRefinements.count >= 32 { deferredRefinements.removeFirst() }
+				deferredRefinements.append((comment, upMid))
+			}
+			return
+		}
 
 		if config.rules.avatarBlueEnabled {
 			requestAvatarAnalysisIfNeeded(for: comment, upMid: upMid)
@@ -194,6 +228,12 @@ final class CommentAIFilterEngine {
 	}
 
 	func cancelRefinement(for rpid: Int) {
+		deferredRefinements.removeAll { $0.comment.rpid == rpid }
+		if let key = avatarKeyByRpid[rpid], pendingAvatarComments[key]?.removeValue(forKey: rpid) != nil,
+		   pendingAvatarComments[key]?.isEmpty == true {
+			pendingAvatarComments.removeValue(forKey: key)
+			inFlightAvatarTasks.removeValue(forKey: key)?.cancel()
+		}
 		inFlightTasks.removeValue(forKey: rpid)?.cancel()
 	}
 
@@ -205,6 +245,9 @@ final class CommentAIFilterEngine {
 	}
 
 	func cancelAllRefinements() {
+		drainTask?.cancel()
+		drainTask = nil
+		deferredRefinements.removeAll()
 		cancelModelRefinements()
 		for task in inFlightAvatarTasks.values {
 			task.cancel()
@@ -249,13 +292,13 @@ final class CommentAIFilterEngine {
 				self.heuristicOrder.removeAll { affectedRpids.contains($0) }
 				self.refinedOrder.removeAll { affectedRpids.contains($0) }
 				for affectedRpid in affectedRpids {
-					self.cancelRefinement(for: affectedRpid)
+					self.inFlightTasks.removeValue(forKey: affectedRpid)?.cancel()
 					self.heuristicCache.removeValue(forKey: affectedRpid)
 					self.refinedCache.removeValue(forKey: affectedRpid)
 					self.publishRefinement(for: affectedRpid)
 				}
 				for entry in pending.values where !self.isAllowedAuthor(mid: entry.comment.mid) {
-					self.enqueueFoundationRefinementIfNeeded(for: entry.comment, upMid: entry.upMid)
+					self.requestRefinementIfNeeded(for: entry.comment, upMid: entry.upMid)
 				}
 			}
 		}

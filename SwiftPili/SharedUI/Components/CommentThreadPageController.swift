@@ -111,8 +111,8 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
 
 	private var content: CommentThreadContent?
 	private var environment = CommentFeedEnvironment()
-	private var listRevision: UInt64 = 0
-	private var editorRevision: UInt64 = 0
+	private let listBinder = ObservationBinder<UIKitCommentFeedConfiguration?>()
+	private let editorBinder = ObservationBinder<Composer?>()
 	private let preview = CommentPagePreview()
 	private var undoHost: ContentFilterUndoToastHost?
 	private var local: (id: CommentThreadTarget.Identity, account: UUID, store: CommentThreadStore)?
@@ -176,25 +176,49 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
 		refreshList()
 	}
 
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		if listBinder.isSuspended { listBinder.resume(forceApply: true) }
+		if editorBinder.isSuspended { editorBinder.resume(forceApply: true) }
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		listBinder.suspend()
+		editorBinder.suspend()
+	}
+
 	private func refreshList() {
-		guard let content else { return }
-		listRevision &+= 1
-		let revision = listRevision
-		let config = withObservationTracking {
-			content.feedConfiguration()
-		} onChange: { [weak self] in
-			Task { @MainActor in
-				guard let self, self.listRevision == revision else { return }
-				self.refreshList()
+		guard content != nil else { return }
+		if listBinder.isActive {
+			if !listBinder.isSuspended {
+				listBinder.invalidate(forceApply: true)
 			}
+			return
 		}
-		let loader = CommentThreadLoader.Input(store: content.thread, context: content.threadContext,
-											   target: content.highlightRpid, owner: ObjectIdentifier(content.editor),
-											   isCurrent: { content.navigationAllowsInteraction })
-		let composer = observeEditor(content)
-		apply(config: config, environment: environment, header: content.header.map(Header.thread), locating: false,
-			  bottomInset: 0, thread: loader, composer: composer)
-		updateUndoHost(content, hasComposer: composer != nil)
+		listBinder.start(derive: { [weak self] in
+			self?.content?.feedConfiguration()
+		}, apply: { [weak self] config, _ in
+			guard let self, let config, let content = self.content else { return }
+			let loader = CommentThreadLoader.Input(
+				store: content.thread,
+				context: content.threadContext,
+				target: content.highlightRpid,
+				owner: ObjectIdentifier(content.editor),
+				isCurrent: { content.navigationAllowsInteraction }
+			)
+			let composer = self.observeEditor()
+			self.apply(
+				config: config,
+				environment: self.environment,
+				header: content.header.map(Header.thread),
+				locating: false,
+				bottomInset: 0,
+				thread: loader,
+				composer: composer
+			)
+			self.updateUndoHost(content, hasComposer: composer != nil)
+		})
 	}
 
 	private func updateUndoHost(_ content: CommentThreadContent, hasComposer: Bool) {
@@ -225,17 +249,22 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
 		undoHost = nil
 	}
 
-	private func observeEditor(_ content: CommentThreadContent) -> Composer? {
-		editorRevision &+= 1
-		let revision = editorRevision
-		return withObservationTracking {
-			content.composerConfiguration()
-		} onChange: { [weak self] in
-			Task { @MainActor in
-				guard let self, self.editorRevision == revision, let current = self.content else { return }
-				self.applyComposer(self.observeEditor(current), style: self.environment.snapshot.colorScheme)
+	private func observeEditor() -> Composer? {
+		guard !editorBinder.isSuspended else { return nil }
+		var latest: Composer?
+		var isInitial = true
+		editorBinder.start(derive: { [weak self] in
+			self?.content?.composerConfiguration(dismissIfUnavailable: false)
+		}, apply: { [weak self] composer, _ in
+			latest = composer
+			if composer == nil, let current = self?.content, current.editor.isExpanded {
+				current.dismissComposer()
 			}
-		}
+			guard !isInitial, let self else { return }
+			self.applyComposer(composer, style: self.environment.snapshot.colorScheme)
+		})
+		isInitial = false
+		return latest
 	}
 
 	func dismissComposer() {
@@ -243,8 +272,8 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
 	}
 
 	override func tearDown() {
-		listRevision &+= 1
-		editorRevision &+= 1
+		listBinder.stop()
+		editorBinder.stop()
 		content?.editor.retire()
 		content = nil
 		local = nil
@@ -347,21 +376,7 @@ struct CommentThreadContent {
 			listID: listID
 		))
 		let headerItems = threadHeaderItems(composer: composer, fingerprint: fingerprint)
-		let filterStore = LocalContentFilterStore.shared
-		let _ = (
-			filterStore.revision,
-			filterStore.collapseFilteredComments,
-			BlocklistManager.shared.isEnabled,
-			BlocklistManager.shared.blockedMids.count
-		)
-		let visibleReplies = CommentAIFilterEngine.shared
-			.visibleComments(from: thread.replies, upMid: upMid)
-			.filter {
-				!filterStore.shouldHideCommentCompletely(
-					mid: $0.mid,
-					content: $0.content.displayMessage
-				)
-			}
+		let visibleReplies = CommentDisplayPipeline.visibleComments(from: thread.replies, upMid: upMid)
 		let replyItems = visibleReplies.map { reply in
 			UIKitCommentFeedItem(
 				comment: reply,
@@ -419,9 +434,9 @@ struct CommentThreadContent {
 		)
 	}
 
-	func composerConfiguration() -> CommentFeedPageController.Composer? {
+	func composerConfiguration(dismissIfUnavailable: Bool = true) -> CommentFeedPageController.Composer? {
 		guard composerVisible, navigationAllowsInteraction else {
-			dismissComposer()
+			if dismissIfUnavailable { dismissComposer() }
 			return nil
 		}
 		let composer = composerCapture

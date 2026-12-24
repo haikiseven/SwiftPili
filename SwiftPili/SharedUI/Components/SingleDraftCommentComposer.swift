@@ -34,6 +34,7 @@ final class SingleDraftCommentComposer {
 	enum Outcome {
 		case accepted
 		case failed(String?)
+		case sendFailed(CommentSendFailure, BiliError?)
 	}
 
 	private(set) var context = CommentComposerUploadOwner.Context(owner: UUID(), sourceRevision: 0, replacementEpoch: 0)
@@ -41,6 +42,9 @@ final class SingleDraftCommentComposer {
 	private(set) var isExpanded = false
 	private(set) var replyTarget: CommentResult.CommentItem?
 	private(set) var error: String?
+	private(set) var sendFeedback: CommentComposerDraft.SendFeedback?
+	private(set) var needsDeliveryCheck = false
+	private(set) var sendCooldown = CommentSendCooldown()
 	private(set) var submission = CommentComposerSubmission()
 	private let focus = CommentComposerFocus()
 	private let upload = CommentComposerUploadOwner()
@@ -52,6 +56,15 @@ final class SingleDraftCommentComposer {
 	private func draftDidChange() {
 		submission.draftDidChange()
 		error = nil
+		if !needsDeliveryCheck {
+			sendFeedback = nil
+		}
+	}
+
+	func acknowledgeDeliveryCheck() {
+		guard needsDeliveryCheck else { return }
+		needsDeliveryCheck = false
+		sendFeedback = nil
 	}
 
 	func open(replyingTo target: CommentResult.CommentItem? = nil) {
@@ -72,7 +85,11 @@ final class SingleDraftCommentComposer {
 	}
 
 	func resetSource() {
-		account = AuthManager.shared.sessionGeneration
+		let nextSession = AuthManager.shared.sessionGeneration
+		if account != nextSession {
+			sendCooldown = CommentSendCooldown()
+		}
+		account = nextSession
 		context = .init(owner: context.owner, sourceRevision: context.sourceRevision &+ 1, replacementEpoch: 0)
 		clear()
 	}
@@ -85,6 +102,8 @@ final class SingleDraftCommentComposer {
 		selection = nil
 		replyTarget = nil
 		error = nil
+		sendFeedback = nil
+		needsDeliveryCheck = false
 		submission = .init()
 	}
 
@@ -103,7 +122,8 @@ final class SingleDraftCommentComposer {
 			placeholder: replyTarget.map { CommentComposerBar.replyPlaceholder(to: $0.member.uname) }
 				?? String(localized: "Write a comment..."),
 			replyBanner: replyTarget.map { CommentComposerBar.replyBannerText(for: $0.member.uname) },
-			isSending: submission.isSending, sendError: error, sendFeedback: nil, cooldownDeadline: nil,
+			isSending: submission.isSending, sendError: error, sendFeedback: sendFeedback,
+			cooldownDeadline: sendCooldown.deadline,
 			focusCommand: focus.command, autoFocusOnAppear: isExpanded && !submission.isSending,
 			reduceTransparency: reduceTransparency, uploadScope: scope, isInteractionCurrent: editable,
 			savedSelection: selection, readPictures: { self.pictures },
@@ -123,7 +143,8 @@ final class SingleDraftCommentComposer {
 				}
 			},
 			onCollapse: { if editable() { self.collapse() } },
-			onSend: { if editable() { self.send(isCurrent: stored, post: post) } }, onCheckDelivery: nil
+			onSend: { if editable() { self.send(isCurrent: stored, post: post) } },
+			onCheckDelivery: needsDeliveryCheck ? { if editable() { self.acknowledgeDeliveryCheck() } } : nil
 		)
 		return .init(panel: panel, source: captured.sourceIdentity, account: account, expanded: isExpanded,
 					 bezelAware: bezelAware, animated: animated) {
@@ -133,21 +154,31 @@ final class SingleDraftCommentComposer {
 
 	private func send(isCurrent: @escaping () -> Bool, post: @escaping @MainActor (Post) async -> Outcome) {
 		let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !Task.isCancelled, !upload.isUploading, !message.isEmpty || !pictures.isEmpty,
+		guard !Task.isCancelled, !needsDeliveryCheck, !sendCooldown.isWaiting(),
+			  !upload.isUploading, !message.isEmpty || !pictures.isEmpty,
 			  let attempt = submission.begin() else { return }
 		error = nil
+		sendFeedback = nil
 		let request = Post(message: message, pictures: pictures, target: replyTarget?.rpid)
 		Task {
 			defer { submission.finish(attempt) }
 			guard !Task.isCancelled, isCurrent() else { return }
 			let result = await post(request)
-			guard !Task.isCancelled, isCurrent(), submission.canApply(attempt) else { return }
+			guard !Task.isCancelled, isCurrent() else { return }
 			switch result {
 			case .accepted:
+				guard submission.canApply(attempt) else { return }
 				context = .init(owner: context.owner, sourceRevision: context.sourceRevision,
 								replacementEpoch: context.replacementEpoch &+ 1)
 				clear()
-			case .failed(let message): error = message
+			case .failed(let message):
+				guard submission.canApply(attempt) else { return }
+				error = message
+			case .sendFailed(let failure, let underlying):
+				if let underlying { sendCooldown.register(underlying) }
+				guard failure == .unconfirmed || submission.canApply(attempt) else { return }
+				needsDeliveryCheck = failure == .unconfirmed
+				sendFeedback = CommentComposerDraft.SendFeedback(failure: failure)
 			}
 		}
 	}

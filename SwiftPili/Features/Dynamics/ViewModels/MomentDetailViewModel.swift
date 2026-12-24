@@ -202,7 +202,7 @@ final class MomentDetailViewModel {
 		let type: Int
 	}
 
-	struct CommentSourceReceipt: Equatable, Sendable {
+	struct CommentSourceReceipt: Hashable, Sendable {
 		fileprivate let dynamicID: String
 		fileprivate let oid: Int
 		fileprivate let type: Int
@@ -1211,7 +1211,7 @@ private extension MomentDetailViewModel {
 			return outcome
 		} catch {
 			guard isCurrentCommentRequest(token, source: source, generation: generation) else { return .superseded }
-			guard !Task.isCancelled, !error.isCancellation else { return .cancelled }
+			guard !Task.isCancelled else { return .cancelled }
 			commentFeedback.failed(page: requestedPage)
 			if case .apiError(let code, _) = error, code == 12002 || code == 12061 {
 				commentsClosed = true
@@ -1272,7 +1272,7 @@ private extension MomentDetailViewModel {
 		} ?? commentTotal
 		commentTotal = resolvedTotal
 		let receivedCount = result.replies?.count ?? 0
-		hasMore = receivedCount > 0 && (resolvedTotal == 0 || rows.count < resolvedTotal)
+		hasMore = result.cursorIsEnd != true && receivedCount > 0 && (resolvedTotal == 0 || rows.count < resolvedTotal)
 		page = requestedPage + 1
 		commentsClosed = false
 	}

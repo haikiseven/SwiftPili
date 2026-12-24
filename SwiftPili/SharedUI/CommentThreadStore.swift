@@ -275,7 +275,7 @@ final class CommentThreadStore {
 			return publish(result, for: request)
 		} catch {
 			guard isCurrent(request) else { return .superseded }
-			guard !Task.isCancelled, !error.isCancellation else { return .cancelled }
+			guard !Task.isCancelled else { return .cancelled }
 			if case .apiError(let code, _) = error, code == 12002 || code == 12061 {
 				commentsClosed = true
 				return .closed

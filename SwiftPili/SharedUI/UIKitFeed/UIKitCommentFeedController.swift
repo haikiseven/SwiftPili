@@ -31,6 +31,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 		view.alwaysBounceVertical = true
 		view.delegate = self
 		view.prefetchDataSource = self
+		if PerformanceFixture.isEnabled { view.accessibilityIdentifier = "fixture.comments" }
 		return view
 	}()
 
@@ -72,10 +73,45 @@ final class UIKitCommentFeedViewController: UIViewController,
 	struct ReadingAnchor {
 		let id: AnyHashableSendable
 		let fraction: CGFloat
+		var fallbackIDs: [AnyHashableSendable] = []
 	}
 	var readingAnchor: ReadingAnchor?
+	private var deferredAIFilter = false
+
+	func captureReadingAnchor() -> ReadingAnchor? {
+		guard isViewLoaded, !collectionView.isTracking, !collectionView.isDecelerating else { return nil }
+		let top = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
+		guard top > 1 else { return nil }
+		for path in collectionView.indexPathsForVisibleItems.sorted() {
+			guard let key = dataSource?.itemIdentifier(for: path),
+				  case .item(let id) = key,
+				  let frame = collectionView.layoutAttributesForItem(at: path)?.frame,
+				  frame.height > 0, frame.maxY > top else { continue }
+			let fraction = max(0, min(1, (top - frame.minY) / frame.height))
+			var fallbacks: [AnyHashableSendable] = []
+			if let index = itemIndexByID[id] {
+				for delta in 1 ... 4 {
+					if index + delta < orderedItemIDs.count { fallbacks.append(orderedItemIDs[index + delta]) }
+					if index - delta >= 0 { fallbacks.append(orderedItemIDs[index - delta]) }
+				}
+			}
+			return ReadingAnchor(id: id, fraction: fraction, fallbackIDs: fallbacks)
+		}
+		return nil
+	}
+
+	private func setAIFilterDeferred(_ deferred: Bool) {
+		guard deferred != deferredAIFilter else { return }
+		deferredAIFilter = deferred
+		if deferred {
+			CommentAIFilterEngine.shared.beginInteractionDeferral()
+		} else {
+			CommentAIFilterEngine.shared.endInteractionDeferral()
+		}
+	}
 	private var lastHandledScrollToItemID: AnyHashableSendable?
 	private var geometryTask: Task<Void, Never>?
+	private var settleGeometryTask: Task<Void, Never>?
 	private var scrollTask: Task<Void, Never>?
 	private var scrollSettleTask: Task<Void, Never>?
 	private var paginationTask: Task<Void, Never>?
@@ -108,6 +144,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
+		prefetchCoordinator.isActive = true
 		// Wait for a valid laid-out width before locking the initial snapshot; applying at
 		// zero width leaves cells stuck at estimated heights when real width matches FeedWidth.seed.
 		if !hasAppliedInitialSnapshot, seedColumnWidthFromCollectionViewIfReady() {
@@ -115,6 +152,12 @@ final class UIKitCommentFeedViewController: UIViewController,
 			applySnapshot()
 		}
 		performPendingScrollIfReady()
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		prefetchCoordinator.isActive = false
+		setAIFilterDeferred(false)
 	}
 
 	override func viewSafeAreaInsetsDidChange() {
@@ -153,6 +196,8 @@ final class UIKitCommentFeedViewController: UIViewController,
 		refreshTask?.cancel()
 		refreshTask = nil
 		geometryTask?.cancel()
+		settleGeometryTask?.cancel()
+		settleGeometryTask = nil
 		geometryTask = nil
 		scrollTask?.cancel()
 		scrollTask = nil
@@ -161,7 +206,8 @@ final class UIKitCommentFeedViewController: UIViewController,
 		paginationTask?.cancel()
 		paginationTask = nil
 		pendingPaginationID = nil
-		prefetchCoordinator.cancelAll()
+		prefetchCoordinator.isActive = false
+		setAIFilterDeferred(false)
 		rowInteractionState.reset()
 	}
 
@@ -170,6 +216,8 @@ final class UIKitCommentFeedViewController: UIViewController,
 		environment newEnv: CommentFeedEnvironment,
 		externalBottomSafeAreaInset newBottomInset: CGFloat
 	) {
+		let previousAnchor = readingAnchor == nil && newConfig.scrollToItemID == nil && newConfig.items.count < orderedItemIDs.count
+			? captureReadingAnchor() : nil
 		let diffInput = CommentFeedSnapshotDiffInput(
 			oldConfig: config,
 			newConfig: newConfig,
@@ -224,6 +272,10 @@ final class UIKitCommentFeedViewController: UIViewController,
 			newIDs: orderedItemIDs,
 			skeletonCount: newConfig.skeletonCount
 		)
+		if !resetsScroll, let previousAnchor, itemByID[previousAnchor.id] == nil,
+		   previousAnchor.fallbackIDs.contains(where: { itemByID[$0] != nil }) {
+			readingAnchor = previousAnchor
+		}
 		applySnapshot(reconfigureKeys: reconfigures, reloadKeys: reloads, resetScrollToTop: resetsScroll)
 		schedulePendingScrollIfNeeded()
 	}
@@ -266,7 +318,27 @@ final class UIKitCommentFeedViewController: UIViewController,
 		return index >= threshold ? index : nil
 	}
 
+	func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+								   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
+		setAIFilterDeferred(prefetchCoordinator.fastScroll)
+	}
+
+	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+		if !decelerate {
+			prefetchCoordinator.endScrolling()
+			setAIFilterDeferred(false)
+		}
+	}
+
+	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+		setAIFilterDeferred(false)
+	}
+
 	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		prefetchCoordinator.beginDragging(scrollView)
+		setAIFilterDeferred(false)
 		readingAnchor = nil
 		scrollSettleTask?.cancel()
 		scrollSettleTask = nil
@@ -280,8 +352,18 @@ final class UIKitCommentFeedViewController: UIViewController,
 		onScrollOffsetChange(offset)
 	}
 
+	func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+		setAIFilterDeferred(false)
+	}
+
+	func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+		setAIFilterDeferred(false)
+	}
+
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			self?.prefetchRequests(for: indexPath) ?? []
 		}
 	}
@@ -293,6 +375,8 @@ final class UIKitCommentFeedViewController: UIViewController,
 
 private extension UIKitCommentFeedViewController {
 	func rebuildCaches(from newConfig: UIKitCommentFeedConfiguration) {
+		let trace = FeedPerformanceSignposts.start("CommentIndexes")
+		defer { FeedPerformanceSignposts.finish("CommentIndexes", trace) }
 		var headers: [AnyHashableSendable] = []
 		headers.reserveCapacity(newConfig.headerItems.count)
 		var headerMap: [AnyHashableSendable: UIKitCommentFeedItem] = [:]
@@ -311,16 +395,40 @@ private extension UIKitCommentFeedViewController {
 		orderedHeaderIDs = headers
 		headerByID = headerMap
 
-		var ids: [AnyHashableSendable] = []
-		ids.reserveCapacity(newConfig.items.count)
-		var itemsMap: [AnyHashableSendable: UIKitCommentFeedItem] = [:]
-		itemsMap.reserveCapacity(newConfig.items.count)
-		var indexMap: [AnyHashableSendable: Int] = [:]
-		indexMap.reserveCapacity(newConfig.items.count)
-		for item in newConfig.items where itemsMap[item.id] == nil {
-			indexMap[item.id] = ids.count
-			ids.append(item.id)
-			itemsMap[item.id] = item
+		var ids: [AnyHashableSendable]
+		var itemsMap: [AnyHashableSendable: UIKitCommentFeedItem]
+		var indexMap: [AnyHashableSendable: Int]
+		let prefixCount = orderedItemIDs.count
+		let canExtendPrefix = prefixCount > 0
+			&& newConfig.items.count > prefixCount
+			&& newConfig.items[0].id == orderedItemIDs[0]
+			&& newConfig.items[prefixCount - 1].id == orderedItemIDs[prefixCount - 1]
+			&& zip(orderedItemIDs, newConfig.items.prefix(prefixCount)).allSatisfy { $0 == $1.id }
+		if canExtendPrefix {
+			ids = orderedItemIDs
+			itemsMap = itemByID
+			indexMap = itemIndexByID
+			ids.reserveCapacity(newConfig.items.count)
+			for i in 0 ..< prefixCount {
+				itemsMap[orderedItemIDs[i]] = newConfig.items[i]
+			}
+			for item in newConfig.items.dropFirst(prefixCount) where itemsMap[item.id] == nil {
+				indexMap[item.id] = ids.count
+				ids.append(item.id)
+				itemsMap[item.id] = item
+			}
+		} else {
+			ids = []
+			ids.reserveCapacity(newConfig.items.count)
+			itemsMap = [:]
+			itemsMap.reserveCapacity(newConfig.items.count)
+			indexMap = [:]
+			indexMap.reserveCapacity(newConfig.items.count)
+			for item in newConfig.items where itemsMap[item.id] == nil {
+				indexMap[item.id] = ids.count
+				ids.append(item.id)
+				itemsMap[item.id] = item
+			}
 		}
 		orderedItemIDs = ids
 		itemByID = itemsMap
@@ -420,20 +528,30 @@ private extension UIKitCommentFeedViewController {
 
 	func performPendingScrollIfReady() {
 		if let anchor = readingAnchor, pendingScrollToItemID == nil,
+		   let source = dataSource,
 		   collectionView.window != nil, collectionView.bounds.height > 0,
-		   collectionView.bounds.width > 0, hasAppliedInitialSnapshot,
-		   let path = dataSource?.indexPath(for: .item(anchor.id)) {
-			readingAnchor = nil
-			scrollSettleTask?.cancel()
-			collectionView.layoutIfNeeded()
-			collectionView.scrollToItem(at: path, at: .top, animated: false)
-			collectionView.layoutIfNeeded()
-			guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
-			let inset = collectionView.adjustedContentInset
-			let y = frame.minY + frame.height * anchor.fraction - inset.top
-			let limit = collectionView.contentSize.height + inset.bottom - collectionView.bounds.height
-			collectionView.contentOffset.y = max(-inset.top, min(limit, y))
-			return
+		   collectionView.bounds.width > 0, hasAppliedInitialSnapshot {
+			let resolved: (IndexPath, CGFloat)?
+			if let exact = source.indexPath(for: .item(anchor.id)) {
+				resolved = (exact, anchor.fraction)
+			} else if let fallback = anchor.fallbackIDs.lazy.compactMap({ source.indexPath(for: .item($0)) }).first {
+				resolved = (fallback, 0)
+			} else {
+				resolved = nil
+			}
+			if let (path, fraction) = resolved {
+				readingAnchor = nil
+				scrollSettleTask?.cancel()
+				collectionView.layoutIfNeeded()
+				collectionView.scrollToItem(at: path, at: .top, animated: false)
+				collectionView.layoutIfNeeded()
+				guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
+				let inset = collectionView.adjustedContentInset
+				let y = frame.minY + frame.height * fraction - inset.top
+				let limit = collectionView.contentSize.height + inset.bottom - collectionView.bounds.height
+				collectionView.contentOffset.y = max(-inset.top, min(limit, y))
+				return
+			}
 		}
 		guard let targetID = pendingScrollToItemID,
 			  let dataSource,
@@ -479,9 +597,20 @@ private extension UIKitCommentFeedViewController {
 	}
 
 	func scheduleGeometryReconfigure() {
-		geometryTask?.cancel()
-		geometryTask = Task { @MainActor [weak self] in
+		if geometryTask == nil {
+			geometryTask = Task { @MainActor [weak self] in
+				guard let self, !Task.isCancelled else { return }
+				geometryTask = nil
+				guard collectionView.window != nil else { return }
+				reconfigureCommentCells(at: collectionView.indexPathsForVisibleItems)
+			}
+		}
+		settleGeometryTask?.cancel()
+		settleGeometryTask = Task { @MainActor [weak self] in
+			do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
 			guard let self, !Task.isCancelled else { return }
+			settleGeometryTask = nil
+			guard collectionView.window != nil else { return }
 			applySnapshot(reconfigureAll: true)
 		}
 	}
