@@ -38,6 +38,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 	private let content = UIView()
 	private var feeds: [DynamicsPrimaryTab: DynamicsFeedCollectionViewController] = [:]
 	private var environment = UIKitHostEnvironment()
+	private var refreshAction: (@MainActor () async -> Bool)?
 	private var covered = false
 	var canRenderFeed: Bool { environment.isActive && environment.isTabSelected && !covered }
 	private(set) var activeFeed: DynamicsFeedCollectionViewController?
@@ -171,7 +172,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 			let selected = child === activeFeed
 			var host = environment
 			host.isActive = selected && canRenderFeed
-			if !selected { host.onRefresh = nil }
+			host.onRefresh = selected ? (environment.onRefresh ?? refreshAction) : nil
 			child.applyHostEnvironment(host)
 			child.view.isUserInteractionEnabled = selected
 			child.view.accessibilityElementsHidden = !selected
@@ -189,7 +190,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 		if viewIfLoaded?.window != nil { session?.start() }
 	}
 
-	func setRefresh(_ refresh: @escaping @MainActor () async -> Bool) { environment.onRefresh = refresh }
+	func setRefresh(_ refresh: @escaping @MainActor () async -> Bool) { refreshAction = refresh }
 
 	func repost(_ item: DynamicFeedResult.DynamicItem) {
 		guard let account, let model else { return }
@@ -243,6 +244,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 	func tearDown() {
 		session?.stop()
 		session = nil
+		refreshAction = nil
 		environment.onRefresh = nil
 		sheet.dismiss(animated: false)
 		trailing.update(nil, from: self)
