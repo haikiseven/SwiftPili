@@ -24,7 +24,7 @@ enum UserSpaceCellKey: Hashable, Sendable {
 
 enum UserSpaceFeedbackKind: Hashable, Sendable {
 	case homeFailed, homeEmpty, dynamicsFailed, dynamicsEmpty, dynamicsFilterEmpty
-	case videosFailed, videosEmpty, articlesFailed, articlesEmpty
+	case videosFailed, videosEmpty, videosSearchEmpty, articlesFailed, articlesEmpty
 	case coinsEmpty, likesEmpty, favoritesFailed, favoritesEmpty, bangumiEmpty
 }
 
@@ -57,6 +57,7 @@ struct UserSpaceFeedActions {
 	let isOwnProfile: Bool
 	let interactionStore: MomentInteractionStore
 	let onToggleFollow, onUnblock, onUnblockLocally, onOpenCollections: () -> Void
+	var onOpenVideoSearch: () -> Void = {}
 }
 
 struct UserSpaceDynamicFingerprint: Equatable {
@@ -273,11 +274,12 @@ struct UserSpaceFeedTrigger: Equatable {
 				failedKind: .articlesFailed, emptyKind: .articlesEmpty
 			)
 		case .video, .home:
+			let isFilteredEmpty = viewModel.selectedTab == .video && !viewModel.submittedVideoQuery.isEmpty
 			return TabSpec(
 				section: .videoGrid, keys: viewModel.userVideos.map { .video("v:\($0.aid)") }, skeletonKeys: videoSk,
 				isLoading: viewModel.isLoadingVideos, attempted: viewModel.attemptedVideos,
 				failed: viewModel.videosLoadFailed, allowsSpinner: true,
-				failedKind: .videosFailed, emptyKind: .videosEmpty
+				failedKind: .videosFailed, emptyKind: isFilteredEmpty ? .videosSearchEmpty : .videosEmpty
 			)
 		case .favorite:
 			return TabSpec(

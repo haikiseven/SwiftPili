@@ -23,11 +23,19 @@ struct SearchVideoFilterDraft: Equatable {
 }
 
 @MainActor
+private final class SearchFilterChipButton: UIButton {
+	override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+		let dy = min(0, (bounds.height - 44) * 0.5)
+		return bounds.insetBy(dx: -4, dy: dy).contains(point)
+	}
+}
+
+@MainActor
 final class SearchFilterBar: UIStackView {
 	var onRun: ((SearchViewModel.PreparedRequest?) -> Void)?
 	var onOpen: (() -> Void)?
-	private let order = UIButton(type: .system)
-	private let filter = UIButton(type: .system)
+	private let order = SearchFilterChipButton(type: .system)
+	private let filter = SearchFilterChipButton(type: .system)
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -35,7 +43,7 @@ final class SearchFilterBar: UIStackView {
 		spacing = 8
 		isLayoutMarginsRelativeArrangement = true
 		let inset = UnifiedFilterBarMetrics.horizontalInset
-		directionalLayoutMargins = .init(top: 0, leading: inset, bottom: 0, trailing: inset)
+		directionalLayoutMargins = .init(top: 0, leading: inset, bottom: 2, trailing: inset)
 		let spacer = UIView()
 		spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		for item in [order, spacer, filter] { addArrangedSubview(item) }
@@ -43,7 +51,7 @@ final class SearchFilterBar: UIStackView {
 		filter.addAction(UIAction { [weak self] _ in self?.onOpen?() }, for: .touchUpInside)
 		for button in [order, filter] {
 			button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-			let height = button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+			let height = button.heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
 			height.priority = UILayoutPriority(999)
 			height.isActive = true
 		}
@@ -84,7 +92,7 @@ final class SearchFilterBar: UIStackView {
 		config.preferredSymbolConfigurationForImage = .init(textStyle: .caption2)
 		config.imagePadding = 5
 		config.baseForegroundColor = active ? .biliAccent : .secondaryLabel
-		config.contentInsets = .init(top: 6, leading: 2, bottom: 6, trailing: 2)
+		config.contentInsets = .init(top: 4, leading: 2, bottom: 4, trailing: 2)
 		config.titleTextAttributesTransformer = .init { incoming in
 			var attributes = incoming
 			attributes.font = UIFont.preferredFont(forTextStyle: .footnote)

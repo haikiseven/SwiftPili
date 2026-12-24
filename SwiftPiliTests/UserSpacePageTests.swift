@@ -445,4 +445,43 @@ struct UserSpacePageTests {
 			#expect(list.cellForItem(at: IndexPath(item: 2, section: 0)) === original)
 		}
 	}
+
+	@Test func submissionSearchDelegatesToNativeNavigationSearchControllerAndShowsEmptyState() throws {
+		func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+		let model = page.viewModel
+		model.selectedTab = .video
+		model.attemptedVideos = true
+		model.userVideos = []
+		let trigger = try feedTrigger()
+
+		let cell = SpaceSubmissionCell(frame: CGRect(x: 0, y: 0, width: 375, height: 60))
+		var opened = 0
+		cell.configure(trigger, model: model, openCollections: {}, openSearch: { opened += 1 })
+		cell.layoutIfNeeded()
+		let toggle = try #require(descendants(cell).compactMap { $0 as? UIButton }.first {
+			$0.accessibilityIdentifier == "userSpace.videoSearchToggle"
+		})
+		toggle.sendActions(for: .touchUpInside)
+		#expect(opened == 1)
+
+		let controller = UserSpacePageController()
+		let nav = UINavigationController(rootViewController: controller)
+		defer { controller.tearDown(); _ = nav }
+		controller.loadViewIfNeeded()
+		controller.update(page: page, content: .feed(trigger), actions: makeActions())
+		#expect(controller.navigationItem.searchController == nil)
+
+		controller.openVideoSearch()
+		let searchController = try #require(controller.navigationItem.searchController)
+		#expect(searchController.searchBar.placeholder == String(localized: "Search creator's videos"))
+
+		controller.searchBarCancelButtonClicked(searchController.searchBar)
+		#expect(controller.navigationItem.searchController == nil)
+
+		model.submittedVideoQuery = "不存在的关键词"
+		let emptyTrigger = try feedTrigger()
+		let sections = emptyTrigger.buildSections(viewModel: model, videoCols: 2, posterCols: 3)
+		let footerItems = sections.first(where: { $0.0 == .footer })?.1
+		#expect(footerItems == [.feedback(.videosSearchEmpty)])
+	}
 }

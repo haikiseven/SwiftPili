@@ -505,6 +505,16 @@ private extension UserSpaceFeedCollectionViewController {
 		case .favoritesEmpty: spec = (String(localized: "No Favorites"), "star.slash")
 		case .bangumiEmpty: spec = (String(localized: "No Anime Updates"), "play.square.stack")
 		case .videosEmpty: spec = (String(localized: "No Videos"), "play.rectangle")
+		case .videosSearchEmpty:
+			spec = (String(localized: "No Matching Videos"), "magnifyingglass")
+			if !viewModel.submittedVideoQuery.isEmpty {
+				config.secondaryText = viewModel.submittedVideoQuery
+			}
+			config.button = .bordered()
+			config.button.title = String(localized: "Clear Search")
+			config.buttonProperties.primaryAction = UIAction { [viewModel, mid] _ in
+				Task { await viewModel.clearVideoSearch(mid: mid) }
+			}
 		}
 		config.text = spec.0
 		config.image = UIImage(systemName: spec.1)
@@ -547,8 +557,12 @@ private extension UserSpaceFeedCollectionViewController {
 		let submissions = UICollectionView.CellRegistration<SpaceSubmissionCell, UserSpaceFeedTrigger> {
 			[weak self] cell, _, state in
 			guard let self, let actions else { return }
-			cell.onHeightChange = { [weak self] in self?.collectionView.collectionViewLayout.invalidateLayout() }
-			cell.configure(state, model: viewModel, openCollections: actions.onOpenCollections)
+			cell.configure(
+				state,
+				model: viewModel,
+				openCollections: actions.onOpenCollections,
+				openSearch: actions.onOpenVideoSearch
+			)
 		}
 		let shelf = UICollectionView.CellRegistration<SpaceShelfHeaderCell, UserSpaceShelfKind> {
 			[weak self] cell, _, kind in
@@ -1131,7 +1145,7 @@ private extension UserSpaceFeedCollectionViewController {
 // MARK: - Profile and shelf controls
 
 @MainActor
-private class SpaceStackCell: UICollectionViewCell {
+class SpaceStackCell: UICollectionViewCell {
 	let stack = UIStackView()
 
 	override init(frame: CGRect) {
@@ -1603,23 +1617,18 @@ private final class SpaceShelfHeaderCell: SpaceStackCell {
 	}
 }
 
-private final class SpaceSubmissionCell: SpaceStackCell, UITextFieldDelegate {
+final class SpaceSubmissionCell: SpaceStackCell {
 	private let videos = UIButton(type: .system)
 	private let articles = UIButton(type: .system)
 	private let collections = UIButton(type: .system)
 	private let orderButton = UIButton(type: .system)
 	private let searchButton = UIButton(type: .system)
-	private let searchRow = UIStackView()
-	private let field = UITextField()
-	private let clearButton = UIButton(type: .system)
 	private weak var model: UserSpaceViewModel?
-	private var identity: UserSpaceViewModel.LoadIdentity?
 	private var openCollections: (() -> Void)?
-	var onHeightChange: (() -> Void)?
+	private var openSearch: (() -> Void)?
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
-		stack.spacing = AppSpacing.s
 		let (scroll, row) = scrollingRow(spacing: 12)
 		row.widthAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor).isActive = true
 		let divider = UIView()
@@ -1627,10 +1636,13 @@ private final class SpaceSubmissionCell: SpaceStackCell, UITextFieldDelegate {
 		AppDivider.constraint(for: divider, vertical: true).isActive = true
 		divider.heightAnchor.constraint(equalToConstant: 11).isActive = true
 		let spacer = UIView()
+		spacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+		spacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
 		for view in [videos, divider, articles, spacer, collections, orderButton, searchButton] {
 			row.addArrangedSubview(view)
 		}
 		for button in [videos, articles, collections, orderButton, searchButton] {
+			button.setContentHuggingPriority(.required, for: .horizontal)
 			button.setContentCompressionResistancePriority(UILayoutPriority(999), for: .horizontal)
 			button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
 		}
@@ -1638,45 +1650,21 @@ private final class SpaceSubmissionCell: SpaceStackCell, UITextFieldDelegate {
 		articles.addAction(UIAction { [weak self] _ in self?.select(articles: true) }, for: .touchUpInside)
 		collections.addAction(UIAction { [weak self] _ in self?.openCollections?() }, for: .touchUpInside)
 		orderButton.showsMenuAsPrimaryAction = true
-		searchButton.addAction(UIAction { [weak self] _ in self?.toggleSearch() }, for: .touchUpInside)
-		let placeholder = String(localized: "Search creator's videos")
-		searchButton.accessibilityLabel = placeholder
-		field.placeholder = placeholder
-		field.font = .preferredFont(forTextStyle: .subheadline)
-		field.adjustsFontForContentSizeCategory = true
-		field.returnKeyType = .search
-		field.delegate = self
-		field.addTarget(self, action: #selector(draftChanged), for: .editingChanged)
-		field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-		let icon = UIImageView(image: UIImage(systemName: "magnifyingglass"))
-		icon.tintColor = .secondaryLabel
-		clearButton.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
-		clearButton.tintColor = .secondaryLabel
-		clearButton.accessibilityLabel = String(localized: "Clear")
-		clearButton.addAction(UIAction { [weak self] _ in self?.clearSearch() }, for: .touchUpInside)
-		searchRow.alignment = .center
-		searchRow.spacing = 8
-		searchRow.backgroundColor = .tertiarySystemFill
-		searchRow.layer.cornerRadius = 10
-		searchRow.layer.cornerCurve = .continuous
-		searchRow.isLayoutMarginsRelativeArrangement = true
-		searchRow.directionalLayoutMargins = .init(top: 8, leading: 10, bottom: 8, trailing: 10)
-		searchRow.addArrangedSubview(icon)
-		searchRow.addArrangedSubview(field)
-		searchRow.addArrangedSubview(clearButton)
-		searchRow.isHidden = true
-		stack.addArrangedSubview(searchRow)
+		searchButton.addAction(UIAction { [weak self] _ in self?.openSearch?() }, for: .touchUpInside)
+		searchButton.accessibilityIdentifier = "userSpace.videoSearchToggle"
+		searchButton.accessibilityLabel = String(localized: "Search creator's videos")
 	}
 
-	func configure(_ state: UserSpaceFeedTrigger, model: UserSpaceViewModel, openCollections: @escaping () -> Void) {
+	func configure(
+		_ state: UserSpaceFeedTrigger,
+		model: UserSpaceViewModel,
+		openCollections: @escaping () -> Void,
+		openSearch: @escaping () -> Void
+	) {
 		let identity = state.identity
-		if self.model !== model || self.identity != identity {
-			field.resignFirstResponder()
-			searchRow.isHidden = true
-		}
-		self.identity = identity
 		self.model = model
 		self.openCollections = openCollections
+		self.openSearch = openSearch
 		tintColor = .biliAccent
 		let isArticle = state.showsArticles
 		configureButton(videos, String(localized: "Videos"), active: !isArticle)
@@ -1693,13 +1681,16 @@ private final class SpaceSubmissionCell: SpaceStackCell, UITextFieldDelegate {
 			}
 		})
 		for button in [collections, orderButton, searchButton] { button.isHidden = isArticle }
-		if isArticle { field.resignFirstResponder() }
-		// Never replace an active text storage: UIKit may be composing marked text.
-		if !field.isFirstResponder, field.markedTextRange == nil, field.text != model.videoSearchQuery {
-			field.text = model.videoSearchQuery
-		}
-		searchRow.isHidden = isArticle || (searchRow.isHidden && model.videoSearchQuery.isEmpty && state.submittedQuery.isEmpty)
-		updateSearchControls()
+		var searchConfig = UIButton.Configuration.plain()
+		let font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .medium, traitCollection: traitCollection)
+		let hasQuery = !state.submittedQuery.isEmpty
+		searchConfig.image = UIImage(
+			systemName: "magnifyingglass",
+			withConfiguration: UIImage.SymbolConfiguration(font: font)
+		)
+		searchConfig.contentInsets = .init(top: 4, leading: 6, bottom: 4, trailing: 4)
+		searchConfig.baseForegroundColor = hasQuery ? .biliAccent : .secondaryLabel
+		searchButton.configuration = searchConfig
 	}
 
 	private func configureButton(_ button: UIButton, _ title: String, icon: String? = nil, active: Bool = false) {
@@ -1719,45 +1710,6 @@ private final class SpaceSubmissionCell: SpaceStackCell, UITextFieldDelegate {
 		guard let model, model.showsArticles != articles else { return }
 		UISelectionFeedbackGenerator().selectionChanged()
 		model.showsArticles = articles
-	}
-
-	private func toggleSearch() {
-		let opening = searchRow.isHidden
-		if !opening {
-			field.resignFirstResponder()
-			clearSearch()
-		}
-		searchRow.isHidden = !opening
-		updateSearchControls()
-		contentView.invalidateIntrinsicContentSize()
-		onHeightChange?()
-		if opening { field.becomeFirstResponder() }
-	}
-
-	private func updateSearchControls() {
-		searchButton.setImage(UIImage(systemName: searchRow.isHidden ? "magnifyingglass" : "xmark"), for: .normal)
-		searchButton.tintColor = searchRow.isHidden ? .secondaryLabel : .biliAccent
-		clearButton.isHidden = (field.text ?? "").isEmpty && (model?.submittedVideoQuery ?? "").isEmpty
-	}
-
-	@objc private func draftChanged() {
-		model?.videoSearchQuery = field.text ?? ""
-		clearButton.isHidden = (field.text ?? "").isEmpty && (model?.submittedVideoQuery ?? "").isEmpty
-	}
-
-	private func clearSearch() {
-		guard let model, let mid = identity?.mid else { return }
-		field.text = ""
-		model.videoSearchQuery = ""
-		clearButton.isHidden = true
-		if !model.submittedVideoQuery.isEmpty { Task { await model.clearVideoSearch(mid: mid) } }
-	}
-
-	func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-		guard let model, let mid = identity?.mid, textField.markedTextRange == nil else { return false }
-		draftChanged()
-		Task { await model.submitVideoSearch(mid: mid) }
-		return false
 	}
 }
 

@@ -253,7 +253,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 				self?.selectType(type)
 			}
 			filters.configure(model)
-			stack.setCustomSpacing(filters.isHidden ? 8 : 0, after: tabs)
+			stack.setCustomSpacing(filters.isHidden ? 4 : 0, after: tabs)
 			updateTabHeight()
 			updateEmptyState(for: query)
 		} else if !model.hasSearched {

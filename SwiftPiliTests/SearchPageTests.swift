@@ -42,11 +42,11 @@ struct SearchPageTests {
 			let layout = SearchKeywordFlowView.measureLayout(keywords: words, maxWidth: CGFloat(width), traitCollection: traits)
 			#expect(layout.frames.count == words.count)
 			for frame in layout.frames {
-				#expect(frame.width >= 44 && frame.height >= 44)
+				#expect(frame.width >= SearchKeywordFlowView.minPillHeight && frame.height >= SearchKeywordFlowView.minPillHeight)
 				#expect(frame.minX >= 0 && frame.maxX <= CGFloat(width))
 			}
 			for (a, b) in zip(layout.frames, layout.frames.dropFirst()) {
-				#expect(b.minX - a.maxX >= 12 || b.minY - a.maxY >= 12)
+				#expect(b.minX - a.maxX >= AppSpacing.s || b.minY - a.maxY >= AppSpacing.s)
 			}
 			let last = try #require(layout.frames.last)
 			#expect(last.maxY == layout.totalHeight)

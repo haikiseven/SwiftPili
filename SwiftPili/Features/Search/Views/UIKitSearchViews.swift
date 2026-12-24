@@ -203,14 +203,14 @@ final class SearchIdleCollectionViewController: UIViewController,
 				let group = NSCollectionLayoutGroup.vertical(layoutSize: itemSize, subitems: [item])
 				let layoutSection = NSCollectionLayoutSection(group: group)
 				layoutSection.contentInsets = NSDirectionalEdgeInsets(
-					top: AppSpacing.s,
+					top: AppSpacing.xs,
 					leading: hMargin,
-					bottom: AppSpacing.xl,
+					bottom: AppSpacing.l,
 					trailing: hMargin
 				)
 				let headerSize = NSCollectionLayoutSize(
 					widthDimension: .fractionalWidth(1.0),
-					heightDimension: .estimated(60)
+					heightDimension: .estimated(40)
 				)
 				layoutSection.boundarySupplementaryItems = [
 					NSCollectionLayoutBoundarySupplementaryItem(
@@ -229,19 +229,18 @@ final class SearchIdleCollectionViewController: UIViewController,
 				}
 				let count = Self.trendingColumns(width: margins.contentWidth(availableWidth), divided: margins.divided,
 					accessibility: env.traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
-				let roomy = availableWidth >= 640 && env.container.effectiveContentSize.height >= 900
 				let itemSize = NSCollectionLayoutSize(
 					widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
-					heightDimension: .uniformAcrossSiblings(estimate: 44)
+					heightDimension: .uniformAcrossSiblings(estimate: 38)
 				)
 				let item = NSCollectionLayoutItem(layoutSize: itemSize)
 				let groupSize = NSCollectionLayoutSize(
 					widthDimension: .fractionalWidth(1.0),
-					heightDimension: .estimated(44)
+					heightDimension: .estimated(38)
 				)
 				let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
 				let group = margins.divided
-					? margins.searchGroup(width: availableWidth, count: count, height: 44, rtl: rtl)
+					? margins.searchGroup(width: availableWidth, count: count, height: 38, rtl: rtl)
 					: NSCollectionLayoutGroup.horizontal(
 					layoutSize: groupSize,
 					repeatingSubitem: item,
@@ -249,17 +248,17 @@ final class SearchIdleCollectionViewController: UIViewController,
 				)
 				if !margins.divided { group.interItemSpacing = .fixed(margins.spacing) }
 				let layoutSection = NSCollectionLayoutSection(group: group)
-				layoutSection.interGroupSpacing = roomy ? AppSpacing.l : AppSpacing.s
+				layoutSection.interGroupSpacing = AppSpacing.xs
 				layoutSection.contentInsets = NSDirectionalEdgeInsets(
-					top: AppSpacing.s,
+					top: AppSpacing.xs,
 					leading: hMargin + (margins.divided ? 0 : (rtl ? margins.right : margins.left)),
-					bottom: AppSpacing.l,
+					bottom: AppSpacing.m,
 					trailing: hMargin + (margins.divided ? 0 : (rtl ? margins.left : margins.right))
 				)
-				let trendingTopInset: CGFloat = self.historyKeywords.isEmpty ? AppSpacing.l : 0
+				let trendingTopInset: CGFloat = self.historyKeywords.isEmpty ? AppSpacing.s : 0
 				let headerSize = NSCollectionLayoutSize(
 					widthDimension: .fractionalWidth(1.0),
-					heightDimension: .estimated(32 + trendingTopInset)
+					heightDimension: .estimated(28 + trendingTopInset)
 				)
 				layoutSection.boundarySupplementaryItems = [
 					NSCollectionLayoutBoundarySupplementaryItem(
@@ -330,7 +329,7 @@ final class SearchIdleCollectionViewController: UIViewController,
 		case .history:
 			header.configureHistory { [weak self] in self?.onClearHistory?() }
 		case .trending:
-			header.configureTrending(topInset: historyKeywords.isEmpty ? AppSpacing.l : 0)
+			header.configureTrending(topInset: historyKeywords.isEmpty ? AppSpacing.s : 0)
 		}
 		return header
 	}
@@ -548,7 +547,7 @@ private final class SearchIdleSectionHeaderView: UICollectionReusableView {
 		clearButton.translatesAutoresizingMaskIntoConstraints = false
 		NSLayoutConstraint.activate([
 			clearButton.widthAnchor.constraint(equalToConstant: 44),
-			clearButton.heightAnchor.constraint(equalToConstant: 44),
+			clearButton.heightAnchor.constraint(equalToConstant: 36),
 		])
 
 		stack.axis = .horizontal
@@ -561,7 +560,7 @@ private final class SearchIdleSectionHeaderView: UICollectionReusableView {
 		stack.translatesAutoresizingMaskIntoConstraints = false
 		addSubview(stack)
 
-		topConstraint = stack.topAnchor.constraint(equalTo: topAnchor, constant: AppSpacing.l)
+		topConstraint = stack.topAnchor.constraint(equalTo: topAnchor, constant: AppSpacing.s)
 		NSLayoutConstraint.activate([
 			topConstraint,
 			stack.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -584,7 +583,7 @@ private final class SearchIdleSectionHeaderView: UICollectionReusableView {
 
 	func configureHistory(onClear: @escaping () -> Void) {
 		self.onClear = onClear
-		topConstraint.constant = AppSpacing.l
+		topConstraint.constant = AppSpacing.s
 		iconView.isHidden = true
 		clearButton.isHidden = false
 		titleLabel.font = UIKitFeedFont.font(for: .sectionTitle, weight: .semibold, traitCollection: traitCollection)
@@ -647,9 +646,9 @@ final class SearchKeywordFlowView: UIView {
 	}
 
 	private static let horizontalPadding: CGFloat = AppSpacing.m
-	private static let verticalPadding: CGFloat = AppSpacing.s
-	private static let spacing: CGFloat = AppSpacing.m
-	static let minPillHeight: CGFloat = 44
+	private static let verticalPadding: CGFloat = AppSpacing.tight
+	private static let spacing: CGFloat = AppSpacing.s
+	static let minPillHeight: CGFloat = 34
 
 	private var buttons: [UIButton] = []
 	private var keywords: [String] = []
@@ -842,12 +841,17 @@ private final class SearchTrendingWordCell: UICollectionViewCell {
 		contentView.addSubview(row)
 
 		NSLayoutConstraint.activate([
-			contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-			row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-			row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+			contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 38),
+			row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+			row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
 			row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
 			row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
 		])
+	}
+
+	override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+		let dy = min(0, (bounds.height - 44) * 0.5)
+		return bounds.insetBy(dx: 0, dy: dy).contains(point)
 	}
 
 	@available(*, unavailable)

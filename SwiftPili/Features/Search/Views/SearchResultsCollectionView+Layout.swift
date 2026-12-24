@@ -240,8 +240,8 @@ extension SearchResultsCollectionViewController {
 		isLast: Bool
 	) -> NSCollectionLayoutSection {
 		let hInset = layoutHorizontalInset
-		let top = isFirst ? AppSpacing.m : AppSpacing.s
-		let bottom = isLast ? AppSpacing.l : AppSpacing.s
+		let top = isFirst ? AppSpacing.s : AppSpacing.xs
+		let bottom = isLast ? AppSpacing.m : AppSpacing.xs
 
 		switch key {
 		case .bucket(let bucketType):
@@ -251,7 +251,7 @@ extension SearchResultsCollectionViewController {
 			var supplementaries = [
 				NSCollectionLayoutBoundarySupplementaryItem(
 					layoutSize: NSCollectionLayoutSize(
-						widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(36)
+						widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(30)
 					),
 					elementKind: UICollectionView.elementKindSectionHeader,
 					alignment: .top
@@ -260,7 +260,7 @@ extension SearchResultsCollectionViewController {
 			if bucketByType[bucketType]?.hasMore == true {
 				supplementaries.append(NSCollectionLayoutBoundarySupplementaryItem(
 					layoutSize: NSCollectionLayoutSize(
-						widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(44)
+						widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(38)
 					),
 					elementKind: UICollectionView.elementKindSectionFooter,
 					alignment: .bottom
@@ -315,15 +315,15 @@ extension SearchResultsCollectionViewController {
 				columns: count,
 				estimatedHeight: max(80, coverPresentation.height(forWidth: colWidth) + 46),
 				insets: NSDirectionalEdgeInsets(top: top, leading: hInset, bottom: bottom, trailing: hInset),
-				interGroupSpacing: UIKitFeedLayoutMetrics.gridRowSpacing
+				interGroupSpacing: AppSpacing.m
 			)
 		case .bangumi, .mediaFT, .article:
 			let count = resultColumns(.videoRow, width: contentWidth)
 			return makeLayoutSection(
 				columns: count,
-				estimatedHeight: (entityType == .bangumi || entityType == .mediaFT) ? 136 : 96,
+				estimatedHeight: (entityType == .bangumi || entityType == .mediaFT) ? 132 : 92,
 				insets: NSDirectionalEdgeInsets(top: top, leading: hInset, bottom: bottom, trailing: hInset),
-				interGroupSpacing: UIKitFeedLayoutMetrics.listRowSpacing
+				interGroupSpacing: 10
 			)
 		case .all, .video:
 			let count = resultColumns(.videoRow, width: contentWidth)
@@ -336,7 +336,7 @@ extension SearchResultsCollectionViewController {
 				columns: count,
 				estimatedHeight: max(60, coverPresentation.height(forWidth: coverWidth)),
 				insets: NSDirectionalEdgeInsets(top: top, leading: hInset, bottom: bottom, trailing: hInset),
-				interGroupSpacing: UIKitFeedLayoutMetrics.listRowSpacing
+				interGroupSpacing: AppSpacing.m
 			)
 		}
 	}

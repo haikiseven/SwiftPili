@@ -14,6 +14,16 @@ final class LibraryNavigationSearch {
 			let definesContext = owner.definesPresentationContext
 			restore = { [weak owner, weak controller] in
 				guard let owner, let controller, owner.navigationItem.searchController === controller else { return }
+				if controller.isActive || controller.presentingViewController != nil {
+					UIView.performWithoutAnimation {
+						if controller.presentingViewController != nil {
+							controller.dismiss(animated: false)
+						}
+						if controller.isActive {
+							controller.isActive = false
+						}
+					}
+				}
 				let item = owner.navigationItem
 				item.searchController = nil
 				item.preferredSearchBarPlacement = placement

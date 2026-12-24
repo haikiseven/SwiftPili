@@ -132,7 +132,7 @@ final class SearchBangumiCell: UICollectionViewCell {
 	}
 
 	private func activateConstraints() {
-		let pad = AppSpacing.m
+		let pad: CGFloat = 10
 		NSLayoutConstraint.activate([
 			cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
 			cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -323,7 +323,7 @@ final class SearchArticleCell: UICollectionViewCell {
 
 		setupTextStack()
 
-		let pad = AppSpacing.m
+		let pad: CGFloat = 10
 		NSLayoutConstraint.activate([
 			cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
 			cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),

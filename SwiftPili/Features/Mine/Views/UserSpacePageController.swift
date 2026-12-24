@@ -87,7 +87,8 @@ struct UserSpacePage {
 }
 
 @MainActor
-final class UserSpacePageController: UIViewController, UIKitCollectionControllable {
+final class UserSpacePageController: UIViewController, UIKitCollectionControllable,
+	UISearchBarDelegate, UISearchControllerDelegate {
 	private struct TabLoadKey: Equatable {
 		let tab: UserSpaceTab
 		let showsArticles: Bool
@@ -132,6 +133,9 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 	private let preview = DynamicsPreview()
 	private var comments: DynamicsCommentPresentation?
 	private(set) var interactions: MomentInteractionStore?
+	private let navigationSearch = LibraryNavigationSearch()
+	private var search: UISearchController { navigationSearch.controller }
+	private var videoSearchMounted = false
 	private let trailing = PageTrailingButton()
 	private let menuButton = UserSpacePageMenuButton(type: .custom)
 	private lazy var menuItem: UIBarButtonItem = {
@@ -145,6 +149,9 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 		isPageVisible = true
 		startPageLoads()
 		trailing.update(feed == nil ? nil : menuItem, from: self)
+		if videoSearchMounted {
+			navigationSearch.install(on: libraryNavigationOwner ?? self)
+		}
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
@@ -200,6 +207,83 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 	override func viewDidLoad() {
 		super.viewDidLoad()
 		view.backgroundColor = .systemBackground
+		search.obscuresBackgroundDuringPresentation = false
+		search.hidesNavigationBarDuringPresentation = false
+		search.delegate = self
+		search.searchBar.delegate = self
+		search.searchBar.placeholder = String(localized: "Search creator's videos")
+		search.searchBar.returnKeyType = .search
+		search.searchBar.autocorrectionType = .no
+	}
+
+	func openVideoSearch() {
+		guard let page, page.isCurrent, feed != nil,
+			  page.viewModel.selectedTab == .video, !page.viewModel.showsArticles else { return }
+		loadViewIfNeeded()
+		let owner = libraryNavigationOwner ?? self
+		navigationSearch.install(on: owner)
+		videoSearchMounted = true
+		let field = search.searchBar.searchTextField
+		if !field.isFirstResponder, field.markedTextRange == nil, search.searchBar.text != page.viewModel.videoSearchQuery {
+			search.searchBar.text = page.viewModel.videoSearchQuery
+		}
+		if !search.isActive { search.isActive = true }
+		Task { @MainActor [weak self] in
+			guard let self, self.videoSearchMounted else { return }
+			self.search.searchBar.becomeFirstResponder()
+		}
+	}
+
+	private func dismissVideoSearch(clearQuery: Bool, deferRemovalIfActive: Bool = false) {
+		if clearQuery, let page, page.isCurrent {
+			let mid = page.mid
+			let model = page.viewModel
+			model.videoSearchQuery = ""
+			if !model.submittedVideoQuery.isEmpty {
+				Task { await model.clearVideoSearch(mid: mid) }
+			}
+		}
+		if search.searchBar.text?.isEmpty == false, clearQuery {
+			search.searchBar.text = ""
+		}
+		videoSearchMounted = false
+		if deferRemovalIfActive, search.isActive, search.presentingViewController != nil {
+			// Let UIKit finish its native Cancel dismissal and remove the search controller
+			// in `didDismissSearchController(_:)` without leaving a mid-flight presentation transition.
+			return
+		}
+		navigationSearch.remove()
+	}
+
+	func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+		guard let page, page.isCurrent else { return }
+		page.viewModel.videoSearchQuery = searchText
+		if searchText.isEmpty, !page.viewModel.submittedVideoQuery.isEmpty {
+			let mid = page.mid
+			let model = page.viewModel
+			Task { await model.clearVideoSearch(mid: mid) }
+		}
+	}
+
+	func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+		guard let page, page.isCurrent else { return }
+		page.viewModel.videoSearchQuery = searchBar.text ?? ""
+		searchBar.resignFirstResponder()
+		let mid = page.mid
+		let model = page.viewModel
+		Task { await model.submitVideoSearch(mid: mid) }
+	}
+
+	func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+		dismissVideoSearch(clearQuery: true, deferRemovalIfActive: true)
+	}
+
+	func didDismissSearchController(_ searchController: UISearchController) {
+		guard videoSearchMounted, let page, !page.viewModel.submittedVideoQuery.isEmpty else {
+			videoSearchMounted = false
+			navigationSearch.remove()
+			return
+		}
 	}
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
@@ -260,7 +344,8 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 			onToggleFollow: { if current() { page.relation.toggleFollow(mid: page.mid) } },
 			onUnblock: { page.setBlocked(false) },
 			onUnblockLocally: { page.toggleLocalBlock(blocked: false) },
-			onOpenCollections: { [weak self] in if current() { self?.showCollections() } }
+			onOpenCollections: { [weak self] in if current() { self?.showCollections() } },
+			onOpenVideoSearch: { [weak self] in if current() { self?.openVideoSearch() } }
 		)
 		update(page: page, content: content, actions: actions)
 		comments?.update(context, parentLink: parentLink, reducesMotion: reducesMotion, defersLinks: defersLinks)
@@ -268,6 +353,7 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 
 	private func clearPresentations() {
 		interactions = nil
+		dismissVideoSearch(clearQuery: false)
 		preview.dismiss()
 		comments?.close(animated: false)
 		comments = nil
@@ -299,6 +385,19 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 			if failure == nil { installFailure() }
 		case .feed(let trigger):
 			onSelectVideo = actions.onSelectVideo
+			let allowsVideoSearch = trigger.selectedTab == .video && !trigger.showsArticles
+			if !allowsVideoSearch {
+				if videoSearchMounted || search.isActive { dismissVideoSearch(clearQuery: false) }
+			} else if !trigger.submittedQuery.isEmpty {
+				navigationSearch.install(on: libraryNavigationOwner ?? self)
+				videoSearchMounted = true
+				let field = search.searchBar.searchTextField
+				if !field.isFirstResponder, field.markedTextRange == nil, search.searchBar.text != page.viewModel.videoSearchQuery {
+					search.searchBar.text = page.viewModel.videoSearchQuery
+				}
+			} else if videoSearchMounted, !search.isActive {
+				dismissVideoSearch(clearQuery: false)
+			}
 			menuButton.configure(page: page, state: .init(trigger: trigger, isOwnProfile: actions.isOwnProfile))
 			trailing.update(menuItem, from: self)
 			failure?.removeFromSuperview()
@@ -398,6 +497,8 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 		renderRoute = nil
 		stopPageLoads()
 		clearPresentations()
+		search.delegate = nil
+		search.searchBar.delegate = nil
 		trailing.update(nil, from: self)
 		onSelectVideo = nil
 		cancelRetry()
