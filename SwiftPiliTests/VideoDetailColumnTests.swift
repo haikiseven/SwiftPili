@@ -711,8 +711,14 @@ struct VideoDetailColumnTests {
 
 	@Test func authorAndActionsAdaptToColumnWidth() throws {
 		let cell = UIKitVideoCreatorActionsCell(frame: .zero)
-		let variants: [(CGFloat, DetailStagePresentation?)] = [(1000, .hero), (650, .hero), (500, .stage), (375, nil)]
-		for (width, mode) in variants {
+		let variants: [(CGFloat, DetailStagePresentation?, Bool)] = [
+			(1000, .hero, true),
+			(744, .stage, true),
+			(650, .hero, true),
+			(500, .stage, false),
+			(375, nil, false),
+		]
+		for (width, mode, expectSingleRow) in variants {
 			cell.frame = CGRect(x: 0, y: 0, width: width, height: 120)
 			cell.configure(model: creator(mode, width: width), onOpenUser: {}, onToggleFollow: {}, onToggleLike: {},
 						   onTripleCombo: {}, onTapCoin: {}, onTapFavorite: {}, onTapShare: {}, onToggleWatchLater: {})
@@ -729,23 +735,112 @@ struct VideoDetailColumnTests {
 			}
 			let name = try #require(author(cell))
 			#expect(name.bounds.width >= 60)
-			if width == 650 {
-				#expect(coin.convert(coin.bounds, to: cell).minY >= name.convert(name.bounds, to: cell).maxY)
+			let coinRect = coin.convert(coin.bounds, to: cell)
+			let nameRect = name.convert(name.bounds, to: cell)
+			if expectSingleRow {
+				#expect(abs(coinRect.midY - nameRect.midY) < 12)
+				#expect(coinRect.minX >= nameRect.maxX)
+			} else {
+				#expect(coinRect.minY >= nameRect.maxY)
 			}
 			#expect(share.bounds.width >= 44 && coin.bounds.width >= 44)
 			#expect(!share.frame.intersects(coin.frame))
-			#expect(size.height >= 90)
-			let format = UIGraphicsImageRendererFormat()
-			format.scale = 1
-			let render = UIGraphicsImageRenderer(bounds: cell.bounds, format: format).image {
-				UIColor.systemGroupedBackground.setFill()
-				$0.fill(cell.bounds)
-				cell.layer.render(in: $0.cgContext)
-			}
-			let file = FileManager.default.temporaryDirectory.appendingPathComponent("detail-\(Int(width)).png")
-			try render.pngData()?.write(to: file)
-			print("Detail render: \(file.path)")
+			#expect(size.height >= (mode == .stage && expectSingleRow ? 44 : 90))
 		}
+
+		// Accessibility text sizes always fall back to stacked rows even on wide iPads.
+		#expect(!UIKitVideoCreatorActionsCell.fitsSingleRow(
+			width: 1000, inset: 24, hero: true, accessibilityCategory: true
+		))
+
+		// Wide single-row preserves longer UP names, aligns Hero comments with sibling pills,
+		// and renders Dislike as icon-only to save horizontal width.
+		func findLabel(in view: UIView) -> [UILabel] {
+			((view as? UILabel).map { [$0] } ?? []) + view.subviews.flatMap(findLabel)
+		}
+		var longNameHero = creator(.hero, comments: 320, width: 834)
+		longNameHero = UIKitVideoCreatorActionsCell.Model(
+			videoKey: "hero-long-name", ownerMid: 10, ownerName: "影视飓风官方账号测试", ownerAvatarURL: "",
+			isFollowing: false, isFollowMutating: false, likeCount: 12345, coinCount: 345,
+			favoriteCount: 890, shareCount: 120, isLiked: true, isCoined: false,
+			isFavorited: false, hasShared: false, isInWatchLater: false,
+			compactActions: false, horizontalInset: 24, presentation: .hero,
+			singleRow: true, heroTitle: longNameHero.heroTitle, commentCount: 320
+		)
+		cell.frame = CGRect(x: 0, y: 0, width: 834, height: 140)
+		cell.configure(model: longNameHero, onOpenUser: {}, onToggleFollow: {}, onToggleLike: {},
+					   onTripleCombo: {}, onTapCoin: {}, onTapFavorite: {}, onTapShare: {}, onToggleWatchLater: {})
+		let heroSize = cell.contentView.systemLayoutSizeFitting(CGSize(width: 834, height: 0),
+			withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+		cell.frame.size = heroSize
+		cell.layoutIfNeeded()
+		func authorLabel(_ root: UIView) -> UILabel? {
+			if root.accessibilityIdentifier == "videoDetail.authorName" { return root as? UILabel }
+			for child in root.subviews { if let match = authorLabel(child) { return match } }
+			return nil
+		}
+		let nameLabel = try #require(authorLabel(cell))
+		#expect(nameLabel.bounds.width >= 120)
+		let commentsBtn = try #require(button("videoDetail.comments", in: cell))
+		let coinRect = cell.coinAnchorView.convert(cell.coinAnchorView.bounds, to: cell)
+		let commentsRect = commentsBtn.convert(commentsBtn.bounds, to: cell)
+		#expect(abs(commentsRect.midY - coinRect.midY) < 1)
+		#expect(abs(commentsRect.height - coinRect.height) < 1)
+		let dislikeBtn = try #require(button("videoDetail.dislike", in: cell))
+		let visibleDislikeLabels = findLabel(in: dislikeBtn).filter { !$0.isHidden }
+		#expect(visibleDislikeLabels.isEmpty)
+	}
+
+	@Test func inlineCollectionLineRendersAboveTitleAndOpensSeasonSheet() throws {
+		func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+		let summary = VideoCollectionSummary(title: "超长合集名称测试用于验证尾部截断与集数常驻显示", currentIndex: 3, totalCount: 12)
+
+		// 1. Compact / Stage title cell displays inline collection directly above title.
+		let titleCell = UIKitVideoTitleStatsCell(frame: CGRect(x: 0, y: 0, width: 390, height: 120))
+		var opened = 0
+		let titleModel = UIKitVideoTitleStatsCell.Model(
+			title: "Demo Title", canExpand: true, isExpanded: false,
+			playsText: "100", danmakuText: "50", onlineText: nil, timeAgoText: "Today",
+			aiSummarySectionCount: nil, horizontalInset: 16, showsTitle: true, collection: summary
+		)
+		titleCell.configure(model: titleModel, onToggleDescription: {}, onOpenAISummary: {}, onOpenCollection: { opened += 1 })
+		titleCell.layoutIfNeeded()
+		let line = try #require(descendants(titleCell).compactMap { $0 as? VideoCollectionInlineButton }.first)
+		#expect(!line.isHidden)
+		#expect(line.accessibilityLabel == "\(summary.title), \(summary.progressText)")
+		line.sendActions(for: .touchUpInside)
+		#expect(opened == 1)
+
+		// 2. Hero card displays inline collection above heroTitle without duplicating in titleStats cell.
+		let hiddenTitle = UIKitVideoTitleStatsCell.Model(
+			title: "Demo Title", canExpand: true, isExpanded: false,
+			playsText: "100", danmakuText: "50", onlineText: nil, timeAgoText: "Today",
+			aiSummarySectionCount: nil, horizontalInset: 24, showsTitle: false, collection: summary
+		)
+		titleCell.configure(model: hiddenTitle, onToggleDescription: {}, onOpenAISummary: {}, onOpenCollection: {})
+		#expect(line.isHidden)
+
+		let heroCell = UIKitVideoCreatorActionsCell(frame: CGRect(x: 0, y: 0, width: 834, height: 150))
+		var heroOpened = 0
+		heroCell.onOpenCollection = { heroOpened += 1 }
+		let heroModel = UIKitVideoCreatorActionsCell.Model(
+			videoKey: "hero-col", ownerMid: 1, ownerName: "Creator", ownerAvatarURL: "",
+			isFollowing: false, isFollowMutating: false, likeCount: 10, coinCount: 2,
+			favoriteCount: 3, shareCount: 1, isLiked: false, isCoined: false,
+			isFavorited: false, hasShared: false, isInWatchLater: false,
+			compactActions: false, horizontalInset: 24, presentation: .hero,
+			singleRow: UIKitVideoCreatorActionsCell.fitsSingleRow(width: 834, inset: 24, hero: true),
+			heroTitle: hiddenTitle, commentCount: 5
+		)
+		heroCell.configure(model: heroModel, onOpenUser: {}, onToggleFollow: {}, onToggleLike: {},
+						   onTripleCombo: {}, onTapCoin: {}, onTapFavorite: {}, onTapShare: {}, onToggleWatchLater: {})
+		heroCell.layoutIfNeeded()
+		let heroLine = try #require(descendants(heroCell).compactMap { $0 as? VideoCollectionInlineButton }.first)
+		let heroTitleButton = try #require(button("videoDetail.heroTitle", in: heroCell))
+		#expect(!heroLine.isHidden)
+		#expect(heroLine.convert(heroLine.bounds, to: heroCell).maxY <= heroTitleButton.convert(heroTitleButton.bounds, to: heroCell).minY + 1)
+		heroLine.sendActions(for: .touchUpInside)
+		#expect(heroOpened == 1)
 	}
 
 	private var actions: UIKitVideoDetailActions {
@@ -870,9 +965,10 @@ struct VideoDetailColumnTests {
 			#expect(list.numberOfItems(inSection: 1) == 4)
 			let first = try #require(list.layoutAttributesForItem(at: .init(item: 0, section: 1)))
 			#expect((abs(first.size.width - VideoDetailLayoutMetrics.shelfCardWidth) < 1) == (mode != nil))
-			#expect((page.view.layer.mask != nil) == (mode != nil))
+			#expect(page.view.layer.mask == nil)
 			list.contentOffset.y = 60 - list.contentInset.top
 			page.scrollViewDidScroll(list)
+			#expect((page.view.layer.mask != nil) == (mode != nil))
 			#expect(offsets.last == (mode == nil ? -60 : 60))
 		}
 		page.detach()

@@ -241,6 +241,7 @@ extension VideoRouteLifecycle {
 			PlayerLog.log("[Navigation] historical VOD route activation ignored")
 			return
 		}
+		if PerformanceFixture.populate(viewModel, id: target.videoID) { return }
 		let lease = claimPlayback()
 		let player = PlayerViewModel.shared
 		let offlineStart = coordinator.offlineHandoff.takeStart(for: .video(base.videoID), position: position)

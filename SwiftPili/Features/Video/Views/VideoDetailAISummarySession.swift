@@ -76,7 +76,7 @@ final class VideoDetailAISummarySession {
 			if let result, !result.outline.isEmpty, let player = PlayerViewModel.existingShared,
 			   player.mode == .vod, player.currentAid == info.aid, player.currentCid == selectedCid,
 			   player.currentURL != nil {
-				active = result.activeOutlinePosition(at: player.displayTime)
+				active = result.activeOutlinePosition(at: floor(player.displayTime))
 			}
 			guard self.content != content || self.active != active else { return }
 			self.content = content

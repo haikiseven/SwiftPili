@@ -231,18 +231,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 		}
 		let width = collectionView.bounds.width
 		guard width > 1 else { return }
-		if let presentation {
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			fade.frame = view.bounds
-			fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
-			fade.startPoint = CGPoint(x: 0.5, y: appliedClipTop / max(1, view.bounds.height))
-			fade.endPoint = CGPoint(x: 0.5, y: (appliedClipTop + DetailStageLayout.contentGap(for: presentation)) / max(1, view.bounds.height))
-			view.layer.mask = fade
-			CATransaction.commit()
-		} else {
-			view.layer.mask = nil
-		}
+		updateTopFadeMask()
 		let hadInitialWidth = lastLayoutWidth > 1
 		let widthChanged = abs(width - lastLayoutWidth) > 1
 		let newColumns = Self.columnCount(for: width)
@@ -525,7 +514,9 @@ final class VideoDetailCollectionViewController: UIViewController,
 		switch (old, new) {
 		case (.creatorActions(let a), .creatorActions(let b)):
 			return a.presentation != b.presentation || a.singleRow != b.singleRow
-				|| a.hidesInlineActions != b.hidesInlineActions || a.heroTitle?.title != b.heroTitle?.title
+				|| a.hidesInlineActions != b.hidesInlineActions
+				|| a.heroTitle?.title != b.heroTitle?.title
+				|| (a.heroTitle?.collection != nil) != (b.heroTitle?.collection != nil)
 		case (.offlineActions(let before), .offlineActions(let after)):
 			return before.title.horizontalInset != after.title.horizontalInset || before.columnWidth != after.columnWidth
 				|| before.hidesInlineActions != after.hidesInlineActions
@@ -535,6 +526,8 @@ final class VideoDetailCollectionViewController: UIViewController,
 			return a.contains { !$0.title.isEmpty } != b.contains { !$0.title.isEmpty }
 		case (.titleStats(let a), .titleStats(let b)):
 			return a.title != b.title
+				|| a.showsTitle != b.showsTitle
+				|| (a.collection != nil) != (b.collection != nil)
 				|| a.isExpanded != b.isExpanded
 				|| (a.aiSummarySectionCount != nil) != (b.aiSummarySectionCount != nil)
 				|| abs(a.horizontalInset - b.horizontalInset) > 0.5
@@ -750,12 +743,14 @@ final class VideoDetailCollectionViewController: UIViewController,
 				onOpenAISummary: { [weak self] in
 					guard let self, let info = self.headerPayload.info else { return }
 					self.actions?.onOpenAISummary(info, self.headerPayload.cid)
-				}
+				},
+				onOpenCollection: { [weak self] in self?.actions?.onOpenSeasonSheet() }
 			)
 		case (let creator as UIKitVideoCreatorActionsCell, .offlineActions(let row)):
 			headerPayload.offline?.configureCreator(creator, row)
 		case (let c as UIKitVideoCreatorActionsCell, .creatorActions(let model)):
 			c.onToggleTitle = { [weak self] in self?.toggleDescription() }
+			c.onOpenCollection = { [weak self] in self?.actions?.onOpenSeasonSheet() }
 			c.onComments = { [weak self] in self?.actions?.onOpenComments() }
 			c.configure(
 				model: model,
@@ -969,8 +964,29 @@ final class VideoDetailCollectionViewController: UIViewController,
 	// MARK: - UIScrollViewDelegate
 
 	func scrollViewDidScroll(_ scrollView: UIScrollView) {
+		updateTopFadeMask()
 		guard !isApplyingBatchUpdate else { return }
 		reportScrollOffsetIfNeeded()
+	}
+
+	private func updateTopFadeMask() {
+		guard let presentation,
+			  view.bounds.height > 1,
+			  collectionView.contentOffset.y > -collectionView.contentInset.top + 0.5 else {
+			if view.layer.mask != nil { view.layer.mask = nil }
+			return
+		}
+		let height = view.bounds.height
+		let start = appliedClipTop / height
+		let end = (appliedClipTop + DetailStageLayout.contentGap(for: presentation)) / height
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		if fade.frame != view.bounds { fade.frame = view.bounds }
+		if fade.colors == nil { fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor] }
+		fade.startPoint = CGPoint(x: 0.5, y: start)
+		fade.endPoint = CGPoint(x: 0.5, y: end)
+		if view.layer.mask !== fade { view.layer.mask = fade }
+		CATransaction.commit()
 	}
 
 	// MARK: - UICollectionViewDataSource
@@ -1151,26 +1167,13 @@ final class VideoDetailCollectionViewController: UIViewController,
 	}
 
 	static func applySkeletonPulse(to view: UIView) {
-		let key = "gridSkeletonPulse"
-		guard !UIAccessibility.isReduceMotionEnabled else {
-			view.layer.removeAnimation(forKey: key)
-			view.alpha = 0.85
-			return
-		}
-		guard view.layer.animation(forKey: key) == nil else { return }
-		let anim = CABasicAnimation(keyPath: "opacity")
-		anim.fromValue = 0.85
-		anim.toValue = 0.45
-		anim.duration = 0.95
-		anim.autoreverses = true
-		anim.repeatCount = .infinity
-		anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-		view.layer.add(anim, forKey: key)
+		AppMotionPressureState.shared.attachPulse(
+			to: view, key: "gridSkeletonPulse", from: 0.85, to: 0.45, duration: 0.95, fallbackAlpha: 0.85
+		)
 	}
 
 	static func removeSkeletonPulse(from view: UIView) {
-		view.layer.removeAnimation(forKey: "gridSkeletonPulse")
-		view.alpha = 1.0
+		AppMotionPressureState.shared.detachPulse(from: view, key: "gridSkeletonPulse", resetAlpha: 1.0)
 	}
 
 	func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {

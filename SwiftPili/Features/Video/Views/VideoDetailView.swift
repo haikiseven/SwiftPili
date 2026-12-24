@@ -225,14 +225,14 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
-		refresh()
+		resumeRouteObservation()
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		appeared = true
 		DuoAdaptiveStatusBarController.shared.register(host: self)
-		refresh()
+		resumeRouteObservation()
 	}
 
 	override func viewWillDisappear(_ animated: Bool) {
@@ -359,10 +359,21 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		}
 	}
 
+	private func resumeRouteObservation() {
+		guard binding != nil, layout != nil else { return }
+		if routeBinder.isSuspended {
+			routeBinder.resume(forceApply: true)
+		} else {
+			refresh()
+		}
+	}
+
 	private func refresh() {
 		guard binding != nil, layout != nil else { return }
-		if routeBinder.isObserving {
-			routeBinder.invalidate(forceApply: true)
+		if routeBinder.isActive {
+			if !routeBinder.isSuspended {
+				routeBinder.invalidate(forceApply: true)
+			}
 			return
 		}
 		routeBinder.start(
@@ -651,7 +662,7 @@ private final class VideoDetailLayoutController: UIViewController {
 		height = configuration.slotHeight
 		drawerTop = top
 		UIView.performWithoutAnimation { self.layoutStage() }
-		stage.update(configuration, context: context)
+		stage.trackGeometry(configuration, context: context)
 		column.applyGeometry(layout)
 	}
 
@@ -781,6 +792,25 @@ final class VideoDetailStageController: UIViewController {
 		updateNeighbours(session: stage.session, size: stage.stageSize, avatarURL: stage.avatarURL,
 						 scale: context.environment.displayScale)
 		updatePresentation(stage, context: context)
+	}
+
+	fileprivate func trackGeometry(_ stage: VideoDetailStageConfiguration, context: VideoStageUpdate) {
+		let disabled = context.disablesAnimations
+		update(target: stage.target, mode: stage.mode, navigation: stage.navigation,
+			   radius: stage.radius, duration: 0)
+		if let configuration = stage.configuration, let viewport, stage.target.controller === viewport {
+			if viewport.canApplyGeometryOnly(for: configuration) {
+				viewport.applyGeometryOnly(configuration)
+			} else {
+				viewport.apply(configuration, environment: context.environment,
+							   animated: false, disablesAnimations: disabled)
+			}
+		}
+		if stage.session?.reducer.phase == .dragging { return }
+		let offset = stage.session?.reducer.offset ?? 0
+		let immersive = stage.paging != nil
+		if !immersive { view.layer.removeAnimation(forKey: "bounds.origin") }
+		UIView.performWithoutAnimation { self.positionPages(offset: offset, immersive: immersive) }
 	}
 
 	private func updatePresentation(_ stage: VideoDetailStageConfiguration, context: VideoStageUpdate) {
@@ -1310,6 +1340,16 @@ final class VideoDetailErrorController: UIViewController {
 		super.viewWillAppear(animated)
 		if let scene = view.window?.windowScene { owningScene = scene }
 		guard hidden else { return }
+		if let transition = transitionCoordinator, transition.isInteractive,
+		   transition.animate(alongsideTransition: nil, completion: { [weak self] context in
+			   guard !context.isCancelled, let self, self.viewIfLoaded?.window != nil else { return }
+			   self.resumeVisibleDetail()
+		   }) { return }
+		resumeVisibleDetail()
+	}
+
+	private func resumeVisibleDetail() {
+		guard hidden else { return }
 		hidden = false
 		deferredRelease = false
 		bindPlayback(rearm: true)
@@ -1317,6 +1357,9 @@ final class VideoDetailErrorController: UIViewController {
 		if let page = observedPage {
 			observePage(page, animated: false)
 			bindRoute(active: page.routeIsActive(), activate: page.activate)
+			if page.model.commentFeedback.failure == nil {
+				Self.recoverComments(model: page.model, requestedVideoID: page.videoID)
+			}
 		}
 	}
 
@@ -2704,6 +2747,7 @@ struct VideoDetailView {
 		var rows: [UIKitVideoDetailHeaderRow] = []
 
 		let hero = presentation == .hero
+		let collection = info.ugcSeason.flatMap { VideoCollectionSummary(season: $0, aid: info.aid, cid: cid) }
 		let title = UIKitVideoTitleStatsCell.Model(
 			title: info.title,
 			canExpand: canExpand,
@@ -2713,7 +2757,8 @@ struct VideoDetailView {
 			onlineText: viewModel.onlineCount.flatMap { $0.isEmpty ? nil : String(localized: "\($0) watching") },
 			timeAgoText: FormatUtils.timeAgo(from: info.pubdate),
 			aiSummarySectionCount: aiResult?.outline.count,
-			horizontalInset: horizontalInset, showsTitle: !hero
+			horizontalInset: horizontalInset, showsTitle: !hero,
+			collection: collection
 		)
 
 		let creator = UIKitVideoCreatorActionsCell.Model(
@@ -2737,7 +2782,11 @@ struct VideoDetailView {
 			horizontalInset: horizontalInset,
 			presentation: presentation,
 			singleRow: presentation != nil && UIKitVideoCreatorActionsCell.fitsSingleRow(
-				width: stageGeometry.columnWidth, inset: horizontalInset, hero: hero),
+				width: stageGeometry.columnWidth,
+				inset: horizontalInset,
+				hero: hero,
+				accessibilityCategory: UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+			),
 			hidesInlineActions: presentation == nil && usesCoverSideRail,
 			heroTitle: hero ? title : nil,
 			commentCount: hero && !viewModel.commentsClosed ? info.stat.reply : nil

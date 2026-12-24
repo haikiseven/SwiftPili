@@ -104,9 +104,18 @@ class PortraitDetailsPageCell: UICollectionViewCell {
 		}
 		stats.addArrangedSubview(UIView())
 		stat(FormatUtils.timeAgo(from: info.pubdate))
-		let root = UIStackView(arrangedSubviews: [title, stats])
+		let root = UIStackView()
 		root.axis = .vertical
 		root.spacing = 10
+		if let collection = state.collection {
+			let line = VideoCollectionInlineButton()
+			line.configure(collection, accent: accent)
+			line.onTap = { [weak self] in self?.send?(.season) }
+			root.addArrangedSubview(line)
+			root.setCustomSpacing(6, after: line)
+		}
+		root.addArrangedSubview(title)
+		root.addArrangedSubview(stats)
 		var actions: [UIView] = []
 		if let count = state.summaryCount {
 			let summary = VideoSummaryCapsule(frame: .zero)
@@ -289,15 +298,15 @@ final class PortraitDetailsPageChaptersCell: PortraitDetailsPageCell {
 		observation &+= 1
 		guard window != nil, !chapters.isEmpty else { return }
 		let generation = observation
-		let time = withObservationTracking {
-			PlayerViewModel.shared.displayTime
+		let second = withObservationTracking {
+			Int(PlayerViewModel.shared.displayTime)
 		} onChange: { [weak self] in
 			Task { @MainActor in
 				guard let self, self.observation == generation else { return }
 				self.observeTime()
 			}
 		}
-		updateTime(time)
+		updateTime(TimeInterval(second))
 	}
 
 	func updateTime(_ time: TimeInterval) {

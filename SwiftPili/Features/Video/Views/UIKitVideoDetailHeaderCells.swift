@@ -26,6 +26,135 @@ struct UIKitVideoDetailActions {
 	let onRetry: () -> Void
 }
 
+// MARK: - Inline Collection Bar
+
+struct VideoCollectionSummary: Equatable {
+	let title: String
+	let currentIndex: Int
+	let totalCount: Int
+
+	var progressText: String {
+		String(localized: "Ep \(currentIndex)/\(totalCount)")
+	}
+
+	init(title: String, currentIndex: Int, totalCount: Int) {
+		self.title = title
+		self.currentIndex = currentIndex
+		self.totalCount = totalCount
+	}
+
+	init?(season: VideoInfo.UGCSeason, aid: Int, cid: Int?) {
+		let episodes = season.allEpisodes
+		guard !episodes.isEmpty else { return nil }
+		let index = episodes.firstIndex { $0.aid == aid && (cid == nil || $0.cid == cid) }
+			?? episodes.firstIndex { $0.aid == aid } ?? 0
+		let trimmed = season.title.trimmingCharacters(in: .whitespacesAndNewlines)
+		self.title = trimmed.isEmpty ? String(localized: "Collection") : trimmed
+		self.currentIndex = index + 1
+		self.totalCount = episodes.count
+	}
+}
+
+@MainActor
+final class VideoCollectionInlineButton: UIControl {
+	private let stack = UIStackView()
+	private let iconView = UIImageView()
+	private let titleLabel = UILabel()
+	private let progressLabel = UILabel()
+	private let chevronView = UIImageView()
+	var onTap: (() -> Void)?
+
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		accessibilityIdentifier = "videoDetail.collectionLine"
+		isAccessibilityElement = true
+		accessibilityTraits = .button
+
+		iconView.image = UIImage(
+			systemName: "rectangle.stack.fill",
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+		)
+		iconView.contentMode = .scaleAspectFit
+		iconView.setContentHuggingPriority(.required, for: .horizontal)
+		iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+		titleLabel.textColor = .secondaryLabel
+		titleLabel.numberOfLines = 1
+		titleLabel.lineBreakMode = .byTruncatingTail
+		titleLabel.adjustsFontForContentSizeCategory = true
+		titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+		titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+		progressLabel.textColor = .secondaryLabel
+		progressLabel.numberOfLines = 1
+		progressLabel.adjustsFontForContentSizeCategory = true
+		progressLabel.setContentHuggingPriority(.required, for: .horizontal)
+		progressLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+		chevronView.image = UIImage(
+			systemName: "chevron.right",
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+		)
+		chevronView.tintColor = .tertiaryLabel
+		chevronView.contentMode = .scaleAspectFit
+		chevronView.setContentHuggingPriority(.required, for: .horizontal)
+		chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+		stack.axis = .horizontal
+		stack.alignment = .center
+		stack.spacing = 6
+		stack.isUserInteractionEnabled = false
+		stack.addArrangedSubview(iconView)
+		stack.addArrangedSubview(titleLabel)
+		stack.addArrangedSubview(progressLabel)
+		stack.addArrangedSubview(chevronView)
+		stack.setCustomSpacing(4, after: progressLabel)
+		stack.translatesAutoresizingMaskIntoConstraints = false
+		addSubview(stack)
+
+		NSLayoutConstraint.activate([
+			stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+			stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+			stack.topAnchor.constraint(equalTo: topAnchor),
+			stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+		])
+
+		addTarget(self, action: #selector(handleTap), for: .touchUpInside)
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) {
+		fatalError("init(coder:) has not been implemented")
+	}
+
+	override var isHighlighted: Bool {
+		didSet {
+			alpha = isHighlighted ? 0.55 : 1.0
+		}
+	}
+
+	override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+		bounds.insetBy(dx: -4, dy: -8).contains(point)
+	}
+
+	func configure(_ summary: VideoCollectionSummary, accent: UIColor = .biliAccent) {
+		let traits = traitCollection
+		let titleFont = UIKitFeedFont.font(for: .screenStat, weight: .medium, traitCollection: traits)
+		let progressBase = UIFont.monospacedDigitSystemFont(ofSize: titleFont.pointSize, weight: .semibold)
+		iconView.tintColor = accent
+		titleLabel.font = titleFont
+		titleLabel.text = summary.title
+		progressLabel.font = progressBase
+		progressLabel.text = summary.progressText
+		accessibilityLabel = "\(summary.title), \(summary.progressText)"
+	}
+
+	@objc private func handleTap() {
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
+		onTap?()
+	}
+}
+
 // MARK: - 1. Title + Stats + AI Summary Cell
 
 @MainActor
@@ -44,9 +173,11 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
 		let horizontalInset: CGFloat
 		var showsTitle = true
 		var isOffline = false
+		var collection: VideoCollectionSummary? = nil
 	}
 
 	private let rootStack = UIStackView()
+	private let collectionLine = VideoCollectionInlineButton()
 	private let titleRow = UIView()
 	private let titleLabel = UILabel()
 	private let chevronView = UIImageView()
@@ -70,6 +201,7 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
 	private var canExpand = false
 	private var onToggleDescription: (() -> Void)?
 	private var onOpenAISummary: (() -> Void)?
+	private var onOpenCollection: (() -> Void)?
 	private var lastModel: Model?
 
 	override init(frame: CGRect) {
@@ -166,12 +298,17 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
 			aiSummaryButton.trailingAnchor.constraint(lessThanOrEqualTo: aiSummaryWrapper.trailingAnchor),
 		])
 
+		collectionLine.isHidden = true
+		collectionLine.onTap = { [weak self] in self?.onOpenCollection?() }
+
 		rootStack.axis = .vertical
 		rootStack.alignment = .fill
 		rootStack.spacing = 8
+		rootStack.addArrangedSubview(collectionLine)
 		rootStack.addArrangedSubview(titleRow)
 		rootStack.addArrangedSubview(statsStack)
 		rootStack.addArrangedSubview(aiSummaryWrapper)
+		rootStack.setCustomSpacing(6, after: collectionLine)
 		rootStack.setCustomSpacing(10, after: statsStack)
 		rootStack.translatesAutoresizingMaskIntoConstraints = false
 		contentView.addSubview(rootStack)
@@ -212,6 +349,7 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
 		super.prepareForReuse()
 		onToggleDescription = nil
 		onOpenAISummary = nil
+		onOpenCollection = nil
 		lastExpandedState = nil
 		lastModel = nil
 		chevronView.layer.removeAllAnimations()
@@ -224,17 +362,25 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
 		model: Model,
 		animated: Bool = false,
 		onToggleDescription: @escaping () -> Void,
-		onOpenAISummary: @escaping () -> Void
+		onOpenAISummary: @escaping () -> Void,
+		onOpenCollection: (() -> Void)? = nil
 	) {
 		self.lastModel = model
 		self.canExpand = model.canExpand
 		self.onToggleDescription = onToggleDescription
 		self.onOpenAISummary = onOpenAISummary
+		self.onOpenCollection = onOpenCollection
 
 		leadingConstraint.constant = model.horizontalInset
 		trailingConstraint.constant = -model.horizontalInset
 
 		let traits = traitCollection
+		if model.showsTitle, let collection = model.collection {
+			collectionLine.isHidden = false
+			collectionLine.configure(collection)
+		} else {
+			collectionLine.isHidden = true
+		}
 		titleLabel.layer.removeAllAnimations()
 		titleLabel.font = UIKitFeedFont.font(for: .editorialTitle, weight: .bold, traitCollection: traits)
 		titleRow.isHidden = !model.showsTitle
@@ -429,9 +575,15 @@ private final class AISummaryCapsuleButton: UIButton {
 final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 	static let reuseIdentifier = "UIKitVideoCreatorActionsCell"
 
-	static func fitsSingleRow(width: CGFloat, inset: CGFloat, hero: Bool) -> Bool {
+	static func fitsSingleRow(
+		width: CGFloat,
+		inset: CGFloat,
+		hero: Bool,
+		accessibilityCategory: Bool = false
+	) -> Bool {
+		guard !accessibilityCategory else { return false }
 		let usable = width - 2 * (inset + (hero ? AppSpacing.l : 0))
-		return usable >= VideoDetailLayoutMetrics.wideHeaderSingleRowWidth - 2 * DetailStageLayout.outerMargin
+		return usable >= VideoDetailLayoutMetrics.wideHeaderSingleRowWidth
 	}
 
 	struct Model: Equatable {
@@ -464,18 +616,22 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 	var offlineMoreButton: DetailActionPillControl? { offlineActions?.more }
 	var onComments: (() -> Void)?
 	var onToggleTitle: (() -> Void)?
+	var onOpenCollection: (() -> Void)?
 	var onHeroHeight: ((CGFloat) -> Void)?
 
 	private let rootStack = UIStackView()
 	private let bodyStack = UIStackView()
+	private let heroCollectionLine = VideoCollectionInlineButton()
 	private let heroTitle = UIButton(type: .system)
 	private let titleLine = UIStackView()
-	private let comments = UIButton(type: .system)
+	private let comments = DetailActionPillControl()
 	private let actionScroll = UIScrollView()
 	private var actionWidth: NSLayoutConstraint!
 	private var inlineWidth: NSLayoutConstraint!
+	private var inlineMinWidth: NSLayoutConstraint!
 
 	private let authorRow = UIStackView()
+	private let authorSpacer = UIView()
 	private let profileControl = UIButton(type: .custom)
 	private let avatarView = UIImageView()
 	private let authorNameLabel = UILabel()
@@ -560,11 +716,16 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		followButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 		followButton.addTarget(self, action: #selector(handleToggleFollow), for: .touchUpInside)
 
+		authorSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+		authorSpacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
+		authorSpacer.isHidden = true
+
 		authorRow.axis = .horizontal
 		authorRow.alignment = .center
 		authorRow.spacing = 10
 		authorRow.addArrangedSubview(profileControl)
 		authorRow.addArrangedSubview(followButton)
+		authorRow.addArrangedSubview(authorSpacer)
 
 		actionSurface.backgroundColor = .clear
 		actionSurface.translatesAutoresizingMaskIntoConstraints = false
@@ -617,7 +778,9 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		let guide = actionScroll.contentLayoutGuide
 		actionWidth = actionSurface.widthAnchor.constraint(equalTo: actionScroll.frameLayoutGuide.widthAnchor)
 		inlineWidth = actionScroll.widthAnchor.constraint(equalToConstant: 0)
-		inlineWidth.priority = .defaultHigh
+		inlineWidth.priority = .init(700)
+		inlineMinWidth = actionScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 240)
+		inlineMinWidth.priority = .init(850)
 		NSLayoutConstraint.activate([
 			actionSurface.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
 			actionSurface.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
@@ -634,12 +797,16 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		rootStack.insetsLayoutMarginsFromSafeArea = false
 		rootStack.layer.cornerRadius = AppRadius.panel
 		rootStack.layer.cornerCurve = .continuous
+		heroCollectionLine.isHidden = true
+		heroCollectionLine.onTap = { [weak self] in self?.onOpenCollection?() }
 		titleLine.spacing = AppSpacing.s
 		titleLine.alignment = .center
 		heroTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		titleLine.addArrangedSubview(heroTitle)
+		rootStack.addArrangedSubview(heroCollectionLine)
 		rootStack.addArrangedSubview(titleLine)
 		rootStack.addArrangedSubview(bodyStack)
+		rootStack.setCustomSpacing(4, after: heroCollectionLine)
 		rootStack.translatesAutoresizingMaskIntoConstraints = false
 		contentView.addSubview(rootStack)
 
@@ -687,6 +854,12 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		titleLine.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
 		titleLine.alignment = titleLine.axis == .vertical ? .leading : .center
 		heroTitle.isHidden = !hero
+		if hero, let collection = title?.collection {
+			heroCollectionLine.isHidden = false
+			heroCollectionLine.configure(collection)
+		} else {
+			heroCollectionLine.isHidden = true
+		}
 		if let title {
 			var config = UIButton.Configuration.plain()
 			config.baseForegroundColor = .label
@@ -702,35 +875,49 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 			heroTitle.isEnabled = title.canExpand
 			heroTitle.accessibilityHint = title.isExpanded ? String(localized: "Show Less") : String(localized: "Show More")
 		}
+		let inline = inline && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
 		comments.isHidden = !hero || commentCount == nil
+		comments.setHorizontalPill(wide, compactHorizontal: inline)
 		if let count = commentCount {
-			var config = UIButton.Configuration.plain()
-			config.contentInsets = .init(top: 0, leading: 14, bottom: 0, trailing: 14)
-			config.cornerStyle = .capsule
-			config.background.backgroundColor = .tertiarySystemFill
-			config.background.backgroundInsets = .init(top: 7, leading: 0, bottom: 7, trailing: 0)
-			config.baseForegroundColor = .label
-			config.image = UIImage(systemName: "text.bubble")
-			config.imagePadding = 6
-			config.title = FormatUtils.viewCount(count)
-			config.titleLineBreakMode = .byTruncatingTail
-			comments.configuration = config
-			comments.accessibilityValue = String(count)
+			comments.configure(
+				icon: "text.bubble",
+				label: FormatUtils.viewCount(count),
+				isActive: false,
+				showsCaption: true,
+				compact: false,
+				accessibilityLabel: String(localized: "Comments"),
+				accessibilityValue: String(count)
+			)
 		}
 		bodyStack.axis = inline ? .horizontal : .vertical
 		bodyStack.alignment = inline ? .center : .fill
 		bodyStack.spacing = wide ? 12 : 14
+		authorSpacer.isHidden = !inline
+		authorNameLabel.setContentHuggingPriority(inline ? .defaultHigh : .defaultLow, for: .horizontal)
+		authorNameLabel.setContentCompressionResistancePriority(inline ? .init(800) : .defaultLow, for: .horizontal)
 		actionScroll.isHidden = hidesInlineActions
 		inlineWidth.isActive = inline && !hidesInlineActions
+		inlineMinWidth.isActive = inline && !hidesInlineActions
 		actionWidth.isActive = !wide && !hidesInlineActions
 		actionScroll.isScrollEnabled = wide && !hidesInlineActions
-		actionStack.spacing = wide ? 8 : 0
+		actionStack.spacing = wide ? (inline ? 6 : 8) : 0
 		actionStack.distribution = wide ? .fill : .fillEqually
 		if let offlineActions {
-			for button in offlineActions.buttons { button.setHorizontalPill(wide) }
+			for button in offlineActions.buttons { button.setHorizontalPill(wide, compactHorizontal: inline) }
 		} else {
-			likePill.setHorizontalPill(wide)
-			for button in [dislikePill, coinPill, favPill, sharePill, watchPill] { button.setHorizontalPill(wide) }
+			let ordered: [UIView] = inline
+				? [likePill, coinPill, favPill, comments, sharePill, watchPill, dislikePill]
+				: [comments, likePill, dislikePill, coinPill, favPill, sharePill, watchPill]
+			if actionStack.arrangedSubviews != ordered {
+				for view in ordered {
+					actionStack.removeArrangedSubview(view)
+					actionStack.addArrangedSubview(view)
+				}
+			}
+			likePill.setHorizontalPill(wide, compactHorizontal: inline)
+			for button in [dislikePill, coinPill, favPill, sharePill, watchPill] {
+				button.setHorizontalPill(wide, compactHorizontal: inline)
+			}
 		}
 	}
 
@@ -757,6 +944,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		super.prepareForReuse()
 		clearActions()
 		onToggleTitle = nil
+		onOpenCollection = nil
 		onHeroHeight = nil
 		onComments = nil
 	}
@@ -924,7 +1112,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 				icon: model.isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown",
 				label: String(localized: "Dislike"),
 				isActive: model.isDisliked,
-				showsCaption: true,
+				showsCaption: model.presentation == nil,
 				compact: model.compactActions,
 				bounce: animated && sameVideo && previous?.isDisliked != model.isDisliked,
 				accessibilityLabel: model.isDisliked ? String(localized: "Remove Dislike") : String(localized: "Dislike"),
@@ -1159,7 +1347,12 @@ extension UIKitVideoCreatorActionsCell {
 		trailingConstraint.constant = -inset
 		let hero = presentation == .hero
 		let wide = presentation != nil
-		let single = wide && Self.fitsSingleRow(width: columnWidth, inset: inset, hero: hero)
+		let single = wide && Self.fitsSingleRow(
+			width: columnWidth,
+			inset: inset,
+			hero: hero,
+			accessibilityCategory: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+		)
 		configureLayout(presentation: presentation, singleRow: single, title: hero ? title : nil,
 						commentCount: nil, hidesInlineActions: hidesInlineActions)
 		controls.configure(data: data, wide: wide, sleepMenu: sleepMenu, orderMenu: orderMenu, moreMenu: moreMenu)
@@ -1182,12 +1375,13 @@ private extension UIButton {
 }
 
 private extension UIStackView {
-	func setPillLayout(_ horizontal: Bool) {
+	func setPillLayout(_ horizontal: Bool, compactHorizontal: Bool = false) {
 		axis = horizontal ? .horizontal : .vertical
-		spacing = horizontal ? ContentActionStyle.iconSpacing : AppSpacing.micro
+		spacing = horizontal ? (compactHorizontal ? 5 : ContentActionStyle.iconSpacing) : AppSpacing.micro
 		isLayoutMarginsRelativeArrangement = horizontal
 		insetsLayoutMarginsFromSafeArea = false
-		directionalLayoutMargins = horizontal ? .init(top: 0, leading: ContentActionStyle.horizontalInset, bottom: 0, trailing: ContentActionStyle.horizontalInset) : .zero
+		let inset: CGFloat = compactHorizontal ? 11 : ContentActionStyle.horizontalInset
+		directionalLayoutMargins = horizontal ? .init(top: 0, leading: inset, bottom: 0, trailing: inset) : .zero
 	}
 }
 
@@ -1196,15 +1390,16 @@ final class DetailActionPillControl: ContentActionButton {
 	private let stack = UIStackView()
 	private lazy var pillHeight = stack.heightAnchor.constraint(equalToConstant: ContentActionStyle.capsuleHeight)
 
-	func setHorizontalPill(_ horizontal: Bool) {
-		stack.setPillLayout(horizontal)
+	func setHorizontalPill(_ horizontal: Bool, compactHorizontal: Bool = false) {
+		stack.setPillLayout(horizontal, compactHorizontal: compactHorizontal)
 		pillHeight.isActive = horizontal
 		invalidateIntrinsicContentSize()
 	}
 
 	override var intrinsicContentSize: CGSize {
 		guard stack.axis == .horizontal else { return super.intrinsicContentSize }
-		return CGSize(width: ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 4, height: ContentActionStyle.rowHeight)
+		let width = ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 2
+		return CGSize(width: max(44, width), height: ContentActionStyle.rowHeight)
 	}
 	private let iconView = UIImageView()
 	private let labelView = UILabel()
@@ -1323,15 +1518,15 @@ final class TripleComboPillControl: ContentActionButton {
 	private let stack = UIStackView()
 	private lazy var pillHeight = stack.heightAnchor.constraint(equalToConstant: ContentActionStyle.capsuleHeight)
 
-	func setHorizontalPill(_ horizontal: Bool) {
-		stack.setPillLayout(horizontal)
+	func setHorizontalPill(_ horizontal: Bool, compactHorizontal: Bool = false) {
+		stack.setPillLayout(horizontal, compactHorizontal: compactHorizontal)
 		pillHeight.isActive = horizontal
 		invalidateIntrinsicContentSize()
 	}
 
 	override var intrinsicContentSize: CGSize {
 		guard stack.axis == .horizontal else { return super.intrinsicContentSize }
-		return CGSize(width: ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 4, height: ContentActionStyle.rowHeight)
+		return CGSize(width: ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 2, height: ContentActionStyle.rowHeight)
 	}
 	private let iconContainer = UIView()
 	private let iconView = UIImageView()
@@ -3466,30 +3661,19 @@ final class UIKitVideoHeaderSkeletonCell: UICollectionViewCell {
 		if window != nil {
 			startPulseIfNeeded()
 		} else {
-			contentView.layer.removeAnimation(forKey: Self.pulseKey)
+			AppMotionPressureState.shared.detachPulse(from: contentView, key: Self.pulseKey)
 		}
 	}
 
 	override func prepareForReuse() {
 		super.prepareForReuse()
-		contentView.layer.removeAnimation(forKey: Self.pulseKey)
+		AppMotionPressureState.shared.detachPulse(from: contentView, key: Self.pulseKey)
 	}
 
 	private func startPulseIfNeeded() {
-		guard !UIAccessibility.isReduceMotionEnabled else {
-			contentView.layer.removeAnimation(forKey: Self.pulseKey)
-			contentView.alpha = 0.85
-			return
-		}
-		guard contentView.layer.animation(forKey: Self.pulseKey) == nil else { return }
-		let anim = CABasicAnimation(keyPath: "opacity")
-		anim.fromValue = 0.85
-		anim.toValue = 0.45
-		anim.duration = 0.95
-		anim.autoreverses = true
-		anim.repeatCount = .infinity
-		anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-		contentView.layer.add(anim, forKey: Self.pulseKey)
+		AppMotionPressureState.shared.attachPulse(
+			to: contentView, key: Self.pulseKey, from: 0.85, to: 0.45, duration: 0.95, fallbackAlpha: 0.85
+		)
 	}
 
 	func configure(previewTitle: String, previewOwnerName: String) {

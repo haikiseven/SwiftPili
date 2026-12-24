@@ -183,7 +183,7 @@ enum VideoDetailLayoutMetrics {
 
 	static let compactCapsuleMinimumWidth: CGFloat = 600
 	static let phoneShelfCardWidth: CGFloat = 220
-	static let wideHeaderSingleRowWidth: CGFloat = 900
+	static let wideHeaderSingleRowWidth: CGFloat = 560
 	static let cinematicTextInset: CGFloat = 4
 	static let shelfCardWidth: CGFloat = 280
 	static let panelComposerClearance: CGFloat = 84
@@ -324,23 +324,6 @@ final class VideoDetailColumnController: UIViewController {
 				progressBadge: "P\(activePage.page)/\(pages.count)",
 				durationText: activePage.duration > 0 ? FormatUtils.duration(activePage.duration) : nil,
 				currentItemTitle: trimmed.isEmpty ? "P\(activePage.page)" : trimmed,
-				horizontalInset: horizontalInset
-			)))
-		}
-
-		if let season = info.ugcSeason, !season.allEpisodes.isEmpty {
-			let allEpisodes = season.allEpisodes
-			let activeIndex = allEpisodes.firstIndex(where: {
-				$0.aid == info.aid && ($0.cid == cid)
-			}) ?? allEpisodes.firstIndex(where: { $0.aid == info.aid }) ?? 0
-			let ep = allEpisodes[activeIndex]
-			let trimmedTitle = season.title.trimmingCharacters(in: .whitespacesAndNewlines)
-			rows.append(.seasonBar(VideoEpisodeCardCell.Model(
-				iconName: "rectangle.stack.fill",
-				sectionTitle: trimmedTitle.isEmpty ? String(localized: "Collection") : trimmedTitle,
-				progressBadge: "\(activeIndex + 1)/\(allEpisodes.count)",
-				durationText: ep.durationSeconds.flatMap { $0 > 0 ? FormatUtils.duration($0) : nil },
-				currentItemTitle: ep.displayTitle,
 				horizontalInset: horizontalInset
 			)))
 		}

@@ -60,6 +60,7 @@ struct PortraitDetailsPageState {
 	let chapters: [VideoChapter]
 	let parts: Bar?
 	let season: Bar?
+	let collection: VideoCollectionSummary?
 	let tags: Tags
 	let videos: [VideoCard]
 	let cover: CoverPresentation
@@ -75,8 +76,10 @@ struct PortraitDetailsPageState {
 		showFollowPlaceholder = following == nil && AuthManager.shared.isLoggedIn && info.owner.mid > 0
 			&& String(info.owner.mid) != AuthManager.shared.dedeUserID
 		self.chapters = chapters
-		parts = Self.partsBar(info.pages ?? [], cid: pickedCid ?? model.currentCid)
-		season = info.ugcSeason.flatMap { Self.seasonBar($0, aid: info.aid, cid: model.currentCid) }
+		let activeCid = pickedCid ?? model.currentCid
+		parts = Self.partsBar(info.pages ?? [], cid: activeCid)
+		season = info.ugcSeason.flatMap { Self.seasonBar($0, aid: info.aid, cid: activeCid) }
+		collection = info.ugcSeason.flatMap { VideoCollectionSummary(season: $0, aid: info.aid, cid: activeCid) }
 		tags = Tags(model: model)
 		videos = model.relatedVideos
 		cover = CoverPresentationStore.shared.presentation
@@ -85,7 +88,6 @@ struct PortraitDetailsPageState {
 		if (info.staff?.count ?? 0) >= 2 { result.append(.staff) }
 		if !chapters.isEmpty { result.append(.chapters) }
 		if parts != nil { result.append(.parts) }
-		if season != nil { result.append(.season) }
 		if !info.desc.isEmpty, info.desc != "-" { result.append(.description) }
 		if !tags.music.isEmpty || !tags.normal.isEmpty { result.append(.tags) }
 		if !videos.isEmpty { result.append(.related) }
@@ -97,7 +99,7 @@ struct PortraitDetailsPageState {
 		case .title:
 			info.bvid != old.info.bvid || info.title != old.info.title || info.stat.view != old.info.stat.view
 				|| info.stat.danmaku != old.info.stat.danmaku || info.pubdate != old.info.pubdate
-				|| online != old.online || summaryCount != old.summaryCount
+				|| online != old.online || summaryCount != old.summaryCount || collection != old.collection
 		case .creator:
 			info.owner.mid != old.info.owner.mid || info.owner.name != old.info.owner.name || info.owner.face != old.info.owner.face
 				|| following != old.following || followPending != old.followPending || showFollowPlaceholder != old.showFollowPlaceholder
