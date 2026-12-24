@@ -1,0 +1,52 @@
+{
+	"name": "SwiftPili",
+	"identifier": "com.swiftpili.source",
+	"subtitle": "SwiftPili 官方自动更新侧载订阅源",
+	"description": "原生 iOS / iPadOS 18+ 哔哩哔哩第三方客户端自动构建订阅源（兼容 SideStore / AltStore / Feather）。",
+	"iconURL": "https://raw.githubusercontent.com/haikiseven/SwiftPili/main/docs/images/app-icon.png",
+	"website": "https://github.com/haikiseven/SwiftPili",
+	"tintColor": "#FB7299",
+	"featuredApps": [
+		"com.swiftpili.app"
+	],
+	"apps": [
+		{
+			"name": "SwiftPili",
+			"bundleIdentifier": "com.swiftpili.app",
+			"developerName": "haikiseven",
+			"subtitle": "原生 iOS / iPadOS 哔哩哔哩第三方客户端",
+			"localizedDescription": "100% 原生 Swift 6（UIKit / SwiftUI）打造的 iOS 与 iPadOS 哔哩哔哩第三方客户端。支持 DASH / AV1 硬解、4K AirPlay 与 DLNA 投屏、高能进度条与 AI 视频总结、互动弹幕与空降助手、自由选区 GIF 制作、CoreHaptics 震动、收藏夹批量整理及离线列表连播。",
+			"iconURL": "https://raw.githubusercontent.com/haikiseven/SwiftPili/main/docs/images/app-icon.png",
+			"tintColor": "#FB7299",
+			"category": "entertainment",
+			"screenshots": [
+				"https://raw.githubusercontent.com/haikiseven/SwiftPili/main/docs/images/screen-home.png",
+				"https://raw.githubusercontent.com/haikiseven/SwiftPili/main/docs/images/screen-player.png",
+				"https://raw.githubusercontent.com/haikiseven/SwiftPili/main/docs/images/screen-bangumi.png",
+				"https://raw.githubusercontent.com/haikiseven/SwiftPili/main/docs/images/screen-downloads.png"
+			],
+			"versions": [
+				{
+					"version": "1.1.0",
+					"buildVersion": "49",
+					"date": "2026-12-24T19:53:26Z",
+					"localizedDescription": "• f8009f5 fix(export,tests): prevent stale staging cleanup from deleting active export jobs\n• 078e6b3 fix(dynamics): preserve refresh handler across host environment updates\n• 3e44e2b chore(release): bump build to 49 and add performance scheme for v1.1.0-rc4\n• b3604ac feat(danmaku): add in-video polls and ratings, fix lane spacing and iPad stage metrics\n• 5e75616 fix(search,space): tighten search spacing and adopt native UISearchController in creator space\n• da3bb8e feat(video): add inline collection entry above title and single-row iPad action bar\n• 0fcbd97 perf(player): speed up middle-position VOD resume and reduce playback UI wakeups\n• af7f3a1 fix(cdn): keep MCDN paths off UPOS rewrites and add proxy-tf mirror fallback",
+					"downloadURL": "https://github.com/haikiseven/SwiftPili/releases/download/v1.1.0-rc4/SwiftPili-v1.1.0-rc4.ipa",
+					"size": 71287794,
+					"minOSVersion": "18.0",
+					"sha256": "8695b80818bdfcdefd342f506884cb4b697c4ff752fabdb8f2fb5effbad63dc2"
+				}
+			],
+			"appPermissions": {
+				"entitlements": [],
+				"privacy": {
+					"NSLocalNetworkUsageDescription": "用于发现并连接局域网内的 AirPlay 与 DLNA 投屏设备。",
+					"NSPhotoLibraryAddUsageDescription": "用于保存导出的视频、封面图片与制作的 GIF 动图。",
+					"NSSpeechRecognitionUsageDescription": "用于在设备上识别视频与直播语音，生成实时字幕。"
+				}
+			}
+		}
+	],
+	"news": [],
+	"sourceURL": "https://raw.githubusercontent.com/haikiseven/SwiftPili/altsource/altsource.json"
+}
