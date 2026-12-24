@@ -141,9 +141,98 @@ enum CDNHostPolicy {
 		return !blockPCDN || admitsTrustedVODHost(url)
 	}
 
+	static let proxyTFHost = "proxy-tf-all-ws.bilivideo.com"
+
 	static func admitsTrustedVODHost(_ url: URL) -> Bool {
 		guard let host = decision(for: url).canonicalHost else { return false }
 		guard !host.contains("mcdn.bilivideo") else { return false }
 		return trustedVODCDNDomains.contains { host == $0 || host.hasSuffix(".\($0)") }
+	}
+
+	static func isMCDNURL(_ url: URL) -> Bool {
+		guard let host = decision(for: url).canonicalHost else { return false }
+		return host.contains("mcdn.bilivideo") || url.path.hasPrefix("/v1/resource/")
+	}
+
+	static func isUPOSRewriteEligible(_ url: URL) -> Bool {
+		guard let host = decision(for: url).canonicalHost else { return false }
+		return host != proxyTFHost && !isMCDNURL(url)
+	}
+
+	/// Pick the best URL to rewrite onto a UPOS mirror: prefer a trusted UPOS host,
+	/// then any non-MCDN URL (such as edge PCDN with `/upgcxcode/`). Never pick
+	/// `/v1/resource/` or `mcdn.bilivideo` (UPOS rejects them with 403) or `proxy-tf`.
+	static func uposRewriteBase(from urls: [URL]) -> URL? {
+		urls.first(where: { admitsTrustedVODHost($0) && isUPOSRewriteEligible($0) })
+			?? urls.first(where: { allows($0) && isUPOSRewriteEligible($0) })
+	}
+
+	static func proxyTFURL(for originalURL: URL) -> URL? {
+		guard let host = decision(for: originalURL).canonicalHost,
+			  host.contains("mcdn.bilivideo") else { return nil }
+		var allowed = CharacterSet.alphanumerics
+		allowed.insert(charactersIn: "-._~")
+		guard let encoded = originalURL.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) else {
+			return nil
+		}
+		return URL(string: "https://\(proxyTFHost)/?url=\(encoded)")
+	}
+
+	static let pureMCDNMaxRefetchAttempts = 2
+	static let pureMCDNRefetchDelay: Duration = .milliseconds(150)
+
+	static func isPureMCDN(_ rawURLs: [String]) -> Bool {
+		let parsed = rawURLs.compactMap { URL(string: $0) }.filter(allows)
+		return !parsed.isEmpty && parsed.allSatisfy(isMCDNURL)
+	}
+
+	static func pureMCDNScore(videoURLs: [String], audioURLs: [String]? = nil) -> Int {
+		var score = isPureMCDN(videoURLs) ? 2 : 0
+		if let audioURLs, isPureMCDN(audioURLs) {
+			score += 1
+		}
+		return score
+	}
+
+	static func refetchIfPureMCDN<T>(
+		isolation: isolated (any Actor)? = #isolation,
+		initial: T,
+		blockPCDN: Bool = CDNHostPolicy.blockPCDN,
+		maxAttempts: Int = pureMCDNMaxRefetchAttempts,
+		retryDelay: Duration = pureMCDNRefetchDelay,
+		score: (T) -> Int,
+		shouldContinue: () -> Bool = { true },
+		fetch: () async throws -> T?,
+		sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+	) async -> (result: T, attempts: Int, initialScore: Int, finalScore: Int) {
+		let initialScore = score(initial)
+		guard blockPCDN, maxAttempts > 0, initialScore > 0 else {
+			return (initial, 0, initialScore, initialScore)
+		}
+		var best = initial
+		var bestScore = initialScore
+		var attempts = 0
+		while attempts < maxAttempts, bestScore > 0, !Task.isCancelled, shouldContinue() {
+			if retryDelay > .zero {
+				do {
+					try await sleep(retryDelay)
+				} catch {
+					break
+				}
+			}
+			guard !Task.isCancelled, shouldContinue() else { break }
+			attempts += 1
+			do {
+				guard let candidate = try await fetch() else { continue }
+				let candidateScore = score(candidate)
+				if candidateScore < bestScore {
+					best = candidate
+					bestScore = candidateScore
+				}
+			} catch {
+				break
+			}
+		}
+		return (best, attempts, initialScore, bestScore)
 	}
 }

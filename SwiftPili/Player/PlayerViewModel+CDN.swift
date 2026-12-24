@@ -72,7 +72,7 @@ extension PlayerViewModel {
 		requestAdmission: @escaping @MainActor @Sendable () -> Bool
 	) async -> URL? {
 		guard !Task.isCancelled, requestAdmission(),
-			  let urls = admittedVODCandidates(rawURLs, evidence: evidence) else { return nil }
+			  let admitted = admittedVODCandidates(rawURLs, evidence: evidence) else { return nil }
 		let effectiveFailedHost = CDNHostPolicy.canonicalHost(failedHost ?? resume?.failedHost)
 		if let resume, resume.startAt > DemandDASHRouteResume.minimumPosition {
 			let effectiveResume = effectiveFailedHost == resume.failedHost
@@ -83,10 +83,19 @@ extension PlayerViewModel {
 					failedHost: effectiveFailedHost
 				)
 			return await pickResumeURL(
-				urls, resume: effectiveResume, evidence: evidence, requestAdmission: requestAdmission
+				admitted.urls,
+				resume: effectiveResume,
+				rewrittenFromPCDN: admitted.rewrittenFromPCDN,
+				evidence: evidence,
+				requestAdmission: requestAdmission
 			)
 		}
-		return await pickLegacyReachableURL(urls, failedHost: effectiveFailedHost, evidence: evidence)
+		return await pickLegacyReachableURL(
+			admitted.urls,
+			failedHost: effectiveFailedHost,
+			rewrittenFromPCDN: admitted.rewrittenFromPCDN,
+			evidence: evidence
+		)
 	}
 
 	static func resolveLegacyExcludedHost(
@@ -106,8 +115,10 @@ extension PlayerViewModel {
 		return status == 403 || status == 404 || status == 410
 	}
 
-	private func admittedVODCandidates(_ rawURLs: [String], evidence: StreamProbeEvidence) -> [String]? {
-		var urls = rawURLs.compactMap { raw -> String? in
+	private func admittedVODCandidates(
+		_ rawURLs: [String], evidence: StreamProbeEvidence
+	) -> (urls: [String], rewrittenFromPCDN: Bool)? {
+		let urls = rawURLs.compactMap { raw -> String? in
 			guard let admitted = Self.admittedNetworkURLString(raw, stage: "candidate") else {
 				evidence.outcomes.append(.init(host: nil, status: nil, failure: nil, rejection: .structural))
 				return nil
@@ -118,33 +129,54 @@ extension PlayerViewModel {
 			PlayerLog.log("[CDN] no admitted candidates stage=candidate")
 			return nil
 		}
+		let parsed = urls.compactMap { URL(string: $0) }
+		var dropped: [String] = []
 		let trusted = urls.filter { raw in
 			let url = URL(string: raw)
-			let trusted = url.map(CDNHostPolicy.admitsVODHost) ?? false
-			if !trusted {
+			let ok = url.map(CDNHostPolicy.admitsVODHost) ?? false
+			if !ok {
 				evidence.outcomes.append(.init(host: CDNHostPolicy.canonicalHost(url?.host()),
 					status: nil, failure: nil, rejection: .trustPolicy))
+				if let url { dropped.append(Self.diagnosticURL(url)) }
 			}
-			return trusted
+			return ok
 		}
 		if trusted.count < urls.count {
-			if trusted.isEmpty, let first = urls.compactMap({ URL(string: $0) }).first {
-				PlayerLog.log("[Player] all \(urls.count) URLs are PCDN — racing standard mirrors")
-				urls = Self.fallbackMirrors.compactMap {
-					$0.safeRewriteURL(first)?.absoluteString
+			if !dropped.isEmpty {
+				PlayerLog.log("[Player] PCDN candidates skipped: \(dropped.joined(separator: ", "))")
+			}
+			if trusted.isEmpty {
+				if let base = CDNHostPolicy.uposRewriteBase(from: parsed) {
+					let rewritten = Self.fallbackMirrors.compactMap {
+						$0.safeRewriteURL(base)?.absoluteString
+					}
+					if !rewritten.isEmpty {
+						PlayerLog.log(
+							"[Player] all \(urls.count) URLs are PCDN — racing standard mirrors via \(CDNHostPolicy.diagnosticHost(base.host()))"
+						)
+						return (rewritten, true)
+					}
 				}
+				let proxied = parsed.compactMap { CDNHostPolicy.proxyTFURL(for: $0)?.absoluteString }
+				if !proxied.isEmpty {
+					PlayerLog.log("[Player] all \(urls.count) URLs are MCDN — falling back to proxy-tf gateway")
+					return (proxied, true)
+				}
+				PlayerLog.log("[Player] all \(urls.count) URLs are PCDN with no rewrite base — keeping original candidates")
+				return (urls, true)
 			} else {
 				PlayerLog.log("[Player] dropped \(urls.count - trusted.count) PCDN candidate(s)")
-				urls = trusted
+				return (trusted, false)
 			}
 		}
 
-		return urls
+		return (urls, false)
 	}
 
 	private func pickLegacyReachableURL(
 		_ urls: [String],
 		failedHost: String?,
+		rewrittenFromPCDN: Bool = false,
 		evidence: StreamProbeEvidence
 	) async -> URL? {
 		guard let preferred = applyCDN(urls) else { return nil }
@@ -161,7 +193,7 @@ extension PlayerViewModel {
 		var failedPreferredHost: String?
 
 		if !cdnFallbackActive, !preferredIsExcluded {
-			if let host = preferred.host(),
+			if !rewrittenFromPCDN, let host = preferred.host(),
 			   SmartCDNSelector.shared.hasSessionReachabilityEvidence(for: host) {
 				PlayerLog.log(
 					"[CDN] pre-open probe skipped — host=\(CDNHostPolicy.diagnosticHost(host)) " +
@@ -246,9 +278,10 @@ extension PlayerViewModel {
 		rankedServices: [CDNService]? = nil,
 		evidence: StreamProbeEvidence? = nil
 	) async -> URL? {
-		guard let base = urls.compactMap({ URL(string: $0) }).compactMap({
+		let parsed = urls.compactMap { URL(string: $0) }.compactMap {
 			Self.admittedNetworkURL($0, stage: "ranked-base")
-		}).first else { return nil }
+		}
+		guard let base = CDNHostPolicy.uposRewriteBase(from: parsed) else { return nil }
 		let excludedKey = CDNHostPolicy.canonicalHost(excludedHost)
 		var services = (rankedServices ?? SmartCDNSelector.shared.failoverServices(excluding: excludedHost))
 			.filter { isVideoHostHealthyOrUnknown($0.host) }
@@ -334,16 +367,19 @@ extension PlayerViewModel {
 	}
 
 	static let fallbackMirrors: [CDNService] = [.ali, .cos, .hw]
+	static let extendedFallbackMirrors: [CDNService] = [.estgoss, .estgcos, .estghw]
 
 	func lowestLatencyURL(
 		from urls: [String], excluding excludedHost: String? = nil, evidence: StreamProbeEvidence? = nil
 	) async -> URL? {
 		let quietToken = beginMultiConnectionQuietWindow()
 		defer { endMultiConnectionQuietWindow(quietToken) }
-		var candidates = urls.compactMap { URL(string: $0) }.compactMap {
+		let parsedCandidates = urls.compactMap { URL(string: $0) }.compactMap {
 			Self.admittedNetworkURL($0, stage: "race-candidate")
 		}
-		if let base = candidates.first {
+		let rewriteBase = CDNHostPolicy.uposRewriteBase(from: parsedCandidates)
+		var candidates = parsedCandidates
+		if let base = rewriteBase {
 			for mirror in Self.fallbackMirrors {
 				if let rewritten = mirror.safeRewriteURL(base),
 				   let admitted = Self.admittedNetworkURL(rewritten, stage: "race-rewrite") {
@@ -363,43 +399,59 @@ extension PlayerViewModel {
 		}
 		guard !candidates.isEmpty else { return nil }
 
-		let raceStart = CACurrentMediaTime()
-		let winner = await withTaskGroup(
-			of: (URL, TimeInterval, StreamProbeOutcome, Bool).self, returning: URL?.self
-		) { group in
-			for url in candidates {
-				group.addTask {
-					let start = CACurrentMediaTime()
-					let result = await Self.probeStatus(url, timeout: 4)
-					let succeeded = result.evidence == .reachable && !Task.isCancelled
-					return (url, CACurrentMediaTime() - start, result.outcome, succeeded)
-				}
-			}
-			for await (url, latency, outcome, succeeded) in group {
-				evidence?.outcomes.append(outcome)
-				if succeeded, !Task.isCancelled {
-					group.cancelAll()
-					if let host = url.host() {
-						SmartCDNSelector.shared.recordMediaReachable(host: host)
+		func race(_ wave: [URL]) async -> URL? {
+			let raceStart = CACurrentMediaTime()
+			let winner = await withTaskGroup(
+				of: (URL, TimeInterval, StreamProbeOutcome, Bool).self, returning: URL?.self
+			) { group in
+				for url in wave {
+					group.addTask {
+						let start = CACurrentMediaTime()
+						let result = await Self.probeStatus(url, timeout: 4)
+						let succeeded = result.evidence == .reachable && !Task.isCancelled
+						return (url, CACurrentMediaTime() - start, result.outcome, succeeded)
 					}
-					PlayerLog.log("[Player] CDN race (\(candidates.count) hosts): \(url.host() ?? "") won in \(Int(latency * 1000))ms")
-					return url
 				}
+				for await (url, latency, outcome, succeeded) in group {
+					evidence?.outcomes.append(outcome)
+					if succeeded, !Task.isCancelled {
+						group.cancelAll()
+						if let host = url.host() {
+							SmartCDNSelector.shared.recordMediaReachable(host: host)
+						}
+						PlayerLog.log("[Player] CDN race (\(wave.count) hosts): \(url.host() ?? "") won in \(Int(latency * 1000))ms")
+						return url
+					}
+				}
+				return nil
 			}
-			return nil
+			if winner == nil {
+				PlayerLog.log("[Player] CDN race: all \(wave.count) hosts failed in \(String(format: "%.1f", CACurrentMediaTime() - raceStart))s")
+			}
+			return winner
 		}
-		if winner == nil {
-			PlayerLog.log("[Player] CDN race: all \(candidates.count) hosts failed in \(String(format: "%.1f", CACurrentMediaTime() - raceStart))s")
+
+		if let winner = await race(candidates) { return winner }
+		guard !Task.isCancelled, let base = rewriteBase else { return nil }
+		let extended = Self.extendedFallbackMirrors.compactMap { mirror -> URL? in
+			guard let rewritten = mirror.safeRewriteURL(base),
+				  let admitted = Self.admittedNetworkURL(rewritten, stage: "race-extended"),
+				  let host = CDNHostPolicy.canonicalHost(admitted.host()),
+				  host != excludedKey,
+				  seenHosts.insert(host).inserted else { return nil }
+			return admitted
 		}
-		return winner
+		guard !extended.isEmpty else { return nil }
+		return await race(extended)
 	}
 
 	func applyCDN(_ urls: [String]) -> URL? {
 		let cdn = CDNService.current
 		let parsed = urls.compactMap { URL(string: $0) }
+		let rewriteBase = CDNHostPolicy.uposRewriteBase(from: parsed)
 
 		if SmartCDNSelector.isEnabled {
-			if let node = SmartCDNSelector.shared.nodeForPlayback(), let base = parsed.first {
+			if let node = SmartCDNSelector.shared.nodeForPlayback(), let base = rewriteBase {
 				guard let url = node.service.safeRewriteURL(base),
 					  let admitted = Self.admittedNetworkURL(url, stage: "smart-rewrite")
 				else { return nil }
@@ -433,12 +485,11 @@ extension PlayerViewModel {
 				Self.admittedNetworkURL($0, stage: "manual-backup")
 			}
 		default:
-			if let base = parsed.first {
-				return cdn.safeRewriteURL(base).flatMap {
-					Self.admittedNetworkURL($0, stage: "manual-rewrite")
-				}
+			if let base = rewriteBase,
+			   let rewritten = cdn.safeRewriteURL(base) {
+				return Self.admittedNetworkURL(rewritten, stage: "manual-rewrite")
 			}
-			return nil
+			return parsed.first.flatMap { Self.admittedNetworkURL($0, stage: "manual-fallback") }
 		}
 	}
 }

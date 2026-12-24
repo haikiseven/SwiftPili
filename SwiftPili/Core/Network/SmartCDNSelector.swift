@@ -286,6 +286,7 @@ final class SmartCDNSelector {
 	func reportPlaybackIssue(host: String, reason: String) {
 		guard let key = admittedHost(host, stage: "blacklist") else { return }
 		mediaVerifiedHosts.remove(key)
+		partialRangeVerifiedHosts.remove(key)
 		guard selectionEnabled else { return }
 		blacklist[key] = Date().addingTimeInterval(blacklistDuration)
 		let diagHost = CDNHostPolicy.diagnosticHost(key)
@@ -308,6 +309,7 @@ final class SmartCDNSelector {
 	private var rampLastRecordedAt: [String: Date] = [:]
 	private var sweepReachableHosts: Set<String> = []
 	private var mediaVerifiedHosts: Set<String> = []
+	private var partialRangeVerifiedHosts: Set<String> = []
 
 	func hasFreshHealthyRamp(for host: String, maxAge: TimeInterval = 600) -> Bool {
 		guard let key = admittedHost(host, stage: "ramp-fresh"),
@@ -323,11 +325,24 @@ final class SmartCDNSelector {
 		mediaVerifiedHosts.insert(key)
 	}
 
+	func recordMediaPartialRange(host: String) {
+		guard let key = admittedHost(host, stage: "media-partial-range"),
+			  !isBlacklisted(key) else { return }
+		mediaVerifiedHosts.insert(key)
+		partialRangeVerifiedHosts.insert(key)
+	}
+
 	func hasSessionReachabilityEvidence(for host: String) -> Bool {
 		guard let key = admittedHost(host, stage: "reachability-evidence"),
 			  !isBlacklisted(key) else { return false }
 		if let entry = rampEWMA[key], entry.samples >= 1 { return true }
 		return mediaVerifiedHosts.contains(key)
+	}
+
+	func hasSessionPartialRangeEvidence(for host: String) -> Bool {
+		guard let key = admittedHost(host, stage: "partial-range-evidence"),
+			  !isBlacklisted(key) else { return false }
+		return partialRangeVerifiedHosts.contains(key)
 	}
 
 	func measuredRamp(for host: String) -> Int? {
@@ -466,6 +481,7 @@ final class SmartCDNSelector {
 		}
 		guard client != nil || best != nil || !ranked.isEmpty || !rampEWMA.isEmpty
 			|| !sweepReachableHosts.isEmpty || !mediaVerifiedHosts.isEmpty
+			|| !partialRangeVerifiedHosts.isEmpty
 			|| !blacklist.isEmpty else { return }
 		PlayerLog.log("[SmartCDN] cache invalidated reason=\(CDNHostPolicy.diagnosticReason(reason))")
 		client = nil
@@ -476,6 +492,7 @@ final class SmartCDNSelector {
 		rampEWMA = [:]
 		sweepReachableHosts = []
 		mediaVerifiedHosts = []
+		partialRangeVerifiedHosts = []
 		blacklist = [:]
 		seedApplied = false
 	}

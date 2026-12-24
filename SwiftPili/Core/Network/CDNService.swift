@@ -122,6 +122,7 @@ enum CDNService: String, CaseIterable, Sendable, Identifiable {
 	func safeRewriteURL(_ originalURL: URL) -> URL? {
 		guard CDNHostPolicy.allows(originalURL) else { return nil }
 		guard let cdnHost = host else { return originalURL }
+		guard CDNHostPolicy.isUPOSRewriteEligible(originalURL) else { return nil }
 		return CDNHostPolicy.replacingAuthority(of: originalURL, withHost: cdnHost, scheme: "https")
 	}
 

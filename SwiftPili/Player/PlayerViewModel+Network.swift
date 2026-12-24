@@ -29,7 +29,11 @@ extension PlayerViewModel {
 			}
 			networkPathReceived.withLock { $0 = true }
 			if classChanged { MultiConnectionLadderMemo.shared.reset() }
-			Task { @MainActor in PlayerViewModel.existingShared?.refreshMultiConnectionQuiet() }
+			Task { @MainActor in
+				UIKitPrefetchCoordinator.drain()
+				AutoCacheService.shared.notifyPressureCleared()
+				PlayerViewModel.existingShared?.refreshMultiConnectionQuiet()
+			}
 			if path.usesInterfaceType(.wifi) {
 				currentNetwork = .wifi
 			} else {

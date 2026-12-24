@@ -186,6 +186,7 @@ struct DownloadManifest: Codable, Equatable, Sendable {
 	var hasSeparateAudio: Bool?
 	var expectedBytes: [String: Int64]
 	var userPaused: Bool?
+	var automaticCache: Bool?
 	var completedRanges: [String: [DownloadByteRange]]?
 	var ownerMid: Int?
 	var ownerAvatarURL: String?

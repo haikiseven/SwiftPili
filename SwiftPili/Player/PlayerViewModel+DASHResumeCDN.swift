@@ -12,7 +12,8 @@ extension PlayerViewModel {
 	private static let resumeProbeFanout = 6
 
 	func pickResumeURL(
-		_ urls: [String], resume: DemandDASHRouteResume, evidence: StreamProbeEvidence,
+		_ urls: [String], resume: DemandDASHRouteResume, rewrittenFromPCDN: Bool = false,
+		evidence: StreamProbeEvidence,
 		requestAdmission: @escaping @MainActor @Sendable () -> Bool
 	) async -> URL? {
 		let admits: StreamRouteProbe.Admission = { [weak self] url in
@@ -20,6 +21,13 @@ extension PlayerViewModel {
 		}
 		let candidates = resumeCandidates(urls, resume: resume)
 		guard !candidates.preference.isEmpty, requestAdmission(), !Task.isCancelled else { return nil }
+		if !rewrittenFromPCDN, !cdnFallbackActive,
+		   let preferred = candidates.preference.first,
+		   let host = preferred.host(),
+		   SmartCDNSelector.shared.hasSessionPartialRangeEvidence(for: host) {
+			logResumeSelection(preferred, track: resume.track, result: "session-cached-partial")
+			return preferred
+		}
 		let quietToken = beginMultiConnectionQuietWindow()
 		defer { endMultiConnectionQuietWindow(quietToken) }
 
@@ -30,7 +38,11 @@ extension PlayerViewModel {
 		) {
 			guard admits(winner.url) else { return nil }
 			if let host = winner.url.host() {
-				SmartCDNSelector.shared.recordMediaReachable(host: host)
+				if winner.evidence == .partial {
+					SmartCDNSelector.shared.recordMediaPartialRange(host: host)
+				} else {
+					SmartCDNSelector.shared.recordMediaReachable(host: host)
+				}
 			}
 			evidence.outcomes.append(contentsOf: preferenceEvidence.outcomes)
 			let result = winner.evidence == .partial ? "partial" : "compatible-200"
@@ -69,7 +81,8 @@ extension PlayerViewModel {
 
 	private func resumeCandidates(_ urls: [String], resume: DemandDASHRouteResume) -> CandidatePlan {
 		let api = urls.compactMap { URL(string: $0) }
-		guard let base = api.first else { return CandidatePlan(preference: [], compatibility: []) }
+		guard !api.isEmpty else { return CandidatePlan(preference: [], compatibility: []) }
+		let rewriteBase = CDNHostPolicy.uposRewriteBase(from: api)
 		let smart = SmartCDNSelector.isEnabled
 		let selector = SmartCDNSelector.shared
 		let ranked = smart ? selector.failoverServices(excluding: resume.failedHost) : []
@@ -88,9 +101,11 @@ extension PlayerViewModel {
 			}
 		}
 		let preferred = applyCDN(urls).map { [$0] } ?? []
-		let rankedURLs = services.compactMap { $0.safeRewriteURL(base) }
-		let bootstrapMirrors = smart && selector.hasRanking ? [] : Self.fallbackMirrors.compactMap {
-			$0.safeRewriteURL(base)
+		let rankedURLs = rewriteBase.map { base in services.compactMap { $0.safeRewriteURL(base) } } ?? []
+		let bootstrapMirrors: [URL] = if let base = rewriteBase, !(smart && selector.hasRanking) {
+			(Self.fallbackMirrors + Self.extendedFallbackMirrors).compactMap { $0.safeRewriteURL(base) }
+		} else {
+			[]
 		}
 		let rankedHead = Array(admit((preferred + rankedURLs).map { actualURL(for: $0) }).prefix(4))
 		return CandidatePlan(
@@ -113,28 +128,50 @@ extension PlayerViewModel {
 		let deadline = ContinuousClock.now + .seconds(mode == .resume ? 2 : 5)
 		let preferredEvidence: StreamRouteProbeResult.Evidence = mode == .resume ? .partial : .reachable
 		typealias Winner = (url: URL, evidence: StreamRouteProbeResult.Evidence)
-		return await withTaskGroup(of: (Int, StreamRouteProbeResult).self, returning: Winner?.self) { group in
+		enum GroupEvent: Sendable {
+			case result(Int, StreamRouteProbeResult)
+			case graceElapsed
+		}
+		return await withTaskGroup(of: GroupEvent.self, returning: Winner?.self) { group in
 			for index in candidates.indices {
 				let url = candidates[index]
 				group.addTask {
 					let result = await StreamRouteProbe.run(url, mode: mode, deadline: deadline, admits: admits)
-					return (index, result)
+					return .result(index, result)
 				}
 			}
 			var finished: [Int: StreamRouteProbeResult.Evidence] = [:]
-			for await (index, result) in group {
+			var graceArmed = false
+			for await event in group {
 				if Task.isCancelled {
 					group.cancelAll()
 					return nil
 				}
-				evidence.outcomes.append(result.outcome)
-				finished[index] = result.evidence
-				for offset in candidates.indices {
-					guard let verdict = finished[offset] else { break }
-					let candidate = candidates[offset]
-					if verdict == preferredEvidence, admits(candidate) {
+				switch event {
+				case .result(let index, let result):
+					evidence.outcomes.append(result.outcome)
+					finished[index] = result.evidence
+					for offset in candidates.indices {
+						guard let verdict = finished[offset] else { break }
+						let candidate = candidates[offset]
+						if verdict == preferredEvidence, admits(candidate) {
+							group.cancelAll()
+							return (candidate, verdict)
+						}
+					}
+					if !graceArmed, result.evidence == preferredEvidence, admits(candidates[index]) {
+						graceArmed = true
+						group.addTask {
+							try? await Task.sleep(for: .milliseconds(250))
+							return .graceElapsed
+						}
+					}
+				case .graceElapsed:
+					if let winnerIndex = candidates.indices.first(where: {
+						finished[$0] == preferredEvidence && admits(candidates[$0])
+					}) {
 						group.cancelAll()
-						return (candidate, verdict)
+						return (candidates[winnerIndex], preferredEvidence)
 					}
 				}
 			}

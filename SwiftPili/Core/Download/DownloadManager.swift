@@ -560,7 +560,8 @@ final class DownloadManager {
 		seasonId: Int? = nil,
 		seasonTitle: String? = nil,
 		partIndex: Int? = nil,
-		partTitle: String? = nil
+		partTitle: String? = nil,
+		automaticCache: Bool = false
 	) async {
 		guard requireStorage() else { return }
 		let id = "\(bvid)_\(cid)"
@@ -580,6 +581,7 @@ final class DownloadManager {
 			pgcEpisodeIDs.removeValue(forKey: id)
 		}
 		var manifest = DownloadStore.readManifest(contentID: id)
+		if automaticCache, manifest != nil { return }
 		if let existingManifest = manifest, existingManifest.requestedQuality != quality {
 			PlayerLog.log(
 				"[Download] discarding partial id=\(id) — quality changed " +
@@ -622,6 +624,8 @@ final class DownloadManager {
 			plan.partTitle = resolvedPart
 		}
 		plan.userPaused = false
+		plan.automaticCache = automaticCache ? true : nil
+		if !automaticCache { AutoCacheService.shared.releaseOwnership(of: id) }
 		enqueueDownload(plan)
 		prepareBackgroundExecutionForPendingWork()
 		drainQueue()
@@ -722,7 +726,8 @@ final class DownloadManager {
 	private func drainQueue() {
 		guard !isBackgrounded else { return }
 		while pendingTokens.count < Self.maxConcurrentDownloads, !queuedOrder.isEmpty {
-			let nextID = queuedOrder.removeFirst()
+			let index = queuedOrder.firstIndex { queuedManifests[$0]?.automaticCache != true } ?? 0
+			let nextID = queuedOrder.remove(at: index)
 			guard let manifest = queuedManifests.removeValue(forKey: nextID) else { continue }
 			guard pendingTokens[nextID] == nil, operations[nextID] == nil else { continue }
 			guard existing(bvid: manifest.bvid, cid: manifest.cid) == nil else {
@@ -749,6 +754,10 @@ final class DownloadManager {
 			return
 		}
 		manifest.userPaused = true
+		if manifest.automaticCache == true {
+			manifest.automaticCache = nil
+			AutoCacheService.shared.releaseOwnership(of: id)
+		}
 		do {
 			try DownloadStore.writeManifest(
 				manifest, folder: DownloadStore.makeStagingDirectory(contentID: id)
@@ -893,17 +902,52 @@ final class DownloadManager {
 				throw DownloadError.playURL(error.localizedDescription)
 			}
 			guard isCurrent(id: id, token: token) else { throw CancellationError() }
-			guard let dash = result.dash else { throw DownloadError.noStream }
+			guard let initialDash = result.dash else { throw DownloadError.noStream }
+
+			let requested = manifest.requestedQuality
+			func pickDownloadStreams(_ dash: PlayURLResult.DashInfo) -> (
+				dash: PlayURLResult.DashInfo,
+				video: PlayURLResult.DashInfo.DashStream,
+				audio: PlayURLResult.DashInfo.DashStream?
+			)? {
+				guard let video = dash.video.first(where: { $0.id == requested })
+					?? dash.video.filter { $0.id <= requested }.max(by: { $0.id < $1.id })
+					?? dash.video.max(by: { $0.id < $1.id })
+				else { return nil }
+				let audio = dash.audio?.max(by: { $0.bandwidth < $1.bandwidth })
+				return (dash: dash, video: video, audio: audio)
+			}
+			guard let initialPicked = pickDownloadStreams(initialDash) else { throw DownloadError.noStream }
+			let refetched = await CDNHostPolicy.refetchIfPureMCDN(
+				initial: initialPicked,
+				score: {
+					CDNHostPolicy.pureMCDNScore(
+						videoURLs: $0.video.allURLs,
+						audioURLs: $0.audio?.allURLs
+					)
+				},
+				shouldContinue: { self.isCurrent(id: id, token: token) },
+				fetch: {
+					let next = try await Self.fetchDownloadPlayURL(
+						aid: manifest.aid, cid: manifest.cid, epId: epId,
+						quality: manifest.requestedQuality, fnval: 4048
+					)
+					return next.dash.flatMap(pickDownloadStreams)
+				}
+			)
+			if refetched.attempts > 0 {
+				PlayerLog.log(
+					"[Download] MCDN playurl refetch id=\(id) attempts=\(refetched.attempts) " +
+						"score=\(refetched.initialScore)->\(refetched.finalScore)"
+				)
+				guard isCurrent(id: id, token: token) else { throw CancellationError() }
+			}
+			let dash = refetched.result.dash
+			let video = refetched.result.video
+			let audio = refetched.result.audio
 			let resolvedDurationSeconds = manifest.durationSeconds > 0
 				? manifest.durationSeconds
 				: max(0, dash.duration ?? 0)
-
-			let requested = manifest.requestedQuality
-			let video = dash.video.first(where: { $0.id == requested })
-				?? dash.video.filter { $0.id <= requested }.max(by: { $0.id < $1.id })
-				?? dash.video.max(by: { $0.id < $1.id })
-			guard let video else { throw DownloadError.noStream }
-			let audio = dash.audio?.max(by: { $0.bandwidth < $1.bandwidth })
 
 			if !manifest.matchesResolvedStream(quality: video.id, codecs: video.codecs) {
 				PlayerLog.log(
@@ -928,7 +972,9 @@ final class DownloadManager {
 				try rankDownloadCandidates($0.allURLs, stage: .audio)
 			}
 			let requiredStages: [DownloadStage] = audio == nil ? [.video] : [.video, .audio]
-			let networkPolicy = DownloadNetworkPolicy.current
+			let networkPolicy = DownloadNetworkPolicy.current.forTransfer(
+				automaticCache: manifest.automaticCache == true, wifiOnly: AutoCacheService.shared.wifiOnly
+			)
 
 			let effectiveStagedByStage = DownloadStore.effectiveStagedByteLengths(
 				manifest: manifest,
@@ -1262,27 +1308,43 @@ final class DownloadManager {
 			)
 
 			let refreshURLs: @Sendable () async throws -> SegmentedRefreshedCandidates = { [weak self] in
+				func extractStageURLs(from playURL: PlayURLResult) -> [String]? {
+					guard let refreshedDash = playURL.dash else { return nil }
+					switch stage {
+					case .video:
+						guard let matched = refreshedDash.video.first(where: {
+							$0.id == resolvedVideoID && $0.codecs == resolvedCodecs
+						}) ?? refreshedDash.video.first(where: { $0.id == resolvedVideoID }) else {
+							return nil
+						}
+						return matched.allURLs
+					case .audio:
+						return refreshedDash.audio?.max(by: { $0.bandwidth < $1.bandwidth })?.allURLs
+					}
+				}
 				let refreshedResult = try await Self.fetchDownloadPlayURL(
 					aid: aid, cid: cid, epId: epId, quality: requestedQuality, fnval: 4048
 				)
-				guard let refreshedDash = refreshedResult.dash else {
+				guard let initialRawURLs = extractStageURLs(from: refreshedResult) else {
 					throw DownloadError.noStream
 				}
-				let rawURLs: [String]
-				switch stage {
-				case .video:
-					guard let matched = refreshedDash.video.first(where: {
-						$0.id == resolvedVideoID && $0.codecs == resolvedCodecs
-					}) ?? refreshedDash.video.first(where: { $0.id == resolvedVideoID }) else {
-						throw DownloadError.noStream
+				let refetched = await CDNHostPolicy.refetchIfPureMCDN(
+					initial: initialRawURLs,
+					score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0) },
+					fetch: {
+						let next = try await Self.fetchDownloadPlayURL(
+							aid: aid, cid: cid, epId: epId, quality: requestedQuality, fnval: 4048
+						)
+						return extractStageURLs(from: next)
 					}
-					rawURLs = matched.allURLs
-				case .audio:
-					guard let matched = refreshedDash.audio?.max(by: { $0.bandwidth < $1.bandwidth }) else {
-						throw DownloadError.noStream
-					}
-					rawURLs = matched.allURLs
+				)
+				if refetched.attempts > 0 {
+					PlayerLog.log(
+						"[Download] MCDN refresh refetch stage=\(stage.rawValue) attempts=\(refetched.attempts) " +
+							"score=\(refetched.initialScore)->\(refetched.finalScore)"
+					)
 				}
+				let rawURLs = refetched.result
 				guard let self else { throw CancellationError() }
 				let ranked = try await MainActor.run {
 					try self.rankDownloadCandidates(rawURLs, stage: stage)
@@ -1467,6 +1529,7 @@ final class DownloadManager {
 	}
 
 	func cancel(id: String) {
+		AutoCacheService.shared.releaseOwnership(of: id)
 		if restorationTask != nil { changedDuringRestoration.insert(id) }
 		removeFromQueue(id: id)
 		stopActiveExecution(id: id)
@@ -1844,7 +1907,7 @@ final class DownloadManager {
 	// MARK: - CDN Filtering & Multi-CDN Ranking
 
 	private static let fallbackCDNMirrors: [CDNService] = [
-		.ali, .cos, .hw, .alib, .cosb, .hwb,
+		.ali, .cos, .hw, .estgoss, .estgcos, .estghw, .alib, .cosb, .hwb,
 	]
 
 	private func rankDownloadCandidates(
@@ -1862,22 +1925,32 @@ final class DownloadManager {
 
 		var trustedPool = trusted
 		if trusted.count < parsedAll.count {
-			if trusted.isEmpty, let first = parsedAll.first {
-				let rewriteServices: [CDNService] = smartEnabled
-					? (selector.failoverServices(excluding: nil) + Self.fallbackCDNMirrors)
-					: Self.fallbackCDNMirrors
-				var seenMirrors: Set<String> = []
-				trustedPool = rewriteServices.compactMap { service -> URL? in
-					guard let rewritten = service.safeRewriteURL(first),
-						  CDNHostPolicy.admitsVODHost(rewritten),
-						  seenMirrors.insert(rewritten.absoluteString).inserted
-					else { return nil }
-					return rewritten
+			if trusted.isEmpty {
+				if let base = CDNHostPolicy.uposRewriteBase(from: parsedAll) {
+					let rewriteServices: [CDNService] = smartEnabled
+						? (selector.failoverServices(excluding: nil) + Self.fallbackCDNMirrors)
+						: Self.fallbackCDNMirrors
+					var seenMirrors: Set<String> = []
+					trustedPool = rewriteServices.compactMap { service -> URL? in
+						guard let rewritten = service.safeRewriteURL(base),
+							  CDNHostPolicy.admitsVODHost(rewritten),
+							  seenMirrors.insert(rewritten.absoluteString).inserted
+						else { return nil }
+						return rewritten
+					}
+					PlayerLog.log(
+						"[Download] all \(parsedAll.count) \(stage.rawValue) URLs are PCDN — " +
+							"rewrote \(trustedPool.count) non-PCDN mirror(s) via \(CDNHostPolicy.diagnosticHost(base.host()))"
+					)
 				}
-				PlayerLog.log(
-					"[Download] all \(parsedAll.count) \(stage.rawValue) URLs are PCDN — " +
-						"rewrote \(trustedPool.count) non-PCDN mirror(s)"
-				)
+				if trustedPool.isEmpty {
+					trustedPool = parsedAll.compactMap { CDNHostPolicy.proxyTFURL(for: $0) }
+					if !trustedPool.isEmpty {
+						PlayerLog.log(
+							"[Download] all \(parsedAll.count) \(stage.rawValue) URLs are MCDN — using proxy-tf gateway"
+						)
+					}
+				}
 			} else {
 				PlayerLog.log(
 					"[Download] dropped \(parsedAll.count - trusted.count) PCDN \(stage.rawValue) candidate(s)"
@@ -1963,8 +2036,9 @@ final class DownloadManager {
 		selector: SmartCDNSelector
 	) -> URL? {
 		guard let first = pool.first else { return nil }
+		let rewriteBase = CDNHostPolicy.uposRewriteBase(from: pool) ?? first
 		if smartEnabled, let node = selector.nodeForPlayback(),
-		   let rewritten = node.service.safeRewriteURL(first),
+		   let rewritten = node.service.safeRewriteURL(rewriteBase),
 		   CDNHostPolicy.admitsVODHost(rewritten) {
 			return rewritten
 		}
@@ -1978,7 +2052,7 @@ final class DownloadManager {
 			}
 			return pool.dropFirst(1).first ?? first
 		default:
-			if let rewritten = cdn.safeRewriteURL(first), CDNHostPolicy.admitsVODHost(rewritten) {
+			if let rewritten = cdn.safeRewriteURL(rewriteBase), CDNHostPolicy.admitsVODHost(rewritten) {
 				return rewritten
 			}
 			return first
@@ -2865,6 +2939,11 @@ struct DownloadNetworkPolicy: Equatable, Sendable {
 			allowsCellular: storedCellular ?? true,
 			multiConnectionEnabled: storedMulti ?? true
 		)
+	}
+
+	func forTransfer(automaticCache: Bool, wifiOnly: Bool) -> Self {
+		guard automaticCache else { return self }
+		return Self(allowsCellular: allowsCellular && !wifiOnly, multiConnectionEnabled: false)
 	}
 
 	func apply(to request: inout URLRequest) {
