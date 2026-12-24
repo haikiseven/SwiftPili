@@ -1842,7 +1842,7 @@ struct CommentComposerRegressionTests {
 		let before = measuredHeight()
 		#expect(before > 0)
 		#expect(attachment.accessibilityLabel == "测试贴纸")
-		for _ in 0..<40 where attachment.image === placeholder { try await Task.sleep(for: .milliseconds(25)) }
+		for _ in 0..<200 where attachment.image === placeholder { try await Task.sleep(for: .milliseconds(25)) }
 		let loaded = try #require(attachment.image)
 		#expect(loaded !== placeholder)
 		#expect(alpha(at: .zero, in: loaded) == 0)

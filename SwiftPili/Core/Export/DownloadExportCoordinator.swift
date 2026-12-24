@@ -21,6 +21,8 @@ final class DownloadExportCoordinator {
 	@ObservationIgnored private var operation: Task<Void, Never>?
 	@ObservationIgnored private var progressRelay: ExportProgressRelay?
 	@ObservationIgnored private var waiters: [CheckedContinuation<Void, Never>] = []
+	@ObservationIgnored private var cleanupTask: Task<Void, Never>?
+	@ObservationIgnored private var knownJobIDs: Set<String> = []
 
 	init(
 		rootDirectory: URL? = nil,
@@ -143,6 +145,9 @@ final class DownloadExportCoordinator {
 
 	private func acquire(source: DownloadExportSource, id: UUID) throws -> ExportCancellation {
 		guard !hasActiveOperation, lockedSource == nil else { throw ExportFailure.busy }
+		cleanupTask?.cancel()
+		cleanupTask = nil
+		knownJobIDs.insert(id.uuidString)
 		lockedSource = source
 		hasActiveOperation = true
 		let token = ExportCancellation()
@@ -364,15 +369,24 @@ final class DownloadExportCoordinator {
 	private func cleanStaleStagingDirectories() {
 		guard !hasActiveOperation, artifacts.isEmpty else { return }
 		let root = rootDirectory
-		Task.detached(priority: .utility) {
-			let fm = FileManager.default
-			guard let staleEntries = try? fm.contentsOfDirectory(
-				at: root,
-				includingPropertiesForKeys: nil
-			), !staleEntries.isEmpty else { return }
-			for entry in staleEntries {
-				try? fm.removeItem(at: entry)
-			}
+		cleanupTask?.cancel()
+		cleanupTask = Task { [weak self] in
+			let entries = await Task.detached(priority: .utility) {
+				(try? FileManager.default.contentsOfDirectory(
+					at: root,
+					includingPropertiesForKeys: nil
+				)) ?? []
+			}.value
+			guard !Task.isCancelled, let self, !entries.isEmpty else { return }
+			let live = self.knownJobIDs
+			let stale = entries.filter { !live.contains($0.lastPathComponent) }
+			guard !stale.isEmpty else { return }
+			await Task.detached(priority: .utility) {
+				let fm = FileManager.default
+				for entry in stale {
+					try? fm.removeItem(at: entry)
+				}
+			}.value
 		}
 	}
 
