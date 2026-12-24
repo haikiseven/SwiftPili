@@ -68,7 +68,7 @@ final class PlayerControlsContainer: UIView {
 			preferences.danmaku.wrappedValue = value
 			self?.controlsBinder.invalidate(forceApply: true)
 		})
-		controlsBinder.start(derive: {
+		controlsBinder.start(initiallySuspended: !controlsVisible && top != nil, derive: {
 			let fullscreen = player.isFullscreen
 			let layout = PlayerTopControlContainer.Layout(
 				fullscreen: fullscreen, top: PlayerPageNavigationButtons.topPadding + input.chromeInsets.top,
@@ -100,8 +100,8 @@ final class PlayerControlsContainer: UIView {
 			self.stripStartGeneration &+= 1
 			let startToken = self.stripStartGeneration
 			let shouldDefer = display.active && input.isCurrentOwner && self.window != nil && self.controlsVisible
-			if shouldDefer || !self.controlsVisible || self.window == nil { self.stripBinder.suspend() }
-			self.stripBinder.start(derive: {
+			let suspended = shouldDefer || !self.controlsVisible || self.window == nil
+			self.stripBinder.start(initiallySuspended: suspended, derive: {
 				let plan = session.plan(active: display.active, scale: display.scale)
 				return (plan, plan.bottomStrip())
 			}, apply: { [weak self] stripSnapshot, _ in
@@ -111,7 +111,6 @@ final class PlayerControlsContainer: UIView {
 								layout: plan.layout, strip: strip, lifecycle: plan.lifecycle, display: display)
 			})
 			if !self.controlsVisible || self.window == nil {
-				self.stripBinder.suspend()
 				self.seekRuntime.sample(every: nil)
 			} else if shouldDefer {
 				Task { @MainActor [weak self] in
@@ -119,8 +118,6 @@ final class PlayerControlsContainer: UIView {
 						  self.window != nil, self.controlsVisible else { return }
 					self.stripBinder.resume()
 				}
-			} else if self.window != nil {
-				self.stripBinder.resume()
 			}
 		})
 		if !controlsVisible || window == nil {
@@ -200,7 +197,9 @@ final class PlayerControlsContainer: UIView {
 
 	override func didMoveToWindow() {
 		super.didMoveToWindow()
-		if window == nil || !controlsVisible {
+		let attached = window != nil
+		top?.setWindowActive(attached)
+		if !attached || !controlsVisible {
 			controlsBinder.suspend()
 			stripBinder.suspend()
 			seekRuntime.sample(every: nil)

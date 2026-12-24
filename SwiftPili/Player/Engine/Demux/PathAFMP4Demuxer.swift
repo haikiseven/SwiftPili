@@ -275,7 +275,9 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 	private var multiConnectionPosition: TimeInterval = 0
 	private var multiConnectionRate: Float = 1
 	private var prefetchSeekGeneration: UInt64?
+	private var _initialOpenAnchorSeconds: TimeInterval?
 	private static let initialHeadBytes = 256 * 1024
+	private static let initialResumeHeadBytes = 32 * 1024
 	private static let headMaxBytes = 2 * 1024 * 1024
 	private static let fragmentProbeBytes = 16 * 1024
 	private static let earlierContinuitySidxScanLimit = 32
@@ -298,6 +300,7 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 	var isVideoEOF: Bool { video?.eof ?? true }
 	var isAudioEOF: Bool { audio?.eof ?? true }
 	var providesAudioTrack: Bool { audio != nil }
+	var initialOpenAnchorSeconds: TimeInterval? { _initialOpenAnchorSeconds }
 
 	func videoTrackConfiguration() async -> MediaVideoTrackConfiguration? {
 		video?.track.videoTrackConfiguration
@@ -343,13 +346,28 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 			}
 
 			try checkOpenFence(generation, readerGeneration: readerGeneration)
+			var resolvedAnchor: TimeInterval?
 			if request.startPosition > 0.5 {
 				(stagedVideo, stagedAudio) = try await Self.positionInitialReaders(
 					video: stagedVideo,
 					audio: stagedAudio,
 					at: request.startPosition
 				)
+				if let selected = stagedVideo.segments.first(where: { $0.offset == stagedVideo.cursor }) {
+					resolvedAnchor = selected.presentationStartSeconds
+					if let maxLead = request.snapToKeyframeMaxLead,
+					   request.startPosition >= selected.presentationStartSeconds,
+					   request.startPosition - selected.presentationStartSeconds <= maxLead,
+					   let audioReader = stagedAudio {
+						stagedAudio = try await Self.seekReader(
+							audioReader,
+							to: selected.presentationStartSeconds,
+							kind: "audio"
+						)
+					}
+				}
 			}
+			_initialOpenAnchorSeconds = resolvedAnchor
 
 			try checkOpenFence(generation, readerGeneration: readerGeneration)
 
@@ -558,7 +576,15 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 			networkBytes: request.networkByteCounter,
 			bootstrapIdentity: selectedIdentity?.track == want ? selectedIdentity : nil
 		)
-		let initial = try await source.initialHead(count: initialHeadBytes)
+		let initialCount = request.startPosition > DemandDASHRouteResume.minimumPosition
+			? Self.initialResumeHeadBytes
+			: Self.initialHeadBytes
+		let initial = try await source.initialHead(count: initialCount)
+		if initial.responseKind == .httpPartial, let host = url.host() {
+			Task { @MainActor in
+				SmartCDNSelector.shared.recordMediaPartialRange(host: host)
+			}
+		}
 		let total: Int
 		if let contentLength = initial.info.contentLength {
 			guard contentLength >= 0,
@@ -569,7 +595,7 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 		} else {
 			total = 0
 		}
-		guard initial.data.count <= Self.initialHeadBytes else {
+		guard initial.data.count <= initialCount else {
 			throw MediaEngineError.demuxFailed("fMP4 initial head exceeds request")
 		}
 		var diagnostics: [DeferredOpenDiagnostic] = []
@@ -966,18 +992,66 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 			guard probeCount >= 8 else { r.eof = true; break }
 			packets.discardReadObservation()
 			let probeWaitStart = pacing != nil ? ContinuousClock.now : nil
-			let probe = try await r.source.read(
-				offset: Int64(r.cursor), count: probeCount, waitBudget: trackWaitBudget
-			)
+			let sidxSeg: PathAFMP4.SidxEntry? = if !r.isFileSource,
+				let match = r.segments.first(where: { $0.offset == r.cursor }),
+				match.size >= 8,
+				readEnd <= 0 || match.offset + match.size <= readEnd {
+				match
+			} else {
+				nil
+			}
+			var sidxStreamID: UInt64?
+			var sidxStreamEOF = false
+			let probe: Data
+			if let sidxSeg {
+				let openedID = try await r.source.openChunkStream(
+					offset: Int64(sidxSeg.offset),
+					count: sidxSeg.size,
+					waitBudget: trackWaitBudget
+				)
+				sidxStreamID = openedID
+				var chunked = Data()
+				let targetProbe = min(probeCount, sidxSeg.size)
+				do {
+					while chunked.count < targetProbe {
+						let step = try await r.source.nextChunkStep(openedID, waitBudget: trackWaitBudget)
+						try checkWaitBudget(trackWaitBudget)
+						switch step {
+						case .chunk(let data):
+							chunked.append(data)
+						case .backpressureSuspended:
+							await r.source.closeChunkStream(openedID)
+							sidxStreamID = nil
+							sidxStreamEOF = true
+							break
+						case .endOfStream:
+							await r.source.closeChunkStream(openedID)
+							sidxStreamID = nil
+							sidxStreamEOF = true
+						}
+						if sidxStreamID == nil { break }
+					}
+				} catch {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
+					throw error
+				}
+				probe = chunked
+			} else {
+				probe = try await r.source.read(
+					offset: Int64(r.cursor), count: probeCount, waitBudget: trackWaitBudget
+				)
+			}
 			try checkWaitBudget(trackWaitBudget)
 			if let probeWaitStart { pacing?.recordWait(since: probeWaitStart) }
-			guard probe.count <= probeCount else {
+			guard sidxSeg != nil || probe.count <= probeCount else {
+				if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 				throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 					phase: .box, field: "readSize", reason: "exceeds_request",
 					availableBytes: probe.count, offset: r.cursor
 				))
 			}
 			guard let rawHeader = Self.parseBoxHeader(probe, at: 0) else {
+				if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 				if probe.isEmpty {
 					r.eof = true
 					break
@@ -986,79 +1060,120 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 					phase: .box, field: "header", reason: "truncated", offset: r.cursor
 				))
 			}
-			let header = try Self.resolveBoxHeader(
-				rawHeader,
-				at: r.cursor,
-				containingEnd: readEnd > 0 ? readEnd : nil
-			)
+			let header: BoxHeader
+			do {
+				header = try Self.resolveBoxHeader(
+					rawHeader,
+					at: r.cursor,
+					containingEnd: readEnd > 0 ? readEnd : nil
+				)
+			} catch {
+				if let id = sidxStreamID { await r.source.closeChunkStream(id) }
+				throw error
+			}
 
 			if header.type == "moof" {
 				var buffered = Data(probe)
 				let moofSize = header.size
 				let throughHeaderResult = moofSize.addingReportingOverflow(16)
 				guard !throughHeaderResult.overflow else {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "moof", field: "size", reason: "overflow"
 					))
 				}
 				let throughMdatHeader = throughHeaderResult.partialValue
 				if buffered.count < throughMdatHeader {
-					let spillWaitStart = pacing != nil ? ContinuousClock.now : nil
-					let readOffsetResult = r.cursor.addingReportingOverflow(buffered.count)
-					guard !readOffsetResult.overflow else {
-						throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
-							phase: .fragment, boxType: "moof", field: "readOffset", reason: "overflow"
-						))
+					if let openedID = sidxStreamID {
+						do {
+							while buffered.count < throughMdatHeader {
+								let step = try await r.source.nextChunkStep(openedID, waitBudget: trackWaitBudget)
+								try checkWaitBudget(trackWaitBudget)
+								switch step {
+								case .chunk(let data):
+									buffered.append(data)
+								case .backpressureSuspended, .endOfStream:
+									await r.source.closeChunkStream(openedID)
+									sidxStreamID = nil
+									sidxStreamEOF = true
+								}
+								if sidxStreamID == nil { break }
+							}
+						} catch {
+							if let id = sidxStreamID { await r.source.closeChunkStream(id) }
+							throw error
+						}
 					}
-					let extra = try await r.source.read(
-						offset: Int64(readOffsetResult.partialValue),
-						count: throughMdatHeader - buffered.count,
-						waitBudget: trackWaitBudget
-					)
-					try checkWaitBudget(trackWaitBudget)
-					if let spillWaitStart { pacing?.recordWait(since: spillWaitStart) }
-					guard extra.count <= throughMdatHeader - buffered.count else {
-						throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
-							phase: .fragment, boxType: "moof", field: "readSize",
-							reason: "exceeds_request", availableBytes: extra.count
-						))
+					if buffered.count < throughMdatHeader {
+						let spillWaitStart = pacing != nil ? ContinuousClock.now : nil
+						let readOffsetResult = r.cursor.addingReportingOverflow(buffered.count)
+						guard !readOffsetResult.overflow else {
+							throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
+								phase: .fragment, boxType: "moof", field: "readOffset", reason: "overflow"
+							))
+						}
+						let extra = try await r.source.read(
+							offset: Int64(readOffsetResult.partialValue),
+							count: throughMdatHeader - buffered.count,
+							waitBudget: trackWaitBudget
+						)
+						try checkWaitBudget(trackWaitBudget)
+						if let spillWaitStart { pacing?.recordWait(since: spillWaitStart) }
+						guard extra.count <= throughMdatHeader - buffered.count else {
+							throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
+								phase: .fragment, boxType: "moof", field: "readSize",
+								reason: "exceeds_request", availableBytes: extra.count
+							))
+						}
+						buffered.append(extra)
 					}
-					buffered.append(extra)
 				}
 				guard buffered.count >= moofSize else {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "moof", field: "size", reason: "truncated"
 					))
 				}
 				let mdatStartResult = r.cursor.addingReportingOverflow(moofSize)
 				guard !mdatStartResult.overflow else {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "moof", field: "end", reason: "overflow"
 					))
 				}
 				let mdatStart = mdatStartResult.partialValue
 				guard let rawMdatHeader = Self.parseBoxHeader(buffered, at: moofSize) else {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "moof", field: "mdat", reason: "missing"
 					))
 				}
-				let mdatHeader = try Self.resolveBoxHeader(
-					rawMdatHeader,
-					at: mdatStart,
-					containingEnd: readEnd > 0 ? readEnd : nil
-				)
+				let mdatHeader: BoxHeader
+				do {
+					mdatHeader = try Self.resolveBoxHeader(
+						rawMdatHeader,
+						at: mdatStart,
+						containingEnd: readEnd > 0 ? readEnd : nil
+					)
+				} catch {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
+					throw error
+				}
 				guard mdatHeader.type == "mdat" else {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "moof", field: "mdat", reason: "missing"
 					))
 				}
 				guard mdatHeader.size >= 8 else {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "mdat", field: "size", reason: "overflow_or_small"
 					))
 				}
 				let fragmentTotalResult = moofSize.addingReportingOverflow(mdatHeader.size)
 				guard !fragmentTotalResult.overflow else {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "mdat", field: "size", reason: "overflow"
 					))
@@ -1066,18 +1181,21 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 				let fragmentTotal = fragmentTotalResult.partialValue
 				let fragmentEndResult = r.cursor.addingReportingOverflow(fragmentTotal)
 				guard !fragmentEndResult.overflow else {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "mdat", field: "end", reason: "overflow"
 					))
 				}
 				let fragmentEnd = fragmentEndResult.partialValue
 				if readEnd > 0, fragmentEnd > readEnd {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "mdat", field: "size", reason: "truncated"
 					))
 				}
 				let mdatPayloadStartResult = mdatStart.addingReportingOverflow(mdatHeader.headerLength)
 				guard !mdatPayloadStartResult.overflow else {
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 						phase: .fragment, boxType: "mdat", field: "payloadStart", reason: "overflow"
 					))
@@ -1096,10 +1214,13 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 				) {
 				case .success(let value): parsed = value
 				case .needMoreData(let required):
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.needMoreData(requiredBytes: required)
 				case .malformed(let failure):
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.malformed(failure)
 				case .unsupported(let unsupported):
+					if let id = sidxStreamID { await r.source.closeChunkStream(id) }
 					throw PathAFMP4.ParseError.unsupported(unsupported)
 				}
 				let kept = r.requiresExactFragmentTrackID
@@ -1109,7 +1230,13 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 				let timingResolution: PathAFMP4.AudioTimingResolution?
 				if kind == .audio, var audioTiming = r.audioTiming, !emittable.isEmpty {
 					let durations = emittable.map(\.durationTicks)
-					let resolved = try audioTiming.observe(durations)
+					let resolved: PathAFMP4.AudioTimingResolution
+					do {
+						resolved = try audioTiming.observe(durations)
+					} catch {
+						if let id = sidxStreamID { await r.source.closeChunkStream(id) }
+						throw error
+					}
 					r.audioTiming = audioTiming
 					timingResolution = resolved
 					if resolved.timingMismatch, !audioTiming.timingMismatchLogged {
@@ -1133,8 +1260,20 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 					samples: emittable.map { ($0.offset, $0.size) },
 					streamStart: r.cursor
 				) {
+					let adoptedStreamID: UInt64?
+					if let id = sidxStreamID, !sidxStreamEOF, let sidxSeg, sidxSeg.size == fragmentTotal,
+					   buffered.count < fragmentTotal {
+						adoptedStreamID = id
+						sidxStreamID = nil
+					} else {
+						if let id = sidxStreamID {
+							await r.source.closeChunkStream(id)
+							sidxStreamID = nil
+						}
+						adoptedStreamID = nil
+					}
 					var af = ActiveFragmentStream(
-						streamID: nil,
+						streamID: adoptedStreamID,
 						fragmentStart: r.cursor,
 						fragmentTotal: fragmentTotal,
 						assembler: liveAssembler,
@@ -1149,11 +1288,13 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 							"frag@\(r.cursor) total=\(fragmentTotal)B",
 							elapsed: false
 						)
+						if adoptedStreamID != nil { af.trace?.loggedStreamStart = true }
 					}
 					let initialFeedCount = min(buffered.count, fragmentTotal)
 					let initialFeed = Data(buffered.prefix(initialFeedCount))
 					let emitted = af.assembler.consume(initialFeed)
 					guard !af.assembler.isMalformed else {
+						if let id = af.streamID { await r.source.closeChunkStream(id) }
 						throw PathAFMP4.ParseError.malformed(PathAFMP4.ParseFailure(
 							phase: .fragment, boxType: "mdat", field: "assembler",
 							reason: "cursor_overflow"
@@ -1173,6 +1314,10 @@ actor PathAFMP4Demuxer: MediaDemuxing {
 						relay: relay
 					)
 					continue
+				}
+				if let id = sidxStreamID {
+					await r.source.closeChunkStream(id)
+					sidxStreamID = nil
 				}
 
 				var segment: Data

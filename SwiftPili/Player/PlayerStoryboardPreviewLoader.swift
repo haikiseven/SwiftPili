@@ -172,7 +172,8 @@ final class PlayerStoryboardPreviewLoader {
 
 	@ObservationIgnored private var decodedSheets: [String: CGImage] = [:]
 	@ObservationIgnored private var sheetOrder: [String] = []
-	@ObservationIgnored private var inflightSheetTasks: [String: Task<Void, Never>] = [:]
+	@ObservationIgnored private var sheetTask: Task<Void, Never>?
+	@ObservationIgnored private var requestedSheet: String?
 	@ObservationIgnored private var memoryWarningObserver: (any NSObjectProtocol)?
 
 	init() {
@@ -203,6 +204,7 @@ final class PlayerStoryboardPreviewLoader {
 
 		let key = ContentKey(aid: aid, cid: cid)
 		if activeKey != key {
+			cancelSheet()
 			activeKey = key
 			lastRenderedSlot = nil
 			previewImage = nil
@@ -225,13 +227,21 @@ final class PlayerStoryboardPreviewLoader {
 		}
 	}
 
+	private func cancelSheet() {
+		sheetTask?.cancel()
+		sheetTask = nil
+		requestedSheet = nil
+	}
+
 	func clearActivePreview() {
+		cancelSheet()
 		activeKey = nil
 		lastRenderedSlot = nil
 		if previewImage != nil { previewImage = nil }
 	}
 
 	func clearMemoryCaches() {
+		cancelSheet()
 		decodedSheets.removeAll()
 		sheetOrder.removeAll()
 		lastRenderedSlot = nil
@@ -276,6 +286,7 @@ final class PlayerStoryboardPreviewLoader {
 		guard let slot = VideoStoryboardFrameLocator.frameSlot(in: manifest, at: time) else {
 			return
 		}
+		if let requestedSheet, slot.sheetURL != requestedSheet { cancelSheet() }
 		if lastRenderedSlot == slot, previewImage != nil { return }
 		if let sheet = decodedSheets[slot.sheetURL] {
 			publishCroppedImage(from: sheet, slot: slot)
@@ -285,13 +296,14 @@ final class PlayerStoryboardPreviewLoader {
 	}
 
 	private func fetchSheetIfNeeded(urlString: String, for key: ContentKey) {
-		guard inflightSheetTasks[urlString] == nil else { return }
-		inflightSheetTasks[urlString] = Task { @MainActor [weak self] in
-			defer { self?.inflightSheetTasks.removeValue(forKey: urlString) }
-			let cgImage = await Task.detached(priority: .userInitiated) {
-				await Self.loadSpriteSheet(urlString: urlString)
-			}.value
-			guard !Task.isCancelled, let self, let cgImage else { return }
+		guard requestedSheet != urlString else { return }
+		requestedSheet = urlString
+		sheetTask = Task { @MainActor [weak self] in
+			let cgImage = await Self.loadSpriteSheet(urlString: urlString)
+			guard !Task.isCancelled, let self, self.requestedSheet == urlString else { return }
+			self.sheetTask = nil
+			self.requestedSheet = nil
+			guard let cgImage else { return }
 			self.storeSheet(cgImage, for: urlString)
 			if self.activeKey == key,
 			   case .loaded(let manifest)? = self.manifests[key] {
@@ -324,7 +336,9 @@ final class PlayerStoryboardPreviewLoader {
 		previewImage = UIImage(cgImage: cropped)
 	}
 
-	private nonisolated static func loadSpriteSheet(urlString: String) async -> CGImage? {
+	@concurrent private static func loadSpriteSheet(urlString: String) async -> CGImage? {
+		let trace = FeedPerformanceSignposts.start("PreviewSheet")
+		defer { FeedPerformanceSignposts.finish("PreviewSheet", trace) }
 		guard let url = URL(string: urlString) else { return nil }
 		let cache = ImageCache.default
 		let cacheKey = url.cacheKey

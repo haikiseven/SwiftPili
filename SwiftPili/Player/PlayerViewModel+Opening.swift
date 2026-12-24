@@ -9,6 +9,7 @@ extension PlayerViewModel {
 		audioURL: URL? = nil,
 		startAt: TimeInterval = 0,
 		isSeekReopen: Bool = false,
+		snapToKeyframeMaxLead: TimeInterval? = nil,
 		videoBootstrapIdentity: MediaBootstrapIdentity? = nil,
 		audioBootstrapIdentity: MediaBootstrapIdentity? = nil,
 		cdnSwitchID: UUID? = nil,
@@ -119,6 +120,9 @@ extension PlayerViewModel {
 
 		if isSeekReopen, let vlc = backend as? VLCPlayerBackend {
 			vlc.nextLoadIsSeekReopen = true
+		}
+		if let demand = backend as? DemandPacedPlayerBackend {
+			demand.nextOpenKeyframeSnapMaxLead = snapToKeyframeMaxLead
 		}
 		backend.setStartupTraceToken(traceToken)
 		multiConnectionAdmissionAttempted = MultiConnectionVODCandidates.admitsLoad(

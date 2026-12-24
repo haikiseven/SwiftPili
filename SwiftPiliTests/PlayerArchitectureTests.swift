@@ -3878,6 +3878,185 @@ struct PlayerArchitectureTests {
 		}
 	}
 
+	@Test("UPOS rewrite base skips /v1/resource/ MCDN URLs and falls back to proxy-tf for pure MCDN")
+	func uposRewriteBaseSkipsMCDNAndSupportsProxyTFFallback() throws {
+		let mcdn = try #require(URL(
+			string: "https://xy36x248x201x210xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/64/61/44673076164/44673076164-1-100029.m4s?os=mcdn&upsig=abc"
+		))
+		let edgePCDN = try #require(URL(
+			string: "https://b-baae90cw05bolbv29i62qfsan751e.edge.mountaintoys.cn:4483/upgcxcode/64/61/44673076164/44673076164-1-100029.m4s?os=mcdn&upsig=def"
+		))
+		let estgoss = try #require(URL(
+			string: "https://upos-sz-estgoss.bilivideo.com/upgcxcode/64/61/44673076164/44673076164-1-100029.m4s?os=estgoss&upsig=ghi"
+		))
+
+		#expect(CDNHostPolicy.isMCDNURL(mcdn))
+		#expect(!CDNHostPolicy.isUPOSRewriteEligible(mcdn))
+		#expect(CDNHostPolicy.isUPOSRewriteEligible(edgePCDN))
+		#expect(CDNHostPolicy.isUPOSRewriteEligible(estgoss))
+
+		#expect(CDNHostPolicy.uposRewriteBase(from: [mcdn, edgePCDN, estgoss]) == estgoss)
+		#expect(CDNHostPolicy.uposRewriteBase(from: [mcdn, edgePCDN]) == edgePCDN)
+		#expect(CDNHostPolicy.uposRewriteBase(from: [mcdn]) == nil)
+
+		#expect(CDNService.cos.safeRewriteURL(mcdn) == nil)
+		let rewrittenEdge = try #require(CDNService.cos.safeRewriteURL(edgePCDN))
+		#expect(rewrittenEdge.host() == "upos-sz-mirrorcos.bilivideo.com")
+		#expect(rewrittenEdge.port == nil)
+		#expect(rewrittenEdge.path == "/upgcxcode/64/61/44673076164/44673076164-1-100029.m4s")
+
+		let proxied = try #require(CDNHostPolicy.proxyTFURL(for: mcdn))
+		#expect(proxied.host() == CDNHostPolicy.proxyTFHost)
+		#expect(CDNHostPolicy.admitsTrustedVODHost(proxied))
+		#expect(!CDNHostPolicy.isUPOSRewriteEligible(proxied))
+		#expect(CDNService.cos.safeRewriteURL(proxied) == nil)
+		#expect(CDNHostPolicy.proxyTFURL(for: edgePCDN) == nil)
+	}
+
+	@MainActor @Test("applyCDN skips MCDN /v1/resource/ base and keeps proxy-tf URLs intact")
+	func applyCDNSkipsMCDNResourcePathAndPreservesProxyTF() throws {
+		let previousCDN = CDNService.current
+		let previousSmart = SmartCDNSelector.isEnabled
+		CDNService.current = .cos
+		SmartCDNSelector.isEnabled = false
+		defer {
+			CDNService.current = previousCDN
+			SmartCDNSelector.isEnabled = previousSmart
+		}
+
+		let mcdn = "https://xy36x248x201x210xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/64/61/44673076164/44673076164-1-100029.m4s?os=mcdn&upsig=abc"
+		let edgePCDN = "https://b-baae90cw05bolbv29i62qfsan751e.edge.mountaintoys.cn:4483/upgcxcode/64/61/44673076164/44673076164-1-100029.m4s?os=mcdn&upsig=def"
+		let vm = PlayerViewModel.shared
+		let picked = try #require(vm.applyCDN([mcdn, edgePCDN]))
+		#expect(picked.host() == "upos-sz-mirrorcos.bilivideo.com")
+		#expect(picked.path == "/upgcxcode/64/61/44673076164/44673076164-1-100029.m4s")
+
+		let mcdnURL = try #require(URL(string: mcdn))
+		let proxied = try #require(CDNHostPolicy.proxyTFURL(for: mcdnURL))
+		let kept = try #require(vm.applyCDN([proxied.absoluteString]))
+		#expect(kept == proxied)
+	}
+
+	@Test("Pure MCDN playurl refetch retries until non-MCDN arrives and preserves best candidate on errors")
+	func pureMCDNRefetchPolicyBehavior() async {
+		let mcdnA = "https://xy36x248x201x210xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/34/1.m4s?os=mcdn"
+		let mcdnIP = "https://112.34.56.78:8082/v1/resource/upgcxcode/34/1.m4s?os=mcdn"
+		let edgeUPGC = "https://9oi525z.edge.mountaintoys.cn:4483/upgcxcode/34/1.m4s?os=mcdn"
+		let uposHW = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/34/1.m4s?os=upos"
+
+		#expect(CDNHostPolicy.isPureMCDN([mcdnA, mcdnIP]))
+		#expect(!CDNHostPolicy.isPureMCDN([mcdnA, edgeUPGC]))
+		#expect(!CDNHostPolicy.isPureMCDN([mcdnA, uposHW]))
+		#expect(!CDNHostPolicy.isPureMCDN([]))
+		#expect(CDNHostPolicy.pureMCDNScore(videoURLs: [mcdnA], audioURLs: [mcdnIP]) == 3)
+		#expect(CDNHostPolicy.pureMCDNScore(videoURLs: [mcdnA], audioURLs: [uposHW]) == 2)
+		#expect(CDNHostPolicy.pureMCDNScore(videoURLs: [edgeUPGC], audioURLs: [mcdnIP]) == 1)
+		#expect(CDNHostPolicy.pureMCDNScore(videoURLs: [edgeUPGC], audioURLs: [uposHW]) == 0)
+
+		// Already non-MCDN or blockPCDN disabled: zero refetches.
+		var calls = 0
+		let skipped = await CDNHostPolicy.refetchIfPureMCDN(
+			initial: (v: [uposHW], a: [uposHW]),
+			blockPCDN: true,
+			retryDelay: .zero,
+			score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.v, audioURLs: $0.a) },
+			fetch: {
+				calls += 1
+				return (v: [uposHW], a: [uposHW])
+			},
+			sleep: { _ in }
+		)
+		#expect(skipped.attempts == 0)
+		#expect(calls == 0)
+
+		let disabled = await CDNHostPolicy.refetchIfPureMCDN(
+			initial: (v: [mcdnA], a: [mcdnIP]),
+			blockPCDN: false,
+			retryDelay: .zero,
+			score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.v, audioURLs: $0.a) },
+			fetch: {
+				calls += 1
+				return (v: [uposHW], a: [uposHW])
+			},
+			sleep: { _ in }
+		)
+		#expect(disabled.attempts == 0)
+		#expect(calls == 0)
+
+		// First retry returns /upgcxcode/ + UPOS: adopts immediately and stops after 1 attempt.
+		var fetchIndex = 0
+		let resolved = await CDNHostPolicy.refetchIfPureMCDN(
+			initial: (v: [mcdnA], a: [mcdnIP]),
+			blockPCDN: true,
+			maxAttempts: 2,
+			retryDelay: .zero,
+			score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.v, audioURLs: $0.a) },
+			fetch: {
+				fetchIndex += 1
+				return (v: [edgeUPGC, uposHW], a: [uposHW])
+			},
+			sleep: { _ in }
+		)
+		#expect(resolved.attempts == 1)
+		#expect(resolved.initialScore == 3)
+		#expect(resolved.finalScore == 0)
+		#expect(resolved.result.v == [edgeUPGC, uposHW])
+		#expect(fetchIndex == 1)
+
+		// Attempt 1 improves video (score 3 -> 1), attempt 2 regresses (score 2): keeps attempt 1.
+		var partialIndex = 0
+		let partial = await CDNHostPolicy.refetchIfPureMCDN(
+			initial: (v: [mcdnA], a: [mcdnIP]),
+			blockPCDN: true,
+			maxAttempts: 2,
+			retryDelay: .zero,
+			score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.v, audioURLs: $0.a) },
+			fetch: {
+				partialIndex += 1
+				if partialIndex == 1 {
+					return (v: [edgeUPGC], a: [mcdnIP])
+				}
+				return (v: [mcdnA], a: [uposHW])
+			},
+			sleep: { _ in }
+		)
+		#expect(partial.attempts == 2)
+		#expect(partial.finalScore == 1)
+		#expect(partial.result.v == [edgeUPGC])
+
+		// Retry error never fails load; preserves best candidate seen so far.
+		let errored = await CDNHostPolicy.refetchIfPureMCDN(
+			initial: (v: [mcdnA], a: [uposHW]),
+			blockPCDN: true,
+			maxAttempts: 2,
+			retryDelay: .zero,
+			score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.v, audioURLs: $0.a) },
+			fetch: { throw URLError(.timedOut) },
+			sleep: { _ in }
+		)
+		#expect(errored.attempts == 1)
+		#expect(errored.finalScore == 2)
+		#expect(errored.result.v == [mcdnA])
+
+		// Staleness guard stops before invoking fetch.
+		var staleCalls = 0
+		let stale = await CDNHostPolicy.refetchIfPureMCDN(
+			initial: (v: [mcdnA], a: [mcdnIP]),
+			blockPCDN: true,
+			maxAttempts: 2,
+			retryDelay: .zero,
+			score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.v, audioURLs: $0.a) },
+			shouldContinue: { false },
+			fetch: {
+				staleCalls += 1
+				return (v: [uposHW], a: [uposHW])
+			},
+			sleep: { _ in }
+		)
+		#expect(stale.attempts == 0)
+		#expect(staleCalls == 0)
+	}
+
 	@Test("Danmaku area and speed presets map cleanly onto DanmakuRenderPreferences")
 	func danmakuAreaAndSpeedPresetsMapping() {
 		#expect(DanmakuAreaPreset.matching(0.25) == .quarter)
@@ -3994,5 +4173,18 @@ struct PlayerArchitectureTests {
 			rejectedCodecKeys: []
 		)
 		#expect(av1OnlyPick == nil)
+	}
+
+	@Test("SmartCDNSelector caches session partial-range evidence and evicts it on playback issue")
+	func smartCDNSelectorPartialRangeEvidenceLifecycle() async {
+		let selector = SmartCDNSelector.shared
+		let host = "upos-test-\(UUID().uuidString.prefix(8).lowercased()).bilivideo.com"
+		#expect(await !selector.hasSessionPartialRangeEvidence(for: host))
+
+		await selector.recordMediaPartialRange(host: host)
+		#expect(await selector.hasSessionPartialRangeEvidence(for: host))
+
+		await selector.reportPlaybackIssue(host: host, reason: "test-evict")
+		#expect(await !selector.hasSessionPartialRangeEvidence(for: host))
 	}
 }

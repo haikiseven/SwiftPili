@@ -38,9 +38,24 @@ final class PlayerViewportController: UIViewController {
 		}
 	}
 
+	private var lastAppliedCollapsed: Bool?
+
+	func canApplyGeometryOnly(for configuration: Configuration) -> Bool {
+		needsDetach && lastAppliedCollapsed == configuration.collapsed
+	}
+
+	func applyGeometryOnly(_ configuration: Configuration) {
+		let active = configuration.input.active && !configuration.collapsed
+		view.isUserInteractionEnabled = active
+		view.alpha = configuration.collapsed ? 0 : 1
+		dismissGate.setHeld(configuration.ownsTouch && active, policy: .playerTouch)
+		updateLayout(configuration.layout, animated: false)
+	}
+
 	func apply(_ configuration: Configuration, environment: AppServiceEnvironment,
 			   animated: Bool, disablesAnimations: Bool) {
 		needsDetach = true
+		lastAppliedCollapsed = configuration.collapsed
 		let active = configuration.input.active && !configuration.collapsed
 		view.isUserInteractionEnabled = active
 		view.alpha = configuration.collapsed ? 0 : 1

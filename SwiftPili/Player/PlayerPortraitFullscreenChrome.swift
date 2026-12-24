@@ -1362,10 +1362,9 @@ final class PortraitHairlineSeekBar: UIView {
 		let interval = window == nil ? nil : sampling.interval(bounds.width)
 		runtime.sample(every: interval)
 		runtime.retainSpeed(sampling.live, allowed: window != nil && sampling.retain)
-		if window != nil && !observing {
+		if window != nil && !observing && sampling.allowed && sampling.live == nil {
 			observing = true
 			withObservationTracking {
-				_ = runtime.tick
 				_ = runtime.retainedSpeed
 			} onChange: { [weak self] in
 				Task { @MainActor in
@@ -1377,6 +1376,9 @@ final class PortraitHairlineSeekBar: UIView {
 		}
 		(config.progress, config.buffered) = sampling.position(interval != nil)
 		config.speedText = sampling.allowed ? (sampling.live ?? runtime.retainedSpeed) : nil
+		config.sampling = interval == nil ? nil : .init(runtime: runtime) { [weak self] in
+			self?.sampling?.position(true)
+		}
 		configure(config, scrubAnimation: scrubAnimation)
 	}
 
@@ -1574,7 +1576,8 @@ private extension PortraitChromeInputs {
 	}
 
 	private var liveSpeedCapsuleText: String? {
-		PlayerSeekStripPresentationPolicy.liveThumbSpeedText(
+		guard isSpeedCapsuleAllowed else { return nil }
+		return PlayerSeekStripPresentationPolicy.liveThumbSpeedText(
 			loadingDisplayMode: effectiveLoadingDisplayMode,
 			persistence: effectiveSpeedCapsulePersistence,
 			mode: player.mode,
@@ -1631,14 +1634,15 @@ private extension PortraitChromeInputs {
 		let cadence = samplingCadence(sceneIsActive: active, displayScale: scale)
 		let resting = projection(samplingClock: cadence(1) != nil)
 		let generation = player.loadGeneration
-		let live = liveSpeedCapsuleText
+		let allowed = isSpeedCapsuleAllowed
+		let live = allowed ? liveSpeedCapsuleText : nil
 		let enabled = highEnergyBarEnabled && isOwner
 		let lease = player.currentOwnerLease
 		let retain = effectiveLoadingDisplayMode == .seekBarCapsule && player.mode != .offline
 		let sampling = PortraitHairlineSeekBar.Sampling(
 			generation: generation, live: live,
 			retain: retain,
-			allowed: isSpeedCapsuleAllowed, interval: cadence,
+			allowed: allowed, interval: cadence,
 			position: { sampling in
 				let value = sampling ? projection(samplingClock: true) : resting
 				return (value.progress, value.buffered)

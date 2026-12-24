@@ -60,6 +60,7 @@ final class PlayerTopControlContainer: UIView {
 
 	override func didMoveToWindow() {
 		super.didMoveToWindow()
+		setWindowActive(window != nil)
 		if panels != nil { schedulePanels() }
 	}
 
@@ -131,6 +132,17 @@ final class PlayerTopControlContainer: UIView {
 	private var controlsRevision: UInt64 = 0
 	private var refresh: ((PlayerTopControlContainer) -> Void)?
 	private var controlsVisible = true
+	private var windowActive = true
+
+	func setWindowActive(_ active: Bool) {
+		guard windowActive != active else { return }
+		windowActive = active
+		if !active {
+			controlsRevision &+= 1
+		} else if controlsVisible, let refresh {
+			observeControls(refresh)
+		}
+	}
 
 	func setControlsVisible(_ visible: Bool) {
 		guard controlsVisible != visible else { return }
@@ -138,7 +150,7 @@ final class PlayerTopControlContainer: UIView {
 		row.setControlsVisible(visible)
 		if !visible {
 			controlsRevision &+= 1
-		} else if let refresh {
+		} else if windowActive, let refresh {
 			observeControls(refresh)
 		}
 	}
@@ -146,7 +158,7 @@ final class PlayerTopControlContainer: UIView {
 	func observeControls(_ update: @escaping (PlayerTopControlContainer) -> Void) {
 		refresh = update
 		controlsRevision &+= 1
-		guard controlsVisible else {
+		guard controlsVisible && windowActive else {
 			update(self)
 			return
 		}
@@ -155,7 +167,7 @@ final class PlayerTopControlContainer: UIView {
 			update(self)
 		} onChange: { [weak self] in
 			Task { @MainActor in
-				guard let self, self.controlsVisible, self.controlsRevision == token,
+				guard let self, self.controlsVisible, self.windowActive, self.controlsRevision == token,
 					  let refresh = self.refresh else { return }
 				self.observeControls(refresh)
 			}

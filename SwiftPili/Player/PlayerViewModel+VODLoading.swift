@@ -15,6 +15,13 @@ extension PlayerViewModel {
 		}
 	}
 
+	struct SpeculativePlayURL: Sendable {
+		let aid: Int
+		let cid: Int
+		let quality: Int
+		let task: Task<PlayURLResult?, Never>
+	}
+
 	func loadVOD(
 		aid: Int,
 		cid: Int,
@@ -35,7 +42,8 @@ extension PlayerViewModel {
 		recoveryCoverIdentity: UInt64? = nil,
 		cdnSwitchID: UUID? = nil,
 		streamRetryID: UUID? = nil,
-		preserveInteractiveFreezeFrame: Bool = false
+		preserveInteractiveFreezeFrame: Bool = false,
+		prefetchedPlayURL: SpeculativePlayURL? = nil
 	) async {
 		let loadTask = Task {
 			await performLoadVOD(
@@ -58,7 +66,8 @@ extension PlayerViewModel {
 				recoveryCoverIdentity: recoveryCoverIdentity,
 				cdnSwitchID: cdnSwitchID,
 				streamRetryID: streamRetryID,
-				preserveInteractiveFreezeFrame: preserveInteractiveFreezeFrame
+				preserveInteractiveFreezeFrame: preserveInteractiveFreezeFrame,
+				prefetchedPlayURL: prefetchedPlayURL
 			)
 		}
 		await withTaskCancellationHandler {
@@ -138,7 +147,8 @@ extension PlayerViewModel {
 		recoveryCoverIdentity: UInt64?,
 		cdnSwitchID: UUID?,
 		streamRetryID: UUID?,
-		preserveInteractiveFreezeFrame: Bool = false
+		preserveInteractiveFreezeFrame: Bool = false,
+		prefetchedPlayURL: SpeculativePlayURL? = nil
 	) async {
 		if let streamRetryID, !acceptsStreamRequest(streamRetryID) { return }
 		let originalRequestAdmission = requestAdmission
@@ -376,7 +386,18 @@ extension PlayerViewModel {
 
 		do {
 			StartupTrace.mark("playurl-request-started", token: startupTraceToken ?? self.startupTraceToken)
-			let dashResult = try await fetchPlayURL(aid: aid, cid: cid, quality: q, fnval: 4048, source: source)
+			let dashResult: PlayURLResult
+			if case .ugc = source,
+			   let prefetchedPlayURL,
+			   prefetchedPlayURL.aid == aid,
+			   prefetchedPlayURL.cid == cid,
+			   prefetchedPlayURL.quality == q,
+			   let preloaded = await prefetchedPlayURL.task.value {
+				dashResult = preloaded
+			} else {
+				prefetchedPlayURL?.task.cancel()
+				dashResult = try await fetchPlayURL(aid: aid, cid: cid, quality: q, fnval: 4048, source: source)
+			}
 			guard mediaResetRecovery.allowsLoadCompletion(
 					  loadCompletion, currentGeneration: loadGeneration, currentOwner: currentOwnerLease
 				  ),
@@ -481,21 +502,76 @@ extension PlayerViewModel {
 				}
 			}
 
-			if let dash = dashResult.dash,
-			   let videoStream = resolvedVideoStream {
+			if let initialDash = dashResult.dash,
+			   let initialVideoStream = resolvedVideoStream {
 				PlayerLog.log("[Player] preferring DASH split over durl")
+				let runningEngine = backendKind
+				let audioPreference = audioTierOverride ?? Self.preferredAudioQuality
+				let initialAudio = AudioStreamSelection.select(
+					in: initialDash,
+					preference: audioPreference,
+					decodable: { runningEngine.decodesAudio($0) }
+				)
+				let requiresHardware = activeBackendKind == .demandPaced
+				let rejectedCodecs = session.decodeFallback.rejectedCodecKeys
+				let refetched = await CDNHostPolicy.refetchIfPureMCDN(
+					initial: (dash: initialDash, video: initialVideoStream, audio: initialAudio),
+					score: {
+						CDNHostPolicy.pureMCDNScore(
+							videoURLs: $0.video.allURLs,
+							audioURLs: $0.audio?.allURLs
+						)
+					},
+					shouldContinue: { [weak self] in
+						guard let self else { return false }
+						return self.mediaResetRecovery.allowsLoadCompletion(
+							loadCompletion, currentGeneration: self.loadGeneration, currentOwner: self.currentOwnerLease
+						) && (ownerLease.map { self.isCurrentOwner($0) } ?? true)
+							&& (requestAdmission?() ?? true)
+					},
+					fetch: {
+						let next = try await self.fetchPlayURL(aid: aid, cid: cid, quality: q, fnval: 4048, source: source)
+						guard let nextDash = next.dash,
+							  let nextVideo = self.selectVideoStream(
+								from: nextDash.video,
+								quality: effectiveQ,
+								hardwareCapabilities: hardwareCapabilities,
+								requiresHardwareSupport: requiresHardware,
+								rejectedCodecKeys: rejectedCodecs
+							  ) else { return nil }
+						let nextAudio = AudioStreamSelection.select(
+							in: nextDash,
+							preference: audioPreference,
+							decodable: { runningEngine.decodesAudio($0) }
+						)
+						return (dash: nextDash, video: nextVideo, audio: nextAudio)
+					}
+				)
+				if refetched.attempts > 0 {
+					PlayerLog.log(
+						"[Player] MCDN playurl refetch attempts=\(refetched.attempts) " +
+							"score=\(refetched.initialScore)->\(refetched.finalScore)"
+					)
+					guard mediaResetRecovery.allowsLoadCompletion(
+							  loadCompletion, currentGeneration: loadGeneration, currentOwner: currentOwnerLease
+						  ),
+						  ownerLease.map({ self.isCurrentOwner($0) }) ?? true,
+						  admitsLoadRequest(
+							requestAdmission?() ?? true,
+							after: "mcdn-refetch",
+							token: startupTraceToken ?? self.startupTraceToken
+						  ) else { return }
+					try Self.checkLoadCancellation()
+				}
+				let dash = refetched.result.dash
+				let videoStream = refetched.result.video
+				let bestAudio = refetched.result.audio
+
 				availableCodecs = codecsOffered(in: dash.video, quality: videoStream.id)
 				stats.codec = videoStream.codecs
 				stats.bitrate = videoStream.bandwidth
 				stats.quality = videoStream.id
 				stats.qualityDesc = Self.qualityMap[videoStream.id] ?? "\(videoStream.id)"
-				let runningEngine = backendKind
-				let audioPreference = audioTierOverride ?? Self.preferredAudioQuality
-				let bestAudio = AudioStreamSelection.select(
-					in: dash,
-					preference: audioPreference,
-					decodable: { runningEngine.decodesAudio($0) }
-				)
 				availableAudioTiers = AudioStreamSelection.availableTiers(
 					in: dash,
 					decodable: { runningEngine.decodesAudio($0) }
@@ -656,7 +732,10 @@ extension PlayerViewModel {
 					)
 				}
 				didOpenReplacementStream = true
+				let keyframeSnapMaxLead: TimeInterval? =
+					(resumeIsFromHistory && startAt > DemandDASHRouteResume.minimumPosition) ? 5.0 : nil
 				playURL(videoURL, audioURL: audioURL, startAt: startAt,
+					snapToKeyframeMaxLead: keyframeSnapMaxLead,
 					videoBootstrapIdentity: videoBootstrapIdentity,
 					audioBootstrapIdentity: audioBootstrapIdentity,
 					cdnSwitchID: cdnSwitchID,
@@ -666,7 +745,7 @@ extension PlayerViewModel {
 				return
 			}
 
-			let durlResult = try await fetchPlayURL(aid: aid, cid: cid, quality: effectiveQ, fnval: 1, source: source)
+			let initialDurlResult = try await fetchPlayURL(aid: aid, cid: cid, quality: effectiveQ, fnval: 1, source: source)
 			guard mediaResetRecovery.allowsLoadCompletion(
 					  loadCompletion, currentGeneration: loadGeneration, currentOwner: currentOwnerLease
 				  ),
@@ -676,6 +755,37 @@ extension PlayerViewModel {
 					after: "durl-playurl",
 					token: startupTraceToken ?? self.startupTraceToken
 				  ) else { return }
+			let durlRefetched = await CDNHostPolicy.refetchIfPureMCDN(
+				initial: initialDurlResult,
+				score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.durl?.first.map { [$0.url] } ?? []) },
+				shouldContinue: { [weak self] in
+					guard let self else { return false }
+					return self.mediaResetRecovery.allowsLoadCompletion(
+						loadCompletion, currentGeneration: self.loadGeneration, currentOwner: self.currentOwnerLease
+					) && (ownerLease.map { self.isCurrentOwner($0) } ?? true)
+						&& (requestAdmission?() ?? true)
+				},
+				fetch: {
+					try await self.fetchPlayURL(aid: aid, cid: cid, quality: effectiveQ, fnval: 1, source: source)
+				}
+			)
+			if durlRefetched.attempts > 0 {
+				PlayerLog.log(
+					"[Player] MCDN durl refetch attempts=\(durlRefetched.attempts) " +
+						"score=\(durlRefetched.initialScore)->\(durlRefetched.finalScore)"
+				)
+				guard mediaResetRecovery.allowsLoadCompletion(
+						  loadCompletion, currentGeneration: loadGeneration, currentOwner: currentOwnerLease
+					  ),
+					  ownerLease.map({ self.isCurrentOwner($0) }) ?? true,
+					  admitsLoadRequest(
+						requestAdmission?() ?? true,
+						after: "durl-mcdn-refetch",
+						token: startupTraceToken ?? self.startupTraceToken
+					  ) else { return }
+				try Self.checkLoadCancellation()
+			}
+			let durlResult = durlRefetched.result
 			if let vibrationURL = durlResult.vibrationFileURL {
 				PlayerHapticsManager.shared.loadOfficialTrackIfAvailable(
 					urlString: vibrationURL,

@@ -516,6 +516,7 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 			(videoRender as? SampleBufferVideoRenderer)?.updateDemandPresentationFloor(outputMediaFloor)
 		}
 	}
+	var openDemuxAnchorSeconds: TimeInterval?
 	let outputMediaFloorEpsilon: TimeInterval = 1e-9
 	var videoDecodeFrontierPTS: TimeInterval?
 	var audioDecodeFrontierPTS: TimeInterval?
@@ -989,6 +990,26 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 			try await demux.open(demuxRequest)
 			tracing.mark(.demandDemuxOpenDone, token: request.startupTraceToken)
 			guard isCurrentGeneration(gen) else { return }
+			let anchor = await demux.initialOpenAnchorSeconds
+			openDemuxAnchorSeconds = anchor
+			var effectiveStartPosition = request.startPosition
+			if let maxLead = request.snapToKeyframeMaxLead,
+			   let anchor,
+			   request.startPosition > DemandDASHRouteResume.minimumPosition,
+			   request.startPosition >= anchor,
+			   request.startPosition - anchor <= maxLead {
+				effectiveStartPosition = anchor
+				clock.reset(start: anchor, duration: 0)
+				resetOutputMediaFloor(to: anchor)
+				resetDisplayTimeline(to: anchor)
+				subtitlePCMTap?.notifyDiscontinuity(reason: .streamReset, targetPTS: anchor)
+				activePrerollStats = nil
+				activePrerollStatsGeneration = nil
+				diagnostics.log(
+					"[PathA] history resume snapped to keyframe target=\(String(format: "%.2f", request.startPosition))s " +
+					"anchor=\(String(format: "%.2f", anchor))s"
+				)
+			}
 			let demuxProvidesAudio = await demux.providesAudioTrack
 			videoContinuityTopology = await demux.videoContinuityTopology
 			hasAudioTrack = request.audioURL != nil || demuxProvidesAudio
@@ -1005,7 +1026,7 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 			if !hasAudioTrack {
 				audioTimelineBuffer.configureSyntheticSilence(
 					enabled: audioRender.reportsRenderedContent,
-					startPTS: request.startPosition,
+					startPTS: effectiveStartPosition,
 					duration: d
 				)
 				diagnostics.log(

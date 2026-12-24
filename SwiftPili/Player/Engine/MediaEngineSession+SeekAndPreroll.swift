@@ -551,9 +551,15 @@ extension MediaEngineSession {
 		let requiredAudioSeconds = isSeek
 			? requiredAudioSeekContentSeconds
 			: requiredAudioLaunchContentSeconds
-		let audioPumpBudget = isSeek
-			? audioSeekPumpContentBudget
-			: audioLaunchPumpContentBudget
+		let audioPumpBudget: TimeInterval = if isSeek {
+			audioSeekPumpContentBudget
+		} else if outputMediaFloor > outputMediaFloorEpsilon,
+				  let anchor = openDemuxAnchorSeconds,
+				  outputMediaFloor > anchor {
+			max(audioLaunchPumpContentBudget, min(12.0, (outputMediaFloor - anchor) + requiredAudioSeconds + 0.5))
+		} else {
+			audioLaunchPumpContentBudget
+		}
 
 		var gate = SeekPrimingGate(
 			requirements: SeekPrimingRequirements(
@@ -601,9 +607,14 @@ extension MediaEngineSession {
 			if isSeek {
 				seekPhaseStopwatch?.addPreroll(lap.split())
 			}
-			if outputMediaFloor > outputMediaFloorEpsilon
-					|| droppedPrerollVideoFrameCount > 0 {
-				try await primeVideoRunwayAfterPreroll(generation: gen, phase: phase)
+			if isSeek {
+				if outputMediaFloor > outputMediaFloorEpsilon
+						|| droppedPrerollVideoFrameCount > 0 {
+					try await primeVideoRunwayAfterPreroll(generation: gen, phase: phase)
+					if isSuperseded() { return .superseded }
+				}
+			} else if droppedPrerollVideoFrameCount > 0 {
+				try await primeVideoRunwayAfterPreroll(generation: gen, phase: phase, maxRunwaySeconds: 0.15)
 				if isSuperseded() { return .superseded }
 			}
 			if isSeek {
@@ -1102,9 +1113,11 @@ extension MediaEngineSession {
 
 	func primeVideoRunwayAfterPreroll(
 		generation gen: Int,
-		phase: MediaQueueFillPhase
+		phase: MediaQueueFillPhase,
+		maxRunwaySeconds: TimeInterval? = nil
 	) async throws {
 		while isCurrentGeneration(gen), videoDecoderOpened, videoFrameQueueNeedsFill {
+			if let maxRunwaySeconds, pendingVideoContentSeconds >= maxRunwaySeconds { break }
 			if Task.isCancelled { return }
 			if videoPackets.isEmpty {
 				drainResidualPackets()

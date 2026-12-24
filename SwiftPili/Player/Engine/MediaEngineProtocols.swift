@@ -111,6 +111,7 @@ struct MediaOpenRequest: Sendable {
 	var networkByteCounter: MediaNetworkByteCounter?
 	var videoBootstrapIdentity: MediaBootstrapIdentity?
 	var audioBootstrapIdentity: MediaBootstrapIdentity?
+	var snapToKeyframeMaxLead: TimeInterval? = nil
 }
 
 enum MediaRuntimeFaultSubsystem: String, Sendable, Equatable, Hashable {
@@ -417,6 +418,7 @@ protocol MediaDemuxing: AnyObject, Sendable {
 	) async throws -> [MediaPacket]
 	var isEOF: Bool { get async }
 	var providesAudioTrack: Bool { get async }
+	var initialOpenAnchorSeconds: TimeInterval? { get async }
 	var videoContinuityTopology: MediaVideoContinuityTopology { get async }
 	func prepareVideoContinuity(at mediaTime: TimeInterval) async throws -> Bool
 	func prepareForwardVideoContinuity(
@@ -457,6 +459,7 @@ protocol MediaDemuxing: AnyObject, Sendable {
 extension MediaDemuxing {
 	func multiConnectionTelemetry() async -> MultiConnectionTelemetry { .unsupported }
 	var providesAudioTrack: Bool { false }
+	var initialOpenAnchorSeconds: TimeInterval? { nil }
 	var videoContinuityTopology: MediaVideoContinuityTopology { .unsupported }
 	func prepareVideoContinuity(at _: TimeInterval) async throws -> Bool { false }
 	func prepareEarlierVideoContinuity(before _: TimeInterval) async throws -> Bool { false }

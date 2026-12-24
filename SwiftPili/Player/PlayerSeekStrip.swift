@@ -182,8 +182,7 @@ final class InlineSeekStripView: UIView {
 		// clock tracking outside its render pass, but clear inactive strips now.
 		startRevision &+= 1
 		let shouldDefer = display.active && isCurrentOwner && window != nil
-		if shouldDefer { binder.suspend() }
-		binder.start(derive: { [weak self] in
+		binder.start(initiallySuspended: shouldDefer, derive: { [weak self] in
 			guard let self else { return {} }
 			switch mode {
 			case .inline(let gesture, let insets, let height, let suppress, let animation):
@@ -223,9 +222,6 @@ final class InlineSeekStripView: UIView {
 				guard let self, self.startRevision == expected, self.window != nil else { return }
 				self.binder.resume()
 			}
-		} else if window != nil {
-			// This bind supersedes a pending deferred one, whose suspension would otherwise outlive it.
-			binder.resume()
 		}
 	}
 
@@ -534,6 +530,7 @@ extension SeekStripRuntime {
 		}
 
 		private var liveThumbSpeedText: String? {
+			guard isThumbSpeedCapsuleModeActive else { return nil }
 			let controlsOrScrubActive = player.showControls || gestureDisplay.isSeeking
 			return PlayerSeekStripPresentationPolicy.liveThumbSpeedText(
 				loadingDisplayMode: effectiveLoadingDisplayMode,
@@ -604,11 +601,11 @@ extension SeekStripRuntime {
 			let observedID = runtime.scrub.interactionID
 			let chapters = mounted ? runtime.chapterTicks(for: player) : []
 			let points = mounted ? runtime.points : []
-			let speed = mounted ? displayedThumbSpeedText : nil
+			let allowed = isThumbSpeedCapsuleModeActive
+			let live = (mounted && allowed) ? liveThumbSpeedText : nil
+			let speed = (mounted && allowed) ? (live ?? runtime.retainedSpeed) : nil
 			let preview = mounted && showsPreview ? previewBubble : nil
 			let enabled = highEnergyBarEnabled
-			let live = liveThumbSpeedText
-			let allowed = isThumbSpeedCapsuleModeActive
 			let lifecycle = Lifecycle(runtime: runtime, player: player, energyEnabled: enabled,
 									  mounted: mounted, clock: clock, refresh: {
 				if runtime.scrub.active != source { cancelObservedScrub(observedID) }

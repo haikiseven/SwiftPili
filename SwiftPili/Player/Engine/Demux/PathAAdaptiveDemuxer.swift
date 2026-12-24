@@ -31,6 +31,10 @@ actor PathAAdaptiveDemuxer: MediaDemuxing {
 		get async { await active?.providesAudioTrack ?? false }
 	}
 
+	var initialOpenAnchorSeconds: TimeInterval? {
+		get async { await active?.initialOpenAnchorSeconds }
+	}
+
 	var videoContinuityTopology: MediaVideoContinuityTopology {
 		get async { await active?.videoContinuityTopology ?? .unsupported }
 	}

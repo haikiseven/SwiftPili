@@ -1,4 +1,5 @@
 import UIKit
+import os
 
 /// The frame shown on a newly attached render surface until the renderer proves fresh frames there.
 /// Moving the display layer into another container leaves it blank for a moment, which is what made
@@ -9,6 +10,7 @@ final class PlayerSurfaceStill {
 	private var pendingLease: PlayerSurfaceLease?
 	private weak var attachment: (any PlayerRenderAttachment)?
 	private(set) var renderGeneration: Int?
+	private var presentationTrace: OSSignpostID?
 	private var expiry: Task<Void, Never>?
 
 	var isMounted: Bool { attachment != nil }
@@ -28,6 +30,7 @@ final class PlayerSurfaceStill {
 		pendingLease = nil
 		self.attachment = attachment
 		self.renderGeneration = renderGeneration
+		presentationTrace = FeedPerformanceSignposts.start("SurfaceStill", stage: .playerHandoff)
 		attachment.installSurfaceStill(image, contentMode: contentMode)
 		expiry = Task { @MainActor [weak self, weak attachment] in
 			try? await Task.sleep(for: timeout)
@@ -54,6 +57,8 @@ final class PlayerSurfaceStill {
 	}
 
 	private func retire(animated: Bool) {
+		FeedPerformanceSignposts.finish("SurfaceStill", presentationTrace, stage: .playerHandoff)
+		presentationTrace = nil
 		expiry?.cancel()
 		expiry = nil
 		attachment?.removeSurfaceStill(animated: animated)

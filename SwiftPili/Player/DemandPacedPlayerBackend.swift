@@ -121,6 +121,7 @@ final class DemandPacedPlayerBackend: PlayerBackend {
 	}
 	private(set) var pendingSeekTarget: TimeInterval?
 	private(set) var openedAtPosition: TimeInterval = 0
+	var nextOpenKeyframeSnapMaxLead: TimeInterval?
 	private var seekSerial: UInt64 = 0
 	private var seekEpoch: UInt64 = 0
 	private var queuedSeekRequest: SeekRequest?
@@ -430,6 +431,8 @@ final class DemandPacedPlayerBackend: PlayerBackend {
 				"\(String(format: "%.0f", hwm))s (pass-through memory)"
 			)
 		}
+		let snapMaxLead = nextOpenKeyframeSnapMaxLead
+		nextOpenKeyframeSnapMaxLead = nil
 		var request = MediaOpenRequest(
 			videoURL: url,
 			audioURL: audioURL,
@@ -442,7 +445,8 @@ final class DemandPacedPlayerBackend: PlayerBackend {
 			startupTraceToken: startupTraceToken?.mediaEngineTraceID,
 			liveSource: liveSource,
 			alternateVideoURLs: alternateVideoURLs, alternateAudioURLs: alternateAudioURLs,
-			readAheadSeconds: readAheadSeconds, multiConnectionPolicy: multiConnectionPolicy
+			readAheadSeconds: readAheadSeconds, multiConnectionPolicy: multiConnectionPolicy,
+			snapToKeyframeMaxLead: snapMaxLead
 		)
 		applyBootstrapIdentities(bootstrapIdentities, to: &request)
 		reverseSource = request
