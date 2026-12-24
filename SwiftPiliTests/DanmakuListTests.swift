@@ -44,6 +44,22 @@ struct DanmakuListTests {
 		#expect(model.rowIndex(at: 5000) == 3)
 	}
 
+	@Test func nearbyRowsAppearBeforeSlowSegmentsAndOldSearchIsDiscarded() async {
+		let model = DanmakuListModel(source: source(), seed: [2: [Self.elem(7, at: 400, "nearby")]])
+		model.fetchSegment = { _, index in
+			try await Task.sleep(for: .milliseconds(250))
+			return (1...256).map { Self.elem(Int64(index * 1000 + $0), at: Double(index - 1) * 360 + Double($0), "group-\(index)") }
+		}
+		model.load(near: 410)
+		await waitUntil { !model.rows.isEmpty }
+		#expect(model.rows.map(\.listText) == ["nearby"])
+		await waitUntil { model.phase == .ready && model.rows.count == 513 }
+		model.query = "group-1"
+		model.query = "group-3"
+		await waitUntil { model.rows.count == 256 }
+		#expect(model.rows.count == 256 && model.rows.allSatisfy { $0.listText == "group-3" })
+	}
+
 	@Test func allFailedSegmentsSurfaceRetryableFailure() async {
 		let model = DanmakuListModel(source: source(duration: 100))
 		model.fetchSegment = { _, _ in throw DanmakuListLoadError.malformed }
@@ -124,6 +140,31 @@ struct DanmakuListTests {
 		let cell = DanmakuListCell(style: .default, reuseIdentifier: nil)
 		cell.configure(Self.elem(1, at: 75, "顶部弹幕", mode: 5), overlay: false, blocked: true)
 		#expect(cell.accessibilityLabel == "1:15, \(String(localized: "Top")), 顶部弹幕")
+	}
+
+	@Test func longVideoLoadsLocalWindowAndBackfillsOnSearch() async {
+		let calls = FetchLog()
+		let model = DanmakuListModel(source: source(duration: 7200))
+		model.isAutomaticBackfillAllowed = { false }
+		model.fetchSegment = { _, index in
+			await calls.record(index)
+			let label = index == 1 ? "needle-seg-1" : "seg-\(index)"
+			return [Self.elem(Int64(index * 100), at: Double(index - 1) * 360 + 10, label)]
+		}
+		model.load(near: 3600)
+		await waitUntil { model.phase == .ready }
+		#expect(await calls.sorted == [9, 10, 11, 12, 13])
+		#expect(!model.isFullPoolLoaded)
+		#expect(model.rowsRevision > 0)
+
+		model.ensureFullPoolLoaded(force: false)
+		try? await Task.sleep(for: .milliseconds(50))
+		#expect(await calls.sorted == [9, 10, 11, 12, 13])
+
+		model.query = "needle-seg-1"
+		await waitUntil { model.isFullPoolLoaded && !model.rows.isEmpty }
+		#expect(model.isFullPoolLoaded)
+		#expect(model.rows.map(\.listText) == ["needle-seg-1"])
 	}
 }
 

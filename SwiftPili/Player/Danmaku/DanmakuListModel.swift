@@ -33,9 +33,20 @@ final class DanmakuListModel {
 
 	private(set) var phase: Phase = .unavailable
 	private(set) var rows: [DanmakuElem] = []
+	private(set) var rowsRevision: UInt64 = 0
 	private(set) var historyDate: String?
 	private(set) var isLoadingHistory = false
-	var query = "" { didSet { if oldValue != query { rebuild() } } }
+	private(set) var isLoadingMore = false
+	private(set) var filtering = false
+	var query = "" {
+		didSet {
+			guard oldValue != query else { return }
+			if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+				ensureFullPoolLoaded(force: true)
+			}
+			rebuild()
+		}
+	}
 	var showsBlocked = false { didSet { if oldValue != showsBlocked { rebuild() } } }
 
 	let source: Source?
@@ -43,13 +54,25 @@ final class DanmakuListModel {
 	@ObservationIgnored private var historyElements: [DanmakuElem] = []
 	@ObservationIgnored private var historyDates: [String: [String]] = [:]
 	@ObservationIgnored private var loadTask: Task<Void, Never>?
+	@ObservationIgnored private var filterTask: Task<Void, Never>?
 	@ObservationIgnored private var historyTask: Task<Void, Never>?
 	@ObservationIgnored private var seed: [Int: [DanmakuElem]]
+	@ObservationIgnored private var loadedSegments: [Int: [DanmakuElem]] = [:]
+	@ObservationIgnored private var totalSegmentCount = 0
+	@ObservationIgnored private var pendingQueue: [Int] = []
+	@ObservationIgnored private var inFlightIndices: Set<Int> = []
+	@ObservationIgnored private var lastRequestedTime: TimeInterval = 0
+	@ObservationIgnored private var lastWindowCenter: Int?
+	@ObservationIgnored private var hasStartedLoad = false
 	@ObservationIgnored var fetchSegment: SegmentFetcher
 	@ObservationIgnored var fetchHistory: HistoryFetcher
 	@ObservationIgnored var onHistoryApplied: (([DanmakuElem]?, String?) -> Void)?
 	@ObservationIgnored var isSignedIn: () -> Bool = { AuthManager.shared.isLoggedIn }
+	@ObservationIgnored var isAutomaticBackfillAllowed: () -> Bool = {
+		!ProcessInfo.processInfo.isLowPowerModeEnabled
+	}
 	private static let concurrency = 2
+	private static let windowRadius = 2
 
 	init(source: Source?, seed: [Int: [DanmakuElem]] = [:]) {
 		self.source = source
@@ -97,55 +120,209 @@ final class DanmakuListModel {
 
 	var totalCount: Int { historyDate == nil ? liveElements.count : historyElements.count }
 
-	func load() {
+	var isFullPoolLoaded: Bool {
+		totalSegmentCount > 0 && loadedSegments.count >= totalSegmentCount
+	}
+
+	func load(near time: TimeInterval = 0) {
 		guard loadTask == nil, let source else {
 			if source == nil { phase = .unavailable }
 			return
 		}
+		lastRequestedTime = time
+		hasStartedLoad = true
 		let total = DanmakuSegmentWindow.lastIndex(duration: source.duration, pageSeconds: source.pageSeconds)
 			?? max(1, Int((source.duration / source.pageSeconds).rounded(.up)))
-		let indices = Array(1 ... max(1, total))
-		phase = .loading(loaded: 0, total: indices.count)
+		let count = max(1, total)
+		totalSegmentCount = count
+		for (index, elements) in seed where (1...count).contains(index) {
+			if loadedSegments[index] == nil {
+				loadedSegments[index] = elements
+			}
+		}
+		seed = [:]
+		let center = segmentIndex(for: time, source: source, count: count)
+		lastWindowCenter = center
+		let window = windowIndices(around: center, count: count)
+		let missing = window.filter { loadedSegments[$0] == nil }
+		phase = .loading(loaded: window.count - missing.count, total: window.count)
+		enqueueSegments(missing, center: center, isInitialWindow: true, windowCount: window.count)
+	}
+
+	func loadWindow(near time: TimeInterval) {
+		guard hasStartedLoad, historyDate == nil, let source, totalSegmentCount > 0 else { return }
+		let center = segmentIndex(for: time, source: source, count: totalSegmentCount)
+		guard center != lastWindowCenter else { return }
+		lastWindowCenter = center
+		let window = windowIndices(around: center, count: totalSegmentCount)
+		let missing = window.filter { loadedSegments[$0] == nil }
+		guard !missing.isEmpty else { return }
+		enqueueSegments(missing, center: center, isInitialWindow: false, windowCount: window.count)
+	}
+
+	func loadAdjacentWindow(before: Bool) {
+		guard hasStartedLoad, historyDate == nil, !isFullPoolLoaded, totalSegmentCount > 0 else { return }
+		let keys = loadedSegments.keys
+		guard let edge = before ? keys.min() : keys.max() else { return }
+		let range: [Int]
+		if before {
+			guard edge > 1 else { return }
+			let lower = max(1, edge - Self.windowRadius)
+			range = Array((lower..<edge).reversed())
+		} else {
+			guard edge < totalSegmentCount else { return }
+			let upper = min(totalSegmentCount, edge + Self.windowRadius)
+			range = Array((edge + 1)...upper)
+		}
+		let missing = range.filter { loadedSegments[$0] == nil }
+		if !missing.isEmpty {
+			enqueueSegments(missing, center: nil, isInitialWindow: false, windowCount: missing.count)
+		}
+		if isAutomaticBackfillAllowed() {
+			ensureFullPoolLoaded(force: false)
+		}
+	}
+
+	func ensureFullPoolLoaded(force: Bool = false) {
+		guard hasStartedLoad, historyDate == nil, !isFullPoolLoaded, totalSegmentCount > 0 else { return }
+		guard force || isAutomaticBackfillAllowed() else { return }
+		let center = lastWindowCenter ?? 1
+		var indices: [Int] = []
+		indices.reserveCapacity(totalSegmentCount)
+		if loadedSegments[center] == nil { indices.append(center) }
+		for offset in 1..<totalSegmentCount {
+			if center + offset <= totalSegmentCount, loadedSegments[center + offset] == nil {
+				indices.append(center + offset)
+			}
+			if center - offset > 0, loadedSegments[center - offset] == nil {
+				indices.append(center - offset)
+			}
+		}
+		guard !indices.isEmpty else { return }
+		enqueueSegments(indices, center: nil, isInitialWindow: false, windowCount: indices.count)
+	}
+
+	private func segmentIndex(for time: TimeInterval, source: Source, count: Int) -> Int {
+		let position = time.isFinite ? min(max(0, time), source.duration) : 0
+		return min(count, Int(position / source.pageSeconds) + 1)
+	}
+
+	private func windowIndices(around center: Int, count: Int) -> [Int] {
+		var indices = [center]
+		for offset in 1...Self.windowRadius {
+			if center + offset <= count { indices.append(center + offset) }
+			if center - offset > 0 { indices.append(center - offset) }
+		}
+		return indices
+	}
+
+	private func enqueueSegments(_ missing: [Int], center: Int?, isInitialWindow: Bool, windowCount: Int) {
+		for index in missing where loadedSegments[index] == nil && !inFlightIndices.contains(index) && !pendingQueue.contains(index) {
+			pendingQueue.append(index)
+		}
+		guard loadTask == nil else {
+			if !pendingQueue.isEmpty { isLoadingMore = true }
+			return
+		}
+		guard let source else { return }
+		let initialCenter = isInitialWindow ? center : nil
+		let initialTargetCount = max(1, windowCount)
+		let initialLoadedCount = isInitialWindow ? max(0, windowCount - missing.count) : 0
+		isLoadingMore = !isInitialWindow && !pendingQueue.isEmpty
 		loadTask = Task { @MainActor [weak self] in
 			guard let self else { return }
-			var results = self.seed.filter { indices.contains($0.key) }
-			self.seed = [:]
 			var failures = 0
-			let missing = indices.filter { results[$0] == nil }
-			self.phase = .loading(loaded: results.count, total: indices.count)
+			var completed = initialLoadedCount
+			if isInitialWindow, !self.pendingQueue.isEmpty, let c = initialCenter, let nearby = self.loadedSegments[c], !nearby.isEmpty {
+				await self.showNearby(nearby)
+			}
+			guard !Task.isCancelled else { return }
+			if isInitialWindow {
+				self.phase = .loading(loaded: completed, total: initialTargetCount)
+			}
 			let fetch = self.fetchSegment
-			var pending = missing[...]
 			await withTaskGroup(of: (Int, [DanmakuElem]?).self) { group in
-				for _ in 0 ..< Self.concurrency {
-					guard let index = pending.popFirst() else { break }
+				while self.inFlightIndices.count < Self.concurrency, !self.pendingQueue.isEmpty {
+					let index = self.pendingQueue.removeFirst()
+					self.inFlightIndices.insert(index)
 					group.addTask { (index, try? await fetch(source.oid, index)) }
 				}
 				for await (index, elements) in group {
-					if let elements { results[index] = elements } else { failures += 1 }
-					guard !Task.isCancelled else { continue }
-					self.phase = .loading(loaded: results.count + failures, total: indices.count)
-					if let next = pending.popFirst() {
+					self.inFlightIndices.remove(index)
+					if let elements {
+						self.loadedSegments[index] = elements
+					} else {
+						failures += 1
+					}
+					completed += 1
+					if Task.isCancelled {
+						group.cancelAll()
+						break
+					}
+					if isInitialWindow {
+						self.phase = .loading(loaded: min(completed, initialTargetCount), total: initialTargetCount)
+					}
+					while self.inFlightIndices.count < Self.concurrency, !self.pendingQueue.isEmpty {
+						let next = self.pendingQueue.removeFirst()
+						self.inFlightIndices.insert(next)
 						group.addTask { (next, try? await fetch(source.oid, next)) }
+					}
+					if index == initialCenter, let elements, !elements.isEmpty, completed < initialTargetCount {
+						await self.showNearby(elements)
+						if Task.isCancelled {
+							group.cancelAll()
+							break
+						}
 					}
 				}
 			}
 			guard !Task.isCancelled else { return }
-			self.liveElements = Self.merge(results.values.flatMap { $0 })
-			self.phase = results.isEmpty && failures > 0 ? .failed : .ready
+			let merged = await Self.merged(self.loadedSegments)
+			guard !Task.isCancelled else { return }
+			self.liveElements = merged
+			self.isLoadingMore = false
+			self.phase = self.loadedSegments.isEmpty && failures > 0 ? .failed : .ready
 			self.loadTask = nil
 			if self.historyDate == nil { self.rebuild() }
+			if !self.pendingQueue.isEmpty {
+				self.enqueueSegments([], center: nil, isInitialWindow: false, windowCount: self.pendingQueue.count)
+			}
 		}
+	}
+
+	private func showNearby(_ elements: [DanmakuElem]) async {
+		let nearby = await Self.merged([1: elements])
+		guard !Task.isCancelled else { return }
+		liveElements = nearby
+		if historyDate == nil { rebuild() }
+	}
+
+	@concurrent private static func merged(_ segments: [Int: [DanmakuElem]]) async -> [DanmakuElem] {
+		let trace = FeedPerformanceSignposts.start("DanmakuMerge")
+		defer { FeedPerformanceSignposts.finish("DanmakuMerge", trace) }
+		return merge(segments.keys.sorted().flatMap { segments[$0] ?? [] })
 	}
 
 	func retry() {
 		loadTask?.cancel()
 		loadTask = nil
-		load()
+		pendingQueue.removeAll()
+		inFlightIndices.removeAll()
+		loadedSegments.removeAll()
+		lastWindowCenter = nil
+		isLoadingMore = false
+		load(near: lastRequestedTime)
 	}
 
 	func cancel() {
+		filterTask?.cancel()
+		filterTask = nil
+		filtering = false
 		loadTask?.cancel()
 		loadTask = nil
+		pendingQueue.removeAll()
+		inFlightIndices.removeAll()
+		isLoadingMore = false
 		historyTask?.cancel()
 		historyTask = nil
 	}
@@ -176,13 +353,17 @@ final class DanmakuListModel {
 		historyTask = Task { @MainActor [weak self] in
 			let elements = try? await fetch(source.oid, date)
 			guard !Task.isCancelled, let self else { return }
-			self.isLoadingHistory = false
-			self.historyTask = nil
 			guard let elements else {
+				self.isLoadingHistory = false
+				self.historyTask = nil
 				AppNoticeCenter.shared.showError(String(localized: "Failed to load history danmaku"))
 				return
 			}
-			self.historyElements = Self.merge(elements)
+			let merged = await Self.merged([1: elements])
+			guard !Task.isCancelled else { return }
+			self.historyTask = nil
+			self.isLoadingHistory = false
+			self.historyElements = merged
 			self.historyDate = date
 			self.onHistoryApplied?(self.historyElements, date)
 			self.rebuild()
@@ -197,10 +378,45 @@ final class DanmakuListModel {
 		let base = historyDate == nil ? liveElements : historyElements
 		let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
 		let preferences = DanmakuRenderPreferences.load()
-		rows = base.filter { elem in
-			guard term.isEmpty || elem.listText.localizedStandardContains(term) else { return false }
-			return showsBlocked || !isBlocked(elem, preferences: preferences)
+		filterTask?.cancel()
+		filterTask = nil
+		let includeBlocked = showsBlocked
+		filtering = base.count > 128
+		if !filtering {
+			setRows(Self.filtered(base, term: term, all: includeBlocked, preferences: preferences))
+			return
 		}
+		filterTask = Task { [weak self] in
+			let next = await Self.filterPool(base, term: term, all: includeBlocked, preferences: preferences)
+			guard !Task.isCancelled, let self else { return }
+			self.setRows(next)
+			self.filtering = false
+		}
+	}
+
+	private func setRows(_ next: [DanmakuElem]) {
+		rows = next
+		rowsRevision &+= 1
+	}
+
+	@concurrent private static func filterPool(_ base: [DanmakuElem], term: String, all: Bool,
+											   preferences: DanmakuRenderPreferences) async -> [DanmakuElem] {
+		filtered(base, term: term, all: all, preferences: preferences)
+	}
+
+	private nonisolated static func filtered(_ base: [DanmakuElem], term: String, all: Bool,
+											preferences: DanmakuRenderPreferences) -> [DanmakuElem] {
+		if term.isEmpty, all { return base }
+		var filtered: [DanmakuElem] = []
+		for elem in base {
+			if Task.isCancelled { return [] }
+			let text = elem.listText
+			guard term.isEmpty || text.localizedStandardContains(term) else { continue }
+			if all || (!preferences.blocks(text) && !preferences.blocksSender(elem.midHash)) {
+				filtered.append(elem)
+			}
+		}
+		return filtered
 	}
 
 	/// Index of the last row at or before `time`, for follow-playback scrolling.
@@ -215,11 +431,12 @@ final class DanmakuListModel {
 		return max(0, low - 1)
 	}
 
-	static func merge(_ elements: [DanmakuElem]) -> [DanmakuElem] {
+	nonisolated static func merge(_ elements: [DanmakuElem]) -> [DanmakuElem] {
 		var seen = Set<String>()
 		var unique: [DanmakuElem] = []
 		unique.reserveCapacity(elements.count)
 		for elem in elements where elem.renderKind != .unsupported {
+			if Task.isCancelled { return [] }
 			if let key = elem.identityKey, !seen.insert(key).inserted { continue }
 			unique.append(elem)
 		}

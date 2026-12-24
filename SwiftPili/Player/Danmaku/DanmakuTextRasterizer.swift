@@ -48,8 +48,23 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
 	struct Image: Sendable {
 		let width: CGFloat
 		let height: CGFloat
+		let collisionHeight: CGFloat
 		let scale: CGFloat
 		let contents: CGImage
+
+		init(
+			width: CGFloat,
+			height: CGFloat,
+			collisionHeight: CGFloat? = nil,
+			scale: CGFloat,
+			contents: CGImage
+		) {
+			self.width = width
+			self.height = height
+			self.collisionHeight = collisionHeight ?? height
+			self.scale = scale
+			self.contents = contents
+		}
 	}
 
 	static let shared = DanmakuTextRasterizer()
@@ -427,9 +442,15 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
 			}
 		}
 		guard let contents = context.makeImage() else { return nil }
+		// CoreText typographic leading + stroke/shadow padding exceed the visible glyph box
+		// of CJK fonts and would falsely spill single-line bullets into the next lane.
+		let collisionHeight: CGFloat = singleLine != nil
+			? ceil(fontSize * 1.12)
+			: ceil(totalLineHeight)
 		return Image(
 			width: CGFloat(pixelWidth) / scale,
 			height: CGFloat(pixelHeight) / scale,
+			collisionHeight: collisionHeight,
 			scale: scale,
 			contents: contents
 		)

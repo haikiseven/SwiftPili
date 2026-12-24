@@ -132,7 +132,14 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
 	var isBuffering: Bool {
 		get { clock.isBuffering }
-		set { clock.isBuffering = newValue }
+		set {
+			guard clock.isBuffering != newValue else { return }
+			clock.isBuffering = newValue
+			if self === Self.existingShared {
+				UIKitPrefetchCoordinator.drain()
+				if !newValue { AutoCacheService.shared.notifyPressureCleared() }
+			}
+		}
 	}
 
 	var unavailability: PlaybackUnavailability? {
@@ -1498,6 +1505,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 	@ObservationIgnored var danmakuGateEnabled = false
 	@ObservationIgnored var danmakuGateObserver: DanmakuGateObserverToken?
 	@ObservationIgnored var danmakuStore: DanmakuSegmentStore?
+	let commandCards = PlayerCommandCardStore()
 	@ObservationIgnored var danmakuApplicationActive = UIApplication.shared.applicationState == .active
 	@ObservationIgnored var danmakuVisibleWorkSuspended = false
 	@ObservationIgnored var danmakuHeldAtNaturalEnd = false

@@ -91,7 +91,8 @@ struct DanmakuPanelPageTests {
 				(String(localized: "Top Position"), P.showTopKey),
 				(String(localized: "Bottom"), P.showBottomKey),
 				(String(localized: "Smart Anti-Occlusion"), P.smartMaskKey),
-				(String(localized: "Keep Subtitles Clear"), P.avoidOverlapKey)
+				(String(localized: "Keep Subtitles Clear"), P.avoidOverlapKey),
+				(String(localized: "Interactive Polls & Ratings"), P.interactiveCardsKey)
 			]
 			for (name, key) in options {
 				let pill = try button(page, name)

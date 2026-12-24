@@ -701,7 +701,7 @@ extension DanmakuRenderController {
 				kind: kind,
 				entry: entry,
 				width: Double(image.width),
-				height: Double(image.height),
+				height: Double(image.collisionHeight),
 				forced: selfSent
 			)
 		)

@@ -32,6 +32,8 @@ final class DanmakuSegmentStore {
 	private(set) var failures: [Int: DanmakuSegmentFailureState] = [:]
 	private(set) var selfSent: [DanmakuElem] = []
 	private(set) var oid: Int?
+	private(set) var pid: Int?
+	private(set) var commandCards: [DanmakuCommandCard] = []
 
 	private(set) var pageSeconds = DanmakuSegmentWindow.segmentSeconds
 	private(set) var isServerClosed = false
@@ -39,6 +41,7 @@ final class DanmakuSegmentStore {
 	private(set) var historyDate: String?
 	private var historyIndex: DanmakuTimeIndex?
 	var onMetadataChanged: (() -> Void)?
+	var onCommandCardsLoaded: (([DanmakuCommandCard]) -> Void)?
 	var onSpecialLoaded: (() -> Void)?
 	var onSegmentsLoaded: (() -> Void)?
 	private let metadataOwner = DanmakuMetadataStore()
@@ -53,7 +56,7 @@ final class DanmakuSegmentStore {
 		metadataOwner.onSpecialLoaded = { [weak self] in self?.onSpecialLoaded?() }
 	}
 
-	func reset(oid newOID: Int?) {
+	func reset(oid newOID: Int?, pid newPID: Int? = nil) {
 		cancelInFlight()
 		localMetadataTask?.cancel()
 		localMetadataTask = nil
@@ -62,12 +65,14 @@ final class DanmakuSegmentStore {
 		failures.removeAll()
 		selfSent.removeAll()
 		oid = newOID
+		pid = newPID
+		commandCards = []
 		pageSeconds = DanmakuSegmentWindow.segmentSeconds
 		isServerClosed = false
 		latestPosition = nil
 		historyIndex = nil
 		historyDate = nil
-		metadataOwner.reset(oid: newOID)
+		metadataOwner.reset(oid: newOID, pid: newPID)
 	}
 
 	func applyHistory(_ elements: [DanmakuElem]?, date: String?) {
@@ -100,6 +105,8 @@ final class DanmakuSegmentStore {
 	}
 
 	private func acceptMetadata(_ metadata: DanmakuMetadata) {
+		commandCards = metadata.commandCards
+		onCommandCardsLoaded?(metadata.commandCards)
 		let page = metadata.pageSeconds ?? DanmakuSegmentWindow.segmentSeconds
 		let changed = page != pageSeconds || metadata.isClosed != isServerClosed
 		pageSeconds = page

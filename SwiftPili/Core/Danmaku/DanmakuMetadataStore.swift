@@ -11,15 +11,17 @@ final class DanmakuMetadataStore {
 	var onSpecialLoaded: (() -> Void)?
 
 	private var oid: Int?
+	private var pid: Int?
 	private var serial: UInt64 = 0
 	private var metadataTask: (serial: UInt64, task: Task<Void, Never>)?
 	private var packageTasks: [URL: (serial: UInt64, task: Task<Void, Never>)] = [:]
 
 	init() {}
 
-	func reset(oid: Int?) {
+	func reset(oid: Int?, pid: Int? = nil) {
 		suspend()
 		self.oid = oid
+		self.pid = pid
 		metadata = nil
 		packages.removeAll()
 		metadataFailure = nil
@@ -84,8 +86,9 @@ final class DanmakuMetadataStore {
 	private func loadMetadata(oid: Int, request: UInt64) async {
 		defer { if metadataTask?.serial == request { metadataTask = nil } }
 		let response: DanmakuSegmentResponse
+		let pid = self.pid
 		do {
-			response = try await DanmakuAPI.metadata(oid: oid)
+			response = try await DanmakuAPI.metadata(oid: oid, pid: pid)
 		} catch {
 			guard acceptsMetadata(oid: oid, request: request),
 				  !DanmakuSegmentStore.isCancellation(error) else { return }

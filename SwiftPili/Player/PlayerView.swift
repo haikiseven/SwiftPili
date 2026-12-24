@@ -910,7 +910,10 @@ struct PlayerStageInput {
 			  case let .sheet(sheet) = active.destination,
 			  sheet != .danmaku || danmakuEnabled else { return nil }
 		return .init(id: active.id, sheet: sheet, player: vm,
-					 danmaku: isImmersiveStagePresentation ? .fullscreen : .inline,
+					 danmaku: DanmakuHostView.presentation(
+						forViewportHeight: resolvedContainerHeight,
+						isFullscreen: isImmersiveStagePresentation
+					 ),
 					 accent: sheet == .danmaku ? UIColor(AccentStore.shared.badgeFill) : .biliAccent)
 	}
 
@@ -1400,6 +1403,7 @@ struct PlayerStageInput {
 		return PlayerInteractionMount(
 			player: vm, owner: screenLease, choices: shouldMountInteractiveChoiceOverlay,
 			danmaku: surfaceLease != nil && !isActiveCastingForOwner,
+			commandCards: surfaceLease != nil && !isActiveCastingForOwner && vm.mode.usesOnlineVODServices,
 			fullscreen: isImmersiveStagePresentation, portrait: isPortraitImmersiveFullscreen,
 			ended: isPlaybackEnded, chrome: insets, hud: stageHUD(insets: insets), presentations: presentations
 		)

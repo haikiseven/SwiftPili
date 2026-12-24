@@ -2027,6 +2027,7 @@
 "Network & Storage" = "Network & Storage";
 "New Destination Folder" = "New Destination Folder";
 "No Matching Videos" = "No Matching Videos";
+"Clear Search" = "Clear Search";
 "No other folders available. Switch to New Folder above." = "No other folders available. Switch to New Folder above.";
 "No other folders yet. Create one above." = "No other folders yet. Create one above.";
 "None" = "None";
@@ -2463,6 +2464,7 @@
 "Subscribe Collection" = "Subscribe Collection";
 "Collection subscribed" = "Collection subscribed";
 "Sign in to subscribe" = "Sign in to subscribe";
+"Ep %lld/%lld" = "Ep %lld/%lld";
 
 /* Comment Translation */
 "Bilingual" = "Bilingual";
@@ -2668,3 +2670,15 @@
 "Toggle playback controls" = "Toggle playback controls";
 "Adaptive color is paused while the status bar follows playback controls." = "Adaptive color is paused while the status bar follows playback controls.";
 "%@s" = "%@s";
+
+/* In-video interactive polls and ratings */
+"Interactive Polls & Ratings" = "Interactive Polls & Ratings";
+"Rate this video" = "Rate this video";
+"Sign in to vote" = "Sign in to vote";
+"Sign in to rate" = "Sign in to rate";
+"Please sign in first" = "Please sign in first";
+"Vote failed" = "Vote failed";
+"Rating failed" = "Rating failed";
+"%lld voted" = "%lld voted";
+"%lld points" = "%lld points";
+"Avg %@ (%lld rated)" = "Avg %@ (%lld rated)";

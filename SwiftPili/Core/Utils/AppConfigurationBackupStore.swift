@@ -249,6 +249,7 @@ enum AppConfigurationBackupStore {
 		DanmakuRenderPreferences.showBottomKey,
 		DanmakuRenderPreferences.avoidOverlapKey,
 		DanmakuRenderPreferences.smartMaskKey,
+		DanmakuRenderPreferences.interactiveCardsKey,
 		DanmakuRenderPreferences.blockKeywordsKey,
 		DanmakuRenderPreferences.blockSenderHashesKey,
 

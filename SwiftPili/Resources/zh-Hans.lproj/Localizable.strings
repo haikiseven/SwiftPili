@@ -2027,6 +2027,7 @@
 "Network & Storage" = "网络与存储";
 "New Destination Folder" = "新建目标收藏夹";
 "No Matching Videos" = "没有符合条件的视频";
+"Clear Search" = "清空搜索";
 "No other folders available. Switch to New Folder above." = "暂无其他收藏夹，请在上方切换到「新建收藏夹」。";
 "No other folders yet. Create one above." = "暂无其他收藏夹，可在上方直接新建。";
 "None" = "未启用";
@@ -2465,6 +2466,7 @@
 "Subscribe Collection" = "订阅合集";
 "Collection subscribed" = "已订阅合集";
 "Sign in to subscribe" = "登录后即可订阅";
+"Ep %lld/%lld" = "第%lld/%lld集";
 
 /* Comment Translation */
 "Bilingual" = "双语对照";
@@ -2670,3 +2672,15 @@
 "Toggle playback controls" = "切换播放控件显隐";
 "Adaptive color is paused while the status bar follows playback controls." = "状态栏跟随播放控件隐藏时，暂停自适应颜色。";
 "%@s" = "%@ 秒";
+
+/* In-video interactive polls and ratings */
+"Interactive Polls & Ratings" = "互动投票与评分";
+"Rate this video" = "给视频打个分吧";
+"Sign in to vote" = "请先登录后再投票";
+"Sign in to rate" = "请先登录后再评分";
+"Please sign in first" = "请先登录";
+"Vote failed" = "投票失败";
+"Rating failed" = "评分失败";
+"%lld voted" = "%lld 人已投票";
+"%lld points" = "%lld 分";
+"Avg %@ (%lld rated)" = "均分 %@（%lld 人参与）";

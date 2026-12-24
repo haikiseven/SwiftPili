@@ -4,7 +4,7 @@ struct DanmakuPanelState: Equatable {
 	typealias Preferences = DanmakuRenderPreferences
 
 	enum Toggle: CaseIterable {
-		case scroll, top, bottom, smartMask, subtitles
+		case scroll, top, bottom, smartMask, subtitles, interactiveCards
 
 		var key: String {
 			switch self {
@@ -13,6 +13,7 @@ struct DanmakuPanelState: Equatable {
 			case .bottom: Preferences.showBottomKey
 			case .smartMask: Preferences.smartMaskKey
 			case .subtitles: Preferences.avoidOverlapKey
+			case .interactiveCards: Preferences.interactiveCardsKey
 			}
 		}
 
@@ -21,6 +22,7 @@ struct DanmakuPanelState: Equatable {
 			case .scroll, .top, .bottom: true
 			case .smartMask: Preferences.defaultSmartMask
 			case .subtitles: Preferences.defaultAvoidOverlap
+			case .interactiveCards: Preferences.defaultInteractiveCards
 			}
 		}
 	}

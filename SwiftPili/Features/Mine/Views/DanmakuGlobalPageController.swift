@@ -16,6 +16,7 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 	private var prefs: Prefs = .default
 	private var senderCell: (hashes: [String], width: CGFloat, cell: UITableViewCell)?
 	private let master = UISwitch()
+	private let interactiveCards = UISwitch()
 	private let smartMask = UISwitch()
 	private let overlap = UISwitch()
 	let keyword = UITextField()
@@ -50,6 +51,7 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 			self?.write($0, key: Prefs.fullscreenFontScaleKey)
 		}
 	private lazy var masterCell = toggle(master, String(localized: "Show Danmaku"), "bubble.left.and.text.bubble.right", DanmakuFeatureGate.defaultsKey)
+	private lazy var interactiveCardsCell = toggle(interactiveCards, String(localized: "Interactive Polls & Ratings"), "chart.bar.xaxis", Prefs.interactiveCardsKey)
 	private lazy var display: [UITableViewCell] = [types, area, speed, opacity, inline, fullscreen,
 		toggle(smartMask, String(localized: "Smart Anti-Occlusion"), "person.crop.rectangle", Prefs.smartMaskKey),
 		toggle(overlap, String(localized: "Keep Subtitles Clear"), "captions.bubble", Prefs.avoidOverlapKey)]
@@ -153,6 +155,7 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 		let wasEnabled = enabled
 		enabled = DanmakuFeatureGate.isEnabled(defaults)
 		master.isOn = enabled
+		interactiveCards.isOn = Prefs.interactiveCardsEnabled(defaults)
 		prefs = Prefs.load(defaults)
 		smartMask.isOn = Prefs.smartMaskEnabled(defaults)
 		overlap.isOn = prefs.avoidsOverlap
@@ -183,7 +186,7 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 	}
 
 	private func write(_ value: Any, key: String) {
-		guard active, key == DanmakuFeatureGate.defaultsKey || canEdit else { return }
+		guard active, key == DanmakuFeatureGate.defaultsKey || key == Prefs.interactiveCardsKey || canEdit else { return }
 		defaults.set(value, forKey: key)
 		syncPreferences()
 	}
@@ -264,7 +267,8 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 
 	override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
 		switch Section(rawValue: section) {
-		case .master, .senders: 1
+		case .master: 2
+		case .senders: 1
 		case .display: display.count
 		case .keywords: 1 + prefs.blockedKeywords.count
 		case .cloud: cloud.source == nil ? 1 : 1 + max(1, cloud.rules.count)
@@ -317,7 +321,7 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 
 	override func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
 		switch Section(rawValue: path.section) {
-		case .master: return masterCell
+		case .master: return path.row == 0 ? masterCell : interactiveCardsCell
 		case .display: return display[path.row]
 		case .keywords:
 			if path.row == 0 { return input }

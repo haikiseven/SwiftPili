@@ -59,6 +59,7 @@ extension PlayerViewModel {
 	func releaseDanmaku() {
 		retireFullscreenDanmakuDraft()
 		releaseDanmakuStore()
+		commandCards.reset()
 		danmakuSessionLedger.release()
 		danmakuRetentionExpiry?.cancel()
 		danmakuRetentionExpiry = nil
@@ -68,6 +69,7 @@ extension PlayerViewModel {
 	func releaseDanmakuStore() {
 		danmakuHeldAtNaturalEnd = false
 		danmakuStore?.onMetadataChanged = nil
+		danmakuStore?.onCommandCardsLoaded = nil
 		danmakuStore?.onSpecialLoaded = nil
 		danmakuStore?.onSegmentsLoaded = nil
 		danmakuStore?.reset(oid: nil)
@@ -172,6 +174,9 @@ extension PlayerViewModel {
 
 	func admitDanmakuSession(openingAt startAt: TimeInterval) {
 		guard (mode == .vod || hasRegisteredOfflineDanmaku), let cid = currentCid else { return }
+		if mode.usesOnlineVODServices, let aid = currentAid {
+			commandCards.prepare(aid: aid, cid: cid, waitForDanmakuMetadata: DanmakuFeatureGate.isEnabled())
+		}
 		let identity = DanmakuSessionIdentity(oid: cid, owner: ownerKey)
 		let admission = danmakuSessionLedger.admit(identity, at: Self.danmakuUptime())
 		danmakuRetentionExpiry?.cancel()
@@ -219,6 +224,9 @@ extension PlayerViewModel {
 			noteDanmakuClock(danmakuEdgeTime)
 		} else {
 			releaseDanmakuStore()
+			if mode.usesOnlineVODServices, let aid = currentAid, let cid = currentCid {
+				commandCards.prepare(aid: aid, cid: cid, waitForDanmakuMetadata: false)
+			}
 		}
 	}
 

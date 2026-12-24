@@ -202,7 +202,7 @@ final class DanmakuHostView: UIView {
 	}
 
 	func syncBounds() {
-		let presentation = Self.presentation()
+		let presentation = Self.presentation(forViewportHeight: bounds.height)
 		let preferences = DanmakuRenderPreferences.load()
 		let snapshot = SyncSnapshot(
 			bounds: bounds,
@@ -233,8 +233,14 @@ final class DanmakuHostView: UIView {
 		}
 	}
 
-	private static func presentation() -> DanmakuPresentation {
-		PlayerViewModel.shared.isFullscreen ? .fullscreen : .inline
+	static func presentation(
+		forViewportHeight height: CGFloat,
+		isFullscreen: Bool = PlayerViewModel.shared.isFullscreen
+	) -> DanmakuPresentation {
+		if isFullscreen || (height.isFinite && height >= DanmakuRenderPreferences.largeStageHeightThreshold) {
+			return .fullscreen
+		}
+		return .inline
 	}
 
 	fileprivate func applyRenderPreferenceChange() {

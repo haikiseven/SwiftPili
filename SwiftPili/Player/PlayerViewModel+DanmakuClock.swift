@@ -125,7 +125,7 @@ extension PlayerViewModel {
 			if danmakuStore != nil { releaseDanmakuStore() }
 			let offlineDir = isOfflineDanmaku ? DanmakuSegmentStore.offlineDirectory(forOID: session.oid) : nil
 			store = DanmakuSegmentStore(offlineDirectoryURL: offlineDir, isOfflineOnly: isOfflineDanmaku)
-			store.reset(oid: session.oid)
+			store.reset(oid: session.oid, pid: currentAid)
 			danmakuStore = store
 			wireDanmakuMetadataCallbacks(store)
 			danmakuRealignPending = true
@@ -171,10 +171,19 @@ extension PlayerViewModel {
 		let regular = store.elements(from: from, to: resolved)
 		let special = store.specialElements(from: danmakuSpecialAdmittedUntil, to: mediaTime)
 		danmakuSpecialAdmittedUntil = mediaTime
-		let own = store.selfSent.filter {
-			$0.progress >= mediaTime - Self.danmakuVisibleLookback() && $0.progress <= mediaTime
+		let own: [DanmakuElem]
+		if store.selfSent.isEmpty {
+			own = []
+		} else {
+			let oldest = mediaTime - Self.danmakuVisibleLookback()
+			own = store.selfSent.filter { $0.progress >= oldest && $0.progress <= mediaTime }
 		}
-		let ordered = (regular + special + own).sorted { $0.progress < $1.progress }
+		let ordered: [DanmakuElem]
+		if special.isEmpty, own.isEmpty {
+			ordered = regular
+		} else {
+			ordered = (regular + special + own).sorted { $0.progress < $1.progress }
+		}
 		admitDanmakuItems(ordered, at: mediaTime, replacingServerCopy: true)
 	}
 
@@ -186,6 +195,12 @@ extension PlayerViewModel {
 			let position = self.pausedPinnedDanmakuTime ?? self.danmakuTransportTime
 			self.danmakuAdmittedUntil = position - Self.danmakuVisibleLookback()
 			self.noteDanmakuClock(position)
+		}
+		store.onCommandCardsLoaded = { [weak self, weak store] cards in
+			guard let self, let store, self.danmakuStore === store,
+				  let cid = store.oid, let aid = store.pid ?? self.currentAid,
+				  self.currentCid == cid else { return }
+			self.commandCards.adopt(cards, aid: aid, cid: cid)
 		}
 		store.onMetadataChanged = { [weak self, weak store] in
 			guard let self, let store, self.danmakuStore === store,
@@ -219,14 +234,13 @@ extension PlayerViewModel {
 		_ items: [DanmakuElem], at mediaTime: TimeInterval, replacingServerCopy: Bool = false
 	) {
 		let oldestVisible = mediaTime - Self.danmakuVisibleLookback()
-		if !danmakuAdmittedIDs.isEmpty,
-		   danmakuAdmittedIDs.values.contains(where: { $0.progress < oldestVisible }) {
+		if danmakuAdmittedIDs.count > 192 {
 			danmakuAdmittedIDs = danmakuAdmittedIDs.filter { $0.value.progress >= oldestVisible }
 		}
 		guard !items.isEmpty else { return }
 		let unique = items.filter { item in
 			guard let key = item.identityKey else { return true }
-			if let admitted = danmakuAdmittedIDs[key] {
+			if let admitted = danmakuAdmittedIDs[key], admitted.progress >= oldestVisible {
 				guard replacingServerCopy, item.isSelfSent, !admitted.isSelfSent else { return false }
 			}
 			danmakuAdmittedIDs[key] = DanmakuVisibleIdentity(progress: item.progress, isSelfSent: item.isSelfSent)

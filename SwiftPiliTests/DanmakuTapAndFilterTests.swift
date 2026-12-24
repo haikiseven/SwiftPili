@@ -408,4 +408,170 @@ struct DanmakuTapAndFilterTests {
 		#expect(PlayerPlaybackPreferences.highEnergyBarEnabledKey == "player.highEnergyBarEnabled")
 		#expect(PlayerPlaybackPreferences.aiVideoSummaryEnabledKey == "player.aiVideoSummaryEnabled")
 	}
+
+	// MARK: - Danmaku Lane Packing & iPad Stage Metrics
+
+	private static func rasterizeSync(_ key: DanmakuTextRasterizer.Key) async -> DanmakuTextRasterizer.Image? {
+		await withCheckedContinuation { continuation in
+			DanmakuTextRasterizer.shared.image(for: key) { image in
+				continuation.resume(returning: image)
+			}
+		}
+	}
+
+	@Test("Real rasterized CJK bullets pack into consecutive lanes without skipping odd lanes")
+	@MainActor
+	func rasterizedCJKBulletsPackConsecutiveLanes() async throws {
+		for presentation in [DanmakuPresentation.inline, .fullscreen] {
+			for scale in [0.5, 1.0, 1.5] {
+				let prefs = DanmakuRenderPreferences(
+					opacity: 1,
+					fontScale: scale,
+					fullscreenFontScale: scale,
+					scrollLifetime: 9,
+					displayArea: 0.5,
+					showsScroll: true,
+					showsTop: true,
+					showsBottom: true,
+					avoidsOverlap: false
+				)
+				let key = DanmakuTextRasterizer.Key(
+					text: "哈哈哈哈前方高能名场面",
+					fontSize: DanmakuRenderPreferences.referenceWireFontSize,
+					colorRGB: 0xFF_FF_FF,
+					hasStroke: true,
+					scale: 2,
+					fontScale: CGFloat(scale),
+					presentation: presentation
+				)
+				let image = try #require(await Self.rasterizeSync(key))
+				let stride = prefs.laneHeight(presentation: presentation)
+				#expect(Double(image.collisionHeight) < stride)
+			}
+		}
+
+		let viewport = CGSize(width: 820, height: 420)
+		let prefs = DanmakuRenderPreferences(
+			opacity: 1,
+			fontScale: 1,
+			fullscreenFontScale: 1,
+			scrollLifetime: 9,
+			displayArea: 1,
+			showsScroll: true,
+			showsTop: true,
+			showsBottom: true,
+			avoidsOverlap: false
+		)
+		let controller = DanmakuRenderController(
+			viewport: viewport,
+			laneCount: 8,
+			displayScale: 2,
+			canDisplay: { true }
+		)
+		controller.resize(
+			viewport: viewport,
+			picture: CGRect(origin: .zero, size: viewport),
+			presentation: .fullscreen,
+			preferences: prefs,
+			force: true
+		)
+		controller.applyTiming(
+			DanmakuClockSync.LayerTiming(speed: 0, timeOffset: 10.0, beginTime: 0),
+			mediaTime: 10.0
+		)
+		let items = (1 ... 3).map { index in
+			DanmakuElem(
+				id: Int64(900 + index),
+				progress: 9.0,
+				mode: 1,
+				fontSize: 25,
+				color: 0xFF_FF_FF,
+				midHash: "pack\(index)",
+				content: "测试弹幕第\(index)条",
+				idStr: "\(900 + index)"
+			)
+		}
+		controller.admit(items, laneHeight: 24)
+		await Self.waitUntil { controller.liveBulletCount == 3 }
+
+		let ys = try (1 ... 3).map { index in
+			try #require(controller.currentHitRect(forIdentityKey: "\(900 + index)")).midY
+		}.sorted()
+		let expectedStride = CGFloat(prefs.laneHeight(presentation: .fullscreen))
+		#expect(abs((ys[1] - ys[0]) - expectedStride) < 0.5)
+		#expect(abs((ys[2] - ys[1]) - expectedStride) < 0.5)
+	}
+
+	@Test("Oversized and multiline bullets still reserve adjacent lanes without colliding")
+	func oversizedAndMultilineBulletsSpanLanes() async throws {
+		let prefs = DanmakuRenderPreferences.default
+		let stride = prefs.laneHeight(presentation: .fullscreen)
+		let bigKey = DanmakuTextRasterizer.Key(
+			text: "超大号弹幕",
+			fontSize: 36,
+			colorRGB: 0xFF_FF_FF,
+			hasStroke: true,
+			scale: 2,
+			fontScale: 1,
+			presentation: .fullscreen
+		)
+		let multilineKey = DanmakuTextRasterizer.Key(
+			text: "第一行弹幕\n第二行弹幕",
+			fontSize: 25,
+			colorRGB: 0xFF_FF_FF,
+			hasStroke: true,
+			scale: 2,
+			fontScale: 1,
+			presentation: .fullscreen
+		)
+		let bigImage = try #require(await Self.rasterizeSync(bigKey))
+		let multilineImage = try #require(await Self.rasterizeSync(multilineKey))
+		#expect(Double(bigImage.collisionHeight) > stride)
+		#expect(Double(multilineImage.collisionHeight) > stride)
+
+		var allocator = DanmakuTrackLayout.Allocator(
+			metrics: prefs.trackMetrics(width: 820, height: 500, presentation: .fullscreen)
+		)
+		let first = allocator.place(
+			DanmakuTrackLayout.Request(
+				kind: .scroll,
+				entry: 10,
+				width: Double(multilineImage.width),
+				height: Double(multilineImage.collisionHeight)
+			)
+		)
+		let second = allocator.place(
+			DanmakuTrackLayout.Request(
+				kind: .scroll,
+				entry: 10,
+				width: 120,
+				height: 21
+			)
+		)
+		#expect(first == .lane(0))
+		if case let .lane(lane) = second {
+			#expect(lane >= 2)
+		} else {
+			Issue.record("Expected second bullet to be placed on lane >= 2, got \(second)")
+		}
+	}
+
+	@Test("Compact inline cap applies only below 300pt and iPad large stages resolve fullscreen presentation")
+	@MainActor
+	func compactCapAndLargeStagePresentation() {
+		let prefs = DanmakuRenderPreferences.default // displayArea = 0.5, avoidsOverlap = true
+		#expect(DanmakuHostView.presentation(forViewportHeight: 220, isFullscreen: false) == .inline)
+		#expect(DanmakuHostView.presentation(forViewportHeight: 320, isFullscreen: false) == .inline)
+		#expect(DanmakuHostView.presentation(forViewportHeight: 418, isFullscreen: false) == .fullscreen)
+		#expect(DanmakuHostView.presentation(forViewportHeight: 562, isFullscreen: false) == .fullscreen)
+		#expect(DanmakuHostView.presentation(forViewportHeight: 220, isFullscreen: true) == .fullscreen)
+
+		// Compact iPhone inline stays capped at 3 lanes for 50% display area.
+		#expect(prefs.laneCount(forHeight: 220, presentation: .inline) == 3)
+		// Mid-size stage (>= 300pt) is no longer hard-capped at 3 lanes.
+		#expect(prefs.laneCount(forHeight: 340, presentation: .inline) >= 6)
+		// iPad Stage (418pt) and Hero (562pt) using fullscreen metrics get proportional lane counts.
+		#expect(prefs.laneCount(forHeight: 418, presentation: .fullscreen) >= 6)
+		#expect(prefs.laneCount(forHeight: 562, presentation: .fullscreen) >= 8)
+	}
 }

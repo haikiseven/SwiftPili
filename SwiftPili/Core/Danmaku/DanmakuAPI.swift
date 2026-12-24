@@ -1,9 +1,11 @@
 import Foundation
 
 enum DanmakuAPI {
-	static func metadata(oid: Int) async throws(BiliError) -> DanmakuSegmentResponse {
+	static func metadata(oid: Int, pid: Int? = nil) async throws(BiliError) -> DanmakuSegmentResponse {
+		var params: [String: String] = ["type": "1", "oid": String(oid)]
+		if let pid, pid > 0 { params["pid"] = String(pid) }
 		let (body, response) = try await BiliAPIClient.shared.requestRawResponse(
-			BiliEndpoint(path: "/x/v2/dm/web/view", params: ["type": "1", "oid": String(oid)])
+			BiliEndpoint(path: "/x/v2/dm/web/view", params: params)
 		)
 		return DanmakuSegmentResponse(
 			status: response.statusCode,
@@ -153,6 +155,65 @@ enum DanmakuAPI {
 				"ids": String(id),
 				"csrf": csrf,
 			]
+		)
+	}
+
+	static func submitCommandVote(
+		aid: Int,
+		cid: Int,
+		progressMs: Int,
+		dmid: String,
+		vote: DanmakuCommandCard.Vote,
+		optionIdx: Int
+	) async throws(BiliError) {
+		guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+		let option = vote.options.first { $0.idx == optionIdx }
+		_ = try await BiliAPIClient.shared.request(
+			BiliEndpoint(
+				path: "/x/v2/dm/command/vote/post",
+				method: .post,
+				params: [
+					"aid": String(aid),
+					"cid": String(cid),
+					"progress": String(max(1, progressMs)),
+					"vote_id": String(vote.voteId),
+					"vote_type": String(vote.voteType),
+					"cmd_id_str": dmid,
+					"option_id": String(optionIdx),
+					"has_self_def": option?.hasSelfDef == true ? "1" : "0",
+					"polaris_app_id": "100",
+					"polaris_platform": "5",
+					"csrf": csrf,
+				],
+				headers: ["Referer": "https://www.bilibili.com/video/av\(aid)/"]
+			),
+			type: EmptyResult.self
+		)
+	}
+
+	static func submitCommandGrade(
+		aid: Int,
+		cid: Int,
+		progressMs: Int,
+		gradeId: Int64,
+		score: Int
+	) async throws(BiliError) {
+		guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+		_ = try await BiliAPIClient.shared.request(
+			BiliEndpoint(
+				path: "/x/v2/dm/command/grade/post",
+				method: .post,
+				params: [
+					"aid": String(aid),
+					"cid": String(cid),
+					"progress": String(max(1, progressMs)),
+					"grade_id": String(gradeId),
+					"grade_score": String(score),
+					"csrf": csrf,
+				],
+				headers: ["Referer": "https://www.bilibili.com/video/av\(aid)/"]
+			),
+			type: EmptyResult.self
 		)
 	}
 

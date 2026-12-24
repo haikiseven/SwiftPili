@@ -5,6 +5,21 @@ struct DanmakuMetadata: Sendable, Equatable {
 	let pageSeconds: TimeInterval?
 	let totalSegments: Int?
 	let specialURLs: [String]
+	let commandCards: [DanmakuCommandCard]
+
+	init(
+		state: Int32,
+		pageSeconds: TimeInterval?,
+		totalSegments: Int?,
+		specialURLs: [String],
+		commandCards: [DanmakuCommandCard] = []
+	) {
+		self.state = state
+		self.pageSeconds = pageSeconds
+		self.totalSegments = totalSegments
+		self.specialURLs = specialURLs
+		self.commandCards = commandCards
+	}
 
 	var isClosed: Bool { state != 0 }
 }
@@ -18,6 +33,8 @@ enum DanmakuMetadataDecoder {
 				var pageSeconds: TimeInterval?
 				var total: Int?
 				var specialURLs: [String] = []
+				var commandCards: [DanmakuCommandCard] = []
+				var seenCardKeys: Set<String> = []
 				while !cursor.isAtEnd {
 					let (field, wire) = try cursor.readTag()
 					switch (field, wire) {
@@ -27,13 +44,21 @@ enum DanmakuMetadataDecoder {
 						(pageSeconds, total) = try segmentation(cursor.readLengthDelimited())
 					case (6, .lengthDelimited):
 						specialURLs.append(try cursor.readString())
+					case (9, .lengthDelimited):
+						let slice = try cursor.readLengthDelimited()
+						if let card = try? DanmakuCommandCardParser.decodeCommandMessage(slice),
+						   seenCardKeys.insert(card.dedupeKey).inserted {
+							commandCards.append(card)
+						}
 					default:
 						try cursor.skip(wire)
 					}
 				}
+				commandCards.sort { $0.startSeconds < $1.startSeconds }
 				return .success(DanmakuMetadata(
 					state: state, pageSeconds: pageSeconds,
-					totalSegments: total, specialURLs: specialURLs
+					totalSegments: total, specialURLs: specialURLs,
+					commandCards: commandCards
 				))
 			} catch {
 				return .failure(error)

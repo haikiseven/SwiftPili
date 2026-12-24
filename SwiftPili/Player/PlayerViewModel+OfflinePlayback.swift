@@ -551,7 +551,7 @@ final class OfflineDanmakuHostView: UIView {
 	private var resolution = ""
 	private var isPortraitContent = false
 	private(set) var picture: CGRect = .zero
-	private var presentation: DanmakuPresentation = .inline
+	private var isFullscreen = false
 	private var appliedPreferences = DanmakuRenderPreferences.load()
 	private var lastSync: SyncSnapshot?
 	private var timing: DanmakuClockSync.LayerTiming?
@@ -614,7 +614,6 @@ final class OfflineDanmakuHostView: UIView {
 		isFullscreen: Bool
 	) {
 		activeAid = aid
-		let nextPresentation: DanmakuPresentation = isFullscreen ? .fullscreen : .inline
 		if activeCid != cid
 			|| activeFolderURL?.standardizedFileURL != folderURL.standardizedFileURL {
 			activeCid = cid
@@ -632,7 +631,7 @@ final class OfflineDanmakuHostView: UIView {
 		self.scaleMode = scaleMode
 		self.resolution = resolution
 		self.isPortraitContent = isPortraitContent
-		self.presentation = nextPresentation
+		self.isFullscreen = isFullscreen
 		syncBounds()
 	}
 
@@ -663,6 +662,10 @@ final class OfflineDanmakuHostView: UIView {
 	private func syncBounds() {
 		picture = PlayerDanmakuPicture.rect(
 			in: bounds.size, scaleMode: scaleMode, resolution: resolution, isPortraitContent: isPortraitContent
+		)
+		let presentation = DanmakuHostView.presentation(
+			forViewportHeight: bounds.height,
+			isFullscreen: isFullscreen
 		)
 		let preferences = DanmakuRenderPreferences.load()
 		let snapshot = SyncSnapshot(

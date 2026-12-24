@@ -90,6 +90,7 @@ struct PlayerInteractionMount {
 	let owner: PlayerOwnerLease?
 	let choices: Bool
 	let danmaku: Bool
+	var commandCards: Bool = false
 	let fullscreen: Bool
 	let portrait: Bool
 	let ended: Bool
@@ -114,6 +115,7 @@ final class PlayerInteractionController: UIViewController {
 	}
 
 	private var choices: InteractiveChoiceController?
+	private var commandCards: PlayerCommandCardOverlayView?
 	private var popover: DanmakuPopoverView?
 	private var hud: PlayerStageHUDView?
 	private let panelHost = PlayerPanelHost()
@@ -138,6 +140,26 @@ final class PlayerInteractionController: UIViewController {
 			choices?.removeFromHost()
 			choices = nil
 		}
+		if input.commandCards {
+			if commandCards == nil {
+				let overlay = PlayerCommandCardOverlayView(frame: view.bounds)
+				overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+				view.addSubview(overlay)
+				commandCards = overlay
+			}
+			commandCards?.bind(
+				player: input.player,
+				host: self,
+				chromeInsets: input.chrome,
+				isFullscreen: input.fullscreen,
+				isPortraitImmersive: input.portrait,
+				isPlaybackEnded: input.ended,
+				reduceTransparency: opaque,
+				reduceMotion: reduced
+			)
+		} else {
+			removeCommandCards()
+		}
 		if input.danmaku {
 			if popover == nil {
 				let overlay = DanmakuPopoverView(frame: view.bounds)
@@ -145,6 +167,7 @@ final class PlayerInteractionController: UIViewController {
 				view.addSubview(overlay)
 				popover = overlay
 			}
+			if let popover { view.bringSubviewToFront(popover) }
 			popover?.bind(player: input.player, chromeInsets: input.chrome,
 						  topSafeInset: input.portrait ? input.chrome.top : 0,
 						  fullscreen: input.fullscreen, immersive: input.portrait, accent: .biliAccent,
@@ -231,6 +254,12 @@ final class PlayerInteractionController: UIViewController {
 		}
 	}
 
+	private func removeCommandCards() {
+		commandCards?.detach()
+		commandCards?.removeFromSuperview()
+		commandCards = nil
+	}
+
 	private func removePopover() {
 		popover?.detach()
 		popover?.removeFromSuperview()
@@ -241,6 +270,7 @@ final class PlayerInteractionController: UIViewController {
 		removePresentations()
 		removeHUD()
 		removePopover()
+		removeCommandCards()
 		choices?.removeFromHost()
 		choices = nil
 	}

@@ -24,13 +24,20 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 	private var activeIndex: Int?
 	private var closed = false
 	private var userScrolling = false
+	private var followTask: Task<Void, Never>?
+	private var lastAutoScrollAt: CFTimeInterval = 0
+	private nonisolated(unsafe) var lifecycleTokens: [NSObjectProtocol] = []
 	var onClose: (() -> Void)?
 
 	private struct RowsSnapshot: Equatable {
-		let rows: [DanmakuElem]
+		let rowsRevision: UInt64
+		let totalCount: Int
 		let phase: DanmakuListModel.Phase
 		let historyDate: String?
 		let loadingHistory: Bool
+		let loadingMore: Bool
+		let filtering: Bool
+		let query: String
 		let showsBlocked: Bool
 	}
 
@@ -65,14 +72,38 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 		let close = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
 		navigationItem.rightBarButtonItems = [close, optionsItem()]
 		rowsBinder.start(derive: { [model] in
-			RowsSnapshot(rows: model.rows, phase: model.phase, historyDate: model.historyDate,
-						 loadingHistory: model.isLoadingHistory, showsBlocked: model.showsBlocked)
+			RowsSnapshot(rowsRevision: model.rowsRevision, totalCount: model.totalCount, phase: model.phase,
+						 historyDate: model.historyDate, loadingHistory: model.isLoadingHistory,
+						 loadingMore: model.isLoadingMore, filtering: model.filtering, query: model.query,
+						 showsBlocked: model.showsBlocked)
 		}, apply: { [weak self] snapshot, previous in
 			self?.apply(snapshot, previous: previous)
 		})
 		clockBinder.start(derive: { [player] in Int(player.displayTime.isFinite ? player.displayTime : 0) },
 						  apply: { [weak self] second, _ in self?.follow(TimeInterval(second)) })
-		model.load()
+		let nc = NotificationCenter.default
+		lifecycleTokens = [
+			nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+				MainActor.assumeIsolated {
+					self?.rowsBinder.suspend()
+					self?.clockBinder.suspend()
+				}
+			},
+			nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+				MainActor.assumeIsolated {
+					guard let self, !self.closed, self.viewIfLoaded?.window != nil else { return }
+					self.rowsBinder.resume()
+					self.clockBinder.resume()
+				}
+			},
+		]
+		model.load(near: player.displayTime)
+	}
+
+	deinit {
+		for token in lifecycleTokens {
+			NotificationCenter.default.removeObserver(token)
+		}
 	}
 
 	override func viewWillAppear(_ animated: Bool) {
@@ -90,7 +121,12 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 
 	func detach() {
 		closed = true
+		followTask?.cancel()
 		onClose = nil
+		for token in lifecycleTokens {
+			NotificationCenter.default.removeObserver(token)
+		}
+		lifecycleTokens.removeAll()
 		rowsBinder.stop()
 		clockBinder.stop()
 		model.cancel()
@@ -113,8 +149,8 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 	// MARK: - Rendering
 
 	private func apply(_ snapshot: RowsSnapshot, previous: RowsSnapshot?) {
-		if snapshot.rows != rows {
-			rows = snapshot.rows
+		if previous == nil || snapshot.rowsRevision != previous?.rowsRevision {
+			rows = model.rows
 			activeIndex = nil
 			tableView.reloadData()
 			follow(player.displayTime, animated: false)
@@ -123,7 +159,7 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 			|| snapshot.showsBlocked != previous?.showsBlocked {
 			navigationItem.rightBarButtonItems = [navigationItem.rightBarButtonItems?.first, optionsItem()].compactMap { $0 }
 		}
-		let count = model.totalCount
+		let count = snapshot.totalCount
 		if let date = snapshot.historyDate {
 			navigationItem.prompt = nil
 			title = String(localized: "History \(date)")
@@ -134,8 +170,12 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 	}
 
 	private func updateFeedback(_ snapshot: RowsSnapshot) {
-		guard snapshot.rows.isEmpty else {
+		guard rows.isEmpty else {
 			contentUnavailableConfiguration = nil
+			return
+		}
+		if snapshot.filtering || snapshot.loadingMore {
+			contentUnavailableConfiguration = UIContentUnavailableConfiguration.loading()
 			return
 		}
 		switch snapshot.phase {
@@ -158,14 +198,14 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 			empty.text = String(localized: "Danmaku unavailable for this video")
 			contentUnavailableConfiguration = empty
 		case .ready:
-			if model.query.isEmpty {
+			if snapshot.query.isEmpty {
 				var empty = UIContentUnavailableConfiguration.empty()
 				empty.image = UIImage(systemName: "text.bubble")
 				empty.text = String(localized: "No danmaku")
 				contentUnavailableConfiguration = empty
 			} else {
 				var state = UIContentUnavailableConfigurationState(traitCollection: traitCollection)
-				state.searchText = model.query
+				state.searchText = snapshot.query
 				contentUnavailableConfiguration = UIContentUnavailableConfiguration.search().updated(for: state)
 			}
 		}
@@ -224,7 +264,11 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 	// MARK: - Follow playback
 
 	private func follow(_ time: TimeInterval, animated: Bool = true) {
-		guard !closed, let index = model.rowIndex(at: time) else { return }
+		guard !closed else { return }
+		if model.historyDate == nil {
+			model.loadWindow(near: time)
+		}
+		guard let index = model.rowIndex(at: time), rows.indices.contains(index) else { return }
 		let previous = activeIndex
 		guard previous != index else { return }
 		activeIndex = index
@@ -233,11 +277,26 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 			cell.setActive(path.row == index)
 		}
 		guard followsPlayback, !userScrolling, !search.isActive, index < rows.count else { return }
-		tableView.scrollToRow(at: IndexPath(row: index, section: 0), at: .middle,
-							  animated: animated && !UIAccessibility.isReduceMotionEnabled)
+		let target = IndexPath(row: index, section: 0)
+		let now = CACurrentMediaTime()
+		if animated, tableView.cellForRow(at: target) != nil {
+			let visible = tableView.bounds.insetBy(dx: 0, dy: tableView.bounds.height * 0.2)
+			if visible.contains(tableView.rectForRow(at: target)) { return }
+			if now - lastAutoScrollAt < 1.5 { return }
+		}
+		let farJump: Bool
+		if let visibleRows = tableView.indexPathsForVisibleRows, let first = visibleRows.first?.row, let last = visibleRows.last?.row {
+			farJump = index < first - 20 || index > last + 20
+		} else {
+			farJump = false
+		}
+		lastAutoScrollAt = now
+		tableView.scrollToRow(at: target, at: .middle,
+							  animated: animated && !farJump && !UIAccessibility.isReduceMotionEnabled)
 	}
 
 	override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		followTask?.cancel()
 		userScrolling = true
 	}
 
@@ -250,8 +309,9 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 	}
 
 	private func resumeFollowingLater() {
-		Task { @MainActor [weak self] in
-			try? await Task.sleep(for: .seconds(3))
+		followTask?.cancel()
+		followTask = Task { @MainActor [weak self] in
+			do { try await Task.sleep(for: .seconds(3)) } catch { return }
 			self?.userScrolling = false
 		}
 	}
@@ -270,6 +330,15 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 			cell.setActive(indexPath.row == activeIndex)
 		}
 		return cell
+	}
+
+	override func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+		guard !closed, !model.isFullPoolLoaded, model.historyDate == nil, !rows.isEmpty else { return }
+		if indexPath.row <= 3 {
+			model.loadAdjacentWindow(before: true)
+		} else if indexPath.row >= rows.count - 4 {
+			model.loadAdjacentWindow(before: false)
+		}
 	}
 
 	override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -423,8 +492,9 @@ final class DanmakuListCell: UITableViewCell {
 
 	func configure(_ elem: DanmakuElem, overlay: Bool, blocked: Bool) {
 		backgroundColor = .clear
+		let text = elem.listText
 		time.text = FormatUtils.duration(Int(elem.progress))
-		message.text = elem.listText
+		message.text = text
 		message.textColor = overlay ? .white : .label
 		message.alpha = blocked ? 0.4 : 1
 		let color = UIColor(rgb: elem.color)
@@ -441,7 +511,7 @@ final class DanmakuListCell: UITableViewCell {
 		}
 		kind.text = elem.isSelfSent ? String(localized: "Mine") : badge
 		kind.isHidden = kind.text == nil
-		accessibilityLabel = [time.text, kind.text, elem.listText].compactMap { $0 }.joined(separator: ", ")
+		accessibilityLabel = [time.text, kind.text, text].compactMap { $0 }.joined(separator: ", ")
 	}
 
 	func setActive(_ active: Bool) {

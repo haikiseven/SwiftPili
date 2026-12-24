@@ -11,6 +11,7 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 		struct Snapshot: Sendable {
 			var preferences: DanmakuRenderPreferences?
 			var smartMask: Bool?
+			var interactiveCards: Bool?
 		}
 
 		static let shared = StandardCache()
@@ -23,6 +24,7 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 				state.withLock {
 					$0.preferences = nil
 					$0.smartMask = nil
+					$0.interactiveCards = nil
 				}
 			}
 			let token1 = NotificationCenter.default.addObserver(
@@ -44,6 +46,7 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 			state.withLock {
 				$0.preferences = nil
 				$0.smartMask = nil
+				$0.interactiveCards = nil
 			}
 		}
 
@@ -62,6 +65,15 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 			}
 			let loaded = loader()
 			state.withLock { $0.smartMask = loaded }
+			return loaded
+		}
+
+		func interactiveCards(loader: () -> Bool) -> Bool {
+			if let cached = state.withLock({ $0.interactiveCards }) {
+				return cached
+			}
+			let loaded = loader()
+			state.withLock { $0.interactiveCards = loaded }
 			return loaded
 		}
 	}
@@ -87,6 +99,8 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 	static let avoidOverlapKey = "danmaku_avoid_overlap"
 	static let smartMaskKey = "danmaku_smart_mask"
 	static let defaultSmartMask = true
+	static let interactiveCardsKey = "danmaku_interactive_cards"
+	static let defaultInteractiveCards = true
 	static let blockKeywordsKey = "danmaku_block_keywords"
 	static let blockSenderHashesKey = "danmaku_block_sender_hashes"
 
@@ -111,7 +125,9 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 	static let fontPictureReference: Double = 360
 	static let fontHeightAnchor: Double = 220
 	static let bulletPointSizeRange: ClosedRange<Double> = 10 ... 48
-	static let laneHeightFactor = 1.52
+	static let laneHeightFactor = 1.32
+	static let compactInlineHeightThreshold: Double = 300
+	static let largeStageHeightThreshold: CGFloat = 360
 
 	static let inlineReferencePointSize: Double = 15
 	static let fullscreenReferencePointSize: Double = 18.5
@@ -268,12 +284,12 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 	func laneHeight(presentation: DanmakuPresentation) -> Double {
 		let chosen = fontScale(for: presentation)
 		let scale = chosen.isFinite && chosen > 0 ? chosen : Self.defaultFontScale
-		let unscaled = Self.bulletPointSize(
+		let pointSize = Self.bulletPointSize(
 			wireFontSize: Self.referenceWireFontSize,
 			presentation: presentation,
-			fontScale: Self.defaultFontScale
+			fontScale: scale
 		)
-		return unscaled * Self.laneHeightFactor * scale
+		return pointSize * Self.laneHeightFactor
 	}
 
 	func laneCount(forHeight height: Double, presentation: DanmakuPresentation) -> Int {
@@ -289,7 +305,7 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 		guard fitted.isFinite else { return 1 }
 		let whole = fitted.rounded(.towardZero)
 		guard let raw = Int(exactly: whole) else { return 1 }
-		if presentation == .inline {
+		if presentation == .inline, height < Self.compactInlineHeightThreshold {
 			let inlineCap = max(1, Int((6.0 * Self.effectiveDisplayArea(displayArea)).rounded()))
 			return max(1, min(raw, inlineCap))
 		}
@@ -498,6 +514,15 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 			}
 		}
 		return bool(defaults, smartMaskKey, defaultSmartMask)
+	}
+
+	static func interactiveCardsEnabled(_ defaults: UserDefaults = .standard) -> Bool {
+		if defaults === UserDefaults.standard {
+			return StandardCache.shared.interactiveCards {
+				bool(defaults, interactiveCardsKey, defaultInteractiveCards)
+			}
+		}
+		return bool(defaults, interactiveCardsKey, defaultInteractiveCards)
 	}
 
 	private static func bool(_ defaults: UserDefaults, _ key: String, _ fallback: Bool) -> Bool {

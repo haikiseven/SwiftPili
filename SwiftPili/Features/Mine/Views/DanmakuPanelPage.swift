@@ -46,6 +46,7 @@ final class DanmakuPanelPage: UIScrollView {
 			toggle(.smartMask, String(localized: "Smart Anti-Occlusion"), "person.crop.rectangle"),
 			toggle(.subtitles, String(localized: "Keep Subtitles Clear"), "captions.bubble")
 		], spacing: 6, equal: true))
+		stack.addArrangedSubview(toggle(.interactiveCards, String(localized: "Interactive Polls & Ratings"), "chart.bar.xaxis"))
 		let areaButtons = DanmakuAreaPreset.allCases.map { preset in
 			let pill = DanmakuPanelPill(preset.globalTitle, overlay: overlay)
 			bind(pill) { $0.defaults.set(preset.fraction, forKey: Preferences.displayAreaKey) }
