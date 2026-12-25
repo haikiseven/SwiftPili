@@ -35,6 +35,7 @@ final class PlayerStagePreferences: NSObject {
 		let duoCoverPlayerMode: DuoCoverPlayerMode
 		let duoCoverAdaptiveStatusBar: Bool
 		let coverFollowsControls: Bool
+		let innerHidesStatusBar: Bool
 		let doubleTapStep: Int?
 		let resistance: SeekBarResistance
 		var duoCoverBleedRatio: Double { duoCoverPlayerMode.bleedRatio }
@@ -47,6 +48,7 @@ final class PlayerStagePreferences: NSObject {
 			appearance = defaults.string(forKey: AppearanceMode.storageKey) ?? AppearanceMode.system.rawValue
 			typealias Prefs = PlayerPlaybackPreferences
 			coverFollowsControls = defaults.bool(forKey: Prefs.coverFollowsControlsKey)
+			innerHidesStatusBar = defaults.bool(forKey: Prefs.innerHidesStatusBarKey)
 			doubleTapStep = defaults.bool(forKey: Prefs.doubleTapSeekKey) ? Prefs.doubleTapSeconds(from: defaults) : nil
 			resistance = Prefs.seekResistance(from: defaults)
 			duoCoverPlayerMode = PlayerPlaybackPreferences.duoCoverPlayerMode(from: defaults)
@@ -748,6 +750,10 @@ final class PlayerStageSession {
 	let gestures = PlayerSurfaceGestureSession()
 	let display: PlayerGestureDisplay
 	var swipeSeekBase: TimeInterval = 0
+	@ObservationIgnored var swipeSeekHaptics: SeekScrubHaptics?
+	@ObservationIgnored let seekSelectionFeedback = UISelectionFeedbackGenerator()
+	@ObservationIgnored let seekLightImpact = UIImpactFeedbackGenerator(style: .light)
+	@ObservationIgnored let seekBoundaryImpact = UIImpactFeedbackGenerator(style: .rigid)
 	var verticalAdjustIsVolume = false
 	@ObservationIgnored var verticalAdjustBase: Double = 0
 	var portraitVerticalDragOffset: CGFloat = 0
@@ -1685,6 +1691,7 @@ struct PlayerStageInput {
 		case .hold:
 			if vm.endHoldFastForward(mount: mountID) { PlayerHapticsManager.shared.playSpeedHoldEnd() }
 		case .seek:
+			session.swipeSeekHaptics = nil
 			gestureDisplay.cancelSeek()
 		case .dismiss:
 			restorePortraitOffset()
@@ -1816,16 +1823,38 @@ struct PlayerStageInput {
 				AppWindowMetrics.current?.windowScene?.screen.brightness = CGFloat(value)
 			}
 		case .seek:
+			let now = CACurrentMediaTime()
+			let width = max(session.surfaceSize.width > 0 ? session.surfaceSize.width : WindowMetricsFallback.currentWidth, 1)
+			let span = min(max(vm.duration * 0.25, 60), 300)
 			if previous != .seek {
 				session.swipeSeekBase = vm.displayTime
 				gestureDisplay.seekValue = session.swipeSeekBase
 				isSeeking = true
+				let startProgress = vm.duration > 0 ? min(max(session.swipeSeekBase / vm.duration, 0), 1) : 0
+				session.swipeSeekHaptics = SeekScrubHaptics(position: delta.width, timestamp: now, progress: startProgress)
+				if PlayerHapticsManager.shared.interactionHapticsEnabled {
+					session.seekLightImpact.impactOccurred(intensity: 0.55)
+					session.seekSelectionFeedback.prepare()
+					session.seekBoundaryImpact.prepare()
+				}
 				PlayerLog.log("[PlayerGesture] swipe-seek engaged at \(Int(session.swipeSeekBase))s")
 			}
-			let width = max(session.surfaceSize.width > 0 ? session.surfaceSize.width : WindowMetricsFallback.currentWidth, 1)
-			let span = min(max(vm.duration * 0.25, 60), 300)
-			let target = session.swipeSeekBase + Double(delta.width / width) * span
-			gestureDisplay.seekValue = min(max(target, 0), vm.duration)
+			let target = min(max(session.swipeSeekBase + Double(delta.width / width) * span, 0), vm.duration)
+			gestureDisplay.seekValue = target
+			let progress = vm.duration > 0 ? min(max(target / vm.duration, 0), 1) : 0
+			if let event = session.swipeSeekHaptics?.advance(position: delta.width, timestamp: now,
+															 progress: progress, spacing: 12, minInterval: 0.05),
+			   PlayerHapticsManager.shared.interactionHapticsEnabled {
+				switch event {
+				case .boundary:
+					session.seekBoundaryImpact.impactOccurred(intensity: 0.6)
+					session.seekBoundaryImpact.prepare()
+				case .tick:
+					session.seekSelectionFeedback.selectionChanged()
+					session.seekSelectionFeedback.prepare()
+				case .none: break
+				}
+			}
 		default: break
 		}
 	}
@@ -1842,6 +1871,7 @@ struct PlayerStageInput {
 			PlayerHapticsManager.shared.playSpeedHoldEnd()
 			PlayerLog.log(String(format: "[PlayerGesture] hold → 2x OFF wall=%.3f", CFAbsoluteTimeGetCurrent()))
 		case .seek:
+			session.swipeSeekHaptics = nil
 			isSeeking = false
 			PlayerLog.log("[PlayerGesture] swipe-seek commit → \(Int(gestureDisplay.seekValue))s")
 			vm.seek(to: gestureDisplay.seekValue)

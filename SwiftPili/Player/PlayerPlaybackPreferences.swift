@@ -176,6 +176,7 @@ enum PlayerPlaybackPreferences {
 	static let portraitVideoModeKey = "player_portrait_video_mode"
 	static let liveImmersiveModeKey = "player_live_immersive_mode"
 	static let coverFollowsControlsKey = "duo_cover_status_follows_controls"
+	static let innerHidesStatusBarKey = "duo_inner_hides_status_bar"
 	static let doubleTapSeekKey = "double_tap_seek_enabled"
 	static let doubleTapSecondsKey = "double_tap_seek_seconds"
 	static let seekResistanceKey = "seek_bar_resistance"

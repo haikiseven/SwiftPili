@@ -210,6 +210,7 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 	private var adaptiveStatusBar: Bool = PlayerPlaybackPreferences.duoCoverAdaptiveStatusBar
 	private weak var previewView: DuoCoverPlayerPreviewView?
 	private var followsControls = UserDefaults.standard.bool(forKey: PlayerPlaybackPreferences.coverFollowsControlsKey)
+	private var innerHidesStatusBar = UserDefaults.standard.bool(forKey: PlayerPlaybackPreferences.innerHidesStatusBarKey)
 	private var adaptiveAvailable: Bool { mode == .fullWidth && !followsControls }
 
 	func tearDown() {}
@@ -227,7 +228,7 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 		switch section {
 		case 0: 1
 		case 1: DuoCoverPlayerMode.allCases.count
-		case 2: 2
+		case 2: 3
 		default: 0
 		}
 	}
@@ -247,9 +248,9 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 			return String(localized: "Choose whether the cover display player extends beneath the vertical status bar or moves detail action buttons into the right side rail.")
 		case 2:
 			if followsControls {
-				return String(localized: "Adaptive color is paused while the status bar follows playback controls.")
+				return String(localized: "Adaptive color is paused while the status bar follows playback controls. Hiding the status bar on the inner display gives split-screen comments more vertical space.")
 			}
-			return String(localized: "Automatically switches the vertical status bar between light and dark styles based on the brightness of the video beneath it. Only active in Full Width mode.")
+			return String(localized: "Automatically switches the cover status bar between light and dark styles in Full Width mode. Hiding the status bar on the inner display gives split-screen comments more vertical space.")
 		default:
 			return nil
 		}
@@ -286,26 +287,41 @@ final class DuoCoverPlayerSettingsController: UITableViewController {
 			cell.accessoryType = option == mode ? .checkmark : .none
 		default:
 			var content = cell.defaultContentConfiguration()
-			let follow = path.row == 0
-			content.text = follow ? String(localized: "Hide Status Bar with Playback Controls")
-				: String(localized: "Adaptive Status Bar Color")
+			let row = path.row
+			let enabled = row != 1 || adaptiveAvailable
+			switch row {
+			case 0:
+				content.text = String(localized: "Hide Status Bar with Playback Controls")
+			case 1:
+				content.text = String(localized: "Adaptive Status Bar Color")
+			default:
+				content.text = String(localized: "Hide Status Bar on Inner Display")
+			}
 			content.textProperties.numberOfLines = 0
-			content.textProperties.color = follow || adaptiveAvailable ? .label : .secondaryLabel
+			content.textProperties.color = enabled ? .label : .secondaryLabel
 			cell.contentConfiguration = content
 			let toggle = UISwitch()
-			toggle.isOn = follow ? followsControls : adaptiveStatusBar
-			toggle.isEnabled = follow || adaptiveAvailable
+			switch row {
+			case 0: toggle.isOn = followsControls
+			case 1: toggle.isOn = adaptiveStatusBar
+			default: toggle.isOn = innerHidesStatusBar
+			}
+			toggle.isEnabled = enabled
 			toggle.addAction(UIAction { [weak self, weak toggle] _ in
 				guard let self, let toggle else { return }
-				if follow {
+				switch row {
+				case 0:
 					self.followsControls = toggle.isOn
 					UserDefaults.standard.set(toggle.isOn, forKey: PlayerPlaybackPreferences.coverFollowsControlsKey)
 					self.previewView?.followsControls = toggle.isOn
 					self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
-					return
+				case 1:
+					self.adaptiveStatusBar = toggle.isOn
+					PlayerPlaybackPreferences.duoCoverAdaptiveStatusBar = toggle.isOn
+				default:
+					self.innerHidesStatusBar = toggle.isOn
+					UserDefaults.standard.set(toggle.isOn, forKey: PlayerPlaybackPreferences.innerHidesStatusBarKey)
 				}
-				self.adaptiveStatusBar = toggle.isOn
-				PlayerPlaybackPreferences.duoCoverAdaptiveStatusBar = toggle.isOn
 			}, for: .valueChanged)
 			cell.accessoryView = toggle
 			cell.selectionStyle = .none

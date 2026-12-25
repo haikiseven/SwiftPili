@@ -7,6 +7,62 @@ struct SeekBarSegment: Equatable {
 	let isPOI: Bool
 }
 
+struct SeekScrubHaptics {
+	enum Event: Equatable {
+		case none, tick, boundary
+	}
+
+	static let defaultSpacing: CGFloat = 10
+	static let minimumInterval: TimeInterval = 0.045
+
+	private var lastTickPosition: CGFloat
+	private var lastTickTimestamp: TimeInterval
+	private var atBoundary: Bool
+
+	init(position: CGFloat, timestamp: TimeInterval, progress: Double) {
+		lastTickPosition = position
+		lastTickTimestamp = timestamp
+		atBoundary = Self.isBoundary(progress)
+	}
+
+	private static func isBoundary(_ progress: Double) -> Bool {
+		progress <= 0.0001 || progress >= 0.9999
+	}
+
+	mutating func advance(
+		position: CGFloat,
+		timestamp: TimeInterval,
+		progress: Double,
+		spacing: CGFloat = defaultSpacing,
+		minInterval: TimeInterval = minimumInterval
+	) -> Event {
+		let boundary = Self.isBoundary(progress)
+		if boundary {
+			if !atBoundary {
+				atBoundary = true
+				lastTickPosition = position
+				lastTickTimestamp = timestamp
+				return .boundary
+			}
+			return .none
+		}
+		atBoundary = false
+		if abs(position - lastTickPosition) >= spacing,
+		   timestamp - lastTickTimestamp >= minInterval {
+			lastTickPosition = position
+			lastTickTimestamp = timestamp
+			return .tick
+		}
+		return .none
+	}
+
+	mutating func markTick(position: CGFloat, timestamp: TimeInterval, progress: Double) {
+		lastTickPosition = position
+		lastTickTimestamp = timestamp
+		atBoundary = Self.isBoundary(progress)
+	}
+}
+
 @MainActor
 final class CompactSeekBar: UIView {
 	nonisolated static let rowHeight: CGFloat = 24
@@ -60,10 +116,14 @@ final class CompactSeekBar: UIView {
 		var timestamp: TimeInterval
 		let resistance: SeekBarResistance
 		var speed: Double
+		var haptics: SeekScrubHaptics
 	}
 
 	private var config = Configuration()
 	private var drag: Drag?
+	private let selectionFeedback = UISelectionFeedbackGenerator()
+	private let lightImpact = UIImpactFeedbackGenerator(style: .light)
+	private let boundaryImpact = UIImpactFeedbackGenerator(style: .rigid)
 	private let gesture = SeekGesture(target: nil, action: nil)
 	private let track = CALayer()
 	private let buffered = CALayer()
@@ -264,7 +324,13 @@ final class CompactSeekBar: UIView {
 			let nearThumb = abs(touch - config.progress * bounds.width) <= 22
 			let start = nearThumb ? config.progress : Self.fraction(touch / bounds.width)
 			drag = Drag(progress: start, lastX: x, timestamp: timestamp,
-						resistance: PlayerStagePreferences.shared.snapshot.resistance, speed: speed)
+						resistance: PlayerStagePreferences.shared.snapshot.resistance, speed: speed,
+						haptics: SeekScrubHaptics(position: x, timestamp: timestamp, progress: start))
+			if PlayerHapticsManager.shared.interactionHapticsEnabled {
+				lightImpact.impactOccurred(intensity: 0.55)
+				selectionFeedback.prepare()
+				boundaryImpact.prepare()
+			}
 			updateAccessibilityValue()
 			config.onSpeed?(speed)
 			config.onScrub?(start)
@@ -285,16 +351,41 @@ final class CompactSeekBar: UIView {
 			}
 		}
 		let progress = Self.fraction(previous.progress + delta)
-		drag = Drag(progress: progress, lastX: x, timestamp: timestamp, resistance: previous.resistance, speed: speed)
-		updateAccessibilityValue()
+		var haptics = previous.haptics
 		let feedback = PlayerHapticsManager.shared.interactionHapticsEnabled
+		var emittedFeedback = false
 		if previous.speed != speed {
-			if feedback { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+			if feedback { lightImpact.impactOccurred() }
+			haptics.markTick(position: x, timestamp: timestamp, progress: progress)
+			emittedFeedback = true
 			config.onSpeed?(speed)
 		}
-		if feedback, chapters.count > 1, chapter(at: progress) != chapter(at: previous.progress) {
-			UISelectionFeedbackGenerator().selectionChanged()
+		if chapters.count > 1, chapter(at: progress) != chapter(at: previous.progress) {
+			if feedback {
+				selectionFeedback.selectionChanged()
+				selectionFeedback.prepare()
+			}
+			haptics.markTick(position: x, timestamp: timestamp, progress: progress)
+			emittedFeedback = true
 		}
+		if !emittedFeedback {
+			switch haptics.advance(position: x, timestamp: timestamp, progress: progress) {
+			case .boundary:
+				if feedback {
+					boundaryImpact.impactOccurred(intensity: 0.6)
+					boundaryImpact.prepare()
+				}
+			case .tick:
+				if feedback {
+					selectionFeedback.selectionChanged()
+					selectionFeedback.prepare()
+				}
+			case .none: break
+			}
+		}
+		drag = Drag(progress: progress, lastX: x, timestamp: timestamp, resistance: previous.resistance, speed: speed,
+					haptics: haptics)
+		updateAccessibilityValue()
 		config.onScrub?(progress)
 	}
 

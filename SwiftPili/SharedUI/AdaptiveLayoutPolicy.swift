@@ -218,6 +218,16 @@ extension UIView {
 		return false
 	}
 
+	var isDuoInnerDisplay: Bool {
+		#if canImport(UIKit, _version: 9127.0.85)
+		if #available(iOS 27.1, *), let hostWindow = (self as? UIWindow) ?? self.window,
+		   hostWindow.traitCollection.userInterfaceIdiom == .phone {
+			return !hostWindow.reservedRegions(kind: .division, options: .includeInactive).isEmpty
+		}
+		#endif
+		return false
+	}
+
 	var playerSafeInsets: UIEdgeInsets {
 		DuoAdaptiveStatusBarController.shared.stableInsets(for: self)
 	}

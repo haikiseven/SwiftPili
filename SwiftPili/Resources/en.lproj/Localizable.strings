@@ -2667,8 +2667,11 @@
 "Seek Bar Resistance" = "Seek Bar Resistance";
 "Slight" = "Slight";
 "Hide Status Bar with Playback Controls" = "Hide Status Bar with Playback Controls";
+"Hide Status Bar on Inner Display" = "Hide Status Bar on Inner Display";
 "Toggle playback controls" = "Toggle playback controls";
 "Adaptive color is paused while the status bar follows playback controls." = "Adaptive color is paused while the status bar follows playback controls.";
+"Adaptive color is paused while the status bar follows playback controls. Hiding the status bar on the inner display gives split-screen comments more vertical space." = "Adaptive color is paused while the status bar follows playback controls. Hiding the status bar on the inner display gives split-screen comments more vertical space.";
+"Automatically switches the cover status bar between light and dark styles in Full Width mode. Hiding the status bar on the inner display gives split-screen comments more vertical space." = "Automatically switches the cover status bar between light and dark styles in Full Width mode. Hiding the status bar on the inner display gives split-screen comments more vertical space.";
 "%@s" = "%@s";
 
 /* In-video interactive polls and ratings */

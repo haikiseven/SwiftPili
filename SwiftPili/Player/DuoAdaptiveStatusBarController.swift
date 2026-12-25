@@ -150,11 +150,33 @@ final class DuoAdaptiveStatusBarController {
 	private weak var coverWindow: UIWindow?
 
 	static func hidesStatus(enabled: Bool, cover: Bool, size: CGSize, controlsHidden: Bool) -> Bool {
-		enabled && cover && size.width > 0 && size.height > size.width && controlsHidden
+		hidesStatus(
+			coverEnabled: enabled, innerEnabled: false,
+			cover: cover, inner: false,
+			size: size, controlsHidden: controlsHidden
+		)
+	}
+
+	static func hidesStatus(
+		coverEnabled: Bool,
+		innerEnabled: Bool,
+		cover: Bool,
+		inner: Bool,
+		size: CGSize,
+		controlsHidden: Bool
+	) -> Bool {
+		guard size.width > 0, size.height > 0 else { return false }
+		if inner { return innerEnabled }
+		return coverEnabled && cover && size.height > size.width && controlsHidden
 	}
 
 	func hidesStatus(for host: UIViewController) -> Bool {
 		activeHost === host && hidden
+	}
+
+	func isHidingStatusBar(for view: UIView) -> Bool {
+		guard hidden, let root = activeHost?.viewIfLoaded else { return false }
+		return view === root || view.isDescendant(of: root)
 	}
 
 	func update(stage: PlayerStageController, active: Bool, animated: Bool) {
@@ -164,24 +186,41 @@ final class DuoAdaptiveStatusBarController {
 		refresh(host: host, animated: animated)
 	}
 
+	private static func invalidateLayoutHierarchy(from host: UIViewController) {
+		host.viewIfLoaded?.setNeedsLayout()
+		for child in host.children {
+			invalidateLayoutHierarchy(from: child)
+		}
+	}
+
 	func refresh(host: UIViewController, animated: Bool = false) {
 		guard activeHost === host, let root = host.viewIfLoaded else { return }
 		let window = root.window
 		let controls = activeStage?.standard
+		let prefs = PlayerStagePreferences.shared.snapshot
+		let inner = root.isDuoInnerDisplay
+		let cover = root.isDuoCoverDisplay
 		let next = Self.hidesStatus(
-			enabled: PlayerStagePreferences.shared.snapshot.coverFollowsControls,
-			cover: root.isDuoCoverDisplay, size: window?.bounds.size ?? .zero,
+			coverEnabled: prefs.coverFollowsControls,
+			innerEnabled: prefs.innerHidesStatusBar,
+			cover: cover,
+			inner: inner,
+			size: window?.bounds.size ?? .zero,
 			controlsHidden: controls?.controlsVisible == false && controls?.isDescendant(of: root) == true
 		)
-		if next, !hidden || window !== coverWindow {
+		if next, !inner, cover, !hidden || window !== coverWindow {
 			coverWindow = window
 			coverInsets = root.safeAreaInsets
+		} else if !next || inner {
+			coverWindow = nil
 		}
 		guard hidden != next else { return }
 		hidden = next
 		let change = {
 			host.setNeedsStatusBarAppearanceUpdate()
 			host.navigationController?.setNeedsStatusBarAppearanceUpdate()
+			Self.invalidateLayoutHierarchy(from: host)
+			root.layoutIfNeeded()
 		}
 		if animated && !UIAccessibility.isReduceMotionEnabled {
 			UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: change)
@@ -192,7 +231,8 @@ final class DuoAdaptiveStatusBarController {
 
 	func stableInsets(for view: UIView) -> UIEdgeInsets {
 		var insets = view.safeAreaInsets
-		guard hidden, let window = coverWindow, view.window === window, window.isDuoCoverDisplay,
+		guard hidden, let window = coverWindow, view.window === window,
+			  window.isDuoCoverDisplay, !window.isDuoInnerDisplay,
 			  window.bounds.height > window.bounds.width, let root = activeHost?.viewIfLoaded,
 			  view.isDescendant(of: root) else { return insets }
 		let frame = view.convert(view.bounds, to: window)
@@ -321,7 +361,7 @@ final class DuoAdaptiveStatusBarController {
 	}
 
 	private func shouldAdapt(hostView: UIView, player: PlayerViewModel) -> Bool {
-		guard hostView.isDuoCoverDisplay else { return false }
+		guard !hidden, hostView.isDuoCoverDisplay, !hostView.isDuoInnerDisplay else { return false }
 		let prefs = PlayerStagePreferences.shared.snapshot
 		guard !prefs.coverFollowsControls, prefs.duoCoverPlayerMode == .fullWidth, prefs.duoCoverAdaptiveStatusBar else { return false }
 		guard !player.isFullscreen, !player.showControls else { return false }

@@ -266,6 +266,33 @@ struct Issue5FeedbackTests {
 		#expect(!hide(false, true, portrait, true))
 	}
 
+	@Test func innerDisplayStatusBarHidesIndependentlyOfControlsAndCoverMode() {
+		let unfolded = CGSize(width: 951, height: 669)
+		let hide = DuoAdaptiveStatusBarController.hidesStatus(
+			coverEnabled:innerEnabled:cover:inner:size:controlsHidden:
+		)
+		#expect(hide(false, true, false, true, unfolded, false))
+		#expect(hide(false, true, true, true, unfolded, false))
+		#expect(hide(false, true, true, true, unfolded, true))
+		#expect(!hide(true, false, true, true, unfolded, true))
+		#expect(!hide(false, true, false, false, unfolded, true))
+		#expect(!hide(false, true, true, true, .zero, true))
+	}
+
+	@Test func seekScrubHapticsThrottleTicksAndFireOnceAtEachBoundary() {
+		var haptics = SeekScrubHaptics(position: 100, timestamp: 1.0, progress: 0.5)
+		#expect(haptics.advance(position: 104, timestamp: 1.05, progress: 0.52) == .none)
+		#expect(haptics.advance(position: 112, timestamp: 1.02, progress: 0.56) == .none)
+		#expect(haptics.advance(position: 112, timestamp: 1.06, progress: 0.56) == .tick)
+		#expect(haptics.advance(position: 118, timestamp: 1.12, progress: 0.59) == .none)
+		#expect(haptics.advance(position: 124, timestamp: 1.12, progress: 0.62) == .tick)
+		#expect(haptics.advance(position: 200, timestamp: 1.13, progress: 1.0) == .boundary)
+		#expect(haptics.advance(position: 210, timestamp: 1.25, progress: 1.0) == .none)
+		#expect(haptics.advance(position: 185, timestamp: 1.32, progress: 0.92) == .tick)
+		#expect(haptics.advance(position: 0, timestamp: 1.33, progress: 0.0) == .boundary)
+		#expect(haptics.advance(position: -10, timestamp: 1.45, progress: 0.0) == .none)
+	}
+
 	@Test func gestureSettingsSurviveTogglingAndRejectBadImports() throws {
 		typealias Prefs = PlayerPlaybackPreferences
 		let defaults = makeIsolatedDefaults()
@@ -307,6 +334,7 @@ struct Issue5FeedbackTests {
 		#expect(keys.contains(PlayerPlaybackPreferences.duoCoverPlayerBleedRatioKey))
 		#expect(keys.contains(PlayerPlaybackPreferences.duoCoverAdaptiveStatusBarKey))
 		#expect(keys.contains(PlayerPlaybackPreferences.coverFollowsControlsKey))
+		#expect(keys.contains(PlayerPlaybackPreferences.innerHidesStatusBarKey))
 		#expect(keys.contains(PlayerPlaybackPreferences.doubleTapSeekKey))
 		#expect(keys.contains(PlayerPlaybackPreferences.doubleTapSecondsKey))
 		#expect(keys.contains(PlayerPlaybackPreferences.seekResistanceKey))

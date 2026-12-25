@@ -36,10 +36,11 @@ struct SettingsCategoryPageTests {
 	@Test func coverPreviewFollowsControlsAndPreservesAdaptiveColor() throws {
 		typealias Prefs = PlayerPlaybackPreferences
 		let defaults = UserDefaults.standard
-		let keys = [Prefs.coverFollowsControlsKey, Prefs.duoCoverAdaptiveStatusBarKey, Prefs.duoCoverPlayerBleedRatioKey]
+		let keys = [Prefs.coverFollowsControlsKey, Prefs.innerHidesStatusBarKey, Prefs.duoCoverAdaptiveStatusBarKey, Prefs.duoCoverPlayerBleedRatioKey]
 		let originals = keys.map { defaults.object(forKey: $0) }
 		defer { for (key, value) in zip(keys, originals) { defaults.set(value, forKey: key) } }
 		defaults.set(false, forKey: Prefs.coverFollowsControlsKey)
+		defaults.set(false, forKey: Prefs.innerHidesStatusBarKey)
 		Prefs.duoCoverAdaptiveStatusBar = true
 		Prefs.duoCoverPlayerMode = .fullWidth
 		let page = DuoCoverPlayerSettingsController(style: .insetGrouped)
@@ -66,10 +67,16 @@ struct SettingsCategoryPageTests {
 		#expect(!adaptive.isEnabled && adaptive.isOn && clock.alpha == 0)
 		preview.sendActions(for: .touchUpInside)
 		#expect(clock.alpha == 1)
+		let inner = try toggle(2)
+		#expect(inner.isEnabled && !inner.isOn)
+		inner.isOn = true
+		inner.sendActions(for: .valueChanged)
+		#expect(defaults.bool(forKey: Prefs.innerHidesStatusBarKey))
 		follow.isOn = false
 		follow.sendActions(for: .valueChanged)
 		let restored = try toggle(1)
 		#expect(restored.isEnabled && restored.isOn)
+		#expect(try toggle(2).isOn)
 	}
 
 	@Test("Quick quality opens the same two video pickers as playback settings")

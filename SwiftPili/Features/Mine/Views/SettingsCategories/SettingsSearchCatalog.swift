@@ -288,7 +288,7 @@ private extension SettingsSearchCatalog {
 			sectionTitleKey: "Feed & Layout",
 			sectionChineseTitle: "首页与封面布局",
 			symbol: "rectangle.inset.filled.and.person.filled",
-			keywords: ["duo", "cover", "fold", "status bar", "side rail", "player", "adaptive", "外屏", "折叠", "状态栏", "播放器", "侧边", "布局", "自适应", "隐藏状态栏", "跟随播放控件", "hide status bar"]
+			keywords: ["duo", "cover", "inner display", "fold", "status bar", "side rail", "player", "adaptive", "外屏", "内屏", "内屏状态栏", "分栏", "折叠", "状态栏", "播放器", "侧边", "布局", "自适应", "隐藏状态栏", "跟随播放控件", "hide status bar"]
 		),
 		SettingsSearchEntry(
 			id: "appearance.homeHero",

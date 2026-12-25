@@ -169,6 +169,7 @@ enum AppConfigurationBackupStore {
 		PlayerPlaybackPreferences.duoCoverPlayerBleedRatioKey,
 		PlayerPlaybackPreferences.duoCoverAdaptiveStatusBarKey,
 		PlayerPlaybackPreferences.coverFollowsControlsKey,
+		PlayerPlaybackPreferences.innerHidesStatusBarKey,
 		PlayerPlaybackPreferences.doubleTapSeekKey,
 		PlayerPlaybackPreferences.doubleTapSecondsKey,
 		PlayerPlaybackPreferences.seekResistanceKey,

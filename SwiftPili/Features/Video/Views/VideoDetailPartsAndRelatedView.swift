@@ -149,6 +149,8 @@ enum VideoDetailLayoutMetrics {
 	static func panelClearance(in host: UIView) -> CGFloat {
 		guard host.usesFoldingDetailLayout, let window = host.window else { return 0 }
 		let rtl = host.effectiveUserInterfaceLayoutDirection == .rightToLeft
+		let statusHidden = DuoAdaptiveStatusBarController.shared.isHidingStatusBar(for: host)
+			|| window.windowScene?.statusBarManager?.isStatusBarHidden == true
 		var regions: [CGRect] = []
 		var trailingBar = false
 		#if canImport(UIKit, _version: 9127.0.85)
@@ -159,11 +161,12 @@ enum VideoDetailLayoutMetrics {
 			regions = host.reservedRegions(kind: .occlusion).filter(\.isActive).map(\.frame)
 		}
 		#endif
-		if let scene = window.windowScene, let frame = scene.statusBarManager?.statusBarFrame {
+		if !statusHidden, let scene = window.windowScene, let frame = scene.statusBarManager?.statusBarFrame {
 			regions.append(host.convert(frame, from: scene.coordinateSpace))
 		}
 		let side = rtl ? window.safeAreaInsets.left : window.safeAreaInsets.right
-		return panelClearance(bounds: host.bounds, rtl: rtl, trailingBar: trailingBar || side > 0, regions: regions)
+		let reservesStatusBar = !statusHidden && (trailingBar || side > 0)
+		return panelClearance(bounds: host.bounds, rtl: rtl, trailingBar: reservesStatusBar, regions: regions)
 	}
 
 	// Keep only the top of the companion panel below the vertical status controls.
