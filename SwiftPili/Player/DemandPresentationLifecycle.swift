@@ -521,6 +521,8 @@ extension LifecycleRecoveryCoordinator {
 		if terminalState.isTerminal {
 			switch event {
 			case .explicitReplay, .teardown: break
+			case .restoreInlineRequested(_, let token):
+				return [.completeAVKitRestore(token: token, success: false)]
 			default: return []
 			}
 		}
@@ -551,7 +553,12 @@ extension LifecycleRecoveryCoordinator {
 			return []
 
 		case let .didEnterBackground(configuration, observedPiPLease, fence, wantsPlaying):
-			return reduceDidEnterBackground(
+			var effects: [DemandPresentationEffect] = []
+			if case .restoringInline(let transaction) = presentationPhase,
+			   !transaction.avKitCompletionSent, let token = transaction.completionToken {
+				effects.append(.completeAVKitRestore(token: token, success: false))
+			}
+			return effects + reduceDidEnterBackground(
 				configuration: configuration,
 				observedPiPLease: observedPiPLease,
 				fence: fence,
@@ -660,12 +667,14 @@ extension LifecycleRecoveryCoordinator {
 			return reduceInlineAttached(fence)
 
 		case .inlineDetached(let fence):
-			guard acceptsPresentationEvent(fence) else { return [] }
+			guard acceptsExactRenderPresentationEvent(fence) else { return [] }
 			switch presentationPhase {
 			case .warmSuspendingForAudioOnly(var state), .warmSuspended(var state):
-				guard fence.renderGeneration == state.fence.renderGeneration else { return [] }
 				state.inlineAttached = false
 				setWarmPhase(state)
+			case .restoringInline(var transaction):
+				transaction.inlineAttached = false
+				presentationPhase = .restoringInline(transaction)
 			default:
 				break
 			}
@@ -851,7 +860,7 @@ extension LifecycleRecoveryCoordinator {
 			case .pipStopping(let transaction):
 				guard !transaction.nativeDidStop else { return [] }
 				return completeStoppedPiP(stopFence)
-			case .pipActive:
+			case .pipActive, .pipStarting:
 				return completeStoppedPiP(stopFence)
 			default:
 				return []
@@ -978,12 +987,6 @@ extension LifecycleRecoveryCoordinator {
 				presentationPhase = .pipActive(fence)
 				return []
 			}
-			if configuration.mode == .pictureInPicture,
-			   case .pipActive(let current) = presentationPhase,
-			   current.hasSameResourceAuthority(as: fence) {
-				presentationPhase = .pipActive(current)
-				return []
-			}
 			if nativePiPStartPending {
 				presentationPhase = .pipStarting(fence)
 				return []
@@ -1031,6 +1034,10 @@ extension LifecycleRecoveryCoordinator {
 				presentationPhase = .pipActive(fence)
 			}
 			return []
+		case .restoringInline(let transaction) where !transaction.inlineAttached:
+			return [.attachInline(transaction.fence)]
+		case .inlineAttachPending(let pending):
+			return [.attachInline(pending)]
 		case .pausedInline:
 			presentationPhase = .pausedInline(fence)
 			return [.attachPausedInline(fence)]
@@ -1110,6 +1117,8 @@ extension LifecycleRecoveryCoordinator {
 			return []
 		}
 		guard !state.shouldResumePlayback else { return [] }
+		state.fence.userWantsPlaying = fence.userWantsPlaying
+		state.fence.playbackSuppressed = fence.playbackSuppressed
 		state.shouldResumePlayback = true
 		state.explicitPlayRequested = true
 		if presentationApplicationPhase == .background || state.videoFailure != nil {
@@ -1139,12 +1148,12 @@ extension LifecycleRecoveryCoordinator {
 	private mutating func reduceInlineAttached(
 		_ fence: DemandPresentationFence
 	) -> [DemandPresentationEffect] {
-		guard acceptsPresentationEvent(fence) else { return [] }
+		guard acceptsExactRenderPresentationEvent(fence) else { return [] }
 		switch presentationPhase {
 		case .warmSuspendingForAudioOnly(var state), .warmSuspended(var state):
-			guard fence.renderGeneration == state.fence.renderGeneration else { return [] }
 			if case .warmSuspended = presentationPhase,
 			   presentationApplicationPhase == .active,
+			   state.shouldResumePlayback,
 			   state.isPrepared,
 			   let token = state.token {
 				return resumeWarmVideoLane(
@@ -1179,9 +1188,9 @@ extension LifecycleRecoveryCoordinator {
 		case .pausedInline:
 			presentationPhase = .pausedInline(fence)
 			return []
-		case .inlineAttachPending, .inlineAttachedUnproven:
+		case .inlineAttachPending:
 			presentationPhase = .inlineAttachedUnproven(fence)
-			return []
+			return [.restoreInlinePresentation(fence)]
 		default:
 			return []
 		}
@@ -1191,7 +1200,9 @@ extension LifecycleRecoveryCoordinator {
 		fence: DemandPresentationFence,
 		completionToken: UInt64
 	) -> [DemandPresentationEffect] {
-		guard acceptsPresentationEvent(fence) else { return [] }
+		guard acceptsPresentationEvent(fence) else {
+			return [.completeAVKitRestore(token: completionToken, success: false)]
+		}
 		switch presentationPhase {
 		case .pipActive, .pipStopping:
 			presentationPhase = .restoringInline(DemandInlineRestoreTransaction(
@@ -1206,32 +1217,26 @@ extension LifecycleRecoveryCoordinator {
 				nativeDidStop: true
 			))
 			return [.attachInline(fence)]
-		case .inlineAttachPending:
+		case .inlineAttachPending(let pending):
 			presentationPhase = .restoringInline(DemandInlineRestoreTransaction(
-				fence: fence,
+				fence: pending,
 				completionToken: completionToken,
 				nativeDidStop: true
 			))
 			return []
-		case .inlineAttachedUnproven:
-			presentationPhase = .inlineAttachedUnproven(fence)
-			return [
-				.completeAVKitRestore(token: completionToken, success: true),
-				.restoreInlinePresentation(fence),
-			]
+		case .inlineAttachedUnproven, .inlineVisible:
+			// The native stop already attached and started restoring this surface.
+			return [.completeAVKitRestore(token: completionToken, success: true)]
 		case .restoringInline(var transaction):
-			if transaction.completionToken == nil {
-				transaction.completionToken = completionToken
+			if transaction.inlineAttached {
+				return [.completeAVKitRestore(token: completionToken, success: true)]
 			}
-			guard !transaction.avKitCompletionSent,
-				  transaction.inlineAttached,
-				  let token = transaction.completionToken else {
-				presentationPhase = .restoringInline(transaction)
-				return []
+			guard transaction.completionToken == nil else {
+				return [.completeAVKitRestore(token: completionToken, success: false)]
 			}
-			transaction.avKitCompletionSent = true
+			transaction.completionToken = completionToken
 			presentationPhase = .restoringInline(transaction)
-			return [.completeAVKitRestore(token: token, success: true)]
+			return []
 		default:
 			return [.completeAVKitRestore(token: completionToken, success: false)]
 		}

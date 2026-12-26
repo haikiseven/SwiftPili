@@ -194,6 +194,7 @@ final class DanmakuRenderController: DanmakuTimelineSink {
 			retarget(next)
 			return false
 		}
+		let motionChanged = appliedViewport.width != size.width || metrics.scrollLifetime != next.scrollLifetime
 		appliedViewport = size
 		self.presentation = presentation
 		CATransaction.begin()
@@ -203,7 +204,7 @@ final class DanmakuRenderController: DanmakuTimelineSink {
 		if !force, !presentationChanged {
 			DanmakuTapCoordinator.shared.dismissIfBound(to: self, allowPlaybackResume: false)
 			retarget(next)
-			repositionLiveLanedBullets()
+			repositionLiveLanedBullets(motionChanged: motionChanged)
 			return false
 		}
 		DanmakuTapCoordinator.shared.dismissIfBound(to: self, allowPlaybackResume: false)
@@ -745,7 +746,7 @@ extension DanmakuRenderController {
 		}
 	}
 
-	private func repositionLiveLanedBullets() {
+	private func repositionLiveLanedBullets(motionChanged: Bool) {
 		guard !live.isEmpty else { return }
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
@@ -763,10 +764,12 @@ extension DanmakuRenderController {
 				? metrics.scrollLifetime
 				: metrics.fixedLifetime
 			let centerY = CGFloat((band.top + band.bottom) / 2)
+			guard motionChanged || bullet.layer.position.y != centerY else { continue }
 			bullet.layer.position = CGPoint(
 				x: Self.initialX(kind: bullet.kind, width: bullet.bulletWidth, bounds: container.bounds),
 				y: centerY
 			)
+			guard bullet.kind == .scroll || bullet.kind == .reverse else { continue }
 			bullet.layer.removeAnimation(forKey: "danmaku")
 			attachMotion(
 				bullet.layer,

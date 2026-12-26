@@ -246,6 +246,24 @@ struct DanmakuTapAndFilterTests {
 
 	// MARK: - Danmaku Pause Re-Query Coordinates, Validation & Filtering
 
+	@MainActor @Test func heightOnlyResizeKeepsUnchangedScrollAnimation() async throws {
+		let controller = Self.makeController(image: try Self.makeDummyImage())
+		defer { controller.teardown() }
+		let prefs = DanmakuRenderPreferences(opacity: 1, fontScale: 1, scrollLifetime: 8, displayArea: 1,
+											 showsScroll: true, showsTop: true, showsBottom: true, avoidsOverlap: false)
+		controller.applyTiming(.init(speed: 0, timeOffset: 12, beginTime: 0), mediaTime: 12)
+		controller.admit([DanmakuElem(id: 1, progress: 10, mode: 1, fontSize: 25, color: 0xFFFFFF,
+									  midHash: "sender", content: "Moving", idStr: "1")], laneHeight: 24)
+		await Self.waitUntil { controller.liveBulletCount == 1 }
+		let layer = try #require(controller.container.sublayers?.first { $0.animation(forKey: "danmaku") != nil })
+		let animation = try #require(layer.animation(forKey: "danmaku"))
+		controller.resize(viewport: .init(width: 400, height: 220), presentation: .inline, preferences: prefs)
+		#expect(layer.animation(forKey: "danmaku") === animation)
+		controller.resize(viewport: .init(width: 470, height: 220), presentation: .inline, preferences: prefs)
+		#expect(layer.animation(forKey: "danmaku") !== animation)
+		#expect(controller.liveBulletCount == 1)
+	}
+
 	@Test("currentHitRect(forIdentityKey:) tracks paused scroll position after 280ms delay and returns nil off-screen")
 	@MainActor
 	func pausedCoordinateRequeryMatchesScrolledPosition() async throws {

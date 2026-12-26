@@ -45,6 +45,7 @@ extension PlayerViewModel {
 		if usesDemandPresentationContinuity {
 			backend.noteDemandPiPEnvironmentWillResignActive()
 			lifecycleRecoveryTask?.cancel()
+			demandContinuationOperationRunner?.cancelCurrent()
 			let preservesCurrentProof = lifecycleRecovery
 				.preservesPresentationLivenessAcrossEnvironmentChange
 			let epoch = lifecycleRecovery.beginDemandPresentationEpoch()
@@ -117,8 +118,8 @@ extension PlayerViewModel {
 
 	func synchronizeForegroundEnvironment() {
 		backgroundExecution.end(reason: "foreground")
-		handleNativeAudioOutputChange()
 		let isActive = UIApplication.shared.applicationState == .active
+		handleNativeAudioOutputChange(onActivation: isActive)
 		if isActive {
 			lifecycleRecovery.presentationApplicationPhase = .active
 		}
@@ -173,12 +174,19 @@ extension PlayerViewModel {
 			}
 			dispatchDemandPresentation(.didBecomeActive(fence: fence))
 			if destination == .preservedPiP {
-				dispatchDemandPresentation(.pipPresentationNeedsReconcile(
-					fence: fence
-				))
+				if backend.hasObservedPiPLease {
+					dispatchDemandPresentation(.pipPresentationNeedsReconcile(fence: fence))
+				} else {
+					handleDemandPiPNativeTransition(.init(
+						event: .didStop, bindingGeneration: fence.pipBindingGeneration
+					))
+				}
 			}
 			backend.refreshDemandPresentationImageHold()
 			updateDemandVideoLivenessContext()
+			if destination == .reservedNewInline || destination == .preservedPiP {
+				checkRestoredVideo(after: fence)
+			}
 			return
 		}
 		let retainedHealth = backend.retainedPipelineHealth
@@ -203,6 +211,53 @@ extension PlayerViewModel {
 		scheduleLifecycleRecovery(action)
 		reconcileAmbientStoryboard()
 		updateDemandVideoLivenessContext()
+	}
+
+	private func checkRestoredVideo(after fence: DemandPresentationFence) {
+		lifecycleRecoveryTask?.cancel()
+		guard playbackIntent == .playing, canAutoRevive, hasRenderedFirstFrame else { return }
+		lifecycleRecoveryTask = Task { @MainActor [weak self] in
+			try? await Task.sleep(for: .seconds(DemandPresentationProgressPolicy.freshnessWindowSeconds))
+			guard !Task.isCancelled, let self, self.awaitingRestoredVideo(after: fence) else { return }
+			self.hideControlsTask?.cancel()
+			self.showControls = true
+			// Allow both the warm preparation and its direct decode rescue to finish.
+			try? await Task.sleep(for: .seconds(10))
+			guard !Task.isCancelled, self.awaitingRestoredVideo(after: fence) else { return }
+			PlayerLog.log("[Lifecycle] no inline frame after activation epoch=\(fence.lifecycleEpoch)")
+			switch self.admitRecovery(trigger: .runtimeFault, position: self.clampedDecoderRecoveryPosition) {
+			case .admitted:
+				self.demandContinuationOperationRunner?.cancelCurrent()
+				self.terminalOpenFailure = true
+				self.isBuffering = true
+			case .coalesced:
+				break
+			case .rejected(let reason) where reason.endsAutomaticRecovery:
+				self.settleTerminalFailure(.init(message: String(localized: "Video decoder failed. Tap Retry.")))
+			case .rejected:
+				break
+			}
+		}
+	}
+
+	private func awaitingRestoredVideo(after fence: DemandPresentationFence) -> Bool {
+		guard UIApplication.shared.applicationState == .active, playbackIntent == .playing, canAutoRevive,
+			  !isSeekInFlight, !streamRecoveryOwnsWork, !cdnSwitchInFlight, !terminalOpenFailure,
+			  !backend.hasObservedPiPLease, backend.isReadyToPlay, !demandPresentationLiveness.hasCurrentProof,
+			  acceptsCurrentDemandPresentationFence(fence),
+			  let current = lifecycleRecovery.presentationPhase.fence,
+			  current.hasSameContinuityAuthority(as: fence),
+			  let surface = renderAttachment?.presentationSnapshot,
+			  surface.isAttached, surface.isVisible, surface.boundsUsable,
+			  surface.renderGeneration == playerGeneration else { return false }
+		switch lifecycleRecovery.presentationPhase {
+		case .warmSuspendingForAudioOnly(let state), .warmSuspended(let state):
+			return state.shouldResumePlayback && state.videoFailure == nil
+		case .inlineAttachPending, .inlineAttachedUnproven:
+			return current.renderGeneration == playerGeneration && backend.demandPresentationHealth != .missingSurface
+		default:
+			return false
+		}
 	}
 
 	private func scheduleLifecycleRecovery(_ action: LifecycleRecoveryCoordinator.Action) {

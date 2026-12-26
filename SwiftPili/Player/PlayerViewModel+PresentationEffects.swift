@@ -145,6 +145,11 @@ extension PlayerViewModel {
 			guard proof.fence.sessionGeneration
 					== backend.demandPresentationSessionGeneration,
 				  proof.fence.renderGeneration == playerGeneration else { return }
+			if let task = lifecycleRecoveryTask {
+				task.cancel()
+				lifecycleRecoveryTask = nil
+				if showControls { scheduleHideControls() }
+			}
 			decoderSessionSuspect = false
 			needsInlineSurfaceRebuild = false
 			isBuffering = false

@@ -117,9 +117,12 @@ extension PlayerViewModel {
 						let readyBackendGeneration = self.backend.runtimeGeneration
 						let readyOwnerKey = self.ownerKey
 						let readyOwnerLeaseGeneration = self.ownerLeaseGeneration
+						let readySeekSerial = self.danmakuSeekRequestSerial
 						PlayerLog.log("[Player] readyToPlay: seeking to saved position → \(String(format: "%.1f", t))s")
 						Task { @MainActor [weak self] in
 							guard let self,
+								  self.danmakuSeekRequestSerial == readySeekSerial,
+								  !self.currentPlaybackTerminalState.isTerminal,
 								  self.backend.runtimeGeneration == readyBackendGeneration,
 								  self.ownerKey == readyOwnerKey,
 								  self.ownerLeaseGeneration == readyOwnerLeaseGeneration else {
@@ -209,6 +212,7 @@ extension PlayerViewModel {
 				self.admitNaturalPlaybackEnd()
 
 			case .error(let error):
+				guard !self.playbackEnded else { return }
 				if let engine = error as? MediaEngineError,
 				   case .unsupportedLiveSource(let source, let ownerGeneration, _) = engine {
 					guard source.ownerLease == self.currentOwnerLease,
@@ -284,7 +288,7 @@ extension PlayerViewModel {
 		}
 
 		backend.onTickWithGeneration = { [weak self] currentTime, totalTime, generation, traceToken in
-			guard let self, self.reversePlayback == nil else { return }
+			guard let self, self.reversePlayback == nil, !self.playbackEnded else { return }
 			guard ObjectIdentifier(self.backend) == callbackBackendIdentity,
 				  generation == self.backend.runtimeGeneration else { return }
 			if self.streamRecoveryOwnsWork, self.streamRecovery?.requestID == nil { return }
@@ -396,7 +400,7 @@ extension PlayerViewModel {
 							self.lastEnhancementTelemetryRefresh = now
 							self.refreshVideoEnhancementTelemetry()
 						}
-					} else if self.cachedResolutionSize == nil,
+					} else if self.cachedResolutionSize == .zero,
 							  let size = self.backend.videoTracks().first?.naturalSize,
 							  size.width > 0, size.height > 0 {
 						self.applyVideoGeometry(size)

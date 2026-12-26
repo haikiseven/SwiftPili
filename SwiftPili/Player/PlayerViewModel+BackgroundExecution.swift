@@ -74,16 +74,27 @@ extension PlayerViewModel {
 		}
 	}
 
-	func handleNativeAudioOutputChange() {
-		let availability = backend.audioOutputAvailability
-		if availability == .available { return }
-		guard availability == .unavailable, playbackIntent == .playing,
+	private func needsAudioRepair(onActivation: Bool) -> Bool {
+		switch backend.audioOutputAvailability {
+		case .unavailable:
+			return true
+		case .stopped:
+			return onActivation && usesDemandPresentationContinuity && backend.isReadyToPlay && backend.isPlaying
+		case .available, .pending, .fillOnly:
+			return false
+		}
+	}
+
+	func handleNativeAudioOutputChange(onActivation: Bool = false) {
+		guard needsAudioRepair(onActivation: onActivation), playbackIntent == .playing,
 			  !audioSessionPolicy.interrupted, !audioSessionPolicy.requiresUserPlay,
 			  mediaResetRecovery.request == nil, !invalidatedBackendResources,
 			  !currentPlaybackTerminalState.isTerminal, !terminalOpenFailure,
 			  !isSeekInFlight, streamRecoveryMayRun, let owner = currentOwnerLease else { return }
 		let attempt = NativeAudioRepairAttempt(owner: owner, backend: ObjectIdentifier(backend),
 			generation: backend.runtimeGeneration, load: loadGeneration)
+		// A repair attempted while locked may not have produced a single audio tick.
+		if onActivation { nativeAudioRepairAttempt = nil }
 		guard nativeAudioRepairAttempt != attempt else { return }
 		beginBackgroundPlaybackRestoration(reason: "native-output-loss")
 		Task { @MainActor [weak self] in
@@ -97,7 +108,7 @@ extension PlayerViewModel {
 				  self.mediaResetRecovery.request == nil, !self.invalidatedBackendResources,
 				  !self.currentPlaybackTerminalState.isTerminal, !self.terminalOpenFailure,
 				  !self.isSeekInFlight, self.streamRecoveryMayRun,
-				  self.backend.audioOutputAvailability == .unavailable else { return }
+				  self.needsAudioRepair(onActivation: onActivation && UIApplication.shared.applicationState == .active) else { return }
 			self.nativeAudioRepairAttempt = attempt
 			self.audioSessionPolicy.requireActivation()
 			guard self.authorizeAudioPlayback() else { return }

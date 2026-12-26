@@ -4,6 +4,35 @@ import UIKit
 
 @MainActor
 struct PlayerBottomChromeTests {
+	@Test func hiddenControlsIgnoreAlreadyQueuedStripAndResizeWork() async throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		window.rootViewController = UIViewController()
+		window.isHidden = false
+		let controls = PlayerControlsContainer(frame: window.bounds)
+		window.rootViewController?.view.addSubview(controls)
+		defer {
+			controls.reset()
+			window.isHidden = true
+		}
+		let player = PlayerViewModel.shared
+		var refreshes = 0
+		let input = SeekStripRuntime.Lifecycle(
+			runtime: controls.seekRuntime, player: player, energyEnabled: false, mounted: true,
+			clock: .init(player: player, active: false, seeking: false, scale: 2),
+			refresh: { refreshes += 1 }
+		)
+		controls.bottom.mount.bind(input, to: controls.bottom)
+		controls.setControlsVisible(false)
+		controls.bottom.mount.resize(390)
+		for _ in 0..<10 { await Task.yield() }
+		#expect(refreshes == 0)
+		controls.setControlsVisible(true)
+		controls.bottom.mount.bind(input, to: controls.bottom)
+		for _ in 0..<30 where refreshes == 0 { await Task.yield() }
+		#expect(refreshes == 1)
+	}
+
 	@Test func onlyFullscreenTransportReservesAStripForMediaOrLoadingCapsule() {
 		func layout(transport: Bool = true, fullscreen: Bool = true, seekable: Bool = true,
 					owner: Bool = true, url: Bool = true, capsule: Bool = false) -> PlayerBottomChromeLayout? {

@@ -458,6 +458,13 @@ final class VLCPlayerBackend: PlayerBackend {
 		player.pause()
 	}
 
+	func finishPlayback() {
+		pendingSeekTarget = nil
+		settlePendingSeek(false, reason: "seek bar reached end")
+		if isReadyToPlay { pause() } else { stop() }
+		onStateChanged?(.playedToTheEnd)
+	}
+
 	func seek(to time: TimeInterval, completion: (@MainActor @Sendable (Bool) -> Void)?) {
 		PlayerLog.log("[VLC] seek(to: \(String(format: "%.1f", time))) called, state=\(player.state)")
 		settlePendingSeek(false, reason: "superseded by seek()")

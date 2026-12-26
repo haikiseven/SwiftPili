@@ -80,6 +80,40 @@ extension PlayerViewModel {
 		)
 	}
 
+	private func prepareUserSeek() {
+		pendingHistoryResumeNotice = nil
+		pendingPartLocationNotice = nil
+		dismissNoticeBanner(onlyIfResume: true)
+		retireCDNSwitchForNewIntent()
+		if let recoveryCover { clearRecoveryCover(matching: recoveryCover.identity) }
+	}
+
+	func commitBarSeek(to target: TimeInterval) {
+		guard mode.isSeekable, currentURL != nil, duration.isFinite, duration > 0,
+			  target.isFinite, unavailability == nil else { return }
+		guard target >= duration else {
+			seek(to: target)
+			return
+		}
+		// At the endpoint there is no remaining media to prime.
+		guard currentPlaybackTerminalState == .active, !terminalOpenFailure else { return }
+		danmakuSeekRequestSerial &+= 1
+		activeSeekToken?.settle(.handedOff)
+		activeSeekToken = nil
+		reopenSeekTask?.cancel()
+		reopenSeekTask = nil
+		stopReversePlayback()
+		surfaceStill.reset()
+		prepareUserSeek()
+		resumeAtTime = nil
+		resumeIsFromHistory = false
+		lastSeekRequest = nil
+		durableResumeTarget = nil
+		settledSeekDisplaySample = nil
+		setMute(.seekTravel, false)
+		backend.finishPlayback()
+	}
+
 	func seek(
 		to requestedTime: TimeInterval,
 		isRestore: Bool = false,
@@ -101,16 +135,7 @@ extension PlayerViewModel {
 			playbackIntent = .playing
 		}
 		let replacesStreamRecovery = !isRestore && streamRecoveryOwnsWork
-		if !isRestore {
-			pendingHistoryResumeNotice = nil
-			pendingPartLocationNotice = nil
-			dismissNoticeBanner(onlyIfResume: true)
-			retireStreamRecovery(reason: "seek")
-			retireCDNSwitchForNewIntent()
-		}
-		if !isRestore, let recoveryCover {
-			clearRecoveryCover(matching: recoveryCover.identity)
-		}
+		if !isRestore { prepareUserSeek() }
 		danmakuSeekRequestSerial &+= 1
 		let danmakuRequestSerial = danmakuSeekRequestSerial
 		resetMultiConnectionRate()

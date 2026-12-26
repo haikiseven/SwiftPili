@@ -5,6 +5,17 @@ import UIKit
 
 @Suite("In-video Interactive Polls & Ratings")
 struct DanmakuCommandCardTests {
+	@MainActor @Test func emptyCardStoreDoesNotSubscribeToPlaybackTime() {
+		let store = PlayerCommandCardStore(dependencies: .init(isEnabled: { true }))
+		var reads = 0
+		func time() -> TimeInterval {
+			reads += 1
+			return 10
+		}
+		let current = store.activeCard(at: time())
+		#expect(current == nil && reads == 0)
+	}
+
 	private static func encodeVarint(_ value: UInt64) -> Data {
 		var out = Data()
 		var n = value
@@ -232,7 +243,23 @@ struct DanmakuCommandCardTests {
 		#expect(store.activeCard(at: 37.0) == nil)
 	}
 
-	@Test("Overlay layout picks compact pill on small inline (<300pt) and full card on iPad stage & fullscreen")
+	@MainActor @Test func unrelatedPreferenceNotificationDoesNotInvalidateOrDuplicateFetch() {
+		let box = SubmissionBox()
+		let store = PlayerCommandCardStore(dependencies: .init(
+			fetchMetadata: { _, _ in
+				box.submittedVotes.append((0, 0, 0, 0))
+				return DanmakuMetadata(state: 0, pageSeconds: nil, totalSegments: nil, specialURLs: [], commandCards: [])
+			},
+			isEnabled: { true }
+		))
+		store.prepare(aid: 100, cid: 200, waitForDanmakuMetadata: true)
+		let revBefore = store.preferenceRevision
+		store.notePreferenceChanged()
+		#expect(store.preferenceRevision == revBefore)
+		#expect(box.submittedVotes.isEmpty)
+	}
+
+	@Test("Overlay layout uses compact top-right pill across all viewports and yields when controls are visible")
 	func overlayLayoutAdaptsAcrossViewports() {
 		let insets = PlayerChromeInsets(top: 0, bottom: 0, horizontal: 0)
 		let phoneInline = CommandCardOverlayLayout.resolve(
@@ -247,8 +274,10 @@ struct DanmakuCommandCardTests {
 			chromeInsets: insets
 		)
 		#expect(phoneInline.isCompactPill == true)
+		#expect(!phoneInline.isHiddenForControls)
+		#expect(phoneInline.topPadding == 10)
 
-		let padStage = CommandCardOverlayLayout.resolve(
+		let padStageWithControls = CommandCardOverlayLayout.resolve(
 			viewportSize: CGSize(width: 744, height: 418),
 			isFullscreen: false,
 			isPortraitImmersive: false,
@@ -259,22 +288,51 @@ struct DanmakuCommandCardTests {
 			hasDualSubtitle: false,
 			chromeInsets: insets
 		)
-		#expect(padStage.isCompactPill == false)
-		#expect(padStage.bottomPadding >= 96)
+		#expect(padStageWithControls.isCompactPill == true)
+		#expect(padStageWithControls.isHiddenForControls == true)
 
 		let landscapeFullscreen = CommandCardOverlayLayout.resolve(
 			viewportSize: CGSize(width: 852, height: 393),
 			isFullscreen: true,
 			isPortraitImmersive: false,
 			portraitPureViewEnabled: false,
-			showControls: true,
+			showControls: false,
 			isPlaybackEnded: false,
 			hasActiveSubtitle: true,
 			hasDualSubtitle: true,
 			chromeInsets: PlayerChromeInsets(top: 0, bottom: 21, horizontal: 44)
 		)
-		#expect(landscapeFullscreen.isCompactPill == false)
-		#expect(landscapeFullscreen.leadingPadding >= 56)
-		#expect(landscapeFullscreen.bottomPadding >= 190)
+		#expect(landscapeFullscreen.isCompactPill == true)
+		#expect(!landscapeFullscreen.isHiddenForControls)
+		#expect(landscapeFullscreen.trailingPadding >= 56)
+		#expect(landscapeFullscreen.topPadding == 16)
+
+		let landscapeWithControls = CommandCardOverlayLayout.resolve(
+			viewportSize: CGSize(width: 852, height: 393),
+			isFullscreen: true,
+			isPortraitImmersive: false,
+			portraitPureViewEnabled: false,
+			showControls: true,
+			isPlaybackEnded: false,
+			hasActiveSubtitle: false,
+			hasDualSubtitle: false,
+			chromeInsets: PlayerChromeInsets(top: 0, bottom: 21, horizontal: 44)
+		)
+		#expect(landscapeWithControls.isHiddenForControls == true)
+
+		let portraitImmersive = CommandCardOverlayLayout.resolve(
+			viewportSize: CGSize(width: 393, height: 852),
+			isFullscreen: false,
+			isPortraitImmersive: true,
+			portraitPureViewEnabled: false,
+			showControls: true,
+			isPlaybackEnded: false,
+			hasActiveSubtitle: false,
+			hasDualSubtitle: false,
+			chromeInsets: PlayerChromeInsets(top: 59, bottom: 34, horizontal: 0)
+		)
+		#expect(portraitImmersive.isCompactPill == true)
+		#expect(!portraitImmersive.isHiddenForControls)
+		#expect(portraitImmersive.topPadding == 117)
 	}
 }

@@ -220,7 +220,7 @@ final class PlayerGestureDisplay {
 
 	func scrub(fraction: Double, duration: TimeInterval) {
 		if !isSeeking { isSeeking = true }
-		seekValue = fraction * max(duration, 1)
+		seekValue = fraction * max(duration, 0)
 	}
 
 	func commitSeek(_ commit: (TimeInterval) -> Void) {

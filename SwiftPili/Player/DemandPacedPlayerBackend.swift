@@ -672,6 +672,19 @@ final class DemandPacedPlayerBackend: PlayerBackend {
 		isPlaying = false
 	}
 
+	func finishPlayback() {
+		guard parkedTicket == nil else { return }
+		guard isReadyToPlay else {
+			stop()
+			onStateChanged?(.playedToTheEnd)
+			return
+		}
+		wantsPlaybackWhenReady = false
+		invalidateSeekCoordinator()
+		if session.isSeekInFlight { session.pause() }
+		session.emitEndedIfNeeded()
+	}
+
 	func seek(to time: TimeInterval, completion: (@MainActor @Sendable (Bool) -> Void)?) {
 		guard parkedTicket == nil else {
 			PlayerLog.log("[PathA] seek ignored while session is parked")

@@ -328,6 +328,7 @@ extension PlayerViewModel {
 				guard let self, let attachment,
 					  self.renderAttachment === attachment,
 					  self.renderAttachmentSurfaceLease == surfaceLease,
+					  attachment.presentationSnapshot.renderGeneration == targetGeneration,
 					  self.isCurrentOwner(surfaceLease.ownerLease) else { return }
 				if targetGeneration != self.playerGeneration {
 					if let generationReason {

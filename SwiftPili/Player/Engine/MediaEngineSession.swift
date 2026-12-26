@@ -1485,7 +1485,7 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 	}
 
 	func setAudioVolume(_ volume: Float) {
-		audioRender.volume = max(0, min(volume, 1))
+		audioRender.volume = max(0, min(volume, 2))
 	}
 
 	func setAudioMuted(_ muted: Bool) {

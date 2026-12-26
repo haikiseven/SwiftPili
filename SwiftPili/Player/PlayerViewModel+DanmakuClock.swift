@@ -190,8 +190,13 @@ extension PlayerViewModel {
 	private func wireDanmakuMetadataCallbacks(_ store: DanmakuSegmentStore) {
 		store.onSegmentsLoaded = { [weak self, weak store] in
 			guard let self, let store, self.danmakuStore === store,
-				  self.danmakuSessionLedger.liveSession(for: self.currentCid)?.oid == store.oid,
+				  let cid = self.currentCid, self.danmakuSessionLedger.liveSession(for: cid)?.oid == store.oid,
 				  self.danmakuCanDoVisibleWork else { return }
+			if PlayerStagePreferences.shared.snapshot.highEnergy {
+				PlayerHighEnergyStore.shared.syncDanmakuFallback(
+					aid: self.currentAid ?? 0, cid: cid, danmakuStore: store, duration: self.duration
+				)
+			}
 			let position = self.pausedPinnedDanmakuTime ?? self.danmakuTransportTime
 			self.danmakuAdmittedUntil = position - Self.danmakuVisibleLookback()
 			self.noteDanmakuClock(position)

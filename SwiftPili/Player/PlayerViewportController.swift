@@ -12,6 +12,7 @@ final class PlayerViewportController: UIViewController {
 		let overlays: PlayerStageController.Overlays
 		let layout: PlayerViewportController.Layout
 		let collapsed: Bool
+		let compactInline: Bool
 		let ownsTouch: Bool
 		let accessories: PlayerStageAccessories
 		let interaction: PlayerInteractionMount
@@ -24,6 +25,7 @@ final class PlayerViewportController: UIViewController {
 			 allocatedInlineSize: CGSize?, ownsTouch: Bool,
 			 accessories: PlayerStageAccessories, interaction: PlayerInteractionMount, motion: AppMotionPreferences) {
 			collapsed = Layout.isCollapsed(allocatedInlineSize)
+			compactInline = PlayerViewportController.isCompactInlineHeight(allocatedInlineSize?.height)
 			self.ownsTouch = ownsTouch
 			self.motion = motion
 			preferences = .current()
@@ -39,9 +41,24 @@ final class PlayerViewportController: UIViewController {
 	}
 
 	private var lastAppliedCollapsed: Bool?
+	private var lastAppliedCompactInline: Bool?
 
 	func canApplyGeometryOnly(for configuration: Configuration) -> Bool {
-		needsDetach && lastAppliedCollapsed == configuration.collapsed
+		needsDetach && lastAppliedCollapsed == configuration.collapsed && lastAppliedCompactInline == configuration.compactInline
+	}
+
+	func canTrackInlineGeometry(collapsed: Bool, viewportHeight: CGFloat) -> Bool {
+		let isCompact = Self.isCompactInlineHeight(viewportHeight)
+		return needsDetach && lastAppliedCollapsed == collapsed && lastAppliedCompactInline == isCompact
+	}
+
+	private static func isCompactInlineHeight(_ height: CGFloat?) -> Bool {
+		guard let height, height > 0 else { return false }
+		return height < 250
+	}
+
+	func applyInlineGeometry(_ nextLayout: Layout) {
+		updateLayout(nextLayout, animated: false)
 	}
 
 	func applyGeometryOnly(_ configuration: Configuration) {
@@ -56,6 +73,7 @@ final class PlayerViewportController: UIViewController {
 			   animated: Bool, disablesAnimations: Bool) {
 		needsDetach = true
 		lastAppliedCollapsed = configuration.collapsed
+		lastAppliedCompactInline = configuration.compactInline
 		let active = configuration.input.active && !configuration.collapsed
 		view.isUserInteractionEnabled = active
 		view.alpha = configuration.collapsed ? 0 : 1

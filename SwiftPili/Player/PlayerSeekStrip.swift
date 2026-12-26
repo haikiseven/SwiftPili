@@ -697,9 +697,8 @@ extension SeekStripRuntime {
 
 		private func finishScrub(from source: PlayerBarScrub.Source?) {
 			let current = scrubSource
-			let ended = runtime.scrub.finish(from: source, current: current, display: gestureDisplay) {
-				player.seek(to: $0)
-			}
+			let ended = runtime.scrub.finish(from: source, current: current, display: gestureDisplay,
+											seek: player.commitBarSeek)
 			if ended && source == current { player.scheduleHideControls() }
 		}
 
@@ -900,8 +899,10 @@ final class SeekStripMount {
 	private var active: SeekStripRuntime.Lifecycle?
 	private var revision = 0
 	private let metadataBinder = ObservationBinder<Void>()
+	private var suspended = false
 
 	func bind(_ input: SeekStripRuntime.Lifecycle, to host: UIView) {
+		suspended = false
 		self.host = host
 		self.input = input
 		schedule()
@@ -919,6 +920,12 @@ final class SeekStripMount {
 		schedule()
 	}
 
+	func suspend() {
+		suspended = true
+		revision &+= 1
+		metadataBinder.stop()
+	}
+
 	func schedule() {
 		revision &+= 1
 		let token = revision
@@ -930,11 +937,12 @@ final class SeekStripMount {
 				active = nil
 				return
 			}
+			guard !suspended else { return }
 			if let previous = active, previous.runtime !== input.runtime, previous.runtime.mountID == id {
 				previous.stop()
 			}
-			let needsObservation = active?.player !== input.player || active?.energyEnabled != input.energyEnabled
-				|| active?.runtime !== input.runtime
+			let needsObservation = !metadataBinder.isActive || active?.player !== input.player
+				|| active?.energyEnabled != input.energyEnabled || active?.runtime !== input.runtime
 			input.runtime.mountID = id
 			active = input
 			input.start(width: width)
@@ -948,9 +956,16 @@ final class SeekStripMount {
 			_ = SeekStripSponsorBuilder.cacheKey(for: input.player)
 			if input.energyEnabled { input.runtime.observeCurve(for: input.player) }
 		} apply: { [weak self] _, previous in
-			guard previous != nil, let self, self.host?.window != nil,
+			guard let self, self.host?.window != nil,
 				  let current = self.input, current.mounted, current.runtime.mountID == self.id else { return }
-			self.schedule()
+			if current.energyEnabled, let cid = current.player.currentCid {
+				// A segment can arrive before the server reports that no curve is available.
+				PlayerHighEnergyStore.shared.syncDanmakuFallback(
+					aid: current.player.currentAid ?? 0, cid: cid,
+					danmakuStore: current.player.danmakuStore, duration: current.player.duration
+				)
+			}
+			if previous != nil { self.schedule() }
 		}
 	}
 }
@@ -985,7 +1000,6 @@ final class SeekStripRuntime {
 	@ObservationIgnored private var clock: Task<Void, Never>?
 	@ObservationIgnored private var interval: TimeInterval?
 	@ObservationIgnored private var collapse: Task<Void, Never>?
-	@ObservationIgnored private var fallback: Task<Void, Never>?
 	@ObservationIgnored private var sponsor: SeekStripSponsorBuilder.CacheKey?
 	@ObservationIgnored private var source: PlayerBarScrub.Source?
 	@ObservationIgnored private var energy: Energy?
@@ -1087,11 +1101,7 @@ final class SeekStripRuntime {
 		let changed = identity != energy
 		let began = seeking && !scrubbing
 		scrubbing = seeking
-		if changed {
-			fallback?.cancel()
-			fallback = nil
-			energy = identity
-		}
+		if changed { energy = identity }
 		guard let identity else {
 			if !points.isEmpty { points = [] }
 			return
@@ -1102,17 +1112,6 @@ final class SeekStripRuntime {
 			store.loadIfNeeded(aid: key.aid, cid: key.cid, danmakuStore: player.danmakuStore,
 							   duration: player.duration, isOffline: identity.offline)
 		}
-		if changed {
-			fallback = Task { @MainActor [weak self, weak player] in
-				while !Task.isCancelled {
-					guard let player, self?.energy == identity, Energy(player) == identity,
-						  store.canAcceptDanmakuFallback(aid: key.aid, cid: key.cid) else { return }
-					store.syncDanmakuFallback(aid: key.aid, cid: key.cid, danmakuStore: player.danmakuStore,
-											  duration: player.duration)
-					do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
-				}
-			}
-		}
 		let values = store.points(aid: key.aid, cid: key.cid)
 		if points != values { points = values }
 	}
@@ -1121,8 +1120,6 @@ final class SeekStripRuntime {
 		sample(every: nil)
 		chapterCache = nil
 		retainSpeed(nil, allowed: false)
-		fallback?.cancel()
-		fallback = nil
 		source = nil
 		energy = nil
 		sponsor = nil

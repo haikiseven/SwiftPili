@@ -490,7 +490,7 @@ extension MediaEngineSession {
 	) async -> Bool {
 		var strictRefreshes = 0
 		while true {
-			guard activeVideoSuspendToken == token,
+			guard !Task.isCancelled, activeVideoSuspendToken == token,
 				  token.sessionGeneration == runtimeGeneration,
 				  token.ownerGeneration == activeOwnerGeneration,
 				  isVideoLaneWarmSuspended,
@@ -576,6 +576,7 @@ extension MediaEngineSession {
 				recovery: &resumeRecovery
 			)
 			isDecodingWarmVideoCandidate = false
+			guard !Task.isCancelled, activeVideoSuspendToken == token, isVideoLaneWarmSuspended else { return false }
 			switch continuation {
 			case let .covered(coveredTarget, _, _):
 				target = max(
@@ -617,6 +618,7 @@ extension MediaEngineSession {
 		if let renderer = videoRender as? SampleBufferVideoRenderer {
 			switch destination {
 			case .inline:
+				guard renderer.currentPresentationRenderGeneration == renderGeneration else { return false }
 				rendererReady = renderer.resumePresentation(
 					renderGeneration: renderGeneration,
 					mediaTime: target,
@@ -692,7 +694,17 @@ extension MediaEngineSession {
 	}
 
 	func restoreInlinePresentation(renderGeneration: Int) async -> Bool {
-		guard isReady else { return false }
+		guard isReady, !Task.isCancelled, !hasObservedPiPLease else { return false }
+		if let renderer = videoRender as? SampleBufferVideoRenderer,
+		   renderer.currentPresentationRenderGeneration != renderGeneration { return false }
+		if isVideoLaneWarmSuspended {
+			// PiP can stop before it resumes the video suspended on lock.
+			guard let token = activeVideoSuspendToken,
+				  await prepareVideoLaneForForeground(token) == .prepared,
+				  !Task.isCancelled, !hasObservedPiPLease,
+				  activeVideoSuspendToken == token else { return false }
+			return await resumeVideoLane(token, renderGeneration: renderGeneration)
+		}
 		clearDisplayOutputContinuity()
 		if let renderer = videoRender as? SampleBufferVideoRenderer {
 			let floor = audioPresentationMediaTime

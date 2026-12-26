@@ -42,6 +42,7 @@ final class PlayerControlsContainer: UIView {
 		} else if !visible {
 			controlsBinder.suspend()
 			stripBinder.suspend()
+			bottom.mount.suspend()
 			seekRuntime.sample(every: nil)
 		}
 	}

@@ -1,12 +1,11 @@
 import UIKit
 
 struct CommandCardOverlayLayout: Equatable, Sendable {
-	static let compactHeightThreshold: CGFloat = 300
-
 	let isCompactPill: Bool
+	let isHiddenForControls: Bool
 	let leadingPadding: CGFloat
 	let trailingPadding: CGFloat
-	let bottomPadding: CGFloat
+	let topPadding: CGFloat
 	let maxWidth: CGFloat
 
 	static func resolve(
@@ -20,44 +19,29 @@ struct CommandCardOverlayLayout: Equatable, Sendable {
 		hasDualSubtitle: Bool,
 		chromeInsets: PlayerChromeInsets
 	) -> Self {
-		let compactPill = !isFullscreen && viewportSize.height > 0 && viewportSize.height < compactHeightThreshold
-		let avoidsPortraitStoryChrome = isPortraitImmersive && !portraitPureViewEnabled
-		let leading: CGFloat = avoidsPortraitStoryChrome ? 14 : max(12, chromeInsets.horizontal + 12)
-		let trailing: CGFloat = avoidsPortraitStoryChrome ? 76 : max(12, chromeInsets.horizontal + 12)
-
-		let baseBottom: CGFloat
-		let subtitleLift: CGFloat
-		if avoidsPortraitStoryChrome {
-			let extraSafe = max(0, chromeInsets.bottom - PlayerChromeInsets.fullscreenBottomFloor)
-			baseBottom = 216 + extraSafe
-			subtitleLift = hasActiveSubtitle ? (hasDualSubtitle ? 64 : 44) : 0
-		} else if isPortraitImmersive {
-			baseBottom = max(56, chromeInsets.bottom + 40)
-			subtitleLift = hasActiveSubtitle ? (hasDualSubtitle ? 60 : 42) : 0
+		let horizontal = max(12, chromeInsets.horizontal + 12)
+		let topPadding: CGFloat
+		let hiddenForControls: Bool
+		if isPortraitImmersive {
+			// Sit directly below the 44pt portrait top bar on the trailing side, clear of both the top buttons and lower right rail.
+			topPadding = chromeInsets.top + 58
+			hiddenForControls = isPlaybackEnded
 		} else if isFullscreen {
-			baseBottom = (showControls || isPlaybackEnded)
-				? (chromeInsets.bottom + 98)
-				: (chromeInsets.bottom + 24)
-			subtitleLift = hasActiveSubtitle ? (hasDualSubtitle ? 72 : 50) : 0
-		} else if compactPill {
-			baseBottom = (showControls || isPlaybackEnded)
-				? (chromeInsets.bottom + 54)
-				: (chromeInsets.bottom + 14)
-			subtitleLift = hasActiveSubtitle ? 34 : 0
+			topPadding = chromeInsets.top + 16
+			hiddenForControls = showControls || isPlaybackEnded
 		} else {
-			baseBottom = (showControls || isPlaybackEnded)
-				? (chromeInsets.bottom + 66)
-				: (chromeInsets.bottom + 18)
-			subtitleLift = hasActiveSubtitle ? (hasDualSubtitle ? 44 : 32) : 0
+			topPadding = chromeInsets.top + 10
+			hiddenForControls = showControls || isPlaybackEnded
 		}
 
-		let available = max(160, viewportSize.width - leading - trailing)
-		let maxWidth = min(compactPill ? 248 : 272, available)
+		let available = max(140, viewportSize.width - horizontal * 2)
+		let maxWidth = min(228, available)
 		return Self(
-			isCompactPill: compactPill,
-			leadingPadding: leading,
-			trailingPadding: trailing,
-			bottomPadding: baseBottom + subtitleLift,
+			isCompactPill: true,
+			isHiddenForControls: hiddenForControls,
+			leadingPadding: horizontal,
+			trailingPadding: horizontal,
+			topPadding: topPadding,
 			maxWidth: maxWidth
 		)
 	}
@@ -98,6 +82,9 @@ final class PlayerCommandCardOverlayView: UIView {
 	private var activeSheet: PlayerCommandCardSheetController?
 	private var renderedCardID: String?
 	private var preferenceObserver: DanmakuGateObserverToken?
+	private var backgroundObserver: DanmakuGateObserverToken?
+	private var foregroundObserver: DanmakuGateObserverToken?
+	private var isBackgrounded = false
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -133,6 +120,45 @@ final class PlayerCommandCardOverlayView: UIView {
 			}
 		}
 		preferenceObserver = DanmakuGateObserverToken(token: token)
+		let bgToken = NotificationCenter.default.addObserver(
+			forName: UIApplication.didEnterBackgroundNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				guard let self else { return }
+				self.isBackgrounded = true
+				self.syncObservationActivity()
+			}
+		}
+		backgroundObserver = DanmakuGateObserverToken(token: bgToken)
+		let fgToken = NotificationCenter.default.addObserver(
+			forName: UIApplication.willEnterForegroundNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				guard let self else { return }
+				self.isBackgrounded = false
+				self.syncObservationActivity()
+			}
+		}
+		foregroundObserver = DanmakuGateObserverToken(token: fgToken)
+	}
+
+	override func didMoveToWindow() {
+		super.didMoveToWindow()
+		syncObservationActivity()
+	}
+
+	private func syncObservationActivity() {
+		guard binder.isActive else { return }
+		let shouldObserve = window != nil && !isBackgrounded && player != nil
+		if shouldObserve {
+			if binder.isSuspended { binder.resume(forceApply: true) }
+		} else if !binder.isSuspended {
+			binder.suspend()
+		}
 	}
 
 	@available(*, unavailable)
@@ -170,8 +196,10 @@ final class PlayerCommandCardOverlayView: UIView {
 		hostConfig = nextConfig
 		applySurfaceMaterial(reduceTransparency: reduceTransparency)
 
-		if playerChanged || !binder.isObserving {
+		let shouldSuspend = window == nil || isBackgrounded
+		if playerChanged || !binder.isActive {
 			binder.start(
+				initiallySuspended: shouldSuspend,
 				derive: { [weak player] in
 					guard let player else {
 						return Snapshot(
@@ -180,9 +208,8 @@ final class PlayerCommandCardOverlayView: UIView {
 							hasDualSubtitle: false, suppressForInteractiveStory: false
 						)
 					}
-					let bucketTime = (player.clock.mediaTime * 4).rounded(.towardZero) / 4
 					let store = player.commandCards
-					let card = store.activeCard(at: bucketTime)
+					let card = store.activeCard(at: (player.clock.mediaTime * 4).rounded(.towardZero) / 4)
 					let error = card.flatMap { c in
 						store.errorNotice?.cardID == c.id ? store.errorNotice?.message : nil
 					}
@@ -199,13 +226,17 @@ final class PlayerCommandCardOverlayView: UIView {
 						suppressForInteractiveStory: suppress
 					)
 				},
+				equals: ==,
 				apply: { [weak self] next, _ in
 					self?.applySnapshot(next)
 				}
 			)
-		} else if configChanged {
-			if let snapshot { applySnapshot(snapshot) }
-			setNeedsLayout()
+		} else {
+			syncObservationActivity()
+			if configChanged {
+				if let snapshot { applySnapshot(snapshot) }
+				setNeedsLayout()
+			}
 		}
 	}
 
@@ -267,7 +298,13 @@ final class PlayerCommandCardOverlayView: UIView {
 		let cardChanged = renderedCardID != card.id
 		renderedCardID = card.id
 		layoutCard(using: layout)
-		showCard(animated: !config.reduceMotion && (cardContainer.isHidden || cardChanged))
+		if layout.isHiddenForControls {
+			cardContainer.isUserInteractionEnabled = false
+			fadeOutForControls(animated: !config.reduceMotion)
+		} else {
+			cardContainer.isUserInteractionEnabled = true
+			showCard(animated: !config.reduceMotion && (cardContainer.isHidden || cardContainer.alpha < 0.99 || cardChanged))
+		}
 	}
 
 	override func layoutSubviews() {
@@ -318,9 +355,27 @@ final class PlayerCommandCardOverlayView: UIView {
 			fittingSize = CGSize(width: layout.maxWidth, height: ceil(measured.height))
 			contentView.frame = CGRect(origin: .zero, size: fittingSize)
 		}
-		let y = max(12, bounds.height - layout.bottomPadding - fittingSize.height)
-		let x = layout.leadingPadding
+		let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+		let x = rtl
+			? layout.leadingPadding
+			: max(layout.leadingPadding, bounds.width - layout.trailingPadding - fittingSize.width)
+		let y = min(max(8, layout.topPadding), max(8, bounds.height - fittingSize.height - 8))
 		cardContainer.frame = CGRect(x: x, y: y, width: fittingSize.width, height: fittingSize.height)
+	}
+
+	private func fadeOutForControls(animated: Bool) {
+		guard !cardContainer.isHidden else { return }
+		if animated {
+			UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+				self.cardContainer.alpha = 0
+			} completion: { [weak self] _ in
+				guard let self, self.cardContainer.alpha < 0.01 else { return }
+				self.cardContainer.isHidden = true
+			}
+		} else {
+			cardContainer.alpha = 0
+			cardContainer.isHidden = true
+		}
 	}
 
 	private func showCard(animated: Bool) {

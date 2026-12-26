@@ -2,6 +2,7 @@ import Testing
 import UIKit
 @testable import SwiftPili
 
+@Suite(.serialized)
 @MainActor
 struct PlayerSurfaceGestureTests {
 	@Test func pagingProjectionDropsStoppedAndStaleMotion() {
@@ -200,6 +201,111 @@ struct PlayerSurfaceGestureTests {
 	}
 
 	#if targetEnvironment(simulator)
+	@Test(arguments: [false, true])
+	func releasingSeekBarAtEndFinishesWithoutPrimingTheTail(paused: Bool) async throws {
+		let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+		let video = dir.appendingPathComponent("reverse-video.mp4")
+		let engine = DemandMediaEngineAssembly.makeDemandBringUp()
+		(engine.audioRender as? EngineAudioRenderer)?.preferHardwareGraph = false
+		let backend = DemandPacedPlayerBackend(session: engine, byteStore: nil)
+		let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+		window.rootViewController = backend.renderViewController
+		window.isHidden = false
+		defer { backend.stop(); window.isHidden = true }
+		backend.load(url: video, audioURL: dir.appendingPathComponent("reverse-audio.mp4"),
+					 headers: [:], startPosition: 0, playbackRate: 1, hardwareDecode: true,
+					 networkCaching: 0, maxBuffer: 5, preferNativeVideoToolbox: true)
+		for _ in 0..<400 where !backend.isReadyToPlay { try await Task.sleep(for: .milliseconds(25)) }
+		try #require(backend.isReadyToPlay && backend.duration > 5)
+		if paused { backend.pause() } else { backend.play() }
+		let vm = PlayerViewModel.shared
+		let original = (vm.activeBackend, vm.activeBackendKind, vm.mode, vm.currentURL, vm.routeOwnership.ownerKey)
+		let clock = (vm.duration, vm.mediaTime, vm.settledSeekDisplaySample, vm.nearEndDisplayTime, vm.pendingSeekTarget)
+		let state = (vm.playbackIntent, vm.isPlaying, vm.isBuffering, vm.playbackTerminalState, vm.unavailability, vm.error)
+		let resume = (vm.lastSeekRequest, vm.durableResumeTarget, vm.durableResumeArmedFrom, vm.durableResumeArmedAtWall)
+		let presentation = (vm.lifecycleRecovery, vm.demandPresentationLiveness, vm.showControls, vm.session.playbackOrder)
+		let advance = (vm.onPlaybackEnded, vm.hasExternalPlaybackEndedCallback)
+		let callbacks = (vm.lastDisplayUpdate, vm.lastOnPlayAt, vm.hasRenderedFirstFrame, vm.terminalOpenFailure)
+		defer {
+			vm.cancelEndedAutoAdvance()
+			(vm.onPlaybackEnded, vm.hasExternalPlaybackEndedCallback) = advance
+			vm.hideControlsTask?.cancel()
+			vm.pendingSeekTask?.cancel()
+			vm.pendingSeekTask = nil
+			(vm.activeBackend, vm.activeBackendKind, vm.mode, vm.currentURL, vm.routeOwnership.ownerKey) = original
+			(vm.duration, vm.mediaTime, vm.settledSeekDisplaySample, vm.nearEndDisplayTime, vm.pendingSeekTarget) = clock
+			(vm.playbackIntent, vm.isPlaying, vm.isBuffering, vm.playbackTerminalState, vm.unavailability, vm.error) = state
+			(vm.lastSeekRequest, vm.durableResumeTarget, vm.durableResumeArmedFrom, vm.durableResumeArmedAtWall) = resume
+			(vm.lifecycleRecovery, vm.demandPresentationLiveness, vm.showControls, vm.session.playbackOrder) = presentation
+			(vm.lastDisplayUpdate, vm.lastOnPlayAt, vm.hasRenderedFirstFrame, vm.terminalOpenFailure) = callbacks
+		}
+		vm.activeBackend = backend
+		vm.activeBackendKind = .demandPaced
+		vm.mode = .offline
+		vm.currentURL = video
+		vm.routeOwnership.ownerKey = "seek-bar-end"
+		vm.duration = backend.duration
+		vm.mediaTime = 0
+		vm.playbackIntent = paused ? .pausedByUser : .playing
+		vm.isPlaying = !paused
+		vm.playbackTerminalState = .active
+		vm.terminalOpenFailure = false
+		vm.session.playbackOrder = paused ? .pauseAtEnd : .playNext
+		vm.onPlaybackEnded = { Issue.record("Unexpected advance before the countdown") }
+		vm.unavailability = nil
+		vm.error = nil
+		vm.showControls = true
+		vm.setupBackendCallbacks()
+		let handleState = backend.onStateChanged
+		var endings = 0
+		backend.onStateChanged = { event in
+			if case .playedToTheEnd = event { endings += 1 }
+			handleState?(event)
+		}
+		backend.setRuntimeFaultHandler { fault in Issue.record("Unexpected seek fault: \(fault.diagnostics.summary)") }
+		let display = PlayerGestureDisplay()
+		let strip = SeekStripRuntime.Session(
+			runtime: SeekStripRuntime(), player: vm, owner: vm.ownerKey, isCurrentOwner: true,
+			gestureDisplay: display, chromeInsets: .zero, controlAnimation: nil, highEnergyBarEnabled: false,
+			loadingDisplayModeRaw: "", speedCapsulePersistenceRaw: "", legacyShowNetworkSpeed: false
+		)
+		let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 320, height: 24))
+		bar.configure(strip.plan(active: true, scale: 2).bar())
+		bar.scrub(to: 0, upward: 0, timestamp: 1)
+		bar.scrub(to: 360, upward: 0, timestamp: 1.05)
+		#expect(display.seekValue == vm.duration && !vm.playbackEnded)
+		bar.cancelDrag()
+		#expect(!vm.playbackEnded && backend.pendingSeekTarget == nil)
+		if paused {
+			bar.scrub(to: 0, upward: 0, timestamp: 1.2)
+			bar.scrub(to: 320, upward: 0, timestamp: 1.25)
+			bar.finishDrag(at: 160, timestamp: 1.3)
+			#expect(!vm.playbackEnded && backend.pendingSeekTarget != nil)
+		}
+		bar.scrub(to: 0, upward: 0, timestamp: 2)
+		bar.finishDrag(at: 360, timestamp: 2.05)
+		#expect(vm.playbackEnded && !vm.isBuffering && !vm.isPlaying)
+		#expect(backend.pendingSeekTarget == nil && vm.pendingSeekTarget == nil)
+		bar.tap(at: 320)
+		for _ in 0..<40 where !paused && vm.endedAutoAdvance == nil { try await Task.sleep(for: .milliseconds(10)) }
+		#expect((vm.endedAutoAdvance != nil) == !paused)
+		#expect(endings == 1)
+		backend.onTickWithGeneration?(1, backend.duration, backend.runtimeGeneration, nil)
+		backend.onStateChanged?(.error(MediaEngineError.decodeFailed("late seek error")))
+		#expect(vm.backend === backend && vm.playbackEnded)
+		#expect(vm.mediaTime == vm.duration)
+		#expect(vm.displayTime == vm.duration && !backend.isPlaying)
+		#expect(!display.isSeeking && vm.showControls && vm.error == nil)
+	}
+
+	@Test func subsecondClipKeepsIntermediateBarTargetsBeforeTheEnd() {
+		let display = PlayerGestureDisplay()
+		display.scrub(fraction: 0.75, duration: 0.5)
+		#expect(display.seekValue == 0.375)
+		display.scrub(fraction: 1, duration: 0.5)
+		#expect(display.seekValue == 0.5)
+	}
+
 	@Test func pausedOfflineSkipsCoalesceAndStopAtMediaBounds() async throws {
 		let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
 		let video = dir.appendingPathComponent("reverse-video.mp4")

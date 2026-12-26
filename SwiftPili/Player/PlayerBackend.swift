@@ -89,6 +89,7 @@ protocol PlayerBackend: AnyObject {
 
 	func play()
 	func pause()
+	func finishPlayback()
 	func seek(to time: TimeInterval, completion: (@MainActor @Sendable (Bool) -> Void)?)
 
 	var isReadyToPlay: Bool { get }
@@ -234,6 +235,11 @@ protocol PlayerBackend: AnyObject {
 }
 
 extension PlayerBackend {
+	func finishPlayback() {
+		pause()
+		onStateChanged?(.playedToTheEnd)
+	}
+
 	var effectivePlaybackRate: Float {
 		isPlaying ? playbackRate : 0
 	}

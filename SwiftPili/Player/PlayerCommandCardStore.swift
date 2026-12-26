@@ -49,6 +49,8 @@ final class PlayerCommandCardStore {
 	@ObservationIgnored private var activeAid: Int?
 	@ObservationIgnored private var activeCid: Int?
 	@ObservationIgnored private var loadedCid: Int?
+	@ObservationIgnored private var waitingForDanmakuMetadata = false
+	@ObservationIgnored private var lastEnabled: Bool
 	@ObservationIgnored private var loadTask: Task<Void, Never>?
 	@ObservationIgnored private var submitTask: Task<Void, Never>?
 	@ObservationIgnored private var errorClearTask: Task<Void, Never>?
@@ -56,6 +58,7 @@ final class PlayerCommandCardStore {
 
 	init(dependencies: Dependencies = .init()) {
 		self.dependencies = dependencies
+		self.lastEnabled = dependencies.isEnabled()
 	}
 
 	func reset() {
@@ -69,6 +72,7 @@ final class PlayerCommandCardStore {
 		activeAid = nil
 		activeCid = nil
 		loadedCid = nil
+		waitingForDanmakuMetadata = false
 		cards = []
 		dismissedIDs = []
 		extendedEnds = [:]
@@ -83,6 +87,7 @@ final class PlayerCommandCardStore {
 			return
 		}
 		if activeAid == aid, activeCid == cid {
+			waitingForDanmakuMetadata = waitForDanmakuMetadata
 			if !waitForDanmakuMetadata, loadedCid != cid, loadTask == nil, dependencies.isEnabled() {
 				startFetch(aid: aid, cid: cid)
 			}
@@ -91,6 +96,7 @@ final class PlayerCommandCardStore {
 		reset()
 		activeAid = aid
 		activeCid = cid
+		waitingForDanmakuMetadata = waitForDanmakuMetadata
 		guard dependencies.isEnabled(), !waitForDanmakuMetadata else { return }
 		startFetch(aid: aid, cid: cid)
 	}
@@ -99,6 +105,7 @@ final class PlayerCommandCardStore {
 		guard activeAid == aid, activeCid == cid else { return }
 		loadTask?.cancel()
 		loadTask = nil
+		waitingForDanmakuMetadata = false
 		loadedCid = cid
 		// Preserve any locally submitted state if metadata reloads later.
 		let previousByKey = Dictionary(uniqueKeysWithValues: cards.map { ($0.dedupeKey, $0) })
@@ -116,17 +123,20 @@ final class PlayerCommandCardStore {
 	}
 
 	func notePreferenceChanged() {
+		let enabled = dependencies.isEnabled()
+		guard enabled != lastEnabled else { return }
+		lastEnabled = enabled
 		preferenceRevision &+= 1
-		guard dependencies.isEnabled() else {
+		guard enabled else {
 			expandedCardID = nil
 			return
 		}
-		if let aid = activeAid, let cid = activeCid, loadedCid != cid, loadTask == nil {
+		if !waitingForDanmakuMetadata, let aid = activeAid, let cid = activeCid, loadedCid != cid, loadTask == nil {
 			startFetch(aid: aid, cid: cid)
 		}
 	}
 
-	func activeCard(at mediaTime: TimeInterval) -> DanmakuCommandCard? {
+	func activeCard(at time: @autoclosure () -> TimeInterval) -> DanmakuCommandCard? {
 		_ = preferenceRevision
 		guard dependencies.isEnabled(), !cards.isEmpty else { return nil }
 		if let expandedCardID,
@@ -134,6 +144,7 @@ final class PlayerCommandCardStore {
 		   let expanded = cards.first(where: { $0.id == expandedCardID }) {
 			return expanded
 		}
+		let mediaTime = time()
 		guard mediaTime.isFinite, mediaTime >= 0 else { return nil }
 		for card in cards {
 			guard !dismissedIDs.contains(card.id) else { continue }

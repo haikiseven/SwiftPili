@@ -455,6 +455,8 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 		_ pictureInPictureController: AVPictureInPictureController
 	) {
 		guard pipController === pictureInPictureController else { return }
+		// Automatic starts don't go through startPiP().
+		pipStartPending = true
 		pipNativeTransitionHandler?(.willStart)
 	}
 

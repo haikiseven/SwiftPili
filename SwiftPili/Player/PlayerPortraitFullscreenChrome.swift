@@ -1526,7 +1526,7 @@ private struct PortraitSeekSurface {
 				if !isDraggingBar { isDraggingBar = true }
 			},
 			onCommit: {
-				if session.finish(source, current: currentSource, display: gestureDisplay, seek: { player.seek(to: $0) }) {
+				if session.finish(source, current: currentSource, display: gestureDisplay, seek: player.commitBarSeek) {
 					isDraggingBar = false
 				}
 			},
@@ -1536,7 +1536,7 @@ private struct PortraitSeekSurface {
 			},
 			onTap: { fraction in
 				guard let source, source == currentSource, !gestureDisplay.isSeeking, session.scrub.active == nil else { return }
-				player.seek(to: fraction * player.duration)
+				player.commitBarSeek(to: fraction * player.duration)
 			},
 			onCancel: {
 				guard source == session.scrub.active, let id = session.scrub.interactionID else { return }
