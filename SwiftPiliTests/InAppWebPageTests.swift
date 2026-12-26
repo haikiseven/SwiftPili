@@ -6,6 +6,85 @@ import WebKit
 @MainActor
 @Suite("In-app web UIKit page")
 struct InAppWebPageTests {
+	@Test func concurrentPagesKeepSeparateEphemeralSessionsAndCancelPendingLoads() async throws {
+		let url = try #require(URL(string: "about:blank"))
+		let browser = InAppWebPageController(url: url)
+		let article = ArticleWebController(url: url)
+		let report = VideoActionSheetReportController(aid: 1)
+		let verification = GeetestView(gt: "local", challenge: "local", token: "local") { _ in
+			Issue.record("An invalidated verification completed")
+		}
+		defer {
+			browser.tearDown()
+			article.tearDown()
+			report.tearDown()
+			verification.invalidate()
+		}
+		let views = [
+			try #require(browser.view.subviews.compactMap { $0 as? WKWebView }.first),
+			try #require(article.view as? WKWebView),
+			try #require(report.view as? WKWebView),
+			try #require(verification.view as? WKWebView)
+		]
+		let stores = views.map { $0.configuration.websiteDataStore }
+		#expect(stores.allSatisfy { !$0.isPersistent })
+		#expect(Set(stores.map(ObjectIdentifier.init)).count == views.count)
+		verification.invalidate()
+		report.tearDown()
+		article.tearDown()
+		_ = await stores[3].httpCookieStore.allCookies()
+		#expect(views.allSatisfy { !$0.isLoading && $0.url == nil })
+	}
+
+	@Test func closingLastPageReleasesItsPrivateStoreAndDoesNotShareCookies() async throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let root = UIViewController()
+		let nav = UINavigationController(rootViewController: root)
+		window.rootViewController = nav
+		window.isHidden = false
+		defer { window.isHidden = true }
+		let pages = NSHashTable<WKWebView>.weakObjects()
+		let stores = NSHashTable<WKWebsiteDataStore>.weakObjects()
+		let cookie = try #require(HTTPCookie(properties: [
+			.name: "pageScope", .value: "first", .domain: "example.invalid", .path: "/"
+		]))
+
+		func visit(closeImmediately: Bool) async throws {
+			let page = InAppWebPageController(url: try #require(URL(string: "about:blank")))
+			nav.pushViewController(page, animated: false)
+			defer {
+				page.tearDown()
+				nav.popViewController(animated: false)
+			}
+			let web = try #require(page.view.subviews.compactMap { $0 as? WKWebView }.first)
+			let store = web.configuration.websiteDataStore
+			pages.add(web)
+			stores.add(store)
+			#expect(!store.isPersistent)
+			if closeImmediately {
+				web.loadHTMLString("<p>Local page</p>", baseURL: nil)
+				return
+			}
+			let cookies = store.httpCookieStore
+			let before = await cookies.allCookies()
+			#expect(!before.contains { $0.name == cookie.name })
+			await cookies.setCookie(cookie)
+			let after = await cookies.allCookies()
+			#expect(after.contains { $0.name == cookie.name })
+		}
+
+		for closeImmediately in [true, false, false] {
+			try await visit(closeImmediately: closeImmediately)
+			let deadline = ContinuousClock.now + .seconds(5)
+			while (!pages.allObjects.isEmpty || !stores.allObjects.isEmpty) && ContinuousClock.now < deadline {
+				try await Task.sleep(for: .milliseconds(20))
+			}
+			try #require(pages.allObjects.isEmpty)
+			try #require(stores.allObjects.isEmpty)
+		}
+	}
+
 	@Test func dividedToolbarKeepsActionsAndMovesReloadOffCenter() throws {
 		let page = InAppWebPageController(url: try #require(URL(string: "file:///unavailable")))
 		defer { page.tearDown() }

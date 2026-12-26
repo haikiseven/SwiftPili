@@ -15,8 +15,7 @@ final class VideoActionSheetReportController: UIViewController {
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
 	override func loadView() {
-		let configuration = WKWebViewConfiguration()
-		configuration.websiteDataStore = .nonPersistent()
+		let configuration = InAppWebView.privateConfiguration()
 		view = WKWebView(frame: .zero, configuration: configuration)
 	}
 

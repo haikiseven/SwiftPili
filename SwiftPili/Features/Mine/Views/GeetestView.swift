@@ -6,6 +6,7 @@ final class GeetestView: UIViewController {
 	private let challenge: String
 	private let handler: Handler
 	private weak var webView: WKWebView?
+	private var loadTask: Task<Void, Never>?
 
 	init(gt: String, challenge: String, token: String, completion: @escaping (CaptchaValidation?) -> Void) {
 		self.gt = gt
@@ -18,8 +19,7 @@ final class GeetestView: UIViewController {
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
 	override func loadView() {
-		let config = WKWebViewConfiguration()
-		config.websiteDataStore = .nonPersistent()
+		let config = InAppWebView.privateConfiguration()
 		config.userContentController.add(handler, name: "geetest")
 		let webView = WKWebView(frame: .zero, configuration: config)
 		webView.customUserAgent = BiliAPIClient.defaultUserAgent
@@ -31,17 +31,21 @@ final class GeetestView: UIViewController {
 		let html = Self.geetestHTML(gt: gt, challenge: challenge)
 		let baseURL = URL(string: "https://www.bilibili.com")
 		let cookies = InAppWebView.bilibiliDeviceCookies() + InAppWebView.bilibiliAuthCookies()
-		Task { @MainActor [weak webView] in
-			guard let webView else { return }
-			let store = webView.configuration.websiteDataStore.httpCookieStore
+		let store = config.websiteDataStore.httpCookieStore
+		let session = AuthManager.shared.sessionGeneration
+		loadTask = Task { @MainActor [weak webView] in
 			for cookie in cookies {
+				guard !Task.isCancelled, webView != nil, session == AuthManager.shared.sessionGeneration else { return }
 				await store.setCookie(cookie)
 			}
+			guard !Task.isCancelled, let webView, session == AuthManager.shared.sessionGeneration else { return }
 			webView.loadHTMLString(html, baseURL: baseURL)
 		}
 	}
 
 	func invalidate() {
+		loadTask?.cancel()
+		loadTask = nil
 		handler.completion = nil
 		webView?.configuration.userContentController.removeScriptMessageHandler(forName: "geetest")
 		webView?.stopLoading()

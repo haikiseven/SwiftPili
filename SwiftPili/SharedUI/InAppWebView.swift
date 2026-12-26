@@ -22,6 +22,21 @@ enum WebRoutePage {
 }
 
 enum InAppWebView {
+	// On iOS 27.0 WebKit can abort when the last store releases its network process.
+	// This empty store never belongs to a page and never receives account cookies.
+	@MainActor private static let networkProcessAnchor = WKWebsiteDataStore.nonPersistent()
+
+	@MainActor
+	static func privateConfiguration() -> WKWebViewConfiguration {
+		let version = ProcessInfo.processInfo.operatingSystemVersion
+		if version.majorVersion == 27 && version.minorVersion == 0 {
+			_ = networkProcessAnchor
+		}
+		let config = WKWebViewConfiguration()
+		config.websiteDataStore = .nonPersistent()
+		return config
+	}
+
 	@MainActor
 	static func bilibiliAuthCookies() -> [HTTPCookie] {
 		let pairs: [(name: String, value: String?)] = [
@@ -75,8 +90,7 @@ final class InAppWebPageController: UIViewController, UIKitCollectionControllabl
 
 	init(url: URL) {
 		self.url = url
-		let config = WKWebViewConfiguration()
-		config.websiteDataStore = .nonPersistent()
+		let config = InAppWebView.privateConfiguration()
 		config.mediaTypesRequiringUserActionForPlayback = .all
 		browser = WKWebView(frame: .zero, configuration: config)
 		super.init(nibName: nil, bundle: nil)

@@ -22,8 +22,7 @@ final class ArticleWebController: UIViewController, WKNavigationDelegate, WKUIDe
 	}
 
 	override func loadView() {
-		let config = WKWebViewConfiguration()
-		config.websiteDataStore = .nonPersistent()
+		let config = InAppWebView.privateConfiguration()
 		let readerCSS = """
 		.m-navbar, .navbar, .international-header, .bili-header, \
 		.openapp-dialog, .openapp-t, .m-open-app, .launch-app-btn, \
