@@ -409,9 +409,12 @@ struct SearchPageTests {
 			isCurrentResult: { _ in true }, onLoadMore: { _ in }, onSelectVideo: { _ in }, onSelectLiveRoom: { _ in },
 			onSelectUser: { _ in }, onSelectBangumi: { _ in }, onSelectArticle: { _ in }, onSwitchToType: { _ in }
 		)
-		func config(_ items: [SearchResultItemData], generation: UInt64) -> SearchResultsConfiguration {
-			.init(searchType: .user, generation: generation, buckets: [], items: items, snapshotRevision: nil,
-				  isSearching: false, coverPresentation: CoverPresentationStore.shared.presentation, actions: actions)
+		let series = UUID()
+		func config(_ items: [SearchResultItemData], generation: UInt64, loading: Bool = false,
+					failure: SearchViewModel.LoadFailure? = nil) -> SearchResultsConfiguration {
+			.init(searchType: .user, generation: generation, buckets: [], items: items, snapshotRevision: UInt64(items.count),
+				  isSearching: loading, coverPresentation: CoverPresentationStore.shared.presentation, actions: actions,
+				  failure: failure, resultSeries: series)
 		}
 		let results = SearchResultsCollectionViewController()
 		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -430,11 +433,18 @@ struct SearchPageTests {
 		let frames = paths.map { collection.layoutAttributesForItem(at: $0)?.frame }
 		#expect(!results.sectionHasRepresentativeVideos(for: .user))
 
+		results.update(config(firstPage, generation: 1, loading: true))
+		#expect(results.dataSource?.snapshot().itemIdentifiers.last == .loadingFooter)
+		let failure = SearchViewModel.LoadFailure(message: "offline", firstPage: false)
+		results.update(config(firstPage, generation: 1, failure: failure))
+		#expect(results.dataSource?.snapshot().itemIdentifiers.last == .retryFooter(failure.id))
+		results.update(config(firstPage, generation: 1, loading: true))
 		results.update(config(firstPage + (20..<40).map { user($0, videos: $0 == 25) }, generation: 1))
 		window.layoutIfNeeded()
 		collection.layoutIfNeeded()
 		#expect(!results.sectionHasRepresentativeVideos(for: .user))
 		#expect(paths.map { collection.layoutAttributesForItem(at: $0)?.frame } == frames)
+		#expect(results.dataSource?.snapshot().numberOfItems == 40 && results.currentSections == [.results])
 
 		results.update(config([user(0, videos: true), user(1)], generation: 2))
 		#expect(results.sectionHasRepresentativeVideos(for: .user))

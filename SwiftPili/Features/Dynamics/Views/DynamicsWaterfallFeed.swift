@@ -324,6 +324,8 @@ enum DynamicsWaterfallMetrics {
 		let authorFrame: CGRect
 		let headlineLines: Int
 		let bodyLines: Int
+		let headlineSingleLineWidth: CGFloat?
+		let bodySingleLineWidth: CGFloat?
 	}
 
 	struct FontMetrics: Sendable {
@@ -377,7 +379,8 @@ enum DynamicsWaterfallMetrics {
 
 	nonisolated static func computeLayout(
 		summary: DynamicsWaterfallSummary,
-		metrics: FontMetrics
+		metrics: FontMetrics,
+		previous: LayoutFrames? = nil
 	) -> LayoutFrames {
 		let width = max(60, metrics.columnWidth - railWidth(for: metrics.columnWidth))
 		let innerWidth = max(20, width - horizontalPadding * 2)
@@ -396,6 +399,8 @@ enum DynamicsWaterfallMetrics {
 			y += h + 4
 		}
 
+		var headlineSingleLineWidth: CGFloat?
+		var bodySingleLineWidth: CGFloat?
 		let headlineLines = 2
 		var headlineFrame: CGRect = .zero
 		let hasHeadline = summary.headlineText != nil
@@ -404,7 +409,8 @@ enum DynamicsWaterfallMetrics {
 				text: headline,
 				font: metrics.headlineFont,
 				width: innerWidth,
-				maxLines: headlineLines
+				maxLines: headlineLines, previousWidth: previous?.headlineSingleLineWidth,
+				singleLineWidth: &headlineSingleLineWidth
 			)
 			headlineFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: h)
 			y += h
@@ -422,7 +428,10 @@ enum DynamicsWaterfallMetrics {
 		if let body = summary.bodyText, !body.isEmpty {
 			if hasHeadline { y += textSpacing }
 			let font = hasHeadline ? metrics.bodyFontWithHeadline : metrics.bodyFontWithoutHeadline
-			let h = measuredTextHeight(text: body, font: font, width: innerWidth, maxLines: bodyLines)
+			let h = measuredTextHeight(
+				text: body, font: font, width: innerWidth, maxLines: bodyLines,
+				previousWidth: previous?.bodySingleLineWidth, singleLineWidth: &bodySingleLineWidth
+			)
 			bodyFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: h)
 			y += h
 			addedTextBlock = true
@@ -447,7 +456,9 @@ enum DynamicsWaterfallMetrics {
 			pollFrame: pollFrame,
 			authorFrame: authorFrame,
 			headlineLines: headlineLines,
-			bodyLines: bodyLines
+			bodyLines: bodyLines,
+			headlineSingleLineWidth: headlineSingleLineWidth,
+			bodySingleLineWidth: bodySingleLineWidth
 		)
 	}
 
@@ -455,8 +466,15 @@ enum DynamicsWaterfallMetrics {
 		text: String,
 		font: UIFont,
 		width: CGFloat,
-		maxLines: Int
+		maxLines: Int,
+		previousWidth: CGFloat?,
+		singleLineWidth: inout CGFloat?
 	) -> CGFloat {
+		let line = ceil(font.lineHeight)
+		if let previousWidth, width >= previousWidth {
+			singleLineWidth = previousWidth
+			return line
+		}
 		let maxHeight = ceil(font.lineHeight * CGFloat(maxLines) + 2)
 		let rect = (text as NSString).boundingRect(
 			with: CGSize(width: width, height: maxHeight),
@@ -464,7 +482,8 @@ enum DynamicsWaterfallMetrics {
 			attributes: [.font: font],
 			context: nil
 		)
-		return min(maxHeight, max(ceil(font.lineHeight), ceil(rect.height)))
+		if ceil(rect.height) <= line, rect.width > 0 { singleLineWidth = ceil(rect.width) }
+		return min(maxHeight, max(line, ceil(rect.height)))
 	}
 }
 
@@ -517,8 +536,13 @@ enum DynamicsWaterfallPrewarmCache {
 
 	static func prewarm(_ items: [DynamicFeedResult.DynamicItem]) async {
 		guard !items.isEmpty, !Task.isCancelled else { return }
-		let metrics = AppMotionPreferences.permitsOptionalEffects ? activeMetrics : nil
-		let missing = items.filter { summaries[$0.payloadRevision] == nil }
+		// These measurements are required for layout even when animations are disabled.
+		let metrics = activeMetrics
+		let missing = items.filter { item in
+			guard summaries[item.payloadRevision] != nil else { return true }
+			guard let metrics else { return false }
+			return frames(for: item.payloadRevision, widthBucket: metrics.widthBucket, sizeCategory: metrics.sizeCategory) == nil
+		}
 		guard !missing.isEmpty else { return }
 
 		let work = Task.detached(priority: .userInitiated) {
@@ -1191,7 +1215,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 		guard lastSurfaceStyleKey != styleKey else { return }
 		lastSurfaceStyleKey = styleKey
 
-		avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.30).cgColor
+		avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.30).resolvedColor(with: traitCollection).cgColor
 		let accent = UIColor.biliAccent
 		node.backgroundColor = accent
 		repostLabel.textColor = accent

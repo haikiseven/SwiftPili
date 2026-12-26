@@ -125,6 +125,15 @@ final class VideoDetailCollectionViewController: UIViewController,
 	private var lastReportedOffset: CGFloat = .nan
 	private var isApplyingBatchUpdate = false
 	private var hasAppliedInitialTopInset = false
+	private struct ReadingPosition {
+		let aid: Int
+		let cid: Int
+		let account: UUID
+		let distance: CGFloat
+		let card: (id: Int, top: CGFloat)?
+	}
+	private var suspended = false
+	private var readingPosition: ReadingPosition?
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
@@ -197,10 +206,13 @@ final class VideoDetailCollectionViewController: UIViewController,
 			collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 		])
 
-		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: VideoDetailCollectionViewController, _) in
-			UIView.performWithoutAnimation {
-				self.collectionView.collectionViewLayout.invalidateLayout()
-			}
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (self: VideoDetailCollectionViewController, _) in
+			self.reconfigureVisibleCellsForTraitChange()
 		}
 	}
 
@@ -210,6 +222,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 	}
 
 	func detach() {
+		readingPosition = nil
 		prefetchCoordinator.cancelAll()
 		onScrollOffset = nil
 		onHeroHeight = nil
@@ -231,6 +244,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 		}
 		let width = collectionView.bounds.width
 		guard width > 1 else { return }
+		if !suspended, readingPosition != nil { resumeReading() }
 		updateTopFadeMask()
 		let hadInitialWidth = lastLayoutWidth > 1
 		let widthChanged = abs(width - lastLayoutWidth) > 1
@@ -248,6 +262,32 @@ final class VideoDetailCollectionViewController: UIViewController,
 					reconfigureVisibleRelatedCells(forWidth: width)
 				}
 			}
+		}
+	}
+
+	private func reconfigureVisibleCellsForTraitChange() {
+		UIView.performWithoutAnimation {
+			for indexPath in collectionView.indexPathsForVisibleItems where indexPath.section == Section.header.rawValue {
+				guard headerRows.indices.contains(indexPath.item),
+					  let cell = collectionView.cellForItem(at: indexPath) else { continue }
+				reconfigureHeaderCell(cell, with: headerRows[indexPath.item], animated: false)
+			}
+			let headerKind = UICollectionView.elementKindSectionHeader
+			for indexPath in collectionView.indexPathsForVisibleSupplementaryElements(ofKind: headerKind)
+			where indexPath.section == Section.related.rawValue {
+				guard let header = collectionView.supplementaryView(forElementKind: headerKind, at: indexPath)
+					as? UIKitVideoRelatedHeaderView else { continue }
+				if case .offline = relatedState {
+					header.configure(title: String(localized: "More Offline Videos"))
+				} else {
+					header.configure(title: String(localized: "Related"))
+				}
+			}
+			let width = effectiveContainerWidth()
+			if width > 1 {
+				reconfigureVisibleRelatedCells(forWidth: width)
+			}
+			collectionView.collectionViewLayout.invalidateLayout()
 		}
 	}
 
@@ -282,6 +322,52 @@ final class VideoDetailCollectionViewController: UIViewController,
 				)
 			default:
 				break
+			}
+		}
+	}
+
+	func suspendForBackground() {
+		guard isViewLoaded, !suspended else { return }
+		suspended = true
+		prefetchCoordinator.cancelAll()
+		guard readingPosition == nil, presentation == nil, let aid = headerPayload.info?.aid else { return }
+		let distance = collectionView.contentOffset.y + collectionView.contentInset.top
+		guard distance.isFinite, distance > 1 else { return }
+		var card: (id: Int, top: CGFloat)?
+		if case .content(let videos) = relatedState,
+		   let anchor = topVisibleAnchor(), anchor.path.section == Section.related.rawValue,
+		   videos.indices.contains(anchor.path.item) {
+			card = (videos[anchor.path.item].aid, anchor.top)
+		}
+		readingPosition = ReadingPosition(aid: aid, cid: headerPayload.cid, account: AuthManager.shared.sessionGeneration,
+										  distance: distance, card: card)
+	}
+
+	private func resumeReading() {
+		defer { reportScrollOffsetIfNeeded() }
+		guard let position = readingPosition else { return }
+		guard presentation == nil, position.aid == headerPayload.info?.aid, position.cid == headerPayload.cid,
+			  position.account == AuthManager.shared.sessionGeneration,
+			  !collectionView.isTracking, !collectionView.isDragging else {
+			readingPosition = nil
+			return
+		}
+		// The first foreground update can precede the window's first usable layout.
+		guard collectionView.bounds.width > 1, collectionView.bounds.height > 1 else { return }
+		readingPosition = nil
+		UIView.performWithoutAnimation {
+			collectionView.layoutIfNeeded()
+			let inset = collectionView.contentInset
+			var y = position.distance - inset.top
+			if let card = position.card, case .content(let videos) = relatedState,
+			   let index = videos.firstIndex(where: { $0.aid == card.id }),
+			   let frame = collectionView.layoutAttributesForItem(at: IndexPath(item: index, section: Section.related.rawValue))?.frame {
+				y = frame.minY - card.top
+			}
+			let limit = collectionView.contentSize.height + inset.bottom - collectionView.bounds.height
+			y = max(-inset.top, min(y, limit))
+			if abs(y - collectionView.contentOffset.y) > 0.5 {
+				collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: y), animated: false)
 			}
 		}
 	}
@@ -398,9 +484,15 @@ final class VideoDetailCollectionViewController: UIViewController,
 		}
 
 		if scrollToTopTrigger != lastScrollToTopTrigger {
+			readingPosition = nil
 			lastScrollToTopTrigger = scrollToTopTrigger
 			collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.contentInset.top), animated: false)
 			reportScrollOffsetIfNeeded()
+		}
+		if suspended {
+			if readingPosition != nil { view.layoutIfNeeded() }
+			suspended = false
+			resumeReading()
 		}
 	}
 
@@ -428,9 +520,14 @@ final class VideoDetailCollectionViewController: UIViewController,
 		let previousContentTopInset = collectionView.contentInset.top
 		let deltaClip = nextClipTop - previousClipTop
 
+		let isActivelyScrolling = !animated
+			|| collectionView.isTracking
+			|| collectionView.isDragging
+			|| collectionView.isDecelerating
 		let wasAtRestingTop = !hasAppliedInitialTopInset
-			|| abs(collectionView.contentOffset.y + previousContentTopInset) < 2.0
+			|| (!isActivelyScrolling && abs(collectionView.contentOffset.y + previousContentTopInset) < 2.0)
 		let shouldAnimateTopChange = animated
+			&& !isActivelyScrolling
 			&& hasAppliedInitialTopInset
 			&& topInsetChanged
 			&& !fadeChanged
@@ -953,6 +1050,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 	}
 
 	private func reportScrollOffsetIfNeeded() {
+		guard !suspended, readingPosition == nil else { return }
 		let distance = collectionView.contentOffset.y + collectionView.contentInset.top
 		let offset = presentation == nil ? -distance : distance
 		if lastReportedOffset.isNaN || abs(offset - lastReportedOffset) >= 0.5 || (offset == 0 && lastReportedOffset != 0) {
@@ -1118,6 +1216,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 	// MARK: - UICollectionViewDataSourcePrefetching
 
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+		guard !suspended else { return }
 		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
 			self?.relatedCoverRequests(for: indexPath) ?? []
 		}
@@ -1293,6 +1392,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 private final class UIKitVideoRelatedHeaderView: UICollectionReusableView {
 	static let reuseIdentifier = "UIKitVideoRelatedHeaderView"
 	private let titleLabel = UILabel()
+	private var lastTitle: String?
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -1310,6 +1410,17 @@ private final class UIKitVideoRelatedHeaderView: UICollectionReusableView {
 			titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
 			titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
 		])
+
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (self: UIKitVideoRelatedHeaderView, _) in
+			if let lastTitle = self.lastTitle {
+				self.configure(title: lastTitle)
+			}
+		}
 	}
 
 	@available(*, unavailable)
@@ -1318,6 +1429,7 @@ private final class UIKitVideoRelatedHeaderView: UICollectionReusableView {
 	}
 
 	func configure(title: String) {
+		lastTitle = title
 		titleLabel.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
 		titleLabel.text = title
 	}

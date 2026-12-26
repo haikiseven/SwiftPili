@@ -19,6 +19,7 @@ struct CommentFeedSnapshotDiffInput {
 	let oldOrderedIDs: [AnyHashableSendable]
 	let oldItemByID: [AnyHashableSendable: UIKitCommentFeedItem]
 	let oldHeaderByID: [AnyHashableSendable: UIKitCommentFeedItem]
+	var retainsRows = false
 }
 
 @MainActor
@@ -37,6 +38,32 @@ final class UIKitCommentFeedViewController: UIViewController,
 
 	let refreshControl = UIRefreshControl()
 	let prefetchCoordinator = UIKitPrefetchCoordinator()
+	var panelActive = true {
+		didSet {
+			guard panelActive != oldValue else { return }
+			prefetchCoordinator.isActive = panelActive && viewIfLoaded?.window != nil
+			rowInteractionState.panelActive = panelActive
+			if isViewLoaded {
+				for case let cell as UIKitCommentFeedCell in collectionView.visibleCells {
+					cell.row?.updateVisibility()
+				}
+			}
+			if !panelActive {
+				if geometryTask != nil || settleGeometryTask != nil { pendingGeometry = true }
+				geometryTask?.cancel()
+				geometryTask = nil
+				settleGeometryTask?.cancel()
+				settleGeometryTask = nil
+				paginationTask?.cancel()
+				paginationTask = nil
+				pendingPaginationID = nil
+				setAIFilterDeferred(false)
+			} else if pendingGeometry {
+				pendingGeometry = false
+				scheduleGeometryReconfigure()
+			}
+		}
+	}
 	let rowInteractionState = CommentRowInteractionState()
 	var dataSource: UICollectionViewDiffableDataSource<CommentFeedSectionKey, CommentFeedCellKey>?
 	var currentSections: [CommentFeedSectionKey] = []
@@ -111,6 +138,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 	}
 	private var lastHandledScrollToItemID: AnyHashableSendable?
 	private var geometryTask: Task<Void, Never>?
+	private var pendingGeometry = false
 	private var settleGeometryTask: Task<Void, Never>?
 	private var scrollTask: Task<Void, Never>?
 	private var scrollSettleTask: Task<Void, Never>?
@@ -144,7 +172,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
-		prefetchCoordinator.isActive = true
+		prefetchCoordinator.isActive = panelActive
 		// Wait for a valid laid-out width before locking the initial snapshot; applying at
 		// zero width leaves cells stuck at estimated heights when real width matches FeedWidth.seed.
 		if !hasAppliedInitialSnapshot, seedColumnWidthFromCollectionViewIfReady() {
@@ -216,7 +244,11 @@ final class UIKitCommentFeedViewController: UIViewController,
 		environment newEnv: CommentFeedEnvironment,
 		externalBottomSafeAreaInset newBottomInset: CGFloat
 	) {
-		let previousAnchor = readingAnchor == nil && newConfig.scrollToItemID == nil && newConfig.items.count < orderedItemIDs.count
+		let oldCount = config.rows?.comments.count ?? 0
+		let count = newConfig.rows?.comments.count ?? newConfig.items.count
+		let retainsRows = newConfig.rows != nil && newConfig.rows?.series == config.rows?.series
+			&& newConfig.rows?.extra == config.rows?.extra && count >= oldCount
+		let previousAnchor = readingAnchor == nil && newConfig.scrollToItemID == nil && count < orderedItemIDs.count
 			? captureReadingAnchor() : nil
 		let diffInput = CommentFeedSnapshotDiffInput(
 			oldConfig: config,
@@ -224,8 +256,9 @@ final class UIKitCommentFeedViewController: UIViewController,
 			oldEnv: hostEnvironment.snapshot,
 			newEnv: newEnv.snapshot,
 			oldOrderedIDs: orderedItemIDs,
-			oldItemByID: itemByID,
-			oldHeaderByID: headerByID
+			oldItemByID: retainsRows ? [:] : itemByID,
+			oldHeaderByID: headerByID,
+			retainsRows: retainsRows
 		)
 
 		if newConfig.onScrollOffsetChange == nil {
@@ -240,7 +273,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 		updateBottomInset(newBottomInset)
 		if isViewLoaded { syncRefreshControlAttachment() }
 
-		rebuildCaches(from: newConfig)
+		rebuildCaches(from: newConfig, retainedCount: retainsRows ? oldCount : nil)
 		updateScrollTarget(newConfig.scrollToItemID)
 
 		guard isViewLoaded else { return }
@@ -263,11 +296,11 @@ final class UIKitCommentFeedViewController: UIViewController,
 		let reloads = Set(reconfigures.filter { key in
 			switch key {
 			case .header(let id): return (diffInput.oldHeaderByID[id]?.comment != nil) != (headerByID[id]?.comment != nil)
-			case .item(let id): return (diffInput.oldItemByID[id]?.comment != nil) != (itemByID[id]?.comment != nil)
+			case .item(let id): return !retainsRows && (diffInput.oldItemByID[id]?.comment != nil) != (itemByID[id]?.comment != nil)
 			case .footer, .skeleton: return false
 			}
 		})
-		let resetsScroll = shouldResetScrollToTop(
+		let resetsScroll = !retainsRows && shouldResetScrollToTop(
 			oldIDs: diffInput.oldOrderedIDs,
 			newIDs: orderedItemIDs,
 			skeletonCount: newConfig.skeletonCount
@@ -276,7 +309,8 @@ final class UIKitCommentFeedViewController: UIViewController,
 		   previousAnchor.fallbackIDs.contains(where: { itemByID[$0] != nil }) {
 			readingAnchor = previousAnchor
 		}
-		applySnapshot(reconfigureKeys: reconfigures, reloadKeys: reloads, resetScrollToTop: resetsScroll)
+		applySnapshot(reconfigureKeys: reconfigures, reloadKeys: reloads, resetScrollToTop: resetsScroll,
+					  retainedCount: retainsRows ? diffInput.oldOrderedIDs.count : nil)
 		schedulePendingScrollIfNeeded()
 	}
 
@@ -295,7 +329,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 		willDisplay cell: UICollectionViewCell,
 		forItemAt indexPath: IndexPath
 	) {
-		guard config.onWillDisplayItemAt != nil,
+		guard panelActive, config.onWillDisplayItemAt != nil,
 			  let key = dataSource?.itemIdentifier(for: indexPath),
 			  case .item(let id) = key,
 			  paginationIndex(for: id) != nil else { return }
@@ -374,7 +408,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 }
 
 private extension UIKitCommentFeedViewController {
-	func rebuildCaches(from newConfig: UIKitCommentFeedConfiguration) {
+	func rebuildCaches(from newConfig: UIKitCommentFeedConfiguration, retainedCount: Int?) {
 		let trace = FeedPerformanceSignposts.start("CommentIndexes")
 		defer { FeedPerformanceSignposts.finish("CommentIndexes", trace) }
 		var headers: [AnyHashableSendable] = []
@@ -394,6 +428,22 @@ private extension UIKitCommentFeedViewController {
 		}
 		orderedHeaderIDs = headers
 		headerByID = headerMap
+
+		if let rows = newConfig.rows {
+			if retainedCount == nil {
+				orderedItemIDs = []
+				itemByID = [:]
+				itemIndexByID = [:]
+			}
+			for comment in rows.comments.dropFirst(retainedCount ?? 0) {
+				let id = AnyHashableSendable(comment.rpid)
+				guard itemIndexByID[id] == nil else { continue }
+				itemIndexByID[id] = orderedItemIDs.count
+				orderedItemIDs.append(id)
+				itemByID[id] = UIKitCommentFeedItem(comment: comment, extraFingerprint: rows.extra)
+			}
+			return
+		}
 
 		var ids: [AnyHashableSendable]
 		var itemsMap: [AnyHashableSendable: UIKitCommentFeedItem]
@@ -527,6 +577,7 @@ private extension UIKitCommentFeedViewController {
 	}
 
 	func performPendingScrollIfReady() {
+		guard panelActive else { return }
 		if let anchor = readingAnchor, pendingScrollToItemID == nil,
 		   let source = dataSource,
 		   collectionView.window != nil, collectionView.bounds.height > 0,
@@ -597,6 +648,7 @@ private extension UIKitCommentFeedViewController {
 	}
 
 	func scheduleGeometryReconfigure() {
+		guard panelActive else { pendingGeometry = true; return }
 		if geometryTask == nil {
 			geometryTask = Task { @MainActor [weak self] in
 				guard let self, !Task.isCancelled else { return }

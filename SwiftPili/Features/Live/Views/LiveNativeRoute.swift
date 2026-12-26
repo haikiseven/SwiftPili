@@ -13,6 +13,11 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 	private let stage = LiveRoomStageController()
 	private let chrome = PlayerDetailChromeController()
 	private let backdrop = PlayerAmbientArtworkView()
+	private let loadingCurtain = UIView()
+	private let loadingSpinner = UIActivityIndicatorView(style: .large)
+	private let loadingBackButton = LiveRoomGlassButton()
+	private var revealFallbackTask: Task<Void, Never>?
+	private var revealedStage = false
 	private let screenID = UUID()
 	private let handoff = NativeShellHandoff()
 	private var input: NativeRouteInput?
@@ -42,6 +47,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		self.roomID = roomID
 		self.position = position
 		super.init(nibName: nil, bundle: nil)
+		model.seedCachedGeometry(roomID: roomID)
 	}
 
 	required init?(coder: NSCoder) { fatalError() }
@@ -65,6 +71,64 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		stage.view.frame = view.bounds
 		view.addSubview(stage.view)
 		stage.didMove(toParent: self)
+
+		loadingCurtain.backgroundColor = .black
+		loadingCurtain.frame = view.bounds
+		loadingCurtain.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+		loadingSpinner.color = .white.withAlphaComponent(0.85)
+		loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
+		loadingCurtain.addSubview(loadingSpinner)
+		loadingBackButton.configure(
+			icon: NavigationButtonStyle.back,
+			weight: .bold,
+			accessibility: String(localized: "Back"),
+			reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
+		)
+		loadingBackButton.addAction(UIAction { [weak self] _ in
+			guard let self else { return }
+			if let dismiss = self.input?.nativeDismiss { dismiss() }
+			else { self.input?.coordinator.goBack() }
+		}, for: .touchUpInside)
+		loadingBackButton.translatesAutoresizingMaskIntoConstraints = false
+		loadingCurtain.addSubview(loadingBackButton)
+		NSLayoutConstraint.activate([
+			loadingSpinner.centerXAnchor.constraint(equalTo: loadingCurtain.centerXAnchor),
+			loadingSpinner.centerYAnchor.constraint(equalTo: loadingCurtain.centerYAnchor),
+			loadingBackButton.leadingAnchor.constraint(equalTo: loadingCurtain.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+			loadingBackButton.topAnchor.constraint(equalTo: loadingCurtain.safeAreaLayoutGuide.topAnchor, constant: 6),
+			loadingBackButton.widthAnchor.constraint(equalToConstant: 44),
+			loadingBackButton.heightAnchor.constraint(equalToConstant: 44),
+		])
+		view.addSubview(loadingCurtain)
+		if model.hasResolvedInitialOrientation {
+			revealedStage = true
+			loadingCurtain.isHidden = true
+		} else {
+			loadingSpinner.startAnimating()
+			revealFallbackTask = Task { @MainActor [weak self] in
+				try? await Task.sleep(for: .milliseconds(750))
+				guard !Task.isCancelled, let self, !self.revealedStage else { return }
+				self.revealStage(animated: !UIAccessibility.isReduceMotionEnabled)
+			}
+		}
+	}
+
+	private func revealStage(animated: Bool) {
+		guard !revealedStage else { return }
+		revealedStage = true
+		revealFallbackTask?.cancel()
+		revealFallbackTask = nil
+		loadingSpinner.stopAnimating()
+		guard animated && view.window != nil else {
+			loadingCurtain.isHidden = true
+			loadingCurtain.alpha = 0
+			return
+		}
+		UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+			self.loadingCurtain.alpha = 0
+		} completion: { [weak self] _ in
+			self?.loadingCurtain.isHidden = true
+		}
 	}
 
 	override func viewDidLayoutSubviews() {
@@ -85,6 +149,8 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		}
 	}
 
+	private var boundInWindow = false
+
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		resumeRouteObservation()
@@ -99,14 +165,14 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 
 	override func viewWillDisappear(_ animated: Bool) {
 		super.viewWillDisappear(animated)
-		appeared = false
-		DuoAdaptiveStatusBarController.shared.unregister(host: self)
-		handoff.detach()
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
 		appeared = false
+		boundInWindow = false
+		DuoAdaptiveStatusBarController.shared.unregister(host: self)
+		handoff.detach()
 		routeBinder.suspend()
 		if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
 			Task { @MainActor [weak self] in
@@ -132,7 +198,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		guard input != nil else { return }
 		if routeBinder.isSuspended {
 			routeBinder.resume(forceApply: true)
-		} else {
+		} else if !routeBinder.isActive || (!boundInWindow && view.window != nil) {
 			refresh()
 		}
 	}
@@ -183,7 +249,16 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		let immersive = binding.outer.standard == nil
 		let ready = active && !player.isFullscreenPresentationActive && !player.isFullscreen && state.viewport != nil
 			&& view.window != nil && !stage.view.bounds.isEmpty
-		let animate = ready && appeared && transitionCoordinator == nil
+		let orientationResolved = model.hasResolvedInitialOrientation
+		if ownsPlayback, player.isCurrentPresentationSource(lease: model.playerOwnerLease, source: .live(roomID: roomID)),
+		   let aspect = DetailPlayerGeometry.normalizedAspect(player.videoAspectRatio) {
+			LiveRoomGeometryCache.shared.record(
+				roomID: roomID,
+				isPortrait: player.portraitPropagation.hasValidVideoGeometry ? player.isPortraitContent : (model.isPortraitHint ?? false),
+				aspectRatio: aspect
+			)
+		}
+		let animate = ready && appeared && revealedStage && orientationResolved && transitionCoordinator == nil
 			&& previousImmersive == immersive && resolved.1 != nil
 			&& previousAspect != resolved.2 && !input.motion.reducesGeometry
 		previousImmersive = ready ? immersive : nil
@@ -204,6 +279,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 	}
 
 	private func applyRouteSnapshot(_ snapshot: RouteSnapshot) {
+		boundInWindow = view.window != nil
 		applyGeneration &+= 1
 		let token = applyGeneration
 		let input = snapshot.input
@@ -261,6 +337,10 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 			view.setNeedsLayout()
 			setNeedsStatusBarAppearanceUpdate()
 		}
+		if !revealedStage && model.hasResolvedInitialOrientation && state.viewport != nil {
+			stage.view.layoutIfNeeded()
+			revealStage(animated: !input.motion.reducesGeometry)
+		}
 		if let context {
 			chrome.attach(to: self)
 			chrome.update(.init(presentation: context, navigation: coordinator, sceneID: env.appSceneID,
@@ -271,6 +351,8 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 
 	func tearDown() {
 		guard input != nil else { return }
+		revealFallbackTask?.cancel()
+		revealFallbackTask = nil
 		input = nil
 		previousImmersive = nil
 		previousAspect = nil
@@ -336,20 +418,26 @@ struct LiveNativeRoute {
 
 	func resolve() -> (LiveRoomStageBinding, Animation?, Int?) {
 		let viewport = stageState.viewport
-		let size = viewport?.size ?? .zero
+		let fallbackBounds = WindowMetricsFallback.currentBounds
+		let fallbackInsets = AppWindowMetrics.safeAreaInsets
+		let size = viewport?.size ?? CGSize(
+			width: max(0, fallbackBounds.width - fallbackInsets.left - fallbackInsets.right),
+			height: max(0, fallbackBounds.height - fallbackInsets.top - fallbackInsets.bottom)
+		)
 		let presentation = stagePresentation(size: size)
 		let input = environment.authManager.isLoggedIn
 		let transport = viewModel.streamUnavailable == nil && viewModel.error == nil
 			&& !isCurrentRoomPlaybackUnavailable
 		let outer = stageState.outerLayout(
-			size: size, insets: viewport?.containerInsets ?? .zero,
-			window: viewport?.insets, windowHeight: viewport?.windowHeight,
+			size: size, insets: viewport?.containerInsets ?? fallbackInsets,
+			window: viewport?.insets ?? fallbackInsets, windowHeight: viewport?.windowHeight ?? fallbackBounds.height,
 			presentation: presentation, player: player, hasInfo: viewModel.roomInfo != nil,
 			offline: isRoomOffline, loggedIn: input, transport: transport,
 			division: viewport?.division, horizontalDivision: viewport?.horizontalDivision,
 			rtl: viewport?.rtl ?? false,
 			folding: viewport?.folding ?? false,
-			duoCoverBleedRatio: PlayerStagePreferences.shared.snapshot.duoCoverBleedRatio
+			duoCoverBleedRatio: PlayerStagePreferences.shared.snapshot.duoCoverBleedRatio,
+			fallbackAspectRatio: viewModel.cachedAspectRatio
 		)
 		return inlineContent(outer: outer, viewportReady: viewport != nil, currentSource: presentation.currentSource,
 							 hasInput: input, hasTransport: transport)

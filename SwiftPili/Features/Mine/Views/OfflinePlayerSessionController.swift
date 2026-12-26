@@ -115,8 +115,11 @@ final class OfflineNeighbourSurface: UIView {
 @MainActor
 final class OfflinePlayerSessionController: UIViewController, UIKitCollectionControllable {
 	private var nativeMotion: AppMotionPreferences?
+	private var hostActive = true
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+		hostActive = environment.isActive
+		syncFallbackDanmakuActivity()
 		guard catalog != nil, !retired, environment.isActive else { return }
 		scheduleRefresh()
 	}
@@ -139,9 +142,14 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 		let stride: CGFloat
 		let offset: CGFloat
 
+		struct FallbackDanmakuTarget: Equatable {
+			let cid: Int
+			let folderURL: URL
+		}
+
 		let live: Bool
 		let placeholder: VideoDetailSurfaceView.Mode
-		let danmaku: ((OfflineDanmakuHostView) -> Void)?
+		let danmaku: FallbackDanmakuTarget?
 		let danmakuEnabled: Bool
 
 		init(_ source: OfflinePlayerSession, danmakuEnabled: Bool = false) {
@@ -165,21 +173,22 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 				: (source.player.outgoingRouteStill(for: source.owner).map(VideoDetailSurfaceView.Mode.still)
 					?? .cover(source.item.flatMap { OfflineDetailSnapshot.coverURL(for: $0)?.absoluteString }))
 			if live, let item = source.item, source.showsFallbackDanmaku(enabled: danmakuEnabled) {
-				let player = source.player
-				let playback = OfflineDanmakuHostView.PlaybackSnapshot(
-					mediaTime: player.mediaTime, duration: player.duration, rate: player.playbackRate,
-					isPlaying: player.isPlaying, isBuffering: player.isBuffering,
-					isSeekInFlight: player.isSeekInFlight, playbackEnded: player.playbackEnded)
-				danmaku = { view in
-					view.configure(aid: player.currentAid ?? 0, cid: item.cid, folderURL: item.folderURL,
-								   scaleMode: player.scaleMode, resolution: player.videoResolution,
-								   isPortraitContent: player.isPortraitContent, isFullscreen: player.isFullscreen)
-					view.syncPlayback(playback)
-				}
+				danmaku = FallbackDanmakuTarget(cid: item.cid, folderURL: item.folderURL)
 			} else {
 				danmaku = nil
 			}
 		}
+	}
+
+	private struct FallbackDanmakuState {
+		let aid: Int
+		let cid: Int
+		let folderURL: URL
+		let scaleMode: VideoScaleMode
+		let resolution: String
+		let isPortraitContent: Bool
+		let isFullscreen: Bool
+		let playback: OfflineDanmakuHostView.PlaybackSnapshot
 	}
 
 	private var modelContext: ModelContext?
@@ -194,6 +203,8 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 	private let navigation = OfflineNavigationView()
 	private let placeholder = VideoDetailSurfaceView(frame: .zero)
 	private var danmaku: OfflineDanmakuHostView?
+	private var fallbackDanmakuTarget: Stage.FallbackDanmakuTarget?
+	private let fallbackDanmakuBinder = ObservationBinder<FallbackDanmakuState?>()
 	private let attachment = UUID()
 	private let session: OfflinePlayerSession
 	private let exportSheet = DownloadExportSheet()
@@ -214,7 +225,6 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 		self.session = session
 		self.target = target ?? PlayerViewportTarget()
 		super.init(nibName: nil, bundle: nil)
-		hidesBottomBarWhenPushed = true
 		navigationItem.largeTitleDisplayMode = .never
 		session.onRequestExport = { [weak self] file, title in
 			self?.presentOfflineExport(file: file, title: title)
@@ -302,6 +312,10 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 
 	@objc private func accessibilityChanged(_ notification: Notification) {
 		scheduleRefresh()
+	}
+
+	@objc private func sceneLifecycleChanged() {
+		syncFallbackDanmakuActivity()
 	}
 
 	func renderCurrentStage() {
@@ -437,7 +451,7 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 		viewport.view.accessibilityElementsHidden = !stage.live
 		if stage.live { placeholder.reset() }
 		else { placeholder.apply(stage.placeholder, radius: radius, duration: 0) }
-		if let configure = stage.danmaku {
+		if let target = stage.danmaku {
 			let overlay = danmaku ?? OfflineDanmakuHostView()
 			if danmaku == nil {
 				danmaku = overlay
@@ -448,7 +462,7 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 				overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 				slot.insertSubview(overlay, belowSubview: navigation)
 			}
-			configure(overlay)
+			bindFallbackDanmaku(target)
 		} else { clearDanmaku() }
 		animate { [self] in layoutSlot(stage) }
 		probe.scheduleGeometryReport()
@@ -467,7 +481,55 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 		slot.layoutIfNeeded()
 	}
 
+	private func bindFallbackDanmaku(_ target: Stage.FallbackDanmakuTarget) {
+		let changed = fallbackDanmakuTarget != target
+		fallbackDanmakuTarget = target
+		let shouldObserve = hostActive && sceneActive
+		if !fallbackDanmakuBinder.isActive {
+			fallbackDanmakuBinder.start(initiallySuspended: !shouldObserve, derive: { [weak self] in
+				guard let self, !self.retired, let target = self.fallbackDanmakuTarget else { return nil }
+				let player = self.session.player
+				let playback = OfflineDanmakuHostView.PlaybackSnapshot(
+					mediaTime: player.mediaTime, duration: player.duration, rate: player.playbackRate,
+					isPlaying: player.isPlaying, isBuffering: player.isBuffering,
+					isSeekInFlight: player.isSeekInFlight, playbackEnded: player.playbackEnded
+				)
+				return FallbackDanmakuState(
+					aid: player.currentAid ?? 0, cid: target.cid, folderURL: target.folderURL,
+					scaleMode: player.scaleMode, resolution: player.videoResolution,
+					isPortraitContent: player.isPortraitContent, isFullscreen: player.isFullscreen,
+					playback: playback
+				)
+			}, apply: { [weak self] state, _ in
+				guard let self, let state, let overlay = self.danmaku else { return }
+				overlay.configure(
+					aid: state.aid, cid: state.cid, folderURL: state.folderURL,
+					scaleMode: state.scaleMode, resolution: state.resolution,
+					isPortraitContent: state.isPortraitContent, isFullscreen: state.isFullscreen
+				)
+				overlay.syncPlayback(state.playback)
+			})
+		} else {
+			syncFallbackDanmakuActivity()
+			if changed, fallbackDanmakuBinder.isObserving {
+				fallbackDanmakuBinder.invalidate(forceApply: true)
+			}
+		}
+	}
+
+	private func syncFallbackDanmakuActivity() {
+		guard fallbackDanmakuBinder.isActive else { return }
+		let shouldObserve = !retired && hostActive && sceneActive && danmaku != nil
+		if shouldObserve {
+			if fallbackDanmakuBinder.isSuspended { fallbackDanmakuBinder.resume(forceApply: true) }
+		} else if !fallbackDanmakuBinder.isSuspended {
+			fallbackDanmakuBinder.suspend()
+		}
+	}
+
 	private func clearDanmaku() {
+		fallbackDanmakuBinder.stop()
+		fallbackDanmakuTarget = nil
 		danmaku?.teardown()
 		danmaku?.removeFromSuperview()
 		danmaku = nil
@@ -561,6 +623,12 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 				self, selector: #selector(accessibilityChanged(_:)), name: name, object: nil
 			)
 		}
+		NotificationCenter.default.addObserver(
+			self, selector: #selector(sceneLifecycleChanged), name: UIApplication.didEnterBackgroundNotification, object: nil
+		)
+		NotificationCenter.default.addObserver(
+			self, selector: #selector(sceneLifecycleChanged), name: UIApplication.willEnterForegroundNotification, object: nil
+		)
 		registerForTraitChanges([
 			UITraitDisplayScale.self, UITraitVerticalSizeClass.self, UITraitUserInterfaceStyle.self,
 			UITraitPreferredContentSizeCategory.self, UITraitLayoutDirection.self, UITraitAccessibilityContrast.self
@@ -829,19 +897,19 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 
 	override func viewWillDisappear(_ animated: Bool) {
 		super.viewWillDisappear(animated)
-		DuoAdaptiveStatusBarController.shared.unregister(host: self)
 		guard isMovingFromParent || navigationController?.topViewController !== self else { return }
 		if let transition = navigationController?.transitionCoordinator,
 		   transition.initiallyInteractive, transition.viewController(forKey: .from) === self {
-			// A pop preview still owns the player until the user commits the gesture.
+			// A pop preview still owns the player and bar state until the user commits the gesture.
 			transition.notifyWhenInteractionChanges { [weak self] context in
 				guard !context.isCancelled else { return }
 				self?.freezePlaybackForDeparture()
+				self?.restoreOfflineChrome(animated: context.isAnimated)
 			}
 		} else {
 			freezePlaybackForDeparture()
+			restoreOfflineChrome(animated: animated)
 		}
-		restoreOfflineChrome(animated: animated)
 	}
 
 	private func freezePlaybackForDeparture() {
@@ -861,6 +929,7 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		DuoAdaptiveStatusBarController.shared.unregister(host: self)
 		guard !retired else { return }
 		// Keep the original bar state through a cancelled pop.
 		if navigationController?.topViewController !== self {

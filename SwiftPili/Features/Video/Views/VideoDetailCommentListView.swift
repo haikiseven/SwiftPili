@@ -39,11 +39,27 @@ enum DetailCommentChrome {
 		let heading = CommentSectionHeading.makeView(total: total)
 		if let title = heading.arrangedSubviews.first as? UILabel, isSeason {
 			title.font = UIKitFeedFont.font(for: .sectionTitle, weight: .semibold, traitCollection: title.traitCollection)
+			title.registerForTraitChanges([
+				UITraitPreferredContentSizeCategory.self,
+				UITraitHorizontalSizeClass.self,
+				UITraitVerticalSizeClass.self,
+				UITraitLegibilityWeight.self,
+			]) { (label: UILabel, _) in
+				label.font = UIKitFeedFont.font(for: .sectionTitle, weight: .semibold, traitCollection: label.traitCollection)
+			}
 		}
 		if let count = heading.arrangedSubviews.last as? UILabel {
 			count.font = UIKitFeedFont.systemFont(
 				textStyle: .caption, weight: .medium, monospacedDigit: true, traitCollection: count.traitCollection
 			)
+			count.registerForTraitChanges([
+				UITraitPreferredContentSizeCategory.self,
+				UITraitLegibilityWeight.self,
+			]) { (label: UILabel, _) in
+				label.font = UIKitFeedFont.systemFont(
+					textStyle: .caption, weight: .medium, monospacedDigit: true, traitCollection: label.traitCollection
+				)
+			}
 		}
 		let stack = UIStackView(arrangedSubviews: [heading, UIView()])
 		stack.alignment = .center
@@ -123,10 +139,7 @@ private enum VideoCommentFooterFingerprint: Hashable, Sendable {
 @MainActor
 private enum VideoCommentVisibleFilterCache {
 	struct Key: Equatable {
-		let count: Int
-		let firstRpid: Int?
-		let lastRpid: Int?
-		let commentRowsRevision: UInt64
+		let series: UUID
 		let receiptLineage: UUID?
 		let upMid: Int?
 		let localFilterRevision: UInt64
@@ -139,26 +152,24 @@ private enum VideoCommentVisibleFilterCache {
 	}
 
 	private static var lastKey: Key?
+	private static var previousCount = 0
+	private static var filteredSeries = UUID()
 	private static var lastResult: [CommentResult.CommentItem] = []
 
 	static func resolve(
 		comments: [CommentResult.CommentItem],
-		commentRowsRevision: UInt64,
+		series: UUID,
 		receiptLineage: UUID?,
 		upMid: Int?,
 		filterStore: LocalContentFilterStore,
 		blocklistEnabled: Bool,
 		blockedMids: Set<Int>,
 		aiEngine: CommentAIFilterEngine
-	) -> [CommentResult.CommentItem] {
-		guard !comments.isEmpty else { return [] }
+	) -> (items: [CommentResult.CommentItem], series: UUID) {
 		let aiEnabled = aiEngine.isEnabled
 		let aiHide = aiEnabled && aiEngine.config.mode == .hideCompletely
 		let key = Key(
-			count: comments.count,
-			firstRpid: comments.first?.rpid,
-			lastRpid: comments.last?.rpid,
-			commentRowsRevision: commentRowsRevision,
+			series: series,
 			receiptLineage: receiptLineage,
 			upMid: upMid,
 			localFilterRevision: filterStore.revision,
@@ -169,18 +180,24 @@ private enum VideoCommentVisibleFilterCache {
 			aiHideCompletely: aiHide,
 			aiRevision: aiHide ? aiEngine.refinementVersion : 0
 		)
-		if lastKey == key {
-			return lastResult
+		if lastKey == key, previousCount == comments.count {
+			return (lastResult, filteredSeries)
 		}
+		// Complete hiding can retroactively hide earlier replies from the same author.
+		let append = !aiHide && lastKey == key && comments.count > previousCount
+		let input = append ? Array(comments.dropFirst(previousCount)) : comments
 		let result = CommentDisplayPipeline.visibleComments(
-			from: comments,
-			upMid: upMid,
-			filterStore: filterStore,
-			aiEngine: aiEngine
+			from: input, upMid: upMid, filterStore: filterStore, aiEngine: aiEngine
 		)
+		if append {
+			lastResult.append(contentsOf: result)
+		} else {
+			lastResult = result
+			filteredSeries = UUID()
+		}
+		previousCount = comments.count
 		lastKey = key
-		lastResult = result
-		return result
+		return (lastResult, filteredSeries)
 	}
 }
 
@@ -225,9 +242,9 @@ struct VideoDetailCommentList {
 			blockedMids,
 			aiEngine.isEnabled
 		)
-		let visibleComments = VideoCommentVisibleFilterCache.resolve(
+		let (visibleComments, series) = VideoCommentVisibleFilterCache.resolve(
 			comments: currentComments,
-			commentRowsRevision: model.commentRowsRevision,
+			series: model.commentSeries,
 			receiptLineage: receipt?.lineage,
 			upMid: model.videoInfo?.owner.mid,
 			filterStore: filterStore,
@@ -238,7 +255,7 @@ struct VideoDetailCommentList {
 		let footer = resolvedFooter(receipt: receipt, visibleCount: visibleComments.count)
 		return UIKitCommentFeedConfiguration(
 			headerItems: headerItems(cinematic: cinematic),
-			items: commentItems(visibleComments, receipt: receipt),
+			rows: commentRows(visibleComments, series: series, receipt: receipt),
 			nativeFooter: footer.native,
 			footerFingerprint: footer.fingerprint,
 			skeletonCount: resolvedSkeletonCount,
@@ -314,11 +331,11 @@ struct VideoDetailCommentList {
 		isEmptyInitialCommentLoad ? 6 : 0
 	}
 
-	private func commentItems(
-		_ comments: [CommentResult.CommentItem],
+	private func commentRows(
+		_ comments: [CommentResult.CommentItem], series: UUID,
 		receipt: VideoDetailViewModel.CommentListReceipt?
-	) -> [UIKitCommentFeedItem] {
-		guard isCommentAreaOpen else { return [] }
+	) -> UIKitCommentFeedConfiguration.Rows? {
+		guard isCommentAreaOpen else { return nil }
 		let upMid = model.videoInfo?.owner.mid
 		let extra = AnyHashableSendable(VideoCommentRowFingerprint(
 			upMid: upMid,
@@ -328,18 +345,11 @@ struct VideoDetailCommentList {
 			receiptLineage: receipt?.lineage,
 			requestedID: requestedID
 		))
-		return comments.map { comment in
-			UIKitCommentFeedItem(comment: comment, extraFingerprint: extra, nativeRow: {
-				VideoDetailCommentRow(
-					comment: comment,
-					upMid: upMid,
-					receipt: receipt,
-					requestedID: requestedID,
-					model: model,
-					actions: actions
-				)
-				.configuration
-			})
+		return .init(series: series, comments: comments, extra: extra) { [model, requestedID, actions] comment in
+			VideoDetailCommentRow(
+				comment: comment, upMid: upMid, receipt: receipt, requestedID: requestedID,
+				model: model, actions: actions
+			).configuration
 		}
 	}
 

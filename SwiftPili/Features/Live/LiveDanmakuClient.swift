@@ -208,16 +208,19 @@ final class LiveDanmakuClient: @unchecked Sendable {
 		openSocket(roomID: plan.roomID, token: plan.token, host: host, epoch: plan.epoch)
 	}
 
+	@MainActor
 	func connect(roomID: Int, token: String, host: String) {
 		connect(roomID: roomID, token: token, hosts: [host])
 	}
 
-	func connect(roomID: Int, token: String, hosts: [String]) {
+	@MainActor
+	func connect(roomID: Int, token: String, hosts: [String],
+				 backgrounded: Bool = UIApplication.shared.applicationState == .background) {
 		let normalizedHosts = Self.normalizeHosts(hosts)
 		let epoch: UInt64 = lock.withLock { state in
 			cancelSocketAndTasks(&state)
 			state.isManuallyDisconnected = false
-			state.isSuspendedForBackground = false
+			state.isSuspendedForBackground = backgrounded
 			state.connectionEpoch &+= 1
 			state.reconnectAttempt = 0
 			state.roomID = roomID
@@ -225,6 +228,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
 			state.token = token
 			return state.connectionEpoch
 		}
+		guard !backgrounded else { return }
 		onConnectionStateChange(.connecting)
 		openSocket(roomID: roomID, token: token, host: normalizedHosts[0], epoch: epoch)
 	}

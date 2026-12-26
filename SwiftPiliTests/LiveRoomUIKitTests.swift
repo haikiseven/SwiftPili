@@ -6,6 +6,37 @@ import UIKit
 @MainActor
 @Suite("Native live room controls")
 struct LiveRoomUIKitTests {
+	@Test func lateRoomEndpointStaysSuspendedUntilForeground() {
+		let client = LiveDanmakuClient(onCommands: { _ in }, onConnectionStateChange: { state in
+			if state == .connecting { Issue.record("Started a socket after entering background") }
+		})
+		client.connect(roomID: 17, token: "", hosts: ["example.invalid"], backgrounded: true)
+		client.disconnect()
+		client.resumeFromBackground()
+	}
+
+	@Test func followingSurvivesAnEntireMessageWindowReplacement() async throws {
+		let model = LiveRoomViewModel()
+		let chat = LiveChatTableViewController(mode: .immersive)
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		window.rootViewController = chat
+		window.isHidden = false
+		defer { chat.unbind(); window.isHidden = true }
+		model.chatMessages = [ChatMessage(uname: "A", text: "First")]
+		chat.bind(model, mode: .immersive) { _ in }
+		window.layoutIfNeeded()
+		let list = try #require(chat.view.subviews.flatMap(\.subviews).compactMap { $0 as? UITableView }.first)
+		model.chatMessages = (0..<120).map { ChatMessage(uname: "Viewer", text: String(repeating: "text ", count: $0 + 1)) }
+		let count = LiveChatRenderPolicy.immersiveVisibleMessageLimit
+		for _ in 0..<60 {
+			try await Task.sleep(for: .milliseconds(10))
+			if list.indexPathsForVisibleRows?.last?.row == count - 1 { break }
+		}
+		#expect(list.numberOfRows(inSection: 0) == count)
+		#expect(list.indexPathsForVisibleRows?.last?.row == count - 1)
+	}
+
 	@MainActor private final class Route {
 		var active = true
 	}

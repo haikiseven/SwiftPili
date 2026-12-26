@@ -143,10 +143,15 @@ final class AccountManager {
 		activeMid = nil
 	}
 
+	private static let persistQueue = DispatchQueue(label: "com.swiftpili.account.persist", qos: .utility)
+
 	private func persist() {
 		if let data = try? JSONEncoder().encode(accounts),
 		   let json = String(data: data, encoding: .utf8) {
-			KeychainService.set(key: Self.rosterKey, value: json)
+			let key = Self.rosterKey
+			Self.persistQueue.async {
+				KeychainService.set(key: key, value: json)
+			}
 		}
 	}
 

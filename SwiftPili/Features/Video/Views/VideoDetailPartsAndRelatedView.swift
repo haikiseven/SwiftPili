@@ -333,6 +333,11 @@ final class VideoDetailColumnController: UIViewController {
 		return rows
 	}
 
+	func suspendForBackground() {
+		guard !detached, isViewLoaded else { return }
+		column.suspendForBackground()
+	}
+
 	func update(layout: Layout, commentsPresented: Bool, immersive: Bool, summary: Summary?,
 				scrollToTop: Int, rows: [UIKitVideoDetailHeaderRow], payload: UIKitVideoDetailHeaderPayload,
 				related: UIKitVideoRelatedState, cover: CoverPresentation, actions: UIKitVideoDetailActions,
@@ -361,7 +366,7 @@ final class VideoDetailColumnController: UIViewController {
 				onCoinTap: { [weak self] sourceView in
 					self?.column.presentCoinConfirmation(from: sourceView)
 				},
-				onShareTap: { [weak self] in
+				onShareTap: {
 					guard let info = payload.info else { return }
 					actions.onShare(info)
 				}

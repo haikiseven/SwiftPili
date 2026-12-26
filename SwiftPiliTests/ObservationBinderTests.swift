@@ -22,6 +22,33 @@ struct ObservationBinderTests {
 		}
 	}
 
+	@Test func unchangedSeekMuteDoesNotInvalidatePlayerHUD() async {
+		let player = PlayerViewModel.shared
+		let initial = player.muteAuthority
+		let binder = ObservationBinder<Void>()
+		var updates = 0
+		defer {
+			binder.stop()
+			player.muteAuthority = initial
+			player.reassertMuteOnActiveBackend()
+		}
+		player.releaseAllMute()
+		binder.start(derive: { _ = player.muteAuthority.holds(.userMute) }, apply: { _, _ in updates += 1 })
+		for _ in 0..<3 {
+			player.setMute(.seekTravel, false)
+			await settle()
+		}
+		#expect(updates == 1)
+		player.setMute(.userMute, true)
+		for _ in 0..<30 where updates == 1 { await Task.yield() }
+		#expect(updates == 2)
+		player.setMute(.seekTravel, true)
+		player.setMute(.userMute, false)
+		#expect(player.muteAuthority.holds(.seekTravel) && player.muteAuthority.isMuted)
+		player.setMute(.seekTravel, false)
+		#expect(!player.muteAuthority.isMuted)
+	}
+
 	@Test("derive runs inside tracking and apply runs outside tracking")
 	func deriveRunsInsideTrackingAndApplyRunsOutsideTracking() async {
 		let model = Model()

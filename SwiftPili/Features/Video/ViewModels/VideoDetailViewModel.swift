@@ -36,11 +36,20 @@ final class VideoDetailViewModel {
 	var comments: [CommentResult.CommentItem] = [] {
 		didSet {
 			commentRowsRevision &+= 1
+			commentSeries = UUID()
 			syncHotCommentPreviews()
 		}
 	}
 	private(set) var hotCommentPreviews: [CommentResult.CommentItem] = []
 	@ObservationIgnored private(set) var commentRowsRevision: UInt64 = 0
+	@ObservationIgnored private(set) var commentSeries = UUID()
+
+	func publishCommentAppend(_ rows: [CommentResult.CommentItem]) {
+		// Only a retained-prefix append may reuse the previous page's row indexes.
+		let series = commentSeries
+		comments = rows
+		commentSeries = series
+	}
 
 	private func syncHotCommentPreviews() {
 		let next = Array(comments.prefix(2))

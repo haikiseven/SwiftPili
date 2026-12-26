@@ -9,6 +9,24 @@ enum LiveChatMode: Equatable {
 // MARK: - LiveChatTableViewController
 
 private final class LiveChatScrollFriendlyTableView: UITableView {
+	var followPasses = 0
+
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		guard followPasses > 0, bounds.height > 0 else { return }
+		guard !isTracking, !isDragging, !isDecelerating else {
+			followPasses = 0
+			return
+		}
+		followPasses -= 1
+		let y = max(-adjustedContentInset.top, contentSize.height + adjustedContentInset.bottom - bounds.height)
+		if abs(contentOffset.y - y) > 0.5 {
+			setContentOffset(CGPoint(x: 0, y: y), animated: false)
+		} else {
+			followPasses = 0
+		}
+	}
+
 	override init(frame: CGRect, style: UITableView.Style) {
 		super.init(frame: frame, style: style)
 		canCancelContentTouches = true
@@ -162,6 +180,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 		source = model
 		renderingActive = active
 		observationID &+= 1
+		tableView.followPasses = 0
 		cancelPendingFlush()
 		// Keep the visible rows and reading position. On return, reconcile just
 		// the current window of messages without replaying the hidden burst.
@@ -171,6 +190,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 
 	func unbind() {
 		observationID &+= 1
+		tableView.followPasses = 0
 		cancelPendingFlush()
 		renderingActive = false
 		source = nil
@@ -408,12 +428,8 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 
 	private func scrollToBottomIfNeeded(animated: Bool = false) {
 		guard !messages.isEmpty, tableView.bounds.height > 0 else { return }
-		let rowCount = tableView.numberOfRows(inSection: 0)
-		guard rowCount > 0 else { return }
-		let lastIndex = IndexPath(row: rowCount - 1, section: 0)
-
 		if animated && !UIAccessibility.isReduceMotionEnabled {
-			tableView.layoutIfNeeded()
+			tableView.followPasses = 0
 			let settledMaxY = max(
 				-tableView.adjustedContentInset.top,
 				tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height
@@ -430,16 +446,9 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 			return
 		}
 
-		tableView.scrollToRow(at: lastIndex, at: .bottom, animated: false)
-		tableView.layoutIfNeeded()
-
-		let settledMaxY = max(
-			-tableView.adjustedContentInset.top,
-			tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height
-		)
-		if abs(tableView.contentOffset.y - settledMaxY) > 0.5 {
-			tableView.setContentOffset(CGPoint(x: 0, y: settledMaxY), animated: false)
-		}
+		// The next pass can refine the estimated heights of the newly visible rows.
+		tableView.followPasses = 2
+		tableView.setNeedsLayout()
 	}
 
 	// MARK: - UIScrollViewDelegate
@@ -474,6 +483,10 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 		guard messages.indices.contains(indexPath.row), tableView.bounds.width > 1 else { return 32 }
 		let message = messages[indexPath.row]
 		if let height = rowHeights[message.id] { return height }
+		// During a window replacement only the tail needs precise estimates for following.
+		if isPinnedToBottom, messages.count - indexPath.row > max(24, Int(tableView.bounds.height / 16) + 2) {
+			return tableView.estimatedRowHeight
+		}
 		let height = Self.estimatedHeight(message, mode: mode, width: tableView.bounds.width)
 		rowHeights[message.id] = height
 		return height

@@ -2,8 +2,16 @@ import UIKit
 
 @MainActor
 struct UIKitCommentFeedConfiguration {
+	struct Rows {
+		let series: UUID
+		let comments: [CommentResult.CommentItem]
+		let extra: AnyHashableSendable
+		let makeRow: @MainActor (CommentResult.CommentItem) -> CommentRowView
+	}
+
 	var headerItems: [UIKitCommentFeedItem] = []
 	var items: [UIKitCommentFeedItem] = []
+	var rows: Rows?
 	var nativeFooter: (@MainActor () -> UIView)?
 	var hasFooter: Bool { nativeFooter != nil }
 	var footerFingerprint: AnyHashableSendable?

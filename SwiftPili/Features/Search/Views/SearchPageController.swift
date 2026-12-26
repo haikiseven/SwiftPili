@@ -29,9 +29,11 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 	private let body = UIView()
 	private let stack = UIStackView()
 	private lazy var tabHeight = tabs.heightAnchor.constraint(equalToConstant: 44)
+	private var lastIdleRenderKey: (history: [String], hotWords: [String], bottomInset: CGFloat)?
 	private var visible = false
 	private var retired = false
 	private var focused = false
+	private let stateBinder = ObservationBinder<Void>()
 	private var metadataTask: Task<Void, Never>?
 	private var requestTask: Task<Void, Never>?
 
@@ -60,7 +62,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 		})
 		clear.accessibilityLabel = String(localized: "Clear")
 		clear.tintColor = .tertiaryLabel
-		clear.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+		clear.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
 		search.searchTextField.rightView = clear
 		search.delegate = self
 		search.tintColor = .biliAccent
@@ -138,7 +140,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 		guard search.superview === view else { return }
 		searchLimit.constant = max(0, column.width - 16)
 		searchCenter.constant = column.midX - safe.midX
-		searchTop.constant = view.phoneHeaderClearance
+		searchTop.constant = max(4, view.phoneHeaderClearance)
 	}
 
 	static func searchColumn(in safe: CGRect, division: CGRect?, rtl: Bool) -> CGRect {
@@ -210,7 +212,13 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 			}
 		}
 		if !isFirstAppear {
-			render()
+			if stateBinder.isSuspended {
+				stateBinder.resume(forceApply: true)
+			} else {
+				render()
+			}
+		} else if stateBinder.isSuspended {
+			stateBinder.resume(forceApply: true)
 		}
 	}
 
@@ -223,6 +231,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 		super.viewDidDisappear(animated)
 		guard !retired else { return }
 		visible = false
+		if sheet.root == nil { stateBinder.suspend() }
 		metadataTask?.cancel()
 		metadataTask = nil
 		endEditing()
@@ -230,12 +239,10 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 	}
 
 	private func observe() {
-		guard !retired else { return }
-		withObservationTracking {
-			render()
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observe() }
-		}
+		stateBinder.start(initiallySuspended: stateBinder.isSuspended, derive: { [weak self] in
+			guard let self, !self.retired else { return }
+			self.render()
+		}, apply: { _, _ in })
 	}
 
 	private func render() {
@@ -269,7 +276,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 				searchType: query.type, generation: model.resultGeneration, buckets: model.preparedBuckets,
 				items: model.preparedItems, snapshotRevision: model.snapshotRevision, isSearching: model.isSearching,
 				coverPresentation: CoverPresentationStore.shared.presentation, actions: actions,
-				failure: model.loadFailure
+				failure: model.loadFailure, resultSeries: model.resultSeries
 			)
 			guard resultsActive else { return }
 			results.update(config)
@@ -354,6 +361,11 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 			let title = $0.showName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 			return UIKitSearchHotWord(id: $0.id, keyword: $0.keyword, displayTitle: title.isEmpty ? $0.keyword : title)
 		}
+		let key = (history, words.map { "\($0.id)|\($0.displayTitle)" }, environment.bottomSafeAreaInset)
+		if let last = lastIdleRenderKey, last.history == key.0, last.hotWords == key.1, abs(last.bottomInset - key.2) < 0.5 {
+			return
+		}
+		lastIdleRenderKey = key
 		idle.update(historyKeywords: history, hotWords: words, bottomSafeAreaInset: environment.bottomSafeAreaInset,
 					onSelectKeyword: { [weak self] in self?.submit($0) }, onClearHistory: { [weak self] in self?.clearHistory() })
 	}
@@ -540,6 +552,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 	func tearDown() {
 		retired = true
 		visible = false
+		stateBinder.stop()
 		NotificationCenter.default.removeObserver(self, name: .appKeyboardFocusSearchRequested, object: coordinator)
 		metadataTask?.cancel()
 		requestTask?.cancel()

@@ -325,9 +325,31 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
 			trailingConstraint,
 		])
 
-		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitVideoTitleStatsCell, _) in
-			if let sectionCount = self.lastModel?.aiSummarySectionCount {
-				self.aiSummaryButton.configure(sectionCount: sectionCount)
+		registerForTraitChanges([
+			UITraitUserInterfaceStyle.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitPreferredContentSizeCategory.self,
+			UITraitLegibilityWeight.self,
+		]) { (self: UIKitVideoTitleStatsCell, _) in
+			self.applyTypographyTraits()
+		}
+	}
+
+	private func applyTypographyTraits() {
+		let traits = traitCollection
+		titleLabel.font = UIKitFeedFont.font(for: .editorialTitle, weight: .bold, traitCollection: traits)
+		let statFont = UIKitFeedFont.font(for: .screenStat, traitCollection: traits)
+		playsLabel.font = statFont
+		danmakuLabel.font = statFont
+		onlineLabel.font = statFont
+		timeLabel.font = statFont
+		if let model = lastModel {
+			if model.showsTitle, let collection = model.collection {
+				collectionLine.configure(collection)
+			}
+			if let sectionCount = model.aiSummarySectionCount {
+				aiSummaryButton.configure(sectionCount: sectionCount)
 			}
 		}
 	}
@@ -663,8 +685,15 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 	private var onTapShare: (() -> Void)?
 	private var onToggleWatchLater: (() -> Void)?
 
+	private struct TypographyTraitKey: Equatable {
+		let contentSizeCategory: UIContentSizeCategory
+		let horizontalSizeClass: UIUserInterfaceSizeClass
+		let verticalSizeClass: UIUserInterfaceSizeClass
+		let legibilityWeight: UILegibilityWeight
+	}
+
 	private var currentModel: Model?
-	private var lastConfiguredContentSizeCategory: UIContentSizeCategory?
+	private var lastConfiguredTraits: TypographyTraitKey?
 	private var lastConfiguredAccent: UIColor?
 	private var isPreviewingTripleCharge = false
 
@@ -823,8 +852,41 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		])
 
 		applyActionSurfaceColors()
-		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitVideoCreatorActionsCell, _) in
+		registerForTraitChanges([
+			UITraitUserInterfaceStyle.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitPreferredContentSizeCategory.self,
+			UITraitLegibilityWeight.self,
+		]) { (self: UIKitVideoCreatorActionsCell, _) in
 			self.applyActionSurfaceColors()
+			self.refreshTypographyForTraitChange()
+		}
+	}
+
+	private func refreshTypographyForTraitChange() {
+		let traits = traitCollection
+		let traitKey = TypographyTraitKey(
+			contentSizeCategory: traits.preferredContentSizeCategory,
+			horizontalSizeClass: traits.horizontalSizeClass,
+			verticalSizeClass: traits.verticalSizeClass,
+			legibilityWeight: traits.legibilityWeight
+		)
+		guard lastConfiguredTraits != traitKey else { return }
+		lastConfiguredTraits = traitKey
+		if let model = currentModel {
+			configureLayout(
+				presentation: model.presentation, singleRow: model.singleRow,
+				title: model.heroTitle, commentCount: model.commentCount,
+				hidesInlineActions: model.hidesInlineActions
+			)
+			configureAuthor(model.ownerName, canOpen: model.ownerMid > 0)
+			if let isFollowing = model.isFollowing {
+				followButton.configuration = FollowButtonStyle(following: isFollowing, traits: traits).configuration
+			}
+			measureInlineActions()
+		} else if offlineActions != nil {
+			authorNameLabel.font = UIKitFeedFont.font(for: .screenOwner, weight: .semibold, traitCollection: traits)
 		}
 	}
 
@@ -952,7 +1014,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 	private func clearActions() {
 		presentation = nil
 		currentModel = nil
-		lastConfiguredContentSizeCategory = nil
+		lastConfiguredTraits = nil
 		lastConfiguredAccent = nil
 		isPreviewingTripleCharge = false
 		avatarView.kf.cancelDownloadTask()
@@ -1022,11 +1084,17 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 
 		let traits = traitCollection
 		let currentAccent = UIColor.biliAccent
-		let contentSizeChanged = lastConfiguredContentSizeCategory != traits.preferredContentSizeCategory
+		let traitKey = TypographyTraitKey(
+			contentSizeCategory: traits.preferredContentSizeCategory,
+			horizontalSizeClass: traits.horizontalSizeClass,
+			verticalSizeClass: traits.verticalSizeClass,
+			legibilityWeight: traits.legibilityWeight
+		)
+		let traitsChanged = lastConfiguredTraits != traitKey
 		let accentChanged = lastConfiguredAccent != currentAccent
-		lastConfiguredContentSizeCategory = traits.preferredContentSizeCategory
+		lastConfiguredTraits = traitKey
 		lastConfiguredAccent = currentAccent
-		let forceConfigure = previous == nil || contentSizeChanged || accentChanged || previous?.presentation != model.presentation
+		let forceConfigure = previous == nil || traitsChanged || accentChanged || previous?.presentation != model.presentation
 		if forceConfigure || previous?.heroTitle != model.heroTitle || previous?.commentCount != model.commentCount
 			|| previous?.singleRow != model.singleRow
 			|| previous?.hidesInlineActions != model.hidesInlineActions
@@ -1055,8 +1123,8 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 						with: url,
 						options: [
 							.processor(DownsamplingImageProcessor(size: CGSize(width: 36, height: 36))),
+							.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 							.scaleFactor(scale),
-							.backgroundDecode,
 							.transition(.fade(0.15)),
 						]
 					)
@@ -1337,8 +1405,9 @@ extension UIKitVideoCreatorActionsCell {
 				with: localAvatar, placeholder: placeholder,
 				options: [
 					.processor(DownsamplingImageProcessor(size: CGSize(width: 36, height: 36))),
+					.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 					.scaleFactor(UIKitCoverPipeline.resolvedDisplayScale(for: avatarView)),
-					.backgroundDecode, .cacheMemoryOnly, .transition(.fade(0.15)),
+					.cacheMemoryOnly, .transition(.fade(0.15)),
 				]
 			)
 		}
@@ -1919,7 +1988,16 @@ final class UIKitVideoJointCreatorsCell: UICollectionViewCell {
 	private var chipsLeading: NSLayoutConstraint!
 	private var chipsTrailing: NSLayoutConstraint!
 
+	private struct TraitKey: Equatable {
+		let contentSizeCategory: UIContentSizeCategory
+		let horizontalSizeClass: UIUserInterfaceSizeClass
+		let verticalSizeClass: UIUserInterfaceSizeClass
+		let legibilityWeight: UILegibilityWeight
+	}
+
 	private var staff: [VideoInfo.StaffMember] = []
+	private var lastHorizontalInset: CGFloat = 16
+	private var lastTraitKey: TraitKey?
 	private var onOpenUser: ((Int) -> Void)?
 
 	override init(frame: CGRect) {
@@ -1977,6 +2055,16 @@ final class UIKitVideoJointCreatorsCell: UICollectionViewCell {
 			chipsTrailing,
 			chipsStack.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
 		])
+
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (self: UIKitVideoJointCreatorsCell, _) in
+			guard !self.staff.isEmpty, let onOpenUser = self.onOpenUser else { return }
+			self.configure(staff: self.staff, horizontalInset: self.lastHorizontalInset, onOpenUser: onOpenUser)
+		}
 	}
 
 	@available(*, unavailable)
@@ -1996,6 +2084,7 @@ final class UIKitVideoJointCreatorsCell: UICollectionViewCell {
 		onOpenUser: @escaping (Int) -> Void
 	) {
 		self.onOpenUser = onOpenUser
+		lastHorizontalInset = horizontalInset
 		headerLeading.constant = horizontalInset
 		headerTrailing.constant = -horizontalInset
 		chipsLeading.constant = horizontalInset
@@ -2006,9 +2095,16 @@ final class UIKitVideoJointCreatorsCell: UICollectionViewCell {
 		countLabel.font = UIKitFeedFont.font(for: .messageMeta, weight: .medium, traitCollection: traits)
 		countLabel.text = "\(staff.count)"
 
-		if self.staff == staff, !chipsStack.arrangedSubviews.isEmpty {
+		let traitKey = TraitKey(
+			contentSizeCategory: traits.preferredContentSizeCategory,
+			horizontalSizeClass: traits.horizontalSizeClass,
+			verticalSizeClass: traits.verticalSizeClass,
+			legibilityWeight: traits.legibilityWeight
+		)
+		if self.staff == staff, lastTraitKey == traitKey, !chipsStack.arrangedSubviews.isEmpty {
 			return
 		}
+		lastTraitKey = traitKey
 		let changedIDs = self.staff.map(\.mid) != staff.map(\.mid)
 		self.staff = staff
 		if changedIDs { scrollView.setContentOffset(.zero, animated: false) }
@@ -2047,8 +2143,8 @@ final class UIKitVideoJointCreatorsCell: UICollectionViewCell {
 						with: url,
 						options: [
 							.processor(DownsamplingImageProcessor(size: CGSize(width: 30, height: 30))),
+							.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 							.scaleFactor(scale),
-							.backgroundDecode,
 						]
 					)
 				}
@@ -2128,6 +2224,7 @@ final class UIKitVideoDescriptionCell: UICollectionViewCell, UITextViewDelegate,
 	private var currentHorizontalInset: CGFloat = 16
 
 	private var rawDesc = ""
+	private var rawDescLinks: [String: URL] = [:]
 	private var onToggleCollapse: (() -> Void)?
 	private var onOpenURL: ((URL) -> Void)?
 
@@ -2171,6 +2268,21 @@ final class UIKitVideoDescriptionCell: UICollectionViewCell, UITextViewDelegate,
 			leadingConstraint,
 			trailingConstraint,
 		])
+
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (self: UIKitVideoDescriptionCell, _) in
+			guard !self.rawDesc.isEmpty, self.rawDesc != "-" else { return }
+			let font = UIKitFeedFont.font(for: .screenSummary, traitCollection: self.traitCollection)
+			self.descTextView.attributedText = Self.buildAttributedDescription(
+				self.rawDesc,
+				links: self.rawDescLinks,
+				font: font
+			)
+		}
 	}
 
 	@available(*, unavailable)
@@ -2255,6 +2367,7 @@ final class UIKitVideoDescriptionCell: UICollectionViewCell, UITextViewDelegate,
 		allowsTagInteraction: Bool = true
 	) {
 		self.rawDesc = desc
+		self.rawDescLinks = descLinks
 		self.onToggleCollapse = onToggleCollapse
 		self.onOpenURL = onOpenURL
 		self.currentHorizontalInset = horizontalInset
@@ -3144,8 +3257,15 @@ final class HotCommentsCardView: UIView {
 			rootStack.trailingAnchor.constraint(equalTo: cardControl.trailingAnchor, constant: -16),
 		])
 
-		registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
-								 UITraitHorizontalSizeClass.self, UITraitDisplayScale.self, UITraitAccessibilityContrast.self]) { (self: HotCommentsCardView, _) in
+		registerForTraitChanges([
+			UITraitUserInterfaceStyle.self,
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitDisplayScale.self,
+			UITraitAccessibilityContrast.self,
+			UITraitLegibilityWeight.self,
+		]) { (self: HotCommentsCardView, _) in
 			guard let model = self.model, let action = self.onOpenComments else { return }
 			self.configure(model: model, onOpenComments: action)
 		}
@@ -3275,8 +3395,8 @@ final class HotCommentsCardView: UIView {
 						with: url,
 						options: [
 							.processor(DownsamplingImageProcessor(size: CGSize(width: 28, height: 28))),
+							.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 							.scaleFactor(scale),
-							.backgroundDecode,
 						]
 					)
 				}
@@ -3648,6 +3768,17 @@ final class UIKitVideoHeaderSkeletonCell: UICollectionViewCell {
 			actionsRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
 			hotCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
 		])
+
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (self: UIKitVideoHeaderSkeletonCell, _) in
+			let traits = self.traitCollection
+			self.previewTitleLabel.font = UIKitFeedFont.font(for: .editorialTitle, weight: .bold, traitCollection: traits)
+			self.ownerPreviewLabel.font = UIKitFeedFont.font(for: .screenOwner, weight: .semibold, traitCollection: traits)
+		}
 	}
 
 	@available(*, unavailable)

@@ -96,7 +96,8 @@ struct DynamicsPageTests {
 	private func render(_ page: DynamicsPageController, _ tab: DynamicsPrimaryTab, compact: Bool = true) {
 		page.render(.init(
 			activeTab: tab, showsCompose: compact, tags: tab == .all ? [first, second] : [],
-			selectedTag: first, loading: false, onSelectTab: { _ in }, onSelectGroup: { _ in }, onCompose: {}
+			selectedTag: first, loading: false, showsSort: tab == .all,
+			onSelectTab: { _ in }, onSelectGroup: { _ in }, onCompose: {}
 		), accent: .systemPink, reduceTransparency: true)
 		page.view.layoutIfNeeded()
 	}
@@ -115,11 +116,13 @@ struct DynamicsPageTests {
 		page.updateAccount(session, model: model, picker: picker)
 		render(page, .all, compact: false)
 		let button = try #require(owner.navigationItem.rightBarButtonItem)
+		#expect(owner.navigationItem.rightBarButtonItems?.count == 2)
 		#expect(page.navigationItem.rightBarButtonItem == nil)
 		render(page, .all)
 		#expect(owner.navigationItem.rightBarButtonItem == nil)
 		render(page, .article, compact: false)
 		#expect(owner.navigationItem.rightBarButtonItem === button)
+		#expect(owner.navigationItem.rightBarButtonItems?.count == 1)
 		page.updateAccount(.init(loggedIn: false, generation: UUID(), revision: 2), model: model, picker: picker)
 		render(page, .article, compact: false)
 		#expect(owner.navigationItem.rightBarButtonItem == nil)
@@ -191,18 +194,18 @@ struct DynamicsPageTests {
 		render(page, .all)
 		let row = try #require(page.view.subviews.compactMap { $0 as? UIStackView }.first)
 		let compose = try #require(row.arrangedSubviews.first { $0.accessibilityIdentifier == "dynamics.compose" })
-		let group = try #require(row.arrangedSubviews.first { $0.accessibilityIdentifier == "dynamics.group" } as? UIButton)
+		let filter = try #require(row.arrangedSubviews.first { $0.accessibilityIdentifier == "dynamics.filter" } as? UIButton)
 		#expect(compose.frame.width >= 44 && compose.frame.maxX <= row.bounds.width)
-		#expect(compose.frame.height >= 44 && group.frame.height >= 44)
-		#expect(group.frame.width >= 44 && !group.frame.intersects(compose.frame))
-		#expect(group.menu?.children.count == 3)
-		let menu = group.menu
+		#expect(compose.frame.height >= 44 && filter.frame.height >= 44)
+		#expect(filter.frame.width == filter.frame.height && !filter.frame.intersects(compose.frame))
+		#expect(filter.menu?.children.count == 2)
+		let menu = filter.menu
 		render(page, .all)
-		#expect(group.menu === menu)
+		#expect(filter.menu === menu)
 		#expect((row.arrangedSubviews.first?.frame.width ?? 0) > 80)
 		#expect((page.activeFeed?.view.frame.height ?? 0) > 0)
 		render(page, .article, compact: false)
-		#expect(compose.isHidden && group.isHidden)
+		#expect(compose.isHidden && filter.isHidden)
 		page.tearDown()
 	}
 
@@ -526,6 +529,7 @@ struct DynamicsPageTests {
 
 	@Test func invisibleFeedDoesNotPreparePrefetchRequests() {
 		let feed = DynamicsFeedCollectionViewController()
+		feed.prefetchCoordinator.capacityForScene = { _ in 1 }
 		var prepared = 0
 		func request() {
 			feed.prefetchCoordinator.prefetch(at: [IndexPath(item: 0, section: 0)]) { _ in
@@ -541,7 +545,22 @@ struct DynamicsPageTests {
 		feed.applyHostEnvironment(.init())
 		request()
 		#expect(prepared == 1)
+		feed.prefetchCoordinator.capacityForScene = { _ in 0 }
+		request()
+		#expect(prepared == 1)
 		feed.tearDown()
+	}
+
+	@Test func fixturePostsSurviveFilterChangesAfterLoading() {
+		let model = DynamicsViewModel()
+		let posts = PerformanceFixture.makeDynamicsItems(count: 12)
+		model.replaceFeed(with: posts)
+		let original = model.items.map(\.idStr)
+		#expect(original.count == posts.count)
+		model.activeFollowGroupMIDs = [20_001]
+		#expect(model.items.map(\.idStr) == ["fixture-dyn-1"])
+		model.activeFollowGroupMIDs = nil
+		#expect(model.items.map(\.idStr) == original)
 	}
 
 	@Test func paginationPreservesFiltersAcrossDuplicatePagesAndDeletion() throws {
@@ -644,6 +663,24 @@ struct DynamicsPageTests {
 		#expect(rebuilt == appended)
 		#expect(cv.contentSize == contentSize)
 		feed.tearDown()
+	}
+
+	@Test func resizedCardsMatchFreshLayoutAcrossWrappingThresholds() throws {
+		let traits = UITraitCollection(preferredContentSizeCategory: .large)
+		let summary = DynamicsWaterfallSummary(
+			postID: "1", primaryTarget: .post, coverURL: nil, coverAspectRatio: 1, topBadge: nil,
+			bottomDuration: nil, repostHeader: nil, headlineText: "周末的徒步记录",
+			bodyText: "A trail through the woods and back", pollTitle: nil, authorName: "A",
+			authorFace: nil, authorMID: 1, fallbackLikeCount: 0, fallbackLiked: false, commentCount: 0)
+		var previous: DynamicsWaterfallMetrics.LayoutFrames?
+		for width: CGFloat in [480, 440, 330, 318, 219, 148, 391, 460] {
+			let metrics = DynamicsWaterfallMetrics.captureFontMetrics(columnWidth: width, traits: traits)
+			let next = DynamicsWaterfallMetrics.computeLayout(summary: summary, metrics: metrics, previous: previous)
+			let fresh = DynamicsWaterfallMetrics.computeLayout(summary: summary, metrics: metrics)
+			#expect(next.totalHeight == fresh.totalHeight)
+			#expect(next.headlineFrame == fresh.headlineFrame && next.bodyFrame == fresh.bodyFrame)
+			previous = next
+		}
 	}
 
 	@Test func revisedPostWithSameIDUpdatesPrewarmedTextAndHeight() async throws {

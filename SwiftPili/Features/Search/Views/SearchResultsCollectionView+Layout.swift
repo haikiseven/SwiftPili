@@ -418,13 +418,7 @@ extension SearchResultsCollectionViewController {
 			allKeys.append(contentsOf: resultKeys)
 		}
 
-		if isSearching {
-			snapshot.appendSections([.loadingFooter])
-			snapshot.appendItems([.loadingFooter], toSection: .loadingFooter)
-		} else if let failure {
-			snapshot.appendSections([.loadingFooter])
-			snapshot.appendItems([.retryFooter(failure.id)], toSection: .loadingFooter)
-		}
+		appendFooter(to: &snapshot)
 
 		if reconfigureAll {
 			snapshot.reconfigureItems(allKeys)
@@ -438,6 +432,16 @@ extension SearchResultsCollectionViewController {
 		currentSections = snapshot.sectionIdentifiers
 		applyContentRevealTransitionIfNeeded(wasPlaceholderOrEmpty: wasPlaceholderOrEmpty, hasContent: true)
 		dataSource.apply(snapshot, animatingDifferences: false)
+	}
+
+	func appendFooter(to snapshot: inout NSDiffableDataSourceSnapshot<SearchSectionKey, SearchCellKey>) {
+		if isSearching {
+			snapshot.appendSections([.loadingFooter])
+			snapshot.appendItems([.loadingFooter], toSection: .loadingFooter)
+		} else if let failure {
+			snapshot.appendSections([.loadingFooter])
+			snapshot.appendItems([.retryFooter(failure.id)], toSection: .loadingFooter)
+		}
 	}
 
 	private func skeletonKeys() -> [SearchCellKey] {

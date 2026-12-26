@@ -57,7 +57,9 @@ final class VideoWideCommentsController: UIViewController {
 	private let replies = CommentReplyNavigationController()
 	private let links = ContentLinkLifetime()
 	private let feedback = ContentLinkFeedbackController()
-	private let panelBinder = ObservationBinder<Void>()
+	private let panelBinder = ObservationBinder<PanelConfig?>()
+	private var isSynchronizingHostUpdate = false
+	private var pendingHostConfig: PanelConfig?
 	private var latestDetail: VideoDetailView?
 	private lazy var width = view.widthAnchor.constraint(equalToConstant: 0)
 	private var bottom: NSLayoutConstraint?
@@ -112,86 +114,115 @@ final class VideoWideCommentsController: UIViewController {
 		replies.didMove(toParent: self)
 	}
 
-	private typealias PanelConfig = (content: CommentReplyContent, isStage: Bool, isKeyboardDocked: Bool)
+	private typealias PanelConfig = (content: CommentReplyContent?, isStage: Bool, isKeyboardDocked: Bool)
+
+	private func applyObservedPanel(_ config: PanelConfig, runAnimation: (@escaping () -> Void) -> Void) {
+		guard let current = latestDetail else { return }
+		let env = current.environment
+		let panelWidth = current.stageGeometry.panelWidth
+		let visible = config.isStage
+		let widthChanged = abs(width.constant - panelWidth) > 0.5
+		if widthChanged { width.constant = panelWidth }
+		let keyboardChanged = keyboard?.isActive != config.isKeyboardDocked
+		if keyboardChanged {
+			keyboard?.isActive = false
+			bottom?.isActive = !config.isKeyboardDocked
+			keyboard?.isActive = config.isKeyboardDocked
+		}
+		DetailCompanionPanel.style(view, cinematic: true, reduced: env.effectiveReduceTransparency)
+		for case let page as CommentFeedPageController in replies.viewControllers {
+			page.setPanelActive(config.content != nil)
+		}
+		if let content = config.content {
+			replies.apply(CommentReplyStack(
+				content: content, reducesMotion: current.motion.reducesGeometry,
+				environment: CommentFeedContext().environment(env, coordinator: current.coordinator),
+				parentLink: env.contentLinkContext, defersLinks: env.contentLinkDefersToParent,
+				threadLinks: links, presentsThreadUndo: true
+			))
+		}
+		let interactive = config.content != nil
+		if interactive, config.content?.destination != nil {
+			feedback.mount(on: self, notices: env.appNoticeCenter ?? .shared,
+						   links: current.coordinator.contentLinks, context: links.capture(), bottomPadding: 64)
+		} else { feedback.detach() }
+		if !interactive && view.isUserInteractionEnabled { view.endEditing(true) }
+		view.isUserInteractionEnabled = interactive
+		view.accessibilityElementsHidden = !interactive
+		let offset = panelWidth + DetailStageLayout.outerMargin * 2
+		let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+		let hidden = CGAffineTransform(translationX: rtl ? -offset : offset, y: 0)
+		let transform = visible || current.motion.reducesGeometry ? CGAffineTransform.identity : hidden
+		let targetAlpha: CGFloat = visible ? 1 : 0
+		let needsVisualUpdate = widthChanged || keyboardChanged
+			|| abs(view.alpha - targetAlpha) > 0.001
+			|| view.transform != transform
+		guard needsVisualUpdate else { return }
+		runAnimation { [weak self] in
+			guard let self else { return }
+			self.view.alpha = targetAlpha
+			self.view.transform = transform
+			if widthChanged || keyboardChanged {
+				self.view.superview?.layoutIfNeeded()
+			}
+		}
+	}
 
 	func update(_ detail: VideoDetailView, animate: (@escaping () -> Void) -> Void) {
 		latestDetail = detail
 		updatePanelPosition()
-		var observedConfig: PanelConfig?
-		let applyObserved: @MainActor (PanelConfig, (@escaping () -> Void) -> Void) -> Void = {
-			[weak self] config, runAnimation in
-			guard let self, let current = self.latestDetail else { return }
-			let env = current.environment
-			let panelWidth = current.stageGeometry.panelWidth
-			let visible = config.isStage
-			self.width.constant = panelWidth
-			if self.keyboard?.isActive != config.isKeyboardDocked {
-				self.keyboard?.isActive = false
-				self.bottom?.isActive = !config.isKeyboardDocked
-				self.keyboard?.isActive = config.isKeyboardDocked
+		if !panelBinder.isActive {
+			isSynchronizingHostUpdate = true
+			pendingHostConfig = nil
+			panelBinder.start(initiallySuspended: panelBinder.isSuspended, derive: { [weak self] in
+				guard let self, let current = self.latestDetail else { return nil }
+				let stage = current.stagePresentation == .stage
+				guard stage, current.isActiveVideoRoute, current.isSceneActive,
+					  !current.player.isFullscreenPresentationActive else {
+					return (nil, stage, false)
+				}
+				let model = current.viewModel
+				_ = model.comments
+				_ = model.commentTotal
+				_ = model.commentFeedback
+				_ = model.commentsClosed
+				_ = model.commentsHaveMore
+				_ = model.commentSort
+				_ = model.isLoadingComments
+				_ = model.commentsAwaitingInitialResponse
+				_ = model.commentListReceipt
+				_ = model.currentCommentSource
+				return current.wideCommentPanelConfiguration(model: model)
+			}, apply: { [weak self] config, _ in
+				guard let self, let config else { return }
+				if self.isSynchronizingHostUpdate {
+					self.pendingHostConfig = config
+				} else {
+					self.applyObservedPanel(config, runAnimation: { $0() })
+				}
+			})
+			isSynchronizingHostUpdate = false
+			if let config = pendingHostConfig {
+				pendingHostConfig = nil
+				applyObservedPanel(config, runAnimation: animate)
 			}
-			DetailCompanionPanel.style(self.view, cinematic: true, reduced: env.effectiveReduceTransparency)
-			self.replies.apply(CommentReplyStack(
-				content: config.content, reducesMotion: current.motion.reducesGeometry,
-				environment: CommentFeedContext().environment(env, coordinator: current.coordinator),
-				parentLink: env.contentLinkContext, defersLinks: env.contentLinkDefersToParent,
-				threadLinks: self.links, presentsThreadUndo: true
-			))
-			let interactive = visible && current.isActiveVideoRoute && !current.player.isFullscreenPresentationActive
-			if interactive, config.content.destination != nil {
-				self.feedback.mount(on: self, notices: env.appNoticeCenter ?? .shared,
-									links: current.coordinator.contentLinks, context: self.links.capture(), bottomPadding: 64)
-			} else { self.feedback.detach() }
-			if !interactive && self.view.isUserInteractionEnabled { self.view.endEditing(true) }
-			self.view.isUserInteractionEnabled = interactive
-			self.view.accessibilityElementsHidden = !interactive
-			let offset = panelWidth + DetailStageLayout.outerMargin * 2
-			let rtl = self.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
-			let hidden = CGAffineTransform(translationX: rtl ? -offset : offset, y: 0)
-			let transform = visible || current.motion.reducesGeometry ? CGAffineTransform.identity : hidden
-			runAnimation { [weak self] in
-				guard let self else { return }
-				self.view.alpha = visible ? 1 : 0
-				self.view.transform = transform
-				self.view.superview?.layoutIfNeeded()
-			}
+			return
 		}
-		var initialRun = true
-		var initialConfig: PanelConfig?
-		panelBinder.start(derive: { [weak self] in
-			guard let self, let current = self.latestDetail else {
-				observedConfig = nil
-				return
-			}
-			let model = current.viewModel
-			_ = model.comments
-			_ = model.commentTotal
-			_ = model.commentFeedback
-			_ = model.commentsClosed
-			_ = model.commentsHaveMore
-			_ = model.commentSort
-			_ = model.isLoadingComments
-			_ = model.commentsAwaitingInitialResponse
-			_ = model.commentListReceipt
-			_ = model.currentCommentSource
-			observedConfig = current.wideCommentPanelConfiguration(model: model)
-		}, apply: { _, _ in
-			guard let config = observedConfig else { return }
-			observedConfig = nil
-			if initialRun {
-				initialConfig = config
-			} else {
-				applyObserved(config, { $0() })
-			}
-		})
-		initialRun = false
-		if let initialConfig {
-			applyObserved(initialConfig, animate)
+		guard !panelBinder.isSuspended else { return }
+		isSynchronizingHostUpdate = true
+		pendingHostConfig = nil
+		panelBinder.invalidate(forceApply: true)
+		isSynchronizingHostUpdate = false
+		if let config = pendingHostConfig {
+			pendingHostConfig = nil
+			applyObservedPanel(config, runAnimation: animate)
 		}
 	}
 
 	func detach() {
 		panelBinder.stop()
+		isSynchronizingHostUpdate = false
+		pendingHostConfig = nil
 		latestDetail = nil
 		view.endEditing(true)
 		feedback.detach()
@@ -886,8 +917,19 @@ enum PortraitFullscreenCommentsSheet {
 
 		private func refresh() {
 			guard !retired, client != nil else { return }
+			if !shown {
+				if renderBinder.isActive, !renderBinder.isSuspended {
+					renderBinder.invalidate(forceApply: true)
+					renderBinder.suspend()
+				}
+				return
+			}
 			if renderBinder.isActive {
-				renderBinder.invalidate(forceApply: true)
+				if renderBinder.isSuspended {
+					renderBinder.resume(forceApply: true)
+				} else {
+					renderBinder.invalidate(forceApply: true)
+				}
 				return
 			}
 			renderBinder.start(derive: { [weak self] in

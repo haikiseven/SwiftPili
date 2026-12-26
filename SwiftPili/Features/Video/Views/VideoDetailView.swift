@@ -196,7 +196,6 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		self.position = position
 		self.lifecycle = lifecycle
 		super.init(nibName: nil, bundle: nil)
-		hidesBottomBarWhenPushed = true
 		navigationItem.largeTitleDisplayMode = .never
 	}
 
@@ -232,18 +231,22 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		super.viewDidAppear(animated)
 		appeared = true
 		DuoAdaptiveStatusBarController.shared.register(host: self)
-		resumeRouteObservation()
+		if routeBinder.isSuspended || !routeBinder.isActive {
+			resumeRouteObservation()
+		} else {
+			handoff.update(resolved?.handoffTarget, on: self)
+		}
 	}
 
 	override func viewWillDisappear(_ animated: Bool) {
 		super.viewWillDisappear(animated)
-		appeared = false
-		DuoAdaptiveStatusBarController.shared.unregister(host: self)
-		handoff.detach()
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		appeared = false
+		DuoAdaptiveStatusBarController.shared.unregister(host: self)
+		handoff.detach()
 		routeBinder.suspend()
 		if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
 			// Defer fallback teardown so navigation didShow / presentationControllerDidDismiss
@@ -363,7 +366,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		guard binding != nil, layout != nil else { return }
 		if routeBinder.isSuspended {
 			routeBinder.resume(forceApply: true)
-		} else {
+		} else if !routeBinder.isActive {
 			refresh()
 		}
 	}
@@ -477,8 +480,36 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 			return
 		}
 		guard detail.isActiveVideoRoute, !detail.isWideLayout else { return refresh() }
+		let immersive = detail.rendersFullBleedImmersiveStage
 		let radius = detail.showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
-		let stage = detail.stageConfiguration(immersive: detail.rendersFullBleedImmersiveStage, cornerRadius: radius)
+		let column = detail.columnLayout
+		let drawerTop = detail.compactCommentsOverlayConfiguration.topInset + detail.lifecycle.canvas.top
+		if !immersive && !detail.hostOwnsInlineSurface && !detail.player.isFullscreen {
+			let insets = detail.compactCoverPlayerInsets
+			let insetSum = insets.left + insets.right
+			let compactWidth = max(0, detail.containerWidth - insetSum)
+			let slotWidth: CGFloat? = insetSum > 0 ? compactWidth : nil
+			let slotHeight = detail.playerVideoHeight
+			let viewportSize = CGSize(width: compactWidth, height: slotHeight)
+			if layout.trackInlineGeometry(
+				target: detail.lifecycle.viewportTarget,
+				slotWidth: slotWidth,
+				slotHeight: slotHeight,
+				viewportSize: viewportSize,
+				radius: radius,
+				restoringInline: detail.player.isPiPRestoringInline,
+				column: column,
+				drawerTop: drawerTop
+			) {
+				if let old = previous {
+					previous = Geometry(size: old.size, presentation: old.presentation, immersive: old.immersive,
+										height: slotHeight, active: old.active)
+				}
+				detail.cacheCompactHeight()
+				return
+			}
+		}
+		let stage = detail.stageConfiguration(immersive: immersive, cornerRadius: radius)
 		if let old = previous {
 			previous = Geometry(size: old.size, presentation: old.presentation, immersive: old.immersive,
 								height: stage.slotHeight, active: old.active)
@@ -488,9 +519,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		let enabled = appeared && !covered && !detail.motion.reducesGeometry && transitionCoordinator == nil
 		let context = VideoStageUpdate(environment: detail.environment, disablesAnimations: !enabled,
 									   animated: false) { changes in changes() }
-		layout.track(stage, column: detail.columnLayout,
-					 drawerTop: detail.compactCommentsOverlayConfiguration.topInset + detail.lifecycle.canvas.top,
-					 context: context)
+		layout.track(stage, column: column, drawerTop: drawerTop, context: context)
 		detail.cacheCompactHeight()
 	}
 
@@ -655,6 +684,31 @@ private final class VideoDetailLayoutController: UIViewController {
 	}
 
 	// The scroll-dependent subset of `update`; nothing here diffs the page.
+	func trackInlineGeometry(
+		target: PlayerViewportTarget,
+		slotWidth: CGFloat?,
+		slotHeight: CGFloat,
+		viewportSize: CGSize,
+		radius: CGFloat,
+		restoringInline: Bool,
+		column layout: VideoDetailColumnController.Layout,
+		drawerTop top: CGFloat
+	) -> Bool {
+		guard isViewLoaded else { return false }
+		guard stage.trackInlineGeometry(
+			target: target,
+			viewportSize: viewportSize,
+			radius: radius,
+			restoringInline: restoringInline
+		) else { return false }
+		width = slotWidth
+		height = slotHeight
+		drawerTop = top
+		UIView.performWithoutAnimation { self.layoutStage() }
+		column.applyGeometry(layout)
+		return true
+	}
+
 	func track(_ configuration: VideoDetailStageConfiguration, column layout: VideoDetailColumnController.Layout,
 			   drawerTop top: CGFloat, context: VideoStageUpdate) {
 		guard isViewLoaded else { return }
@@ -794,10 +848,42 @@ final class VideoDetailStageController: UIViewController {
 		updatePresentation(stage, context: context)
 	}
 
+	fileprivate func trackInlineGeometry(
+		target: PlayerViewportTarget,
+		viewportSize: CGSize,
+		radius: CGFloat,
+		restoringInline: Bool
+	) -> Bool {
+		guard isViewLoaded,
+			  let viewport,
+			  self.target === target,
+			  target.controller === viewport,
+			  placeholder.mode == .live,
+			  viewportSize.width > 0,
+			  viewportSize.height > 0 else { return false }
+		let collapsed = PlayerViewportController.Layout.isCollapsed(viewportSize)
+		guard viewport.canTrackInlineGeometry(collapsed: collapsed, viewportHeight: viewportSize.height) else { return false }
+		probe.cornerRadius = radius
+		let nextLayout = PlayerViewportController.Layout.resolve(
+			immersive: false,
+			portraitImmersive: false,
+			aspect: viewportSize.width / viewportSize.height,
+			dragOffset: 0,
+			inlineRadius: radius,
+			restoringInline: restoringInline
+		)
+		viewport.applyInlineGeometry(nextLayout)
+		return true
+	}
+
 	fileprivate func trackGeometry(_ stage: VideoDetailStageConfiguration, context: VideoStageUpdate) {
 		let disabled = context.disablesAnimations
-		update(target: stage.target, mode: stage.mode, navigation: stage.navigation,
-			   radius: stage.radius, duration: 0)
+		if self.target !== stage.target || placeholder.mode != stage.mode {
+			update(target: stage.target, mode: stage.mode, navigation: stage.navigation,
+				   radius: stage.radius, duration: 0)
+		} else {
+			probe.cornerRadius = stage.radius
+		}
 		if let configuration = stage.configuration, let viewport, stage.target.controller === viewport {
 			if viewport.canApplyGeometryOnly(for: configuration) {
 				viewport.applyGeometryOnly(configuration)
@@ -2882,6 +2968,7 @@ struct VideoDetailView {
 	}
 
 	func columnUpdate(immersive: Bool) -> @MainActor (VideoDetailColumnController) -> Void {
+		guard isSceneActive else { return { $0.suspendForBackground() } }
 		let layout = columnLayout
 		let snapshot = buildHeaderSnapshot(horizontalInset: layout.horizontalInset, presentation: layout.presentation)
 		let summary = aiVideoSummaryEnabled ? snapshot.payload.info.map {

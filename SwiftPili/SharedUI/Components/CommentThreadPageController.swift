@@ -178,8 +178,22 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
+		guard panelActive else { return }
 		if listBinder.isSuspended { listBinder.resume(forceApply: true) }
 		if editorBinder.isSuspended { editorBinder.resume(forceApply: true) }
+	}
+
+	override func setPanelActive(_ active: Bool) {
+		guard panelActive != active else { return }
+		super.setPanelActive(active)
+		if active {
+			// The host applies the current thread immediately after activating the panel.
+			listBinder.stop()
+			editorBinder.stop()
+		} else {
+			listBinder.suspend()
+			editorBinder.suspend()
+		}
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {

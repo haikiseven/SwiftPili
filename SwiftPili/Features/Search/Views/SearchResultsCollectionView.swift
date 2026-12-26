@@ -142,6 +142,7 @@ struct SearchResultsConfiguration {
 	let coverPresentation: CoverPresentation
 	let actions: SearchResultsActions
 	var failure: SearchViewModel.LoadFailure? = nil
+	var resultSeries: UUID? = nil
 }
 
 enum SearchSectionKey: Hashable, Sendable {
@@ -190,6 +191,7 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
 	var itemIndexByID: [String: Int] = [:]
 	var cachedUserSectionHasRepresentativeVideos = false
 	private var lastSnapshotRevision: UInt64?
+	private var resultSeries: UUID?
 	var isSearching = false
 	var failure: SearchViewModel.LoadFailure?
 	var coverPresentation = CoverPresentationStore.shared.presentation
@@ -292,8 +294,9 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
 		} else if !generationChanged, !typeChanged,
 				  !items.isEmpty,
 				  config.items.count > items.count,
-				  bucketsMatchShallow(config.buckets, buckets),
-				  prefixIDsMatch(old: items, new: config.items) {
+				  (config.resultSeries != nil
+					? config.resultSeries == resultSeries
+					: config.buckets == buckets && config.items.starts(with: items)) {
 			isPrefixPreservingAppend = true
 			bucketsChanged = false
 			dataChanged = true
@@ -342,6 +345,25 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
 				previousByID: previousByID,
 				previousLastID: items.count > previousCount ? previousLastID : nil
 			)
+		}
+		if !generationChanged, !typeChanged, !presentationChanged, !repVideosPresenceChanged,
+		   !dataChanged || isPrefixPreservingAppend, previousCount > 0,
+		   let dataSource, currentSections.contains(.results) {
+			var next = dataSource.snapshot()
+			if next.numberOfItems(inSection: .results) == previousCount {
+				if isPrefixPreservingAppend {
+					let tail = items.dropFirst(previousCount).map {
+						SearchCellKey.resultItem(generation: generation, tab: searchType, id: $0.id)
+					}
+					next.appendItems(tail, toSection: .results)
+					next.reconfigureItems(reconfigureKeys)
+				}
+				if currentSections.contains(.loadingFooter) { next.deleteSections([.loadingFooter]) }
+				appendFooter(to: &next)
+				currentSections = next.sectionIdentifiers
+				dataSource.apply(next, animatingDifferences: false)
+				return
+			}
 		}
 		applySnapshot(reconfigureKeys: reconfigureKeys, reconfigureSkeletons: typeChanged || presentationChanged)
 		if generationChanged || typeChanged { scrollToTop(animated: false) }
@@ -472,37 +494,6 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
 		return cachedUserSectionHasRepresentativeVideos
 	}
 
-	private func bucketsMatchShallow(
-		_ lhs: [SearchAllBucketData],
-		_ rhs: [SearchAllBucketData]
-	) -> Bool {
-		guard lhs.count == rhs.count else { return false }
-		for index in lhs.indices {
-			let left = lhs[index]
-			let right = rhs[index]
-			guard left.targetType == right.targetType,
-				  left.totalCount == right.totalCount,
-				  left.hasMore == right.hasMore,
-				  left.items.count == right.items.count,
-				  left.items.first?.id == right.items.first?.id,
-				  left.items.last?.id == right.items.last?.id else {
-				return false
-			}
-		}
-		return true
-	}
-
-	private func prefixIDsMatch(
-		old: [SearchResultItemData],
-		new: [SearchResultItemData]
-	) -> Bool {
-		guard new.count >= old.count else { return false }
-		for index in old.indices where old[index].id != new[index].id {
-			return false
-		}
-		return true
-	}
-
 	private static func containsRepresentativeVideos(in list: [SearchResultItemData]) -> Bool {
 		list.contains { item in
 			guard case .user(let payload) = item.kind else { return false }
@@ -520,6 +511,7 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
 		searchType = config.searchType
 		generation = config.generation
 		lastSnapshotRevision = config.snapshotRevision
+		resultSeries = config.resultSeries
 		isSearching = config.isSearching
 		failure = config.failure
 		coverPresentation = config.coverPresentation

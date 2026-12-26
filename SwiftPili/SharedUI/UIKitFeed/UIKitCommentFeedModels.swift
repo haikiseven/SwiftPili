@@ -104,6 +104,7 @@ struct UIKitCommentFeedItem: Identifiable {
 	let prefetchAvatarPointSize: CGFloat
 	enum Content {
 		case row(@MainActor () -> CommentRowView)
+		case indexed
 		case view(@MainActor () -> UIView, update: (@MainActor (UIView) -> Bool)?)
 	}
 	let content: Content
@@ -113,7 +114,7 @@ struct UIKitCommentFeedItem: Identifiable {
 	func needsUpdate(from previous: Self?) -> Bool {
 		guard let previous, previous.fingerprint == fingerprint else { return true }
 		switch (previous.content, content) {
-		case (.row, .row), (.view, .view): return false
+		case (.row, .row), (.indexed, .indexed), (.view, .view): return false
 		default: return true
 		}
 	}
@@ -133,13 +134,13 @@ struct UIKitCommentFeedItem: Identifiable {
 
 	init(
 		comment: CommentResult.CommentItem, extraFingerprint: AnyHashableSendable? = nil,
-		prefetchAvatarPointSize: CGFloat = 36, nativeRow: @escaping @MainActor () -> CommentRowView
+		prefetchAvatarPointSize: CGFloat = 36, nativeRow: (@MainActor () -> CommentRowView)? = nil
 	) {
 		self.id = AnyHashableSendable(comment.rpid)
 		self.fingerprint = AnyHashableSendable(UIKitCommentItemFingerprint(comment, extra: extraFingerprint))
 		self.comment = comment
 		self.prefetchAvatarPointSize = prefetchAvatarPointSize
-		self.content = .row(nativeRow)
+		self.content = nativeRow.map(Content.row) ?? .indexed
 	}
 }
 

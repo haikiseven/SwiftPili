@@ -1,3 +1,6 @@
+import Kingfisher
+import Observation
+import os
 import Testing
 import UIKit
 @testable import SwiftPili
@@ -865,6 +868,123 @@ struct VideoDetailColumnTests {
 		controller.view.layoutIfNeeded()
 	}
 
+	private func readingVideo() throws -> VideoDetailViewModel {
+		let info = try JSONDecoder().decode(VideoInfo.self, from: Data("""
+		{"bvid":"BV1xx411c7mD","aid":3327,"cid":888,"title":"Video","pic":"","desc":"Description","duration":1800,
+		"pubdate":1700000000,"owner":{"mid":1,"name":"UP","face":""},
+		"stat":{"view":10,"danmaku":0,"reply":2,"favorite":0,"coin":0,"share":0,"like":0}}
+		""".utf8))
+		let model = VideoDetailViewModel()
+		model.videoInfo = info
+		model.loadedID = .aid(info.aid)
+		model.currentCid = info.cid
+		model.metadataAccountSession = AuthManager.shared.sessionGeneration
+		model.relatedVideos = (1...40).map { index in
+			VideoCard(aid: index, bvid: PerformanceFixture.bvid(for: index), title: "Related \(index)", pic: "",
+					  cover43: nil, duration: 60, dimension: nil, owner: info.owner, stat: info.stat)
+		}
+		return model
+	}
+
+	@Test func openDetailOutlivesItsSharedSnapshot() throws {
+		let model = try readingVideo()
+		let info = try #require(model.videoInfo)
+		let id = VideoID.aid(info.aid)
+		let account = AuthManager.shared.sessionGeneration
+		let source = VideoDetailViewModel.CommentSource(videoID: id, aid: info.aid, generation: model.commentSourceGeneration)
+		model.commentMetadataSource = source
+		model.comments = PerformanceFixture.makeCommentItems(count: 30)
+		model.commentsLoadedAid = info.aid
+		model.commentListReceipt = .init(source: source, sort: .top, lineage: UUID())
+		model.commentPage = 3
+		let receipt = VideoDetailViewModel.CompletedScreenDataReceipt(
+			id: id, aid: info.aid, cid: info.cid, dataRequest: source.generation, accountSession: account,
+			fetchedAt: .now - .seconds(12 * 60)
+		)
+		defer { VideoDetailScreenDataCache.remove(id: id, accountSession: account) }
+		model.retainCompletedScreenData(receipt, relatedLoaded: true, partSwitchPending: false)
+		#expect(VideoDetailScreenDataCache.snapshot(for: id) == nil)
+		#expect(model.eligibleRetainedScreenData(for: id) == receipt)
+		#expect(model.eligibleRetainedScreenData(for: .aid(123)) == nil)
+		model.currentCid = 999
+		#expect(model.eligibleRetainedScreenData(for: id) == nil)
+		model.currentCid = info.cid
+		model.metadataAccountSession = UUID()
+		#expect(model.eligibleRetainedScreenData(for: id) == nil)
+	}
+
+	@Test func foregroundRestoresVisibleRecommendationUnlessPageWasReset() throws {
+		let model = try readingVideo()
+		let route = VideoRouteLifecycle(viewModel: model, isRouteTransitionSettled: true)
+		route.isDescriptionExpanded = true
+		let coordinator = AppCoordinator(playbackHookProvider: { nil })
+		let target = VideoRouteTarget(videoID: .aid(3327))
+		coordinator.navigate(to: .videoDetail(target))
+		let position = try #require(coordinator.activePlayerDestination?.position)
+		let frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+		route.containerMetrics = .init(initialBounds: frame)
+		let page = VideoDetailColumnController(loadSummary: { _ in })
+		page.view.frame = frame
+		defer { page.detach() }
+		func bind(active: Bool) {
+			var environment = AppServiceEnvironment()
+			environment.isSceneActive = active
+			let detail = VideoDetailView(motion: .current, target: target, lifecycle: route,
+										 routePosition: position, coordinator: coordinator, environment: environment)
+			detail.columnUpdate(immersive: false)(page)
+			page.view.layoutIfNeeded()
+		}
+		bind(active: true)
+		let child = try #require(page.children.first as? VideoDetailCollectionViewController)
+		let list = try #require(child.collectionView)
+		list.contentOffset.y = 65 - list.contentInset.top
+		list.layoutIfNeeded()
+		bind(active: false)
+		list.contentOffset.y = -list.contentInset.top
+		bind(active: true)
+		#expect(abs(list.contentOffset.y + list.contentInset.top - 65) < 1)
+		#expect(route.isDescriptionExpanded)
+		let card = IndexPath(item: 12, section: 1)
+		list.scrollToItem(at: card, at: .top, animated: false)
+		list.layoutIfNeeded()
+		let top = try #require(list.layoutAttributesForItem(at: card)).frame.minY - list.contentOffset.y
+		try #require(list.contentOffset.y > 500)
+		bind(active: false)
+		// A transient layout while locked loses UIKit's offset. The same card moves one row up.
+		list.setContentOffset(CGPoint(x: 0, y: -list.contentInset.top), animated: false)
+		model.relatedVideos.removeFirst(2)
+		bind(active: false)
+		#expect(list.numberOfItems(inSection: 1) == 40)
+		bind(active: true)
+		list.layoutIfNeeded()
+		#expect(list.numberOfItems(inSection: 1) == 38)
+		let moved = try #require(list.layoutAttributesForItem(at: IndexPath(item: 10, section: 1)))
+		#expect(abs(moved.frame.minY - list.contentOffset.y - top) < 1)
+		#expect(route.isDescriptionExpanded)
+		let distance = list.contentOffset.y + list.contentInset.top
+		bind(active: false)
+		page.view.frame = .zero
+		list.contentOffset.y = -list.contentInset.top
+		bind(active: true)
+		try #require(list.bounds.width == 0)
+		page.view.frame = frame
+		page.view.layoutIfNeeded()
+		child.view.layoutIfNeeded()
+		#expect(abs(list.contentOffset.y + list.contentInset.top - distance) < 1)
+
+		bind(active: false)
+		route.detailScrollToTopTick += 1
+		bind(active: true)
+		#expect(abs(list.contentOffset.y + list.contentInset.top) < 1)
+
+		list.scrollToItem(at: card, at: .top, animated: false)
+		bind(active: false)
+		model.currentCid = 999
+		list.contentOffset.y = -list.contentInset.top
+		bind(active: true)
+		#expect(abs(list.contentOffset.y + list.contentInset.top) < 1)
+	}
+
 	@Test func columnReusesListAcrossPhoneHeroAndStageAndPassesThroughCoveredAreas() throws {
 		let page = VideoDetailColumnController()
 		page.view.semanticContentAttribute = .forceLeftToRight
@@ -1194,5 +1314,177 @@ struct VideoDetailColumnTests {
 			onToggleWatchLater: {}
 		)
 		#expect(dislike.accessibilityLabel == String(localized: "Remove Dislike"))
+	}
+
+	@Test func inlinePlayerConfigurationDoesNotObserveSurfaceSizeChanges() {
+		let session = PlayerStageSession(display: PlayerGestureDisplay())
+		let target = PlayerViewportTarget()
+		let input = PlayerStageInput(
+			owner: "test-inline-scroll",
+			surfaceRole: .inline,
+			viewportTarget: target,
+			verticalPagingGestureSink: nil,
+			liveQualityControl: nil,
+			container: .inlineSafeArea,
+			pageNavigationActions: nil,
+			showsAnimeOptions: false,
+			fullscreenViewportAspect: nil,
+			inlineViewportSize: CGSize(width: 390, height: 500),
+			inlineCornerRadius: 0,
+			isInlinePortraitImmersive: false,
+			fullscreenSafeAreaInsets: nil,
+			screenLease: nil,
+			presentationReceipt: nil,
+			fullscreenHostIdentity: nil,
+			placeholderCoverURL: nil,
+			showsLoadingIndicator: false,
+			endedRecommendations: [],
+			onSelectEndedRecommendation: nil,
+			appSceneID: nil,
+			playerColorScheme: .dark,
+			stageContrast: .standard,
+			verticalSizeClass: .regular,
+			reduceMotion: false,
+			reduceTransparency: false,
+			motion: .current,
+			session: session
+		)
+		let invalidated = OSAllocatedUnfairLock(initialState: false)
+		withObservationTracking {
+			_ = input.makeConfiguration()
+		} onChange: {
+			invalidated.withLock { $0 = true }
+		}
+		_ = session.publishSize(
+			CGSize(width: 390, height: 420),
+			context: .init(isFullscreen: false, sceneSizeClass: .regular, deviceClass: .iPhone)
+		)
+		#expect(!invalidated.withLock { $0 })
+	}
+
+	@Test func smallScrollNearTopDoesNotSnapBackDuringLiveTracking() throws {
+		let page = VideoDetailCollectionViewController()
+		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+		let list = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+		page.update(presentation: nil, onHeroHeight: { _ in }, topInset: 300, fadeTopInset: 300,
+					bottomSpacer: 500, horizontalInset: 16, scrollToTopTrigger: 0,
+					headerRows: [.creatorActions(creator(nil))], headerPayload: payload,
+					relatedState: .placeholder(count: 4), coverPresentation: .init(aspect: .sixteenByNine, display: .fill),
+					onScrollOffset: { _ in }, onSelectVideo: { _ in }, actions: actions)
+		page.view.layoutIfNeeded()
+		list.layoutIfNeeded()
+
+		list.contentOffset.y = 1.5 - list.contentInset.top
+		page.applyGeometry(topInset: 300, fadeTopInset: 298.5, animated: false)
+		let distance = list.contentOffset.y + list.contentInset.top
+		#expect(abs(distance - 1.5) < 0.01)
+		page.detach()
+	}
+
+	@Test func downsampledCoversDoNotTriggerBackgroundDecode() {
+		CacheManager.apply()
+		let request = UIKitCoverPipeline.request(
+			urlString: "https://i0.hdslb.com/bfs/archive/test.jpg",
+			drawnBox: CGSize(width: 180, height: 100),
+			scale: 3
+		)
+		let merged = KingfisherManager.shared.defaultOptions + UIKitCoverPipeline.options(for: request)
+		let parsed = KingfisherParsedOptionsInfo(merged)
+		#expect(!parsed.backgroundDecode)
+	}
+
+	@Test func phoneLandscapeKeepsCompactTypographyAndSizeClassResizeUpdatesDetailHeaders() throws {
+		let portraitPhone = UITraitCollection(mutations: {
+			$0.horizontalSizeClass = .compact
+			$0.verticalSizeClass = .regular
+			$0.preferredContentSizeCategory = .large
+		})
+		let landscapeProMax = UITraitCollection(mutations: {
+			$0.horizontalSizeClass = .regular
+			$0.verticalSizeClass = .compact
+			$0.preferredContentSizeCategory = .large
+		})
+		let expandedPad = UITraitCollection(mutations: {
+			$0.horizontalSizeClass = .regular
+			$0.verticalSizeClass = .regular
+			$0.preferredContentSizeCategory = .large
+		})
+
+		let phoneTitle = UIKitFeedFont.font(for: .editorialTitle, weight: .bold, traitCollection: portraitPhone)
+		let landscapeTitle = UIKitFeedFont.font(for: .editorialTitle, weight: .bold, traitCollection: landscapeProMax)
+		let padTitle = UIKitFeedFont.font(for: .editorialTitle, weight: .bold, traitCollection: expandedPad)
+		#expect(abs(landscapeTitle.pointSize - phoneTitle.pointSize) < 0.01)
+		#expect(padTitle.pointSize > phoneTitle.pointSize)
+
+		let page = VideoDetailCollectionViewController()
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 430, height: 900))
+		window.rootViewController = page
+		page.traitOverrides.horizontalSizeClass = .regular
+		page.traitOverrides.verticalSizeClass = .regular
+		page.traitOverrides.preferredContentSizeCategory = .large
+		window.makeKeyAndVisible()
+		page.updateTraitsIfNeeded()
+		window.layoutIfNeeded()
+
+		let titleModel = UIKitVideoTitleStatsCell.Model(
+			title: "Rotation Typography Check",
+			canExpand: true,
+			isExpanded: false,
+			playsText: "100 plays",
+			danmakuText: "10 danmaku",
+			onlineText: nil,
+			timeAgoText: "1h ago",
+			aiSummarySectionCount: nil,
+			horizontalInset: 16
+		)
+		page.update(
+			presentation: nil,
+			onHeroHeight: { _ in },
+			topInset: 0,
+			fadeTopInset: 0,
+			bottomSpacer: 0,
+			horizontalInset: 16,
+			scrollToTopTrigger: 0,
+			headerRows: [.titleStats(titleModel), .creatorActions(creator(nil))],
+			headerPayload: payload,
+			relatedState: .placeholder(count: 2),
+			coverPresentation: .init(aspect: .sixteenByNine, display: .fill),
+			onScrollOffset: { _ in },
+			onSelectVideo: { _ in },
+			actions: actions
+		)
+		window.layoutIfNeeded()
+		page.collectionView.layoutIfNeeded()
+
+		func labels(in root: UIView) -> [UILabel] {
+			((root as? UILabel).map { [$0] } ?? []) + root.subviews.flatMap(labels)
+		}
+		let titleCell = try #require(page.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? UIKitVideoTitleStatsCell)
+		let creatorCell = try #require(page.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? UIKitVideoCreatorActionsCell)
+		let titleLabel = try #require(labels(in: titleCell).first { $0.text == "Rotation Typography Check" })
+		let authorLabel = try #require(labels(in: creatorCell).first { $0.accessibilityIdentifier == "videoDetail.authorName" })
+		let sectionHeader = page.collectionView.supplementaryView(
+			forElementKind: UICollectionView.elementKindSectionHeader,
+			at: IndexPath(item: 0, section: 1)
+		)
+		let sectionLabel = sectionHeader.flatMap { labels(in: $0).first }
+
+		let regularTitleSize = titleLabel.font.pointSize
+		let regularAuthorSize = authorLabel.font.pointSize
+		let regularSectionSize = sectionLabel?.font.pointSize
+		#expect(abs(regularTitleSize - padTitle.pointSize) < 0.01)
+
+		page.traitOverrides.horizontalSizeClass = .compact
+		page.updateTraitsIfNeeded()
+		window.layoutIfNeeded()
+		page.collectionView.layoutIfNeeded()
+
+		#expect(abs(titleLabel.font.pointSize - phoneTitle.pointSize) < 0.01)
+		#expect(authorLabel.font.pointSize < regularAuthorSize)
+		if let sectionLabel, let regularSectionSize {
+			#expect(sectionLabel.font.pointSize < regularSectionSize)
+		}
+		page.detach()
+		window.isHidden = true
 	}
 }

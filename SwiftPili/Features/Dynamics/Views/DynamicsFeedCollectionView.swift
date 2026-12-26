@@ -170,9 +170,9 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 		let lastID: String?
 	}
 
-	private struct LayoutCacheKey: Equatable {
+	private struct MeasuredCard {
 		let widthBucket: Int
-		let sizeCategory: UIContentSizeCategory
+		let frames: DynamicsWaterfallMetrics.LayoutFrames
 	}
 
 	fileprivate struct ReadingAnchor {
@@ -198,8 +198,8 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 	private var fingerprintByID: [String: DynamicsItemFingerprint] = [:]
 	private var itemByID: [String: DynamicFeedResult.DynamicItem] = [:]
 	private var summaryByID: [String: DynamicsWaterfallSummary] = [:]
-	private var frameGeometry: LayoutCacheKey?
-	private var framesCache: [String: DynamicsWaterfallMetrics.LayoutFrames] = [:]
+	private var frameMetrics: DynamicsWaterfallMetrics.FontMetrics?
+	private var framesCache: [String: MeasuredCard] = [:]
 	private var itemIndexByID: [String: Int] = [:]
 	private var orderedItemIDs: [String] = []
 	// The identifiers last handed to the data source, which is what the layout is asked to measure.
@@ -318,6 +318,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 	override func traitsDidChange() {
 		cachedColumnWidth = nil
 		framesCache.removeAll(keepingCapacity: true)
+		frameMetrics = nil
 		itemHeightEpoch &+= 1
 		DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
 		if peopleHeader != nil {
@@ -594,30 +595,26 @@ private extension DynamicsFeedCollectionViewController {
 	) -> DynamicsWaterfallMetrics.LayoutFrames {
 		let widthBucket = Int((columnWidth * 2).rounded())
 		let sizeCategory = traitCollection.preferredContentSizeCategory
-		let geometry = LayoutCacheKey(widthBucket: widthBucket, sizeCategory: sizeCategory)
-		// All columns use the same width. Interactive window resizing can produce hundreds of widths.
-		if frameGeometry != geometry {
-			framesCache.removeAll(keepingCapacity: true)
-			frameGeometry = geometry
+		let metrics: DynamicsWaterfallMetrics.FontMetrics
+		if let frameMetrics, frameMetrics.widthBucket == widthBucket, frameMetrics.sizeCategory == sizeCategory {
+			metrics = frameMetrics
+		} else {
+			if frameMetrics?.sizeCategory != sizeCategory { framesCache.removeAll(keepingCapacity: true) }
+			metrics = DynamicsWaterfallMetrics.captureFontMetrics(columnWidth: columnWidth, traits: traitCollection)
+			frameMetrics = metrics
 		}
-		if let cached = framesCache[id] {
-			return cached
-		}
+		let previous = framesCache[id]
+		if let previous, previous.widthBucket == widthBucket { return previous.frames }
+		let frames: DynamicsWaterfallMetrics.LayoutFrames
 		if let item = itemByID[id], let prewarmed = DynamicsWaterfallPrewarmCache.frames(
-			for: item.payloadRevision,
-			widthBucket: widthBucket,
-			sizeCategory: sizeCategory
+			for: item.payloadRevision, widthBucket: widthBucket, sizeCategory: sizeCategory
 		) {
-			framesCache[id] = prewarmed
-			return prewarmed
+			frames = prewarmed
+		} else {
+			frames = DynamicsWaterfallMetrics.computeLayout(summary: summary, metrics: metrics, previous: previous?.frames)
 		}
-		let computed = DynamicsWaterfallMetrics.computeLayout(
-			summary: summary,
-			columnWidth: columnWidth,
-			traits: traitCollection
-		)
-		framesCache[id] = computed
-		return computed
+		framesCache[id] = MeasuredCard(widthBucket: widthBucket, frames: frames)
+		return frames
 	}
 
 	func appendItemCaches(startingAt start: Int) {

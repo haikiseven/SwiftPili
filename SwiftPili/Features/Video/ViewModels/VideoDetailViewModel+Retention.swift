@@ -107,9 +107,9 @@ extension VideoDetailViewModel {
 	}
 
 	func eligibleRetainedScreenData(for id: VideoID) -> CompletedScreenDataReceipt? {
+		// Only shared snapshots expire. This model already owns the open page and its comment list.
 		guard VideoDetailReactivationPolicy.retainsScreenData,
 			  let data = retainedScreenData, data.id == id,
-			  data.fetchedAt.duration(to: .now) <= VideoDetailReactivationPolicy.screenDataMaxAge,
 			  matchesRetainedScreenData(data), !isLoading,
 			  error == nil, unavailability == nil,
 			  let info = videoInfo,

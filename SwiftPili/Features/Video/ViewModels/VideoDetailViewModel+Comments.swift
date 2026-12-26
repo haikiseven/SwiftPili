@@ -236,7 +236,7 @@ extension VideoDetailViewModel {
 	) -> Bool {
 		if request.purpose == .append {
 			guard let preparedAppend else { return false }
-			comments = preparedAppend
+			publishCommentAppend(preparedAppend)
 		} else {
 			comments = result.repliesWithPinned
 			commentListReceipt = CommentListReceipt(

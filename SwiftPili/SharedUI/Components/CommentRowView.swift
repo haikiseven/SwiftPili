@@ -82,6 +82,7 @@ struct CommentRowView {
 @MainActor
 final class CommentRowInteractionState {
 	private static let maxEntries = 512
+	var panelActive = true
 
 	private(set) var expandedMessageIDs: Set<Int> = []
 	private(set) var revealedLocalIDs: Set<Int> = []
@@ -329,7 +330,7 @@ private final class CommentBadgePillView: UIView {
 			lastFontSizeTenths = sizeTenths
 			label.font = baseFont
 		}
-		if lastAccent !== accent || lastStyle != style {
+		if lastAccent != accent || lastStyle != style {
 			lastAccent = accent
 			lastStyle = style
 			if filled {
@@ -356,6 +357,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		let width: CGFloat
 		let categoryRaw: String
 		let sizeClassRaw: Int
+		let verticalSizeClassRaw: Int
+		let legibilityWeightRaw: Int
 		let displayScale: Int
 		let insetHalfPt: Int
 		let topInsetHalfPt: Int
@@ -447,6 +450,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		set { config.interactionState.setAIRevealed(newValue, for: comment.rpid) }
 	}
 	private var observationGeneration = 0
+	private var observationSuspendedForWindow = false
 	private var replyRevisions: [Int: CommentAIFilterEngine.ReplyRevision] = [:]
 	private var fittedSize: (width: CGFloat, size: CGSize)?
 	private var polls: [Int: UIKitVoteCardView] = [:]
@@ -539,8 +543,10 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		registerForTraitChanges([
 			UITraitUserInterfaceStyle.self,
 			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
 			UITraitPreferredContentSizeCategory.self,
 			UITraitDisplayScale.self,
+			UITraitLegibilityWeight.self,
 		]) { (self: NativeCommentRow, previousTraits) in
 			self.lastAppliedTraitKey = nil
 			// Only request a collection layout pass when traits actually change on an
@@ -549,8 +555,10 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 				&& previousTraits.preferredContentSizeCategory != .unspecified
 			let affectsLayout = hadResolvedTraits && (
 				previousTraits.horizontalSizeClass != self.traitCollection.horizontalSizeClass
+					|| previousTraits.verticalSizeClass != self.traitCollection.verticalSizeClass
 					|| previousTraits.preferredContentSizeCategory != self.traitCollection.preferredContentSizeCategory
 					|| previousTraits.displayScale != self.traitCollection.displayScale
+					|| previousTraits.legibilityWeight != self.traitCollection.legibilityWeight
 			)
 			self.refresh()
 			if affectsLayout, self.window != nil {
@@ -833,26 +841,37 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
 	override func didMoveToWindow() {
 		super.didMoveToWindow()
-		if window == nil {
+		updateVisibility()
+	}
+
+	func updateVisibility() {
+		if window == nil || !config.interactionState.panelActive {
+			observationGeneration &+= 1
+			observationSuspendedForWindow = true
 			autoTranslation?.cancel()
 			autoTranslation = nil
 			videoPreviewTask?.cancel()
 			videoPreviewTask = nil
 		} else {
+			if observationSuspendedForWindow {
+				observationSuspendedForWindow = false
+				if !needsRebind { refresh() }
+			}
 			scheduleTranslation()
 		}
 		syncRefinement()
-		presentPendingReportResult()
+		if config.interactionState.panelActive { presentPendingReportResult() }
 	}
 
 	private func scheduleTranslation() {
 		autoTranslation?.cancel()
 		autoTranslation = nil
-		guard window != nil, CommentTranslationStore.shared.wantsAutomaticTranslation(comment) else { return }
+		guard window != nil, config.interactionState.panelActive,
+			  CommentTranslationStore.shared.wantsAutomaticTranslation(comment) else { return }
 		let id = comment.rpid
 		autoTranslation = Task { @MainActor [weak self] in
 			do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-			guard let self, window != nil, !needsRebind, comment.rpid == id else { return }
+			guard let self, window != nil, config.interactionState.panelActive, !needsRebind, comment.rpid == id else { return }
 			CommentTranslationStore.shared.requestAutomaticTranslation(comment)
 		}
 	}
@@ -866,7 +885,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 			}
 			return
 		}
-		let next = window == nil ? nil : comment.rpid
+		let next = window != nil && config.interactionState.panelActive ? comment.rpid : nil
 		guard next != refinementID else { return }
 		if let refinementID { engine.cancelRefinement(for: refinementID) }
 		refinementID = next
@@ -874,6 +893,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	}
 
 	private func refresh(animateHighlightChange: Bool = false) {
+		guard config.interactionState.panelActive || !observationSuspendedForWindow else { return }
 		translationRow = CommentTranslationStore.shared.row(for: comment.rpid)
 		syncRefinement()
 		let engine = CommentAIFilterEngine.shared
@@ -1066,7 +1086,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 			  action.blockResultSource.map({ $0 == BlocklistManager.AccountSource.capture() }) ?? true else { return }
 		let sourceAction = action
 		scheduleMainRunloopTurn { [weak self] in
-			guard let self, window != nil, action === sourceAction, action.reportResult == message,
+			guard let self, window != nil, config.interactionState.panelActive,
+				  action === sourceAction, action.reportResult == message,
 				  action.blockResultSource.map({ $0 == BlocklistManager.AccountSource.capture() }) ?? true else { return }
 			action.reportResult = nil
 			showMessage(message)
@@ -1706,6 +1727,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 			width: width,
 			categoryRaw: traitCollection.preferredContentSizeCategory.rawValue,
 			sizeClassRaw: traitCollection.horizontalSizeClass.rawValue,
+			verticalSizeClassRaw: traitCollection.verticalSizeClass.rawValue,
+			legibilityWeightRaw: traitCollection.legibilityWeight.rawValue,
 			displayScale: Int(max(1, traitCollection.displayScale).rounded()),
 			insetHalfPt: Int((row.inset * 2).rounded()),
 			topInsetHalfPt: Int((config.topInset * 2).rounded()),
@@ -1777,6 +1800,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		autoTranslation = nil
 		needsRebind = true
 		observationGeneration &+= 1
+		observationSuspendedForWindow = false
 		videoPreviewTask?.cancel()
 		videoPreviewTask = nil
 		fittedSize = nil
@@ -1811,6 +1835,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 			if !mediaGrid.isHidden { mediaGrid.updateAvailableWidth(colW) }
 			if !isCurrentlyCollapsed {
 				primaryMessage.prepareForFitting(width: colW)
+				if !translationBox.isHidden { translationMessage.prepareForFitting(width: max(1, colW - 24)) }
 				if !repliesBox.isHidden {
 					let replyWidth = max(1, colW - 24)
 					for slot in previewSlots where !slot.isHidden {
@@ -2239,13 +2264,22 @@ private final class NativeCommentMessage: UIView {
 			content.topAnchor.constraint(equalTo: topAnchor),
 			content.bottomAnchor.constraint(equalTo: bottomAnchor),
 		])
-		registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) { (self: NativeCommentMessage, previousTraits) in
+		registerForTraitChanges([
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitPreferredContentSizeCategory.self,
+			UITraitDisplayScale.self,
+			UITraitUserInterfaceStyle.self,
+			UITraitLegibilityWeight.self,
+		]) { (self: NativeCommentMessage, previousTraits) in
 			let hadResolvedTraits = previousTraits.horizontalSizeClass != .unspecified
 				&& previousTraits.preferredContentSizeCategory != .unspecified
 			let affectsLayout = hadResolvedTraits && (
 				previousTraits.horizontalSizeClass != self.traitCollection.horizontalSizeClass
+					|| previousTraits.verticalSizeClass != self.traitCollection.verticalSizeClass
 					|| previousTraits.preferredContentSizeCategory != self.traitCollection.preferredContentSizeCategory
 					|| previousTraits.displayScale != self.traitCollection.displayScale
+					|| previousTraits.legibilityWeight != self.traitCollection.legibilityWeight
 			)
 			self.prepareEmotes()
 			self.render()
@@ -2318,15 +2352,17 @@ private final class NativeCommentMessage: UIView {
 	private struct SubReplyFontKey: Hashable {
 		let isRegular: Bool
 		let categoryRaw: String
+		let legibilityWeightRaw: Int
 	}
 	private static var subReplyFontCache: [SubReplyFontKey: UIFont] = [:]
 
 	private var messageFont: UIFont {
-		let regularWidth = traitCollection.horizontalSizeClass == .regular
+		let regularWidth = DeviceCapability.isExpandedRegularCanvas(for: traitCollection)
 		if prefix != nil {
 			let key = SubReplyFontKey(
 				isRegular: regularWidth,
-				categoryRaw: traitCollection.preferredContentSizeCategory.rawValue
+				categoryRaw: traitCollection.preferredContentSizeCategory.rawValue,
+				legibilityWeightRaw: traitCollection.legibilityWeight.rawValue
 			)
 			if let cached = Self.subReplyFontCache[key] { return cached }
 			let style = AppTypeScale.style(.commentBody, isRegularWidth: regularWidth)

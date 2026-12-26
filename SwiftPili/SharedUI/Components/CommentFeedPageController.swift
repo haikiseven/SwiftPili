@@ -71,6 +71,7 @@ class CommentFeedPageController: UIViewController {
 	private var visible = false
 	private let rootComposer = ObservationBinder<Composer?>()
 	private var rootCovered = false
+	private(set) var panelActive = true
 	private var suppliedBottomInset: CGFloat = 0
 	private var bottomInset: CGFloat { resolvedBottomInset(for: feed.config) }
 
@@ -88,10 +89,21 @@ class CommentFeedPageController: UIViewController {
 	private var toastBottom: NSLayoutConstraint?
 	private var toastID: UUID?
 
+	func setPanelActive(_ active: Bool) {
+		guard panelActive != active else { return }
+		panelActive = active
+		feed.panelActive = active
+		if !active {
+			rootComposer.suspend()
+			threadLoader?.stop()
+		}
+	}
+
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		visible = true
 		rootCovered = false
+		guard panelActive else { return }
 		rootComposer.resume()
 		threadLoader?.start()
 	}
@@ -143,7 +155,7 @@ class CommentFeedPageController: UIViewController {
 	func bindRootComposer(style: UIUserInterfaceStyle, _ derive: @escaping () -> Composer?) -> Composer? {
 		var first: Composer?
 		var initial = true
-		rootComposer.start(initiallySuspended: rootCovered, derive: derive, apply: { [weak self] value, _ in
+		rootComposer.start(initiallySuspended: rootCovered || !panelActive, derive: derive, apply: { [weak self] value, _ in
 			if initial { first = value }
 			else { self?.applyComposer(value, style: style) }
 		})
@@ -162,7 +174,7 @@ class CommentFeedPageController: UIViewController {
 				threadLoader?.stop()
 				threadLoader = CommentThreadLoader(thread) { [weak self] in self?.updateThreadPresentation() }
 			}
-			threadLoader?.update(thread, visible: visible)
+			threadLoader?.update(thread, visible: visible && panelActive)
 		} else {
 			threadLoader?.stop()
 			threadLoader = nil

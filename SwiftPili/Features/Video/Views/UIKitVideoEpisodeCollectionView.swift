@@ -782,7 +782,8 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
 			fallbackBadgeLabel.isHidden = true
 			thumbImageView.kf.setImage(with: local, options: [
 				.processor(DownsamplingImageProcessor(size: CGSize(width: 104, height: 58))),
-				.scaleFactor(traitCollection.displayScale), .backgroundDecode
+				.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
+				.scaleFactor(traitCollection.displayScale),
 			])
 		} else if let coverURL, !coverURL.isEmpty {
 			fallbackBadgeLabel.isHidden = true
@@ -795,8 +796,8 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
 					with: url,
 					options: [
 						.processor(DownsamplingImageProcessor(size: CGSize(width: 104, height: 58))),
+						.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 						.scaleFactor(scale),
-						.backgroundDecode,
 						.transition(.fade(0.15)),
 					]
 				)

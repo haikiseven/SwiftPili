@@ -57,6 +57,9 @@ final class SearchViewModel {
 	private(set) var preparedBuckets: [SearchAllBucketData] = []
 	private(set) var preparedItems: [SearchResultItemData] = []
 	private(set) var snapshotRevision: UInt64 = 0
+	private(set) var resultSeries = UUID()
+	@ObservationIgnored private var rawIDs = Set<String>()
+	@ObservationIgnored private var visibleIDs = Set<String>()
 	private(set) var loadFailure: LoadFailure?
 	var isSearching = false
 	private(set) var selectedType: SearchType
@@ -278,7 +281,8 @@ final class SearchViewModel {
 		loadFailure = nil
 		resultGeneration = admission.generation
 		clearSuggestions()
-		submittedQuery = nil; keyword = ""; allBuckets = []; rawResults = []; results = []
+		submittedQuery = nil; keyword = ""; allBuckets = []
+		replaceResults([], visible: [])
 		preparedBuckets = []; preparedItems = []; snapshotRevision &+= 1
 		page = 1; reachedEnd = false; isSearching = false; selectedType = initialType
 		videoOrder = .totalrank; duration = .all; partition = .all; publishTime = .all
@@ -289,6 +293,8 @@ final class SearchViewModel {
 		guard let query = submittedQuery, query.type == .all || query.type == .video else { return }
 		let filtered = rawResults.filter { !Self.shouldHideVideoResult($0) }
 		guard filtered.map(\.id) != results.map(\.id) else { return }
+		visibleIDs = Set(filtered.map(\.id))
+		resultSeries = UUID()
 		results = filtered
 		preparedItems = filtered.map { Self.makeResultData($0, type: query.type) }
 		snapshotRevision &+= 1
@@ -462,11 +468,10 @@ private extension SearchViewModel {
 			let hadContent = hasResults
 			submittedQuery = query
 			allBuckets = cached.allBuckets
-			rawResults = cached.rawResults
 			let filteredResults = (query.type == .all || query.type == .video)
 				? cached.rawResults.filter { !Self.shouldHideVideoResult($0) }
 				: cached.results
-			results = filteredResults
+			replaceResults(cached.rawResults, visible: filteredResults)
 			preparedBuckets = cached.preparedBuckets
 			preparedItems = (query.type == .all || query.type == .video)
 				? filteredResults.map { Self.makeResultData($0, type: query.type) }
@@ -495,8 +500,7 @@ private extension SearchViewModel {
 		page = 1
 		reachedEnd = false
 		allBuckets = []
-		rawResults = []
-		results = []
+		replaceResults([], visible: [])
 		preparedBuckets = []
 		preparedItems = []
 		snapshotRevision &+= 1
@@ -540,8 +544,7 @@ private extension SearchViewModel {
 			let dedupedRawVideos = FeedCollectionPolicy.replaceDeduplicated(extracted.videos, id: \.id)
 			let visibleVideos = dedupedRawVideos.filter { !Self.shouldHideVideoResult($0) }
 			allBuckets = builtBuckets
-			rawResults = dedupedRawVideos
-			results = visibleVideos
+			replaceResults(dedupedRawVideos, visible: visibleVideos)
 			preparedBuckets = builtBuckets.map(Self.makeBucketData)
 			preparedItems = visibleVideos.map { Self.makeResultData($0, type: request.query.type) }
 			snapshotRevision &+= 1
@@ -555,16 +558,7 @@ private extension SearchViewModel {
 			}
 			PlayerLog.log("[Search] type=all → \(builtBuckets.count) buckets, \(results.count) videos")
 		} else {
-			FeedCollectionPolicy.appendDeduplicated(to: &rawResults, incoming: extracted.videos, id: \.id)
-			let visibleIncoming = extracted.videos.filter { !Self.shouldHideVideoResult($0) }
-			let previousCount = results.count
-			FeedCollectionPolicy.appendDeduplicated(to: &results, incoming: visibleIncoming, id: \.id)
-			if results.count > previousCount {
-				preparedItems.append(contentsOf: results[previousCount...].map {
-					Self.makeResultData($0, type: request.query.type)
-				})
-				snapshotRevision &+= 1
-			}
+			appendResults(extracted.videos, type: request.query.type, filtersVideo: true)
 			page = max(page, request.page + 1)
 			reachedEnd = extracted.videos.isEmpty
 		}
@@ -620,8 +614,7 @@ private extension SearchViewModel {
 			let dedupedRaw = FeedCollectionPolicy.replaceDeduplicated(incoming, id: \.id)
 			let visible = filtersVideo ? dedupedRaw.filter { !Self.shouldHideVideoResult($0) } : dedupedRaw
 			allBuckets = []
-			rawResults = dedupedRaw
-			results = visible
+			replaceResults(dedupedRaw, visible: visible)
 			preparedBuckets = []
 			preparedItems = visible.map { Self.makeResultData($0, type: request.query.type) }
 			snapshotRevision &+= 1
@@ -634,19 +627,31 @@ private extension SearchViewModel {
 			}
 			PlayerLog.log("[Search] type=\(request.query.type.rawValue) → \(results.count) results")
 		} else {
-			FeedCollectionPolicy.appendDeduplicated(to: &rawResults, incoming: incoming, id: \.id)
-			let visibleIncoming = filtersVideo ? incoming.filter { !Self.shouldHideVideoResult($0) } : incoming
-			let previousCount = results.count
-			FeedCollectionPolicy.appendDeduplicated(to: &results, incoming: visibleIncoming, id: \.id)
-			if results.count > previousCount {
-				preparedItems.append(contentsOf: results[previousCount...].map {
-					Self.makeResultData($0, type: request.query.type)
-				})
-				snapshotRevision &+= 1
-			}
+			appendResults(incoming, type: request.query.type, filtersVideo: filtersVideo)
 			page = max(page, request.page + 1)
 			reachedEnd = incoming.isEmpty
 		}
+	}
+
+	func replaceResults(_ raw: [PreparedResult], visible: [PreparedResult]) {
+		resultSeries = UUID()
+		rawResults = raw
+		results = visible
+		rawIDs = Set(raw.map(\.id))
+		visibleIDs = Set(visible.map(\.id))
+	}
+
+	func appendResults(_ incoming: [PreparedResult], type: SearchType, filtersVideo: Bool) {
+		var added: [PreparedResult] = []
+		for item in incoming {
+			if rawIDs.insert(item.id).inserted { rawResults.append(item) }
+			if filtersVideo && Self.shouldHideVideoResult(item) { continue }
+			if visibleIDs.insert(item.id).inserted { added.append(item) }
+		}
+		guard !added.isEmpty else { return }
+		results.append(contentsOf: added)
+		preparedItems.append(contentsOf: added.map { Self.makeResultData($0, type: type) })
+		snapshotRevision &+= 1
 	}
 
 	func storeCache(for query: SubmittedQuery) {

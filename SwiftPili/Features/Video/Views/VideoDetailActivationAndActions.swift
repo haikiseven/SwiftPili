@@ -824,8 +824,8 @@ extension VideoRouteLifecycle {
 			urls: urls,
 			options: [
 				.processor(DownsamplingImageProcessor(size: requestBox)),
+				.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 				.scaleFactor(scale),
-				.backgroundDecode,
 			]
 		).start()
 	}

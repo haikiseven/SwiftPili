@@ -92,7 +92,8 @@ extension UIKitCommentFeedViewController {
 		reconfigureKeys: [CommentFeedCellKey] = [],
 		reloadKeys: Set<CommentFeedCellKey> = [],
 		reconfigureAll: Bool = false,
-		resetScrollToTop: Bool = false
+		resetScrollToTop: Bool = false,
+		retainedCount: Int? = nil
 	) {
 		guard let dataSource else { return }
 		let oldSnapshot = dataSource.snapshot()
@@ -102,6 +103,7 @@ extension UIKitCommentFeedViewController {
 				  currentSnapshot: oldSnapshot,
 				  reconfigureKeys: reconfigureKeys,
 				  reloadKeys: reloadKeys,
+				  retainedCount: retainedCount,
 				  reconfigureAll: reconfigureAll
 			  ) else { return }
 		let oldSections = oldSnapshot.sectionIdentifiers
@@ -179,12 +181,49 @@ extension UIKitCommentFeedViewController {
 		return true
 	}
 
+	private func extending(
+		_ currentSnapshot: NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>,
+		from count: Int, reconfigureKeys: [CommentFeedCellKey], reloadKeys: Set<CommentFeedCellKey>
+	) -> NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey> {
+		var next = currentSnapshot
+		let appended = orderedItemIDs.dropFirst(count).map { CommentFeedCellKey.item($0) }
+		if !appended.isEmpty { next.appendItems(appended, toSection: .items) }
+		let hadFooter = next.sectionIdentifiers.contains(.footer)
+		if config.hasFooter && !hadFooter {
+			next.appendSections([.footer])
+			next.appendItems([.footer], toSection: .footer)
+		} else if !config.hasFooter && hadFooter {
+			next.deleteSections([.footer])
+		}
+		var seen: Set<CommentFeedCellKey> = []
+		let targets = reconfigureKeys.filter {
+			currentSnapshot.indexOfItem($0) != nil && next.indexOfItem($0) != nil && seen.insert($0).inserted
+		}
+		next.reloadItems(targets.filter(reloadKeys.contains))
+		next.reconfigureItems(targets.filter { !reloadKeys.contains($0) })
+		return next
+	}
+
 	private func buildSnapshot(
 		currentSnapshot: NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>,
 		reconfigureKeys: [CommentFeedCellKey],
 		reloadKeys: Set<CommentFeedCellKey>,
+		retainedCount: Int?,
 		reconfigureAll: Bool
 	) -> NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>? {
+		if !reconfigureAll, let retainedCount, retainedCount > 0,
+		   currentSnapshot.sectionIdentifiers.contains(.items),
+		   currentSnapshot.numberOfItems(inSection: .items) == retainedCount,
+		   !usesBlockSections, !currentSnapshot.sectionIdentifiers.contains(where: {
+			   if case .block = $0 { return true }
+			   return false
+		   }),
+		   (currentSnapshot.sectionIdentifiers.contains(.header)
+				? currentSnapshot.itemIdentifiers(inSection: .header) : []) == orderedHeaderIDs.map({ .header($0) }) {
+			if orderedItemIDs.count == retainedCount, reconfigureKeys.isEmpty,
+			   config.hasFooter == currentSnapshot.sectionIdentifiers.contains(.footer) { return nil }
+			return extending(currentSnapshot, from: retainedCount, reconfigureKeys: reconfigureKeys, reloadKeys: reloadKeys)
+		}
 		if !reconfigureAll, reconfigureKeys.isEmpty, snapshotStructureMatches(currentSnapshot) {
 			return nil
 		}
@@ -208,23 +247,8 @@ extension UIKitCommentFeedViewController {
 						&& currentSnapshot.itemIdentifiers(inSection: .header) == orderedHeaderIDs.map { .header($0) }
 				}
 				if headersMatch, zip(existingItems, orderedItemIDs.prefix(existingItems.count)).allSatisfy({ $0 == .item($1) }) {
-					var next = currentSnapshot
-					let appended = orderedItemIDs.dropFirst(existingItems.count).map { CommentFeedCellKey.item($0) }
-					next.appendItems(appended, toSection: .items)
-					let hadFooter = next.sectionIdentifiers.contains(.footer)
-					if config.hasFooter && !hadFooter {
-						next.appendSections([.footer])
-						next.appendItems([.footer], toSection: .footer)
-					} else if !config.hasFooter && hadFooter {
-						next.deleteSections([.footer])
-					}
-					var seen: Set<CommentFeedCellKey> = []
-					let targets = reconfigureKeys.filter {
-						currentSnapshot.indexOfItem($0) != nil && next.indexOfItem($0) != nil && seen.insert($0).inserted
-					}
-					next.reloadItems(targets.filter(reloadKeys.contains))
-					next.reconfigureItems(targets.filter { !reloadKeys.contains($0) })
-					return next
+					return extending(currentSnapshot, from: existingItems.count,
+									 reconfigureKeys: reconfigureKeys, reloadKeys: reloadKeys)
 				}
 			}
 		}
@@ -300,9 +324,11 @@ extension UIKitCommentFeedViewController {
 				keys.append(.header(id))
 			}
 		}
-		for id in orderedItemIDs {
-			if let previous = input.oldItemByID[id], itemByID[id]?.needsUpdate(from: previous) == true {
-				keys.append(.item(id))
+		if !input.retainsRows {
+			for id in orderedItemIDs {
+				if let previous = input.oldItemByID[id], itemByID[id]?.needsUpdate(from: previous) == true {
+					keys.append(.item(id))
+				}
 			}
 		}
 		if input.oldConfig.highlightedItemID != input.newConfig.highlightedItemID {
@@ -447,34 +473,13 @@ extension UIKitCommentFeedViewController {
 			}
 			return
 		}
+		let row: CommentRowView
 		switch nativeItem.content {
+		case .indexed:
+			guard let makeRow = config.rows?.makeRow, let comment = nativeItem.comment else { return }
+			row = makeRow(comment)
 		case .row(let makeRow):
-			let row = makeRow()
-			let gap: CGFloat = config.itemSpacing <= 10 ? 10 : 14
-			let usesDividers = isItem && config.showsItemDividers
-			let divider = usesDividers && nativeItem.id != orderedItemIDs.last
-			cell.contentConfiguration = NativeCommentCellConfiguration(
-				row: row,
-				openURL: { [weak self] url in
-					if let action = self?.hostEnvironment.openURL { action(url) }
-					else { UIApplication.shared.open(url) }
-				},
-				openProfile: { [weak self] mid in
-					(self?.parent as? CommentFeedPageController)?.collapseComposerUnconditionally()
-					if Int(row.comment.member.mid) == mid {
-						UserSpaceSeedCache.seedProfile(
-							mid: mid, name: row.comment.member.uname, face: row.comment.member.avatar
-						)
-					}
-					self?.hostEnvironment.coordinator?.navigate(to: .userSpace(mid))
-				},
-				interactionState: rowInteractionState,
-				highlighted: config.highlightedItemID == nativeItem.id,
-				divider: divider, dividerInset: config.dividerLeadingInset,
-				topInset: usesDividers && nativeItem.id != orderedItemIDs.first ? gap : 0,
-				bottomInset: divider ? gap : 0,
-				initialWidth: currentColumnWidth
-			)
+			row = makeRow()
 		case .view(let makeView, let updateView):
 			guard isItem else {
 				cell.contentConfiguration = NativeCommentChromeConfiguration(updateView: updateView, makeView: makeView)
@@ -493,7 +498,33 @@ extension UIKitCommentFeedViewController {
 				return Self.decorate(view, highlighted: highlighted, top: top, bottom: bottom,
 									 dividerInset: inset, pixel: 1 / scale)
 			})
+			return
 		}
+		let gap: CGFloat = config.itemSpacing <= 10 ? 10 : 14
+		let usesDividers = isItem && config.showsItemDividers
+		let divider = usesDividers && nativeItem.id != orderedItemIDs.last
+		cell.contentConfiguration = NativeCommentCellConfiguration(
+			row: row,
+			openURL: { [weak self] url in
+				if let action = self?.hostEnvironment.openURL { action(url) }
+				else { UIApplication.shared.open(url) }
+			},
+			openProfile: { [weak self] mid in
+				(self?.parent as? CommentFeedPageController)?.collapseComposerUnconditionally()
+				if Int(row.comment.member.mid) == mid {
+					UserSpaceSeedCache.seedProfile(
+						mid: mid, name: row.comment.member.uname, face: row.comment.member.avatar
+					)
+				}
+				self?.hostEnvironment.coordinator?.navigate(to: .userSpace(mid))
+			},
+			interactionState: rowInteractionState,
+			highlighted: config.highlightedItemID == nativeItem.id,
+			divider: divider, dividerInset: config.dividerLeadingInset,
+			topInset: usesDividers && nativeItem.id != orderedItemIDs.first ? gap : 0,
+			bottomInset: divider ? gap : 0,
+			initialWidth: currentColumnWidth
+		)
 	}
 
 	private static func decorate(_ view: UIView, highlighted: Bool, top: CGFloat, bottom: CGFloat,
@@ -558,10 +589,13 @@ final class UIKitCommentFeedCell: UICollectionViewCell {
 		automaticallyUpdatesContentConfiguration = false
 	}
 
+	var row: NativeCommentRow? {
+		contentView as? NativeCommentRow
+			?? contentView.subviews.lazy.compactMap { $0 as? NativeCommentRow }.first
+	}
+
 	override func prepareForReuse() {
 		super.prepareForReuse()
-		let row = contentView as? NativeCommentRow
-			?? contentView.subviews.lazy.compactMap { $0 as? NativeCommentRow }.first
 		row?.prepareMediaForReuse()
 	}
 
@@ -577,8 +611,6 @@ final class UIKitCommentFeedCell: UICollectionViewCell {
 		// collection view never receives an invalid Auto Layout fitting result.
 		let width = layoutAttributes.size.width
 		guard width.isFinite, width > 1 else { return layoutAttributes }
-		let row = contentView as? NativeCommentRow
-			?? contentView.subviews.lazy.compactMap { $0 as? NativeCommentRow }.first
 		let height = row?.fittedSize(for: width).height ?? contentView.systemLayoutSizeFitting(
 			CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
 			withHorizontalFittingPriority: .required,

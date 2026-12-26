@@ -5,6 +5,82 @@ import UIKit
 
 @MainActor
 struct VideoDetailCommentsHostTests {
+	@Test func hiddenWideCommentsReconcileWhenReturningToStage() async throws {
+		let model = VideoDetailViewModel()
+		let route = VideoRouteLifecycle(viewModel: model)
+		let coordinator = AppCoordinator(playbackHookProvider: { nil })
+		model.videoInfo = try JSONDecoder().decode(VideoInfo.self, from: Data("""
+		{"bvid":"BV1xx411c7mD","aid":123,"cid":888,"title":"Test Video","pic":"","desc":"","duration":120,
+		"pubdate":1700000000,"owner":{"mid":1,"name":"UP","face":""},
+		"stat":{"view":10,"danmaku":0,"reply":2,"favorite":0,"coin":0,"share":0,"like":0}}
+		""".utf8))
+		model.commentsHaveMore = false
+		let target = VideoRouteTarget(videoID: .aid(123))
+		coordinator.navigate(to: .videoDetail(target))
+		let position = try #require(coordinator.activePlayerDestination?.position)
+		let detail = VideoDetailView(motion: .current, target: target, lifecycle: route,
+									 routePosition: position, coordinator: coordinator, environment: .init())
+		let panel = VideoWideCommentsController()
+		let parent = UIViewController()
+		parent.view.frame = CGRect(x: 0, y: 0, width: 1200, height: 900)
+		parent.addChild(panel)
+		panel.mount(in: parent.view)
+		panel.didMove(toParent: parent)
+		defer { panel.detach() }
+		func show(_ mode: DetailStagePresentation) {
+			route.stageController.transition(to: mode, isWideLayout: true, motion: .current)
+			panel.update(detail, animate: { $0() })
+		}
+		show(.hero)
+		let nav = try #require(panel.children.compactMap { $0 as? CommentReplyNavigationController }.first)
+		#expect(nav.viewControllers.isEmpty)
+		show(.stage)
+		let page = try #require(nav.viewControllers.first as? CommentFeedPageController)
+		#expect(page.feed.orderedItemIDs.isEmpty)
+		show(.hero)
+		model.comments = PerformanceFixture.makeCommentItems(count: 2)
+		for _ in 0..<10 { await Task.yield() }
+		#expect(page.feed.orderedItemIDs.isEmpty)
+		show(.stage)
+		#expect(nav.viewControllers.first === page)
+		#expect(page.feed.orderedItemIDs.count == 2)
+		#expect(panel.view.isUserInteractionEnabled)
+	}
+
+	@Test func commentPagesKeepThePrefixUntilADeletionOrReplacement() throws {
+		let feed = UIKitCommentFeedViewController()
+		feed.view.frame = CGRect(x: 0, y: 0, width: 390, height: 400)
+		feed.view.layoutIfNeeded()
+		defer { feed.tearDown() }
+		let model = VideoDetailViewModel()
+		let comments = PerformanceFixture.makeCommentItems(count: 35)
+		func render(loading: Bool) {
+			let rows = UIKitCommentFeedConfiguration.Rows(
+				series: model.commentSeries, comments: model.comments, extra: .init(1),
+				makeRow: { CommentRowView(comment: $0) }
+			)
+			var config = UIKitCommentFeedConfiguration(rows: rows, showsItemDividers: true)
+			if loading { config.nativeFooter = { UIActivityIndicatorView() } }
+			feed.apply(config: config, environment: .init(), externalBottomSafeAreaInset: 0)
+		}
+		model.comments = Array(comments.prefix(20))
+		let initial = model.commentSeries
+		render(loading: false)
+		render(loading: true)
+		#expect(feed.currentSections == [.items, .footer])
+		model.publishCommentAppend(comments)
+		render(loading: false)
+		#expect(initial == model.commentSeries && feed.currentSections == [.items])
+		#expect(feed.dataSource?.snapshot().numberOfItems == 35)
+		model.removeComment(rpid: comments[10].rpid)
+		render(loading: false)
+		#expect(initial != model.commentSeries)
+		#expect(feed.itemByID[.init(comments[10].rpid)] == nil)
+		model.comments = Array(comments.reversed())
+		render(loading: false)
+		#expect(feed.orderedItemIDs == comments.reversed().map { AnyHashableSendable($0.rpid) })
+	}
+
 	@Test func openingThreadPreservesRootCommentAcrossHostReplacement() throws {
 		let position = VideoCommentReadingPosition()
 		let lineage = UUID()
