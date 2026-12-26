@@ -277,10 +277,27 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
 
 final class DetailCoverNavigationController: UINavigationController, UINavigationControllerDelegate,
 											 UIViewControllerTransitioningDelegate {
-	private typealias Reconciler = RouteStackReconciler<DetailRouteOccurrence, Never, AppSceneSession.DetailCover>
+	private struct EntryBindKey: Equatable {
+		let coverCycle: UInt64
+		let occurrence: DetailRouteOccurrence
+		let isTop: Bool
+		let isSceneActive: Bool
+		let scrollTick: Int
+		let reducesMotion: Bool
+		let covers: CoverPresentation
+		let horizontalSizeClass: UserInterfaceSizeClass?
+		let colorScheme: ColorScheme
+		let dynamicTypeSize: DynamicTypeSize
+		let reduceTransparency: Bool
+		let liveFlagsID: ObjectIdentifier?
+		let bangumiFlagsID: ObjectIdentifier?
+	}
+
+	private typealias Reconciler = RouteStackReconciler<DetailRouteOccurrence, EntryBindKey, AppSceneSession.DetailCover>
 
 	private let reconciler = Reconciler()
 	private var cover: AppSceneSession.DetailCover?
+	private var lastOverlay: (mount: ShellOverlayMount, environment: AppServiceEnvironment)?
 	private let edge = DetailCoverEdgePopHost.Coordinator()
 	var onInteractiveDismissFinished: (@MainActor () -> Void)? {
 		didSet { edge.onInteractiveDismissFinished = onInteractiveDismissFinished }
@@ -316,6 +333,23 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 		view.addSubview(gate)
 		delegate = self
 		NativeShellPopGesture.attach(to: self)
+		reconciler.onPlayerTransitionStateChanged = { [weak self] in
+			self?.rebindOverlay()
+		}
+	}
+
+	private func rebindOverlay() {
+		guard let lastOverlay else { return }
+		var mount = lastOverlay.mount
+		if reconciler.isTransitioningFromPlayerPage {
+			mount = ShellOverlayMount(
+				session: mount.session, links: mount.links, layout: mount.layout,
+				activeDetailRoute: mount.activeDetailRoute, bangumiNotice: mount.bangumiNotice,
+				bottomChrome: mount.bottomChrome, showsMini: mount.showsMini,
+				covered: true, blocked: mount.blocked, motion: mount.motion
+			)
+		}
+		mount.bind(overlay, environment: lastOverlay.environment)
 	}
 
 	override func viewIsAppearing(_ animated: Bool) {
@@ -350,10 +384,27 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 		}
 
 		let desired: [Reconciler.DesiredItem] = stack.path.enumerated().map { index, occurrence in
-			Reconciler.DesiredItem(
+			let isTop = index == stack.path.count - 1
+			let entryScrollTick = isTop ? stack.scrollTick : 0
+			let entryKey = EntryBindKey(
+				coverCycle: cover.cycle,
+				occurrence: occurrence,
+				isTop: isTop,
+				isSceneActive: environment.isSceneActive,
+				scrollTick: entryScrollTick,
+				reducesMotion: stack.motion.reducesGeometry,
+				covers: stack.covers,
+				horizontalSizeClass: environment.horizontalSizeClass,
+				colorScheme: environment.colorScheme,
+				dynamicTypeSize: environment.dynamicTypeSize,
+				reduceTransparency: environment.effectiveReduceTransparency,
+				liveFlagsID: isTop ? stack.live.map(ObjectIdentifier.init) : nil,
+				bangumiFlagsID: isTop ? stack.bangumi.map(ObjectIdentifier.init) : nil
+			)
+			return Reconciler.DesiredItem(
 				key: occurrence,
 				route: occurrence.route,
-				bindKey: nil,
+				bindKey: entryKey,
 				resolveDestination: {
 					NativeRouteDestination.stackPage(
 						occurrence.route, parent: environment.contentLinkContext, position: occurrence.position
@@ -363,7 +414,7 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 					var input = NativeRouteInput(
 						destination: destination, coordinator: session.coordinator,
 						environment: environment, motion: stack.motion, bottomInset: 0,
-						scrollTick: stack.scrollTick, covers: stack.covers
+						scrollTick: idx == stack.path.count - 1 ? stack.scrollTick : 0, covers: stack.covers
 					)
 					if idx == stack.path.count - 1 {
 						input.liveFlags = stack.live
@@ -387,7 +438,7 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 			prefixChanged: false,
 			desired: desired,
 			motion: stack.motion,
-			setsHidesBottomBarWhenPushed: false,
+			managesTabBar: false,
 			shouldAnimate: { common, _, _ in
 				animated && !stack.motion.reducesGeometry && common > 0 && self.view.window != nil
 			},
@@ -400,7 +451,8 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 					self?.isModalInPresentation = held
 				})
 				self.gate.setHeld(stack.guardsContent, policy: .videoDetailBrowsing)
-				stack.overlay.bind(self.overlay, environment: environment)
+				self.lastOverlay = (stack.overlay, environment)
+				self.rebindOverlay()
 				self.cover = cover
 			}
 		)
@@ -551,6 +603,8 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 		closeItem.detach()
 		handoffBinder.detach()
 		cover = nil
+		lastOverlay = nil
+		reconciler.onPlayerTransitionStateChanged = nil
 		reconciler.detachAll(inReverse: true)
 	}
 }

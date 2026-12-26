@@ -243,6 +243,9 @@ final class RootShellController: UIViewController {
 		controller.onSelectionCommitted = { [weak self] in
 			self?.refresh()
 		}
+		controller.onPlayerTransitionStateChanged = { [weak self] in
+			self?.refresh()
+		}
 		controller.onHorizontalSizeClassChanged = { [weak self] in
 			guard let self else { return }
 			self.session.syncShellWidthIfAttached(
@@ -414,10 +417,14 @@ final class RootShellController: UIViewController {
 		tabs.view.isUserInteractionEnabled = !blocksRoot
 		tabs.view.accessibilityElementsHidden = blocksRoot
 
+		let rootCovered = snapshot.coverPresented
+			|| blocksRoot
+			|| snapshot.activePlayerDestination != nil
+			|| tabs.isPoppingPlayerPage
 		let overlayKey = OverlayUpdateKey(
 			account: snapshot.account, authGen: snapshot.authGen, shellRevision: snapshot.shellRevision,
 			activeDetailRoute: snapshot.activeDetailRoute, hasBottomChrome: snapshot.hasBottomChrome,
-			showsMini: snapshot.coverRoot == nil, covered: snapshot.coverPresented, blocked: blocksRoot,
+			showsMini: snapshot.coverRoot == nil, covered: rootCovered, blocked: blocksRoot,
 			layout: snapshot.layout, bottomInset: lastBottomInset, covers: snapshot.covers, traits: traits
 		)
 		if lastOverlayKey != overlayKey {
@@ -426,7 +433,7 @@ final class RootShellController: UIViewController {
 				session: session, links: rootLinkContext, layout: snapshot.layout,
 				activeDetailRoute: snapshot.activeDetailRoute,
 				bottomChrome: snapshot.hasBottomChrome, showsMini: snapshot.coverRoot == nil,
-				covered: snapshot.coverPresented, blocked: blocksRoot, motion: motion
+				covered: rootCovered, blocked: blocksRoot, motion: motion
 			)
 			rootOverlay.bind(overlay, environment: env)
 		}

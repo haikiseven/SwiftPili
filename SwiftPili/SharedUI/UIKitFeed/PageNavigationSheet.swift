@@ -99,19 +99,29 @@ final class PageNavigationSheet: NSObject, UIAdaptivePresentationControllerDeleg
 @MainActor
 final class PageTrailingButton {
 	private weak var owner: UIViewController?
-	private var item: UIBarButtonItem?
+	private var items: [UIBarButtonItem] = []
 
 	func update(_ next: UIBarButtonItem?, from host: UIViewController) {
-		let candidate = next == nil ? nil : host.libraryNavigationOwner
-		if owner !== candidate || item !== next {
-			if let item, owner?.navigationItem.rightBarButtonItem === item {
-				owner?.navigationItem.rightBarButtonItem = nil
+		update(next.map { [$0] } ?? [], from: host)
+	}
+
+	func update(_ next: [UIBarButtonItem], from host: UIViewController) {
+		let candidate = next.isEmpty ? nil : host.libraryNavigationOwner
+		let sameItems = items.count == next.count && zip(items, next).allSatisfy { $0 === $1 }
+		if owner !== candidate || !sameItems {
+			if !items.isEmpty,
+			   let current = owner?.navigationItem.rightBarButtonItems,
+			   current.count == items.count,
+			   zip(current, items).allSatisfy({ $0 === $1 }) {
+				owner?.navigationItem.rightBarButtonItems = nil
 			}
 			owner = candidate
-			item = next
+			items = next
 		}
-		if let next, owner?.navigationItem.rightBarButtonItem !== next {
-			owner?.navigationItem.rightBarButtonItem = next
+		guard !next.isEmpty else { return }
+		let current = owner?.navigationItem.rightBarButtonItems ?? []
+		if current.count != next.count || !zip(current, next).allSatisfy({ $0 === $1 }) {
+			owner?.navigationItem.rightBarButtonItems = next
 		}
 	}
 }

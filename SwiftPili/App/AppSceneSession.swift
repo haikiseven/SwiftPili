@@ -333,6 +333,17 @@ final class AppSceneSession {
 		return true
 	}
 
+	func matchesCurrentShellPath(_ path: [Route], request: ShellPathRequest) -> Bool {
+		guard acceptsShellUpdate(account: request.account),
+			  request.shellRevision == detailPresentation.shellRevision,
+			  request.selection == coordinator.shellSelection,
+			  request.detailGeneration == detailPresentation.generation,
+			  !detailPresentation.projectionHeld,
+			  !usesDetailCover || coordinator.detailNavigation == nil else { return false }
+		let current = coordinator.shellStack(for: request.selection, hidingDetail: false)
+		return current == path && path.count < request.origin.count && request.origin.starts(with: path)
+	}
+
 	private func loadAccountData() {
 		blocklistTask?.cancel()
 		blocklistTask = Task { [loadBlocklist] in

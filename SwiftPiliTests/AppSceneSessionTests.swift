@@ -217,13 +217,30 @@ struct AppSceneSessionTests {
 			override func velocity(in view: UIView?) -> CGPoint { .zero }
 			func advance(to next: UIGestureRecognizer.State) { state = next }
 		}
-		final class PanNavigation: UINavigationController {
-			let testPan = TestPan()
-			override var interactivePopGestureRecognizer: UIGestureRecognizer? { testPan }
+		final class InteractiveDriver: NSObject, UINavigationControllerDelegate {
+			let base = SidebarStackDriver()
+			let pan: TestPan
+			init(pan: TestPan) { self.pan = pan }
+			func navigationController(_ nav: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
+									  from fromVC: UIViewController, to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
+				operation == .pop && (pan.state == .began || pan.state == .changed) ? ShellPopAnimator(pan: pan) : nil
+			}
+			func navigationController(_ nav: UINavigationController,
+									  interactionControllerFor animator: any UIViewControllerAnimatedTransitioning)
+				-> (any UIViewControllerInteractiveTransitioning)? {
+				(animator as? ShellPopAnimator)?.interactionController()
+			}
+			func navigationController(_ nav: UINavigationController, willShow vc: UIViewController, animated: Bool) {
+				base.navigationController(nav, willShow: vc, animated: animated)
+			}
+			func navigationController(_ nav: UINavigationController, didShow vc: UIViewController, animated: Bool) {
+				base.navigationController(nav, didShow: vc, animated: animated)
+			}
 		}
 		let window = UIWindow(windowScene: try await activeMessageTestScene(needsKeyWindow: true))
-		let nav = PanNavigation()
-		let driver = SidebarStackDriver()
+		let nav = UINavigationController()
+		let testPan = TestPan()
+		let driver = InteractiveDriver(pan: testPan)
 		nav.delegate = driver
 		let root = UIViewController()
 		let coordinator = AppCoordinator(playbackHookProvider: { nil })
@@ -239,7 +256,7 @@ struct AppSceneSessionTests {
 		nav.setViewControllers([root, detail], animated: false)
 		window.rootViewController = nav
 		window.isHidden = false
-		nav.view.addGestureRecognizer(nav.testPan)
+		nav.view.addGestureRecognizer(testPan)
 		defer {
 			window.isHidden = true
 			nav.delegate = nil
@@ -249,7 +266,7 @@ struct AppSceneSessionTests {
 		try await Task.sleep(for: .milliseconds(120))
 		let original = detail.view.frame
 		for cancel in [true, false] {
-			let pan = nav.testPan
+			let pan = testPan
 			pan.offset = 0
 			pan.advance(to: .began)
 			nav.popViewController(animated: true)
@@ -283,52 +300,55 @@ struct AppSceneSessionTests {
 
 	@Test func popKeepsBackgroundBrightnessStable() async throws {
 		guard !AppMotionPreferences.current.reducesGeometry else { return }
+		final class AnimatorDelegate: NSObject, UINavigationControllerDelegate {
+			func navigationController(_ nav: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
+									  from fromVC: UIViewController, to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
+				operation == .pop ? ShellPopAnimator() : nil
+			}
+		}
 		let scene = try await activeMessageTestScene(needsKeyWindow: true)
 		let window = UIWindow(windowScene: scene)
 		window.windowLevel = .normal + 1
-		let stack = ShellTabSessions.Stack()
-		let cover = DetailCoverNavigationController()
-		stack.controller.delegate = stack.driver
+		let nav = UINavigationController()
+		let delegate = AnimatorDelegate()
+		nav.delegate = delegate
 		defer {
 			window.isHidden = true
-			stack.controller.delegate = nil
-			cover.detach()
+			nav.delegate = nil
+			withExtendedLifetime(delegate) {}
 		}
-		// Exercise both delegates with identical backgrounds. A push/pop between
-		// different colors naturally changes the sample as the leading edge passes.
-		for nav in [stack.controller, cover] {
-			let root = UIViewController()
-			let next = UIViewController()
-			window.rootViewController = nav
-			window.isHidden = false
-			for style in [UIUserInterfaceStyle.light, .dark] {
-				window.overrideUserInterfaceStyle = style
-				let color: UIColor = nav === cover ? .systemGroupedBackground : .systemBackground
-				root.view.backgroundColor = color
-				next.view.backgroundColor = color
-				nav.setViewControllers([root, next], animated: false)
-				try await Task.sleep(for: .milliseconds(400))
-				let started = CACurrentMediaTime()
-				nav.popViewController(animated: true)
-				#expect(nav.transitionCoordinator != nil)
-				let format = UIGraphicsImageRendererFormat()
-				format.scale = 1
-				format.preferredRange = .standard
-				let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format)
-				var samples: [Int] = []
-				while CACurrentMediaTime() - started < 0.65 {
-					let image = renderer.image { _ in
-						window.drawHierarchy(in: window.bounds.offsetBy(dx: -12, dy: -320), afterScreenUpdates: false)
-					}
-					if let data = image.cgImage?.dataProvider?.data, let pointer = CFDataGetBytePtr(data) {
-						samples.append(Int(pointer[0]))
-					}
-					try await Task.sleep(for: .milliseconds(12))
+		// Verify custom ShellPopAnimator never applies a dimming veil over matching backgrounds.
+		let root = UIViewController()
+		let next = UIViewController()
+		window.rootViewController = nav
+		window.isHidden = false
+		for style in [UIUserInterfaceStyle.light, .dark] {
+			window.overrideUserInterfaceStyle = style
+			let color: UIColor = .systemBackground
+			root.view.backgroundColor = color
+			next.view.backgroundColor = color
+			nav.setViewControllers([root, next], animated: false)
+			try await Task.sleep(for: .milliseconds(400))
+			let started = CACurrentMediaTime()
+			nav.popViewController(animated: true)
+			#expect(nav.transitionCoordinator != nil)
+			let format = UIGraphicsImageRendererFormat()
+			format.scale = 1
+			format.preferredRange = .standard
+			let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format)
+			var samples: [Int] = []
+			while CACurrentMediaTime() - started < 0.65 {
+				let image = renderer.image { _ in
+					window.drawHierarchy(in: window.bounds.offsetBy(dx: -12, dy: -320), afterScreenUpdates: false)
 				}
-				#expect(nav.topViewController === root)
-				#expect(samples.count >= 3)
-				#expect((samples.max() ?? 255) - (samples.min() ?? 0) <= 2)
+				if let data = image.cgImage?.dataProvider?.data, let pointer = CFDataGetBytePtr(data) {
+					samples.append(Int(pointer[0]))
+				}
+				try await Task.sleep(for: .milliseconds(12))
 			}
+			#expect(nav.topViewController === root)
+			#expect(samples.count >= 3)
+			#expect((samples.max() ?? 255) - (samples.min() ?? 0) <= 2)
 		}
 	}
 
@@ -358,7 +378,8 @@ struct AppSceneSessionTests {
 		scene.coordinator.navigate(to: chat)
 		bind()
 		let conversation = try #require(nav.topViewController as? MessageCenterController)
-		#expect(conversation.hidesBottomBarWhenPushed)
+		#expect(!conversation.hidesBottomBarWhenPushed)
+		#expect(driver.hidesTabBar(for: conversation))
 		conversation.beginAppearanceTransition(true, animated: false)
 		conversation.endAppearanceTransition()
 		let avatar = try #require(conversation.navigationItem.rightBarButtonItem?.customView as? UIButton)
@@ -1834,5 +1855,164 @@ struct AppSceneSessionTests {
 		#expect(tabs.selectedViewController !== tabs.moreNavigationController)
 		let selectedNav = try #require(tabs.selectedViewController as? UINavigationController)
 		#expect(selectedNav.topViewController is LibraryPageHostController)
+	}
+
+	@Test func shellPopAnimatorDefersStandardPopToNativeUIKit() {
+		let root = UIViewController()
+		let detail = UIViewController()
+		detail.hidesBottomBarWhenPushed = true
+		let nav = UINavigationController(rootViewController: root)
+		nav.pushViewController(detail, animated: false)
+		NativeShellPopGesture.attach(to: nav)
+		defer { NativeShellPopGesture.detach(from: nav) }
+
+		// Without an active custom full-screen pan gesture, UIKit's native pop animator must run.
+		let animator = ShellPopAnimator.make(in: nav, operation: .pop, from: detail, to: root)
+		#expect(animator == nil)
+	}
+
+	@Test func compactTabBarUsesSetTabBarHiddenInsteadOfHidesBottomBarWhenPushed() throws {
+		let store = try ModelContainer(for: SearchHistoryItem.self,
+									   configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+		var environment = AppServiceEnvironment()
+		environment.modelContext = store.mainContext
+		environment.horizontalSizeClass = .compact
+		let scene = session()
+		let driver = SidebarStackDriver()
+		let nav = UINavigationController()
+		let tabs = UITabBarController()
+		tabs.mode = .tabBar
+		tabs.viewControllers = [nav]
+		tabs.selectedViewController = nav
+		let selection = SidebarSelection.tab(.search)
+		let history = MineHistorySession()
+		let downloads = DownloadsRouteState()
+		scene.attach(account: 1)
+		defer { driver.detach(); scene.detach() }
+		scene.coordinator.select(selection)
+
+		func bind() {
+			let request = scene.shellPathRequest(for: selection, account: 1)
+			driver.bind(nav, session: scene, tab: .search, history: history, request: request,
+						path: request.origin, environment: environment, motion: .current,
+						bottom: 0, downloads: downloads)
+		}
+
+		bind()
+		#expect(!tabs.isTabBarHidden)
+
+		scene.coordinator.navigate(to: .articleReader(99))
+		bind()
+		let article = try #require(nav.topViewController as? ArticleReaderPageController)
+		#expect(!article.hidesBottomBarWhenPushed)
+		#expect(driver.hidesTabBar(for: article))
+		#expect(tabs.isTabBarHidden)
+
+		scene.coordinator.goBack()
+		bind()
+		#expect(!tabs.isTabBarHidden)
+	}
+
+	@Test func reselectingTabDuringNativePopToRootDoesNotSnapBackOrPopTwice() async throws {
+		let scene = session()
+		let store = try AppStorageContainer.makeInMemoryModelContainer()
+		var env = AppServiceEnvironment()
+		env.modelContext = store.mainContext
+		scene.attach(account: 1)
+		defer { scene.detach() }
+		let tabs = ShellTabController()
+		let sessions = ShellTabSessions()
+		var committed = 0
+		tabs.onSelectionCommitted = {
+			committed += 1
+			tabs.update(session: scene, account: 1, showsSidebar: false, sessions: sessions,
+						environment: env, motion: .current, bottom: 0)
+		}
+		tabs.update(session: scene, account: 1, showsSidebar: false, sessions: sessions,
+					environment: env, motion: .current, bottom: 0)
+		defer { tabs.detach() }
+
+		let mineTab = try #require(NativeTabCatalog.tab(for: .tab(.mine), in: tabs.tabs))
+		tabs.selectedTab = mineTab
+		scene.coordinator.select(.tab(.mine))
+		scene.coordinator.navigate(to: .history)
+		tabs.update(session: scene, account: 1, showsSidebar: false, sessions: sessions,
+					environment: env, motion: .current, bottom: 0)
+
+		let stack = sessions.stack(.tab(.mine))
+		let nav = stack.controller
+		let root = try #require(nav.viewControllers.first)
+		#expect(nav.viewControllers.count == 2)
+
+		// Simulate UIKit's real tab re-tap order: native popToRoot begins (willShow),
+		// then didSelectTab clears coordinator stack, then native pop completes (didShow).
+		nav.delegate?.navigationController?(nav, willShow: root, animated: true)
+		tabs.tabBarController(tabs, didSelectTab: mineTab, previousTab: mineTab)
+		#expect(scene.coordinator.stack(for: .mine).isEmpty)
+
+		let beforeCount = committed
+		nav.setViewControllers([root], animated: false)
+		nav.delegate?.navigationController?(nav, didShow: root, animated: true)
+		for _ in 0..<5 { await Task.yield() }
+
+		#expect(nav.viewControllers == [root])
+		#expect(nav.topViewController === root)
+		#expect(committed == beforeCount)
+	}
+
+	@Test func unmanagedMinePushPreservesBackStackAndSkipsSpuriousScrollToTop() async throws {
+		let scene = session()
+		let store = try AppStorageContainer.makeInMemoryModelContainer()
+		var env = AppServiceEnvironment()
+		env.modelContext = store.mainContext
+		scene.attach(account: 1)
+		defer { scene.detach() }
+		let tabs = ShellTabController()
+		let sessions = ShellTabSessions()
+		tabs.onSelectionCommitted = {
+			tabs.update(session: scene, account: 1, showsSidebar: false, sessions: sessions,
+						environment: env, motion: .current, bottom: 0)
+		}
+		tabs.update(session: scene, account: 1, showsSidebar: false, sessions: sessions,
+					environment: env, motion: .current, bottom: 0)
+		defer { tabs.detach() }
+
+		let mineTab = try #require(NativeTabCatalog.tab(for: .tab(.mine), in: tabs.tabs))
+		tabs.selectedTab = mineTab
+		scene.coordinator.select(.tab(.mine))
+		tabs.update(session: scene, account: 1, showsSidebar: false, sessions: sessions,
+					environment: env, motion: .current, bottom: 0)
+
+		let stack = sessions.stack(.tab(.mine))
+		let nav = stack.controller
+		let root = try #require(nav.viewControllers.first)
+		let settings = UIViewController()
+		nav.pushViewController(settings, animated: false)
+		nav.delegate?.navigationController?(nav, willShow: settings, animated: false)
+		nav.delegate?.navigationController?(nav, didShow: settings, animated: false)
+		#expect(nav.viewControllers == [root, settings])
+
+		// Opening a coordinator route from pushed Settings preserves Settings in the back stack.
+		scene.coordinator.navigate(to: .userSpace(42))
+		tabs.update(session: scene, account: 1, showsSidebar: false, sessions: sessions,
+					environment: env, motion: .current, bottom: 0)
+		#expect(nav.viewControllers.count == 3)
+		#expect(nav.viewControllers[0] === root)
+		#expect(nav.viewControllers[1] === settings)
+
+		// Returning from UserSpace lands back on Settings.
+		nav.delegate?.navigationController?(nav, willShow: settings, animated: false)
+		nav.setViewControllers([root, settings], animated: false)
+		nav.delegate?.navigationController?(nav, didShow: settings, animated: false)
+		#expect(scene.coordinator.stack(for: .mine).isEmpty)
+		#expect(nav.viewControllers == [root, settings])
+
+		// Tapping Mine tab while UIKit pops Settings to root must not bump scrollToTopTick.
+		let tickBefore = scene.coordinator.scrollToTopTick
+		nav.setViewControllers([root], animated: false)
+		nav.delegate?.navigationController?(nav, willShow: root, animated: false)
+		nav.delegate?.navigationController?(nav, didShow: root, animated: false)
+		tabs.tabBarController(tabs, didSelectTab: mineTab, previousTab: mineTab)
+		#expect(scene.coordinator.scrollToTopTick == tickBefore)
 	}
 }

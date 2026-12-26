@@ -34,15 +34,38 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 	private(set) var returning: ReturnToken?
 	private var deferred: (() -> Void)?
 	private(set) var isApplying = false
+	private(set) var isTransitioningFromPlayerPage = false
+	private(set) var holdingTabBarHiddenForPop = false
+	var onPlayerTransitionStateChanged: (() -> Void)?
 
 	var isReturning: Bool { returning != nil }
 
-	func allControllers(prefix: UIViewController?) -> [UIViewController] {
+	func hidesTabBar(for controller: UIViewController?) -> Bool {
+		guard let controller else { return false }
+		if let entry = entries.first(where: { $0.controller === controller }) {
+			return NativeRouteChrome.hidesBottomBar(for: entry.route)
+		}
+		return NativeRouteChrome.isPlayerPage(controller) || controller.hidesBottomBarWhenPushed
+	}
+
+	func hidesTabBarForVisibleController(in navigation: UINavigationController?) -> Bool {
+		if holdingTabBarHiddenForPop { return true }
+		return hidesTabBar(for: navigation?.topViewController)
+	}
+
+	private func setTransitioningFromPlayerPage(_ active: Bool) {
+		guard isTransitioningFromPlayerPage != active else { return }
+		isTransitioningFromPlayerPage = active
+		onPlayerTransitionStateChanged?()
+	}
+
+	func allControllers(prefix: UIViewController?, preservedPrefix: [UIViewController] = []) -> [UIViewController] {
 		var result: [UIViewController] = []
-		result.reserveCapacity(entries.count + (prefix == nil ? 0 : 1))
+		result.reserveCapacity(entries.count + preservedPrefix.count + (prefix == nil ? 0 : 1))
 		if let prefix {
 			result.append(prefix)
 		}
+		result.append(contentsOf: preservedPrefix)
 		result.append(contentsOf: entries.map(\.controller))
 		return result
 	}
@@ -96,10 +119,11 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 	func reconcile(
 		in navigation: UINavigationController,
 		prefixController: () -> UIViewController?,
+		preservedPrefix: () -> [UIViewController] = { [] },
 		prefixChanged: Bool,
 		desired: [DesiredItem],
 		motion: AppMotionPreferences,
-		setsHidesBottomBarWhenPushed: Bool,
+		managesTabBar: Bool,
 		shouldAnimate: (_ commonCount: Int, _ hasAdditions: Bool, _ hasRetirements: Bool) -> Bool,
 		detachRetiredInReverse: Bool,
 		beforeMutation: () -> Void = {}
@@ -117,6 +141,7 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 
 		beforeMutation()
 		let resolvedPrefix = prefixController()
+		let resolvedPreserved = preservedPrefix()
 
 		let retired = Array(entries.dropFirst(common))
 		entries.removeLast(retired.count)
@@ -138,8 +163,7 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 					controller,
 					route: item.route,
 					motion: motion,
-					setsHidesBottomBarWhenPushed: setsHidesBottomBarWhenPushed,
-					zoomSourceHost: entries.last?.controller ?? resolvedPrefix
+					zoomSourceHost: entries.last?.controller ?? resolvedPreserved.last ?? resolvedPrefix
 				)
 				entries.append(
 					Entry(
@@ -164,15 +188,20 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		var didAnimate = false
 		if didMutateStack {
 			didAnimate = shouldAnimate(common, !additions.isEmpty, !retired.isEmpty)
-			let controllers = allControllers(prefix: resolvedPrefix)
+			let controllers = allControllers(prefix: resolvedPrefix, preservedPrefix: resolvedPreserved)
 			applyControllers(controllers, in: navigation, animated: didAnimate)
 			if !retired.isEmpty {
-				let release: @MainActor () -> Void = {
+				let retiringPlayer = didAnimate && retired.contains(where: { NativeRouteChrome.isPlayer($0.route) })
+				let release: @MainActor () -> Void = { [weak self] in
+					self?.setTransitioningFromPlayerPage(false)
 					if detachRetiredInReverse {
 						retired.reversed().forEach { $0.page.detach() }
 					} else {
 						retired.forEach { $0.page.detach() }
 					}
+				}
+				if retiringPlayer {
+					setTransitioningFromPlayerPage(true)
 				}
 				if navigation.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in
 					release()
@@ -201,7 +230,8 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		animated: Bool,
 		prefixController: UIViewController?,
 		hidesRootBar: Bool,
-		updatesStatusBar: Bool
+		updatesStatusBar: Bool,
+		managesTabBar: Bool = false
 	) {
 		let entry = entries.first(where: { $0.controller === controller })
 		// A page that already left `entries` keeps the bar policy of its type.
@@ -212,8 +242,27 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		if navigation.isNavigationBarHidden != hidden {
 			navigation.setNavigationBarHidden(hidden, animated: animated)
 		}
+		if managesTabBar {
+			let hideTabBar = holdingTabBarHiddenForPop || hidesTabBar(for: controller)
+			syncTabBarVisibility(in: navigation, hidden: hideTabBar, animated: animated)
+		}
 		if updatesStatusBar {
 			navigation.setNeedsStatusBarAppearanceUpdate()
+		}
+	}
+
+	private func syncTabBarVisibility(
+		in navigation: UINavigationController,
+		hidden: Bool,
+		animated: Bool
+	) {
+		guard let tabs = navigation.tabBarController,
+			  tabs.selectedViewController === navigation else { return }
+		let isSidebarRegular = tabs.mode == .tabSidebar
+			&& tabs.traitCollection.horizontalSizeClass == .regular
+		let effectiveHidden = hidden && !isSidebarRegular
+		if tabs.isTabBarHidden != effectiveHidden {
+			tabs.setTabBarHidden(effectiveHidden, animated: animated)
 		}
 	}
 
@@ -239,47 +288,92 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		in navigation: UINavigationController,
 		animated: Bool,
 		prefixController: UIViewController?,
+		preservedPrefix: [UIViewController] = [],
 		currentToken: ReturnToken?,
 		hidesRootBar: Bool,
-		updatesStatusBar: Bool
+		updatesStatusBar: Bool,
+		managesTabBar: Bool = false
 	) {
+		let expected = allControllers(prefix: prefixController, preservedPrefix: preservedPrefix)
+		let isPop = !isApplying && (navigation.viewControllers.count < expected.count
+			|| expected.dropLast().contains(where: { $0 === controller }))
+		let fromVC = navigation.transitionCoordinator?.viewController(forKey: .from)
+		let fromHidesTabBar = fromVC.map { hidesTabBar(for: $0) }
+			?? (entries.last.map { NativeRouteChrome.hidesBottomBar(for: $0.route) } ?? false)
+		let toHidesTabBar = hidesTabBar(for: controller)
+		let isInteractiveTabBarReveal = managesTabBar
+			&& isPop
+			&& navigation.transitionCoordinator?.isInteractive == true
+			&& fromHidesTabBar
+			&& !toHidesTabBar
+		holdingTabBarHiddenForPop = isInteractiveTabBarReveal
+
 		updateNavigationBar(
 			in: navigation,
 			showing: controller,
 			animated: animated,
 			prefixController: prefixController,
 			hidesRootBar: hidesRootBar,
-			updatesStatusBar: updatesStatusBar
+			updatesStatusBar: updatesStatusBar,
+			managesTabBar: managesTabBar
 		)
 		guard !isApplying else { return }
-		let expected = allControllers(prefix: prefixController)
-		let isPop = navigation.viewControllers.count < expected.count
-			|| (expected.last != nil && controller !== expected.last)
 		returning = isPop ? currentToken : nil
 		guard isPop else { return }
 
-		if let transition = navigation.transitionCoordinator,
-		   let trace = FeedPerformanceSignposts.start("NavigationReturn") {
-			if !transition.animate(alongsideTransition: nil, completion: { _ in
-				FeedPerformanceSignposts.finish("NavigationReturn", trace)
+		let poppingPlayer = fromVC.map { NativeRouteChrome.isPlayerPage($0) }
+			?? entries.last.map { NativeRouteChrome.isPlayer($0.route) }
+			?? false
+		if poppingPlayer {
+			setTransitioningFromPlayerPage(true)
+		}
+
+		if let transition = navigation.transitionCoordinator {
+			let trace = FeedPerformanceSignposts.start("NavigationReturn")
+			if !transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
+				if let trace { FeedPerformanceSignposts.finish("NavigationReturn", trace) }
+				self?.holdingTabBarHiddenForPop = false
+				self?.setTransitioningFromPlayerPage(false)
 			}) {
-				FeedPerformanceSignposts.finish("NavigationReturn", trace)
+				if let trace { FeedPerformanceSignposts.finish("NavigationReturn", trace) }
+				holdingTabBarHiddenForPop = false
+				setTransitioningFromPlayerPage(false)
 			}
+		} else if poppingPlayer || isInteractiveTabBarReveal {
+			holdingTabBarHiddenForPop = false
+			setTransitioningFromPlayerPage(false)
 		}
 		navigation.transitionCoordinator?.notifyWhenInteractionChanges { [weak self, weak navigation] context in
-			guard let self, let navigation, context.isCancelled,
-				  let from = context.viewController(forKey: .from) else { return }
-			self.returning = nil
-			self.updateNavigationBar(
-				in: navigation,
-				showing: from,
-				animated: context.isAnimated,
-				prefixController: prefixController,
-				hidesRootBar: hidesRootBar,
-				updatesStatusBar: updatesStatusBar
-			)
-			if self.deferred != nil {
-				Task { @MainActor [weak self] in self?.flushDeferred() }
+			guard let self, let navigation else { return }
+			if context.isInteractive {
+				if isInteractiveTabBarReveal {
+					self.holdingTabBarHiddenForPop = true
+					self.syncTabBarVisibility(in: navigation, hidden: true, animated: context.isAnimated)
+				}
+				return
+			}
+			if context.isCancelled {
+				guard let from = context.viewController(forKey: .from) else { return }
+				self.returning = nil
+				// Keep `holdingTabBarHiddenForPop` and `isTransitioningFromPlayerPage` held until
+				// UIKit's transition completion restores `from` as `topViewController`.
+				self.updateNavigationBar(
+					in: navigation,
+					showing: from,
+					animated: context.isAnimated,
+					prefixController: prefixController,
+					hidesRootBar: hidesRootBar,
+					updatesStatusBar: updatesStatusBar,
+					managesTabBar: managesTabBar
+				)
+				if self.deferred != nil {
+					Task { @MainActor [weak self] in self?.flushDeferred() }
+				}
+			} else {
+				self.holdingTabBarHiddenForPop = false
+				if isInteractiveTabBarReveal {
+					self.syncTabBarVisibility(in: navigation, hidden: toHidesTabBar, animated: context.isAnimated)
+				}
 			}
 		}
 	}
@@ -288,31 +382,36 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		_ controller: UIViewController,
 		in navigation: UINavigationController,
 		prefixController: UIViewController?,
+		preservedPrefix: [UIViewController] = [],
 		hidesRootBar: Bool,
 		updatesStatusBar: Bool,
+		managesTabBar: Bool = false,
 		detachRetiredInReverse: Bool,
 		commitNativePop: (_ origin: ReturnToken, _ remainingControllerCount: Int) -> Bool,
 		onSettled: () -> Void
 	) {
 		guard !isApplying else { return }
+		holdingTabBarHiddenForPop = false
 		updateNavigationBar(
 			in: navigation,
 			showing: controller,
 			animated: false,
 			prefixController: prefixController,
 			hidesRootBar: hidesRootBar,
-			updatesStatusBar: updatesStatusBar
+			updatesStatusBar: updatesStatusBar,
+			managesTabBar: managesTabBar
 		)
 		guard controller === navigation.topViewController else { return }
 		defer {
 			returning = nil
+			setTransitioningFromPlayerPage(false)
 			onSettled()
 			if deferred != nil {
 				Task { @MainActor [weak self] in self?.flushDeferred() }
 			}
 		}
 
-		let expected = allControllers(prefix: prefixController)
+		let expected = allControllers(prefix: prefixController, preservedPrefix: preservedPrefix)
 		let count = navigation.viewControllers.count
 		guard let origin = returning,
 			  count > 0,
@@ -323,7 +422,7 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 
 		if commitNativePop(origin, count) {
 			deferred = nil
-			let prefixCount = prefixController == nil ? 0 : 1
+			let prefixCount = (prefixController == nil ? 0 : 1) + preservedPrefix.count
 			let remainingEntryCount = max(0, count - prefixCount)
 			let retired = Array(entries.dropFirst(remainingEntryCount))
 			entries.removeLast(retired.count)
@@ -342,6 +441,8 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		deferred = nil
 		returning = nil
 		isApplying = false
+		holdingTabBarHiddenForPop = false
+		setTransitioningFromPlayerPage(false)
 		if inReverse {
 			entries.reversed().forEach { $0.page.detach() }
 		} else {
@@ -356,15 +457,11 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		_ controller: UIViewController,
 		route: Route,
 		motion: AppMotionPreferences,
-		setsHidesBottomBarWhenPushed: Bool,
 		zoomSourceHost: UIViewController?
 	) {
 		controller.navigationItem.largeTitleDisplayMode = .never
 		if let title = NativeRouteChrome.title(for: route) {
 			controller.title = title
-		}
-		if setsHidesBottomBarWhenPushed, NativeRouteChrome.hidesBottomBar(for: route) {
-			controller.hidesBottomBarWhenPushed = true
 		}
 		if DetailTransitionStyle.current.allowsZoom(motion),
 		   let id = route.zoomSourceID,

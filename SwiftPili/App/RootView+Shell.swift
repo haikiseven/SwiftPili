@@ -171,6 +171,12 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 	private let reconciler = Reconciler()
 	private var needsMount = false
 	var libraryRoot: Route? { reconciler.entries.first?.route }
+	var isTransitioningFromPlayerPage: Bool { reconciler.isTransitioningFromPlayerPage }
+	var hidesTabBarForVisibleController: Bool { reconciler.hidesTabBarForVisibleController(in: navigation) }
+	func hidesTabBar(for controller: UIViewController) -> Bool { reconciler.hidesTabBar(for: controller) }
+	var onPlayerTransitionStateChanged: (() -> Void)? {
+		didSet { reconciler.onPlayerTransitionStateChanged = onPlayerTransitionStateChanged }
+	}
 
 	func movePages(to target: SidebarStackDriver) {
 		guard let navigation, !reconciler.isReturning, !target.reconciler.isReturning,
@@ -187,13 +193,27 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 	private var tabRoot: ShellRootPage?
 	private var lastRootBindKey: RootBindKey?
 	private var mineColumn: WideMineColumn?
+	private var preservedPrefix: [UIViewController] = []
+	private var lastObservedCount = 0
+	private var poppedUnmanagedInCurrentTurn = false
 	private var prefixController: UIViewController? { mineColumn ?? tabRoot?.controller }
-	private var controllers: [UIViewController] { reconciler.allControllers(prefix: prefixController) }
+	private var controllers: [UIViewController] {
+		reconciler.allControllers(prefix: prefixController, preservedPrefix: preservedPrefix)
+	}
 	private weak var session: AppSceneSession?
 	private weak var navigation: UINavigationController?
 	private var request: AppSceneSession.ShellPathRequest?
 	private var hidesRootBar = false
 	private let handoffBinder = RouteStackHandoffBinder()
+
+	func consumeRecentUnmanagedPop() -> Bool {
+		defer { poppedUnmanagedInCurrentTurn = false }
+		return poppedUnmanagedInCurrentTurn
+	}
+
+	func clearPreservedPrefix() {
+		preservedPrefix.removeAll()
+	}
 
 	func bind(_ nav: UINavigationController, session: AppSceneSession, row: SidebarDestination,
 			  request: AppSceneSession.ShellPathRequest, path: [Route], environment: AppServiceEnvironment,
@@ -301,10 +321,11 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 		let result = reconciler.reconcile(
 			in: nav,
 			prefixController: { self.prefixController },
+			preservedPrefix: { self.preservedPrefix },
 			prefixChanged: newRoot || needsMount,
 			desired: desired,
 			motion: motion,
-			setsHidesBottomBarWhenPushed: true,
+			managesTabBar: true,
 			shouldAnimate: { _, _, _ in
 				!self.needsMount && nav.viewIfLoaded?.window != nil && nav.presentedViewController == nil
 					&& !nav.isBeingDismissed && !motion.reducesGeometry && !nav.viewControllers.isEmpty
@@ -318,6 +339,9 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 					isPad: DeviceCapability.supportsSidebarNavigation,
 					isRegularWidth: environment.horizontalSizeClass == .regular
 				)
+				if newRoot || self.needsMount {
+					self.preservedPrefix.removeAll()
+				}
 				if let root {
 					let page = self.tabRoot ?? root.makePage()
 					self.tabRoot = page
@@ -329,6 +353,11 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 						} else {
 							page.controller.title = NSLocalizedString(root.tab.titleKey, comment: "")
 						}
+					}
+					if self.reconciler.entries.isEmpty, !desired.isEmpty, self.preservedPrefix.isEmpty,
+					   let rootVC = self.prefixController, nav.viewControllers.count > 1,
+					   nav.viewControllers.first === rootVC {
+						self.preservedPrefix = Array(nav.viewControllers.dropFirst())
 					}
 					let rootKey = RootBindKey(
 						tab: root.tab, selected: root.selected,
@@ -349,6 +378,8 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 		)
 		guard let result else { return }
 		needsMount = false
+		if reconciler.entries.isEmpty { preservedPrefix.removeAll() }
+		lastObservedCount = nav.viewControllers.count
 		if (!result.didMutateStack || !result.didAnimate), let top = nav.topViewController {
 			reconciler.updateNavigationBar(
 				in: nav,
@@ -356,7 +387,8 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 				animated: false,
 				prefixController: prefixController,
 				hidesRootBar: hidesRootBar,
-				updatesStatusBar: false
+				updatesStatusBar: true,
+				managesTabBar: true
 			)
 		}
 		updateHandoff()
@@ -368,9 +400,10 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 	}
 
 	private func updateHandoff() {
+		let baseCount = 1 + preservedPrefix.count
 		guard let entry = reconciler.entries.last, let request, let session,
 			  session.coordinator.shellSelection == request.selection,
-			  request.origin.count == controllers.count - 1,
+			  request.origin.count == controllers.count - baseCount,
 			  navigation?.topViewController === entry.controller,
 			  navigation?.viewIfLoaded?.window != nil else {
 			handoffBinder.detach()
@@ -393,46 +426,71 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 
 	func navigationController(_ nav: UINavigationController, willShow controller: UIViewController, animated: Bool) {
 		guard nav === navigation else { return }
+		if !reconciler.isApplying,
+		   nav.viewControllers.count >= controllers.count,
+		   nav.viewControllers.count < lastObservedCount {
+			poppedUnmanagedInCurrentTurn = true
+			Task { @MainActor [weak self] in self?.poppedUnmanagedInCurrentTurn = false }
+		}
 		reconciler.handleWillShow(
 			controller,
 			in: nav,
 			animated: animated,
 			prefixController: prefixController,
+			preservedPrefix: preservedPrefix,
 			currentToken: request,
 			hidesRootBar: hidesRootBar,
-			updatesStatusBar: false
+			updatesStatusBar: true,
+			managesTabBar: true
 		)
 	}
 
 	func navigationController(_ nav: UINavigationController, didShow controller: UIViewController, animated: Bool) {
 		guard nav === navigation else { return }
 		let expectedCount = controllers.count
+		let baseCount = 1 + preservedPrefix.count
+		let currentPreserved = preservedPrefix
 		reconciler.handleDidShow(
 			controller,
 			in: nav,
 			prefixController: prefixController,
+			preservedPrefix: currentPreserved,
 			hidesRootBar: hidesRootBar,
-			updatesStatusBar: false,
+			updatesStatusBar: true,
+			managesTabBar: true,
 			detachRetiredInReverse: false,
 			commitNativePop: { [weak self] origin, remainingCount in
 				guard let self, let session = self.session else { return false }
-				let path = Array(origin.origin.prefix(remainingCount - 1))
-				guard origin.origin.count == expectedCount - 1,
-					  session.applyShellReturn(path, request: origin) else { return false }
-				// A second native pop can arrive before the next observed shell update.
-				// Capture the committed path and its revision together.
-				self.request = session.shellPathRequest(for: origin.selection, account: origin.account)
-				return true
+				let kept = max(0, remainingCount - baseCount)
+				let path = Array(origin.origin.prefix(kept))
+				guard origin.origin.count == expectedCount - baseCount else { return false }
+				if session.applyShellReturn(path, request: origin)
+					|| session.matchesCurrentShellPath(path, request: origin) {
+					// A second native pop can arrive before the next observed shell update,
+					// and a tab re-tap can clear coordinator state during UIKit's popToRoot.
+					self.request = session.shellPathRequest(for: origin.selection, account: origin.account)
+					return true
+				}
+				return false
 			},
 			onSettled: { [weak self] in
-				self?.updateHandoff()
+				guard let self else { return }
+				if self.reconciler.entries.isEmpty { self.preservedPrefix.removeAll() }
+				self.lastObservedCount = nav.viewControllers.count
+				self.updateHandoff()
 			}
 		)
+		if !reconciler.isApplying, controller === nav.topViewController {
+			lastObservedCount = nav.viewControllers.count
+		}
 	}
 
 	func detach() {
 		handoffBinder.detach()
 		request = nil
+		preservedPrefix.removeAll()
+		lastObservedCount = 0
+		poppedUnmanagedInCurrentTurn = false
 		if let navigation {
 			if navigation.delegate === self { navigation.delegate = nil }
 			NativeShellPopGesture.detach(from: navigation)
@@ -587,6 +645,11 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 	private let focusBinder = ObservationBinder<Set<AppTab>>()
 	var onSelectionCommitted: (() -> Void)?
 	var onHorizontalSizeClassChanged: (() -> Void)?
+	var onPlayerTransitionStateChanged: (() -> Void)?
+
+	var isPoppingPlayerPage: Bool {
+		sessions?.stacks.values.contains { $0.driver.isTransitioningFromPlayerPage } ?? false
+	}
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
@@ -644,6 +707,9 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 			self.boundOrigins[selection] = request.origin
 			let path = supportsSidebar ? NavigationProjection.contentStack(from: request.origin) : request.origin
 			let nav = stack.controller
+			stack.driver.onPlayerTransitionStateChanged = { [weak self] in
+				self?.onPlayerTransitionStateChanged?()
+			}
 			switch selection {
 			case .row(let row):
 				stack.driver.bind(nav, session: session, row: row, request: request, path: path,
@@ -693,7 +759,19 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 			}) { [weak self, weak session] in
 				guard let self, let session, session.acceptsShellUpdate(account: account) else { return }
 				if environment.authManager.isLoggedIn {
-					self.select?(.tab(.mine))
+					let mine = SidebarSelection.tab(.mine)
+					if session.coordinator.shellSelection == mine,
+					   let stack = self.sessions?.stacks[mine] {
+						if session.coordinator.stack(for: .mine).isEmpty {
+							if stack.controller.viewControllers.count > 1 {
+								stack.controller.popToRootViewController(animated: !motion.reducesGeometry)
+								return
+							}
+						} else {
+							stack.driver.clearPreservedPrefix()
+						}
+					}
+					self.select?(mine)
 					self.onSelectionCommitted?()
 				} else {
 					session.coordinator.presentLogin()
@@ -726,7 +804,19 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 				bindStack?(key, stack)
 			}
 		}
+		syncSelectedStackTabBar(animated: false)
 		accessory.update(on: self, session: session, account: account, motion: motion)
+	}
+
+	private func syncSelectedStackTabBar(animated: Bool) {
+		guard let sessions,
+			  let nav = selectedViewController as? UINavigationController,
+			  let stack = sessions.stacks.values.first(where: { $0.controller === nav }) else { return }
+		let isSidebarRegular = mode == .tabSidebar && traitCollection.horizontalSizeClass == .regular
+		let shouldHide = !isSidebarRegular && stack.driver.hidesTabBarForVisibleController
+		if isTabBarHidden != shouldHide {
+			setTabBarHidden(shouldHide, animated: animated)
+		}
 	}
 
 	/// Hides Focus-filtered root tabs and moves off a tab that just became hidden.
@@ -739,6 +829,7 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		guard let selected = selectedTab, selected.isHidden,
 			  let fallback = NativeTabCatalog.tab(for: .tab(.mine), in: tabs) else { return }
 		selectedTab = fallback
+		syncSelectedStackTabBar(animated: false)
 		select?(.tab(.mine))
 		if !synchronizing { onSelectionCommitted?() }
 	}
@@ -746,6 +837,13 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 	func tabBarController(_ tabBarController: UITabBarController, didSelectTab tab: UITab, previousTab: UITab?) {
 		guard !synchronizing, tabBarController === self, let key = NativeTabCatalog.selection(for: tab),
 			  NativeTabCatalog.tab(for: key, in: tabs) === tab else { return }
+		if tab === previousTab,
+		   let stack = sessions?.stacks[key],
+		   stack.driver.consumeRecentUnmanagedPop() {
+			syncSelectedStackTabBar(animated: false)
+			return
+		}
+		syncSelectedStackTabBar(animated: false)
 		select?(key)
 		onSelectionCommitted?()
 	}
@@ -763,6 +861,7 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		bindStack = nil
 		onSelectionCommitted = nil
 		onHorizontalSizeClassChanged = nil
+		onPlayerTransitionStateChanged = nil
 		accessory.detach()
 		profile.detach()
 		if let sessions, sessions.owner === self {
@@ -783,17 +882,18 @@ final class ShellPopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
 	static func make(in navigation: UINavigationController, operation: UINavigationController.Operation,
 					 from: UIViewController, to: UIViewController) -> ShellPopAnimator? {
 		guard operation == .pop, from.preferredTransition == nil, to.preferredTransition == nil else { return nil }
-		let fullScreen = NativeShellPopGesture.activeFullScreenPopGesture(for: navigation)
-		guard fullScreen != nil || !AppMotionPreferences.current.reducesGeometry else { return nil }
-		var gestures: [UIGestureRecognizer?] = [navigation.interactivePopGestureRecognizer, fullScreen]
-		if #available(iOS 26.0, *) { gestures.append(navigation.interactiveContentPopGestureRecognizer) }
-		let active = gestures.compactMap { $0 }.first { $0.state == .began || $0.state == .changed }
-		let animator = ShellPopAnimator()
-		if let active {
-			guard let pan = active as? UIPanGestureRecognizer else { return nil }
-			animator.pan = pan
+		// Only drive our custom full-screen pan gesture; standard edge/content pops stay on UIKit's native
+		// animator so Liquid Glass UITabBar and UINavigationBar track the finger seamlessly.
+		guard let fullScreen = NativeShellPopGesture.activeFullScreenPopGesture(for: navigation),
+			  fullScreen.state == .began || fullScreen.state == .changed else {
+			return nil
 		}
-		return animator
+		return ShellPopAnimator(pan: fullScreen)
+	}
+
+	init(pan: UIPanGestureRecognizer? = nil) {
+		self.pan = pan
+		super.init()
 	}
 
 	func interactionController() -> UIPercentDrivenInteractiveTransition? {
@@ -845,6 +945,7 @@ final class ShellPopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
 		let distance = container.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -bounds.width : bounds.width
 		let start = outgoing.center
 		let end = CGPoint(x: bounds.midX, y: bounds.midY)
+
 		UIView.performWithoutAnimation {
 			incoming.isHidden = false
 			incoming.alpha = 1

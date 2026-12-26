@@ -169,7 +169,8 @@ final class RootBottomContainer: UIView {
 				   inline: Bool, accessibilitySize: Bool, animated: Bool, accent: UIColor,
 				   openClipboard: @escaping () -> Void, dismissClipboard: @escaping () -> Void,
 				   openDownloads: @escaping () -> Void) {
-		if showsSurface != surface { replace(nil) }
+		let layoutChanged = showsSurface != surface || self.inline != inline || self.accessibilitySize != accessibilitySize
+		if showsSurface != surface { replace(nil, forceLayout: true) }
 		self.showsSurface = surface
 		self.animated = animated
 		self.inline = inline
@@ -187,23 +188,23 @@ final class RootBottomContainer: UIView {
 				guard let banner, self?.current === banner else { return }
 				dismissClipboard()
 			})
-			replace(banner)
+			replace(banner, forceLayout: true)
 		} else {
-			renderDownload()
+			renderDownload(forceLayout: layoutChanged)
 		}
 	}
 
-	private func renderDownload() {
-		guard let selection else { replace(nil); return }
+	private func renderDownload(forceLayout: Bool = false) {
+		guard let selection else { replace(nil, forceLayout: forceLayout); return }
 		let id = selection.item.id
 		if showsSurface && collapsed.isCollapsed(id) {
 			let ring = current as? CollapsedDownloadRing ?? CollapsedDownloadRing()
 			ring.configure(selection, accent: accent, animated: animated) { [weak self, weak ring] in
 				guard let self, let ring, current === ring, self.selection?.item.id == id else { return }
 				collapsed.setCollapsed(false, for: id)
-				renderDownload()
+				renderDownload(forceLayout: true)
 			}
-			replace(ring)
+			replace(ring, forceLayout: forceLayout)
 		} else {
 			let bar = current as? DownloadProgressCapsule ?? DownloadProgressCapsule(showsSurface: showsSurface)
 			bar.configure(selection, accent: accent, inline: inline, accessibilitySize: accessibilitySize,
@@ -211,20 +212,21 @@ final class RootBottomContainer: UIView {
 				guard let self, let bar, current === bar, self.selection?.item.id == id else { return }
 				if showsSurface {
 					collapsed.setCollapsed(true, for: id)
-					renderDownload()
+					renderDownload(forceLayout: true)
 				}
 				openDownloads?()
 			}, collapse: { [weak self, weak bar] in
 				guard let self, let bar, current === bar, showsSurface, self.selection?.item.id == id else { return }
 				collapsed.setCollapsed(true, for: id)
-				renderDownload()
+				renderDownload(forceLayout: true)
 			})
-			replace(bar)
+			replace(bar, forceLayout: forceLayout)
 		}
 	}
 
-	private func replace(_ next: RootBottomSurface?) {
-		if current !== next {
+	private func replace(_ next: RootBottomSurface?, forceLayout: Bool = false) {
+		let changed = current !== next
+		if changed {
 			let transition = animated && window != nil && current != nil && next != nil
 			current?.removeFromSuperview()
 			current = next
@@ -236,8 +238,10 @@ final class RootBottomContainer: UIView {
 				layer.add(fade, forKey: "accessory")
 			}
 		}
-		invalidateIntrinsicContentSize()
-		setNeedsLayout()
+		if changed || forceLayout {
+			invalidateIntrinsicContentSize()
+			setNeedsLayout()
+		}
 	}
 
 	override var intrinsicContentSize: CGSize {

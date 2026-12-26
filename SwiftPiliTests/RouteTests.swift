@@ -182,7 +182,8 @@ struct RouteTests {
 		#expect(pages[2] is CommentThreadPageController)
 		let titles = [String(localized: "Article"), String(localized: "Moment"), String(localized: "Thread")]
 		for (page, title) in zip(pages, titles) {
-			#expect(page.hidesBottomBarWhenPushed, "Expected hidden tab bar for \(title)")
+			#expect(!page.hidesBottomBarWhenPushed, "Tab bar visibility must be driven by setTabBarHidden, not hidesBottomBarWhenPushed")
+			#expect(driver.hidesTabBar(for: page), "Expected hidden tab bar for \(title)")
 			#expect(page.navigationItem.title == title)
 		}
 	}
