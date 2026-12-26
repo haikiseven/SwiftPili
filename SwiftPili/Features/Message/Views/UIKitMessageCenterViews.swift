@@ -54,6 +54,12 @@ struct UIKitMessageSessionRowModel: Equatable {
 }
 
 struct UIKitMessageNotificationRowModel: Equatable, Identifiable {
+	struct Source: Equatable {
+		let title: String
+		let badge: String?
+		let imageURL: String?
+	}
+
 	let id: String
 	let avatarURL: String?
 	let hasAvatarSlot: Bool
@@ -66,7 +72,9 @@ struct UIKitMessageNotificationRowModel: Equatable, Identifiable {
 	let bodyIsSecondary: Bool
 	let bodyLineLimit: Int
 	let quoteText: String?
+	let source: Source?
 	let actionLabel: String?
+	let isSystemCard: Bool
 	let destination: MessageNotificationDestination?
 	var isInteractive: Bool { destination != nil }
 
@@ -83,7 +91,9 @@ struct UIKitMessageNotificationRowModel: Equatable, Identifiable {
 		bodyIsSecondary: Bool,
 		bodyLineLimit: Int,
 		quoteText: String?,
+		source: Source? = nil,
 		actionLabel: String?,
+		isSystemCard: Bool = false,
 		destination: MessageNotificationDestination?
 	) {
 		self.id = id
@@ -98,7 +108,9 @@ struct UIKitMessageNotificationRowModel: Equatable, Identifiable {
 		self.bodyIsSecondary = bodyIsSecondary
 		self.bodyLineLimit = bodyLineLimit
 		self.quoteText = quoteText?.isEmpty == true ? nil : quoteText
+		self.source = source
 		self.actionLabel = actionLabel
+		self.isSystemCard = isSystemCard
 		self.destination = destination
 	}
 }
@@ -156,6 +168,7 @@ class MessageTablePageController: UIViewController, UIKitCollectionControllable 
 	private let refreshControl = UIRefreshControl()
 	private var desiredBottomSafeAreaInset: CGFloat = 0
 	private var request: Task<Void, Never>?
+	private let observationBinder = ObservationBinder<Void>()
 	private var visible = false
 	private let activity = MessageSceneActivity()
 	private var hostActive = false
@@ -212,11 +225,17 @@ class MessageTablePageController: UIViewController, UIKitCollectionControllable 
 	func requestDidFinish() {}
 
 	private func observe() {
+		observationBinder.start(initiallySuspended: observationBinder.isSuspended, derive: { [weak self] in
+			guard let self, !self.isTornDown else { return }
+			self.render()
+		}, apply: { _, _ in })
+	}
+
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
 		guard !isTornDown else { return }
-		withObservationTracking {
-			render()
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observe() }
+		if observationBinder.isSuspended {
+			observationBinder.resume(forceApply: true)
 		}
 	}
 
@@ -230,6 +249,7 @@ class MessageTablePageController: UIViewController, UIKitCollectionControllable 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
 		visible = false
+		observationBinder.suspend()
 		cancelWork()
 	}
 
@@ -311,6 +331,7 @@ class MessageTablePageController: UIViewController, UIKitCollectionControllable 
 	func tearDown() {
 		guard !isTornDown else { return }
 		isTornDown = true
+		observationBinder.stop()
 		activity.stop()
 		cancelWork()
 		tableView.refreshControl = nil
@@ -1691,21 +1712,41 @@ private final class MessageNotificationTableCell: UITableViewCell {
 	static let reuseIdentifier = "MessageNotificationTableCell"
 
 	private let columnContainer = UIView()
+	private let surfaceView = UIView()
 	private let mainRow = UIStackView()
 	private let avatarView = UIKitMessageAvatarView(size: 38)
+	private let systemBadge = UIView()
+	private let systemIcon = UIImageView()
 	private let titleLabel = UILabel()
 	private let timeLabel = UILabel()
 	private let bodyLabel = UILabel()
 	private let quoteContainer = UIStackView()
+	private let quoteBar = UIView()
 	private let quoteLabel = UILabel()
+	private let sourceCard = UIView()
+	private let sourceThumb = UIImageView()
+	private let sourceFallbackIcon = UIImageView()
+	private let sourceBadgeLabel = UILabel()
+	private let sourceTitleLabel = UILabel()
+	private let sourceChevron = UIImageView()
+	private let actionDivider = UIView()
 	private let actionRow = UIStackView()
 	private let actionLabel = UILabel()
 	private let actionChevron = UIImageView()
+	private let rowDivider = UIView()
 
 	private var columnLeading: NSLayoutConstraint!
 	private var columnTrailing: NSLayoutConstraint!
 	private var columnFullWidth: NSLayoutConstraint!
+	private var surfaceTop: NSLayoutConstraint!
+	private var surfaceBottom: NSLayoutConstraint!
+	private var stackTop: NSLayoutConstraint!
+	private var stackBottom: NSLayoutConstraint!
+	private var stackLeading: NSLayoutConstraint!
+	private var stackTrailing: NSLayoutConstraint!
 	private var isRowInteractive = true
+	private var isSystemCard = false
+	private var currentSourceImageURL: String?
 
 	override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
 		super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -1725,12 +1766,35 @@ private final class MessageNotificationTableCell: UITableViewCell {
 		columnFullWidth = columnContainer.widthAnchor.constraint(equalTo: contentView.widthAnchor, constant: -2 * AppSpacing.l)
 		columnFullWidth.priority = .defaultHigh
 
+		surfaceView.layer.cornerCurve = .continuous
+		surfaceView.translatesAutoresizingMaskIntoConstraints = false
+		columnContainer.addSubview(surfaceView)
+
+		systemBadge.backgroundColor = .tertiarySystemFill
+		systemBadge.layer.cornerRadius = 14
+		systemBadge.layer.cornerCurve = .continuous
+		systemBadge.translatesAutoresizingMaskIntoConstraints = false
+		systemIcon.image = UIImage(
+			systemName: "bell.fill",
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+		)
+		systemIcon.tintColor = .secondaryLabel
+		systemIcon.contentMode = .scaleAspectFit
+		systemIcon.translatesAutoresizingMaskIntoConstraints = false
+		systemBadge.addSubview(systemIcon)
+		NSLayoutConstraint.activate([
+			systemBadge.widthAnchor.constraint(equalToConstant: 28),
+			systemBadge.heightAnchor.constraint(equalToConstant: 28),
+			systemIcon.centerXAnchor.constraint(equalTo: systemBadge.centerXAnchor),
+			systemIcon.centerYAnchor.constraint(equalTo: systemBadge.centerYAnchor),
+		])
+
 		titleLabel.textColor = .label
 		titleLabel.numberOfLines = 2
 		titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-		timeLabel.textColor = .secondaryLabel
+		timeLabel.textColor = .tertiaryLabel
 		timeLabel.numberOfLines = 0
 
 		let headerRow = UIStackView(arrangedSubviews: [titleLabel, timeLabel])
@@ -1739,24 +1803,83 @@ private final class MessageNotificationTableCell: UITableViewCell {
 
 		bodyLabel.numberOfLines = 3
 
-		let quoteMark = UIImageView(image: UIImage(systemName: "quote.opening"))
-		quoteMark.preferredSymbolConfiguration = .init(textStyle: .caption1)
-		quoteMark.tintColor = .secondaryLabel
-		quoteMark.isAccessibilityElement = false
-		quoteMark.setContentHuggingPriority(.required, for: .horizontal)
-		quoteMark.setContentCompressionResistancePriority(.required, for: .horizontal)
-		quoteContainer.alignment = .top
-		quoteContainer.spacing = 6
+		quoteBar.backgroundColor = .separator
+		quoteBar.layer.cornerRadius = 1.25
+		quoteBar.translatesAutoresizingMaskIntoConstraints = false
+		quoteBar.widthAnchor.constraint(equalToConstant: 2.5).isActive = true
 		quoteLabel.textColor = .secondaryLabel
 		quoteLabel.numberOfLines = 2
-		quoteContainer.addArrangedSubview(quoteMark)
+		quoteContainer.axis = .horizontal
+		quoteContainer.alignment = .fill
+		quoteContainer.spacing = 8
+		quoteContainer.addArrangedSubview(quoteBar)
 		quoteContainer.addArrangedSubview(quoteLabel)
+
+		sourceCard.backgroundColor = .secondarySystemBackground
+		sourceCard.layer.cornerRadius = 10
+		sourceCard.layer.cornerCurve = .continuous
+		sourceCard.layer.borderWidth = AppStroke.hairlineWidth
+		sourceCard.clipsToBounds = true
+
+		sourceThumb.contentMode = .scaleAspectFill
+		sourceThumb.backgroundColor = .tertiarySystemFill
+		sourceThumb.layer.cornerRadius = 6
+		sourceThumb.layer.cornerCurve = .continuous
+		sourceThumb.clipsToBounds = true
+		sourceThumb.translatesAutoresizingMaskIntoConstraints = false
+		NSLayoutConstraint.activate([
+			sourceThumb.widthAnchor.constraint(equalToConstant: 60),
+			sourceThumb.heightAnchor.constraint(equalToConstant: 38),
+		])
+
+		sourceFallbackIcon.tintColor = .secondaryLabel
+		sourceFallbackIcon.contentMode = .scaleAspectFit
+		sourceFallbackIcon.setContentHuggingPriority(.required, for: .horizontal)
+		sourceFallbackIcon.translatesAutoresizingMaskIntoConstraints = false
+		NSLayoutConstraint.activate([
+			sourceFallbackIcon.widthAnchor.constraint(equalToConstant: 18),
+			sourceFallbackIcon.heightAnchor.constraint(equalToConstant: 18),
+		])
+
+		sourceBadgeLabel.textColor = .secondaryLabel
+		sourceBadgeLabel.numberOfLines = 1
+		sourceTitleLabel.textColor = .label
+		sourceTitleLabel.numberOfLines = 2
+
+		let sourceTextStack = UIStackView(arrangedSubviews: [sourceBadgeLabel, sourceTitleLabel])
+		sourceTextStack.axis = .vertical
+		sourceTextStack.spacing = 2
+		sourceTextStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+		sourceTextStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+		sourceChevron.image = UIImage(
+			systemName: "chevron.right",
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+		)
+		sourceChevron.tintColor = .tertiaryLabel
+		sourceChevron.setContentHuggingPriority(.required, for: .horizontal)
+
+		let sourceRow = UIStackView(arrangedSubviews: [sourceThumb, sourceFallbackIcon, sourceTextStack, sourceChevron])
+		sourceRow.axis = .horizontal
+		sourceRow.alignment = .center
+		sourceRow.spacing = 10
+		sourceRow.translatesAutoresizingMaskIntoConstraints = false
+		sourceCard.addSubview(sourceRow)
+		NSLayoutConstraint.activate([
+			sourceRow.topAnchor.constraint(equalTo: sourceCard.topAnchor, constant: 8),
+			sourceRow.bottomAnchor.constraint(equalTo: sourceCard.bottomAnchor, constant: -8),
+			sourceRow.leadingAnchor.constraint(equalTo: sourceCard.leadingAnchor, constant: 8),
+			sourceRow.trailingAnchor.constraint(equalTo: sourceCard.trailingAnchor, constant: -10),
+		])
+
+		actionDivider.backgroundColor = AppDivider.subtle.color
+		AppDivider.constraint(for: actionDivider).isActive = true
 
 		actionLabel.textColor = .biliAccent
 		actionLabel.numberOfLines = 1
 		actionChevron.image = UIImage(
 			systemName: "chevron.right",
-			withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
 		)
 		actionChevron.tintColor = .biliAccent
 		actionChevron.setContentHuggingPriority(.required, for: .horizontal)
@@ -1767,22 +1890,38 @@ private final class MessageNotificationTableCell: UITableViewCell {
 		actionRow.alignment = .center
 		actionRow.spacing = AppSpacing.xs
 		actionRow.addArrangedSubview(actionLabel)
-		actionRow.addArrangedSubview(actionChevron)
 		actionRow.addArrangedSubview(actionSpacer)
+		actionRow.addArrangedSubview(actionChevron)
 
 		mainRow.axis = .horizontal
 		mainRow.alignment = .center
 		mainRow.spacing = 10
 		mainRow.addArrangedSubview(avatarView)
+		mainRow.addArrangedSubview(systemBadge)
 		mainRow.addArrangedSubview(headerRow)
 
-		let contentStack = UIStackView(arrangedSubviews: [mainRow, bodyLabel, quoteContainer, actionRow])
+		let contentStack = UIStackView(arrangedSubviews: [
+			mainRow, bodyLabel, quoteContainer, sourceCard, actionDivider, actionRow,
+		])
 		contentStack.axis = .vertical
 		contentStack.alignment = .fill
 		contentStack.spacing = 8
 		contentStack.setCustomSpacing(10, after: mainRow)
+		contentStack.setCustomSpacing(10, after: bodyLabel)
+		contentStack.setCustomSpacing(10, after: actionDivider)
 		contentStack.translatesAutoresizingMaskIntoConstraints = false
-		columnContainer.addSubview(contentStack)
+		surfaceView.addSubview(contentStack)
+
+		rowDivider.backgroundColor = AppDivider.subtle.color
+		rowDivider.translatesAutoresizingMaskIntoConstraints = false
+		columnContainer.addSubview(rowDivider)
+
+		surfaceTop = surfaceView.topAnchor.constraint(equalTo: columnContainer.topAnchor)
+		surfaceBottom = surfaceView.bottomAnchor.constraint(equalTo: columnContainer.bottomAnchor)
+		stackTop = contentStack.topAnchor.constraint(equalTo: surfaceView.topAnchor, constant: 14)
+		stackBottom = contentStack.bottomAnchor.constraint(equalTo: surfaceView.bottomAnchor, constant: -14)
+		stackLeading = contentStack.leadingAnchor.constraint(equalTo: surfaceView.leadingAnchor)
+		stackTrailing = contentStack.trailingAnchor.constraint(equalTo: surfaceView.trailingAnchor)
 
 		NSLayoutConstraint.activate([
 			columnContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -1793,12 +1932,26 @@ private final class MessageNotificationTableCell: UITableViewCell {
 			maxColWidth,
 			columnFullWidth,
 
-			contentStack.topAnchor.constraint(equalTo: columnContainer.topAnchor, constant: 16),
-			contentStack.bottomAnchor.constraint(equalTo: columnContainer.bottomAnchor, constant: -16),
-			contentStack.leadingAnchor.constraint(equalTo: columnContainer.leadingAnchor),
-			contentStack.trailingAnchor.constraint(equalTo: columnContainer.trailingAnchor),
+			surfaceTop,
+			surfaceBottom,
+			surfaceView.leadingAnchor.constraint(equalTo: columnContainer.leadingAnchor),
+			surfaceView.trailingAnchor.constraint(equalTo: columnContainer.trailingAnchor),
 
+			stackTop,
+			stackBottom,
+			stackLeading,
+			stackTrailing,
+
+			AppDivider.constraint(for: rowDivider),
+			rowDivider.leadingAnchor.constraint(equalTo: columnContainer.leadingAnchor),
+			rowDivider.trailingAnchor.constraint(equalTo: columnContainer.trailingAnchor),
+			rowDivider.bottomAnchor.constraint(equalTo: columnContainer.bottomAnchor),
 		])
+
+		updateBorderColors()
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+			self.updateBorderColors()
+		}
 	}
 
 	@available(*, unavailable)
@@ -1806,21 +1959,36 @@ private final class MessageNotificationTableCell: UITableViewCell {
 		fatalError("init(coder:) has not been implemented")
 	}
 
+	private func updateBorderColors() {
+		let border = traitCollection.userInterfaceStyle == .dark
+			? UIColor.white.withAlphaComponent(0.08)
+			: UIColor.label.withAlphaComponent(0.07)
+		let resolved = border.resolvedColor(with: traitCollection).cgColor
+		sourceCard.layer.borderColor = resolved
+		surfaceView.layer.borderColor = resolved
+	}
+
 	override func prepareForReuse() {
 		super.prepareForReuse()
 		avatarView.cancelLoad()
+		currentSourceImageURL = nil
+		sourceThumb.kf.cancelDownloadTask()
+		sourceThumb.image = nil
 		isRowInteractive = true
+		isSystemCard = false
 		contentView.backgroundColor = .clear
-		columnContainer.alpha = 1.0
+		surfaceView.alpha = 1.0
 	}
 
 	override func setHighlighted(_ highlighted: Bool, animated: Bool) {
 		super.setHighlighted(highlighted, animated: animated)
 		guard isRowInteractive else { return }
 		let targetAlpha: CGFloat = highlighted ? 0.72 : 1.0
-		let targetBg: UIColor = highlighted ? UIColor.tertiarySystemFill.withAlphaComponent(0.5) : .clear
+		let targetBg: UIColor = isSystemCard
+			? .clear
+			: (highlighted ? UIColor.tertiarySystemFill.withAlphaComponent(0.45) : .clear)
 		let apply = {
-			self.columnContainer.alpha = targetAlpha
+			self.surfaceView.alpha = targetAlpha
 			self.contentView.backgroundColor = targetBg
 		}
 		if animated && !UIAccessibility.isReduceMotionEnabled {
@@ -1842,9 +2010,36 @@ private final class MessageNotificationTableCell: UITableViewCell {
 		columnFullWidth.constant = -2 * hPad
 
 		isRowInteractive = item.isInteractive
+		isSystemCard = item.isSystemCard
 		contentView.backgroundColor = .clear
-		columnContainer.alpha = 1.0
+		surfaceView.alpha = 1.0
 
+		if item.isSystemCard {
+			surfaceView.backgroundColor = .secondarySystemBackground
+			surfaceView.layer.cornerRadius = 16
+			surfaceView.layer.borderWidth = AppStroke.hairlineWidth
+			surfaceTop.constant = 6
+			surfaceBottom.constant = -6
+			stackTop.constant = 14
+			stackBottom.constant = -14
+			stackLeading.constant = 14
+			stackTrailing.constant = -14
+			rowDivider.isHidden = true
+		} else {
+			surfaceView.backgroundColor = .clear
+			surfaceView.layer.cornerRadius = 0
+			surfaceView.layer.borderWidth = 0
+			surfaceTop.constant = 0
+			surfaceBottom.constant = 0
+			stackTop.constant = 14
+			stackBottom.constant = -14
+			stackLeading.constant = 0
+			stackTrailing.constant = 0
+			rowDivider.isHidden = false
+		}
+
+		let showsSystemBadge = item.isSystemCard && !item.hasAvatarSlot
+		systemBadge.isHidden = !showsSystemBadge
 		avatarView.isHidden = !item.hasAvatarSlot
 		if item.hasAvatarSlot {
 			avatarView.configure(
@@ -1864,13 +2059,15 @@ private final class MessageNotificationTableCell: UITableViewCell {
 		)
 		titleLabel.text = item.title
 
-		timeLabel.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traits)
+		timeLabel.font = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
 		timeLabel.text = item.timeText
 		timeLabel.isHidden = (item.timeText ?? "").isEmpty
 
 		if let body = item.bodyText, !body.isEmpty {
 			bodyLabel.isHidden = false
-			bodyLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traits)
+			bodyLabel.font = item.isSystemCard
+				? .preferredFont(forTextStyle: .subheadline, compatibleWith: traits)
+				: .preferredFont(forTextStyle: .body, compatibleWith: traits)
 			bodyLabel.textColor = item.bodyIsSecondary ? .secondaryLabel : .label
 			bodyLabel.numberOfLines = traits.preferredContentSizeCategory.isAccessibilityCategory ? 0 : item.bodyLineLimit
 			bodyLabel.text = body
@@ -1880,21 +2077,77 @@ private final class MessageNotificationTableCell: UITableViewCell {
 
 		if let quote = item.quoteText, !quote.isEmpty {
 			quoteContainer.isHidden = false
-			quoteLabel.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traits)
+			quoteLabel.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traits)
 			quoteLabel.numberOfLines = traits.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
 			quoteLabel.text = quote
 		} else {
 			quoteContainer.isHidden = true
 		}
 
+		if let source = item.source {
+			sourceCard.isHidden = false
+			sourceBadgeLabel.isHidden = (source.badge ?? "").isEmpty
+			sourceBadgeLabel.font = .preferredFont(forTextStyle: .caption2, compatibleWith: traits)
+			sourceBadgeLabel.text = source.badge
+			sourceTitleLabel.font = UIFont.systemFont(
+				ofSize: UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits).pointSize,
+				weight: .medium
+			)
+			sourceTitleLabel.numberOfLines = traits.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
+			sourceTitleLabel.text = source.title
+
+			if let imageURL = source.imageURL, !imageURL.isEmpty {
+				sourceThumb.isHidden = false
+				sourceFallbackIcon.isHidden = true
+				let scale = max(1, traits.displayScale)
+				let resized = imageURL.httpsURL.biliResized(toPixel: CGSize(width: 60 * scale, height: 38 * scale), crop: true)
+				if currentSourceImageURL != resized || sourceThumb.image == nil {
+					currentSourceImageURL = resized
+					if let url = URL(string: resized) {
+						sourceThumb.kf.setImage(
+							with: url,
+							options: [
+								.processor(DownsamplingImageProcessor(size: CGSize(width: 60, height: 38))),
+								.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
+								.scaleFactor(scale),
+								.onlyLoadFirstFrame,
+							]
+						)
+					} else {
+						sourceThumb.image = nil
+					}
+				}
+			} else {
+				currentSourceImageURL = nil
+				sourceThumb.kf.cancelDownloadTask()
+				sourceThumb.image = nil
+				sourceThumb.isHidden = true
+				sourceFallbackIcon.isHidden = false
+				let symbol = (source.badge?.contains("视频") == true || source.badge?.localizedCaseInsensitiveContains("video") == true)
+					? "play.rectangle"
+					: "doc.text"
+				sourceFallbackIcon.image = UIImage(
+					systemName: symbol,
+					withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+				)
+			}
+		} else {
+			sourceCard.isHidden = true
+			currentSourceImageURL = nil
+			sourceThumb.kf.cancelDownloadTask()
+			sourceThumb.image = nil
+		}
+
 		if let action = item.actionLabel, !action.isEmpty {
+			actionDivider.isHidden = !item.isSystemCard
 			actionRow.isHidden = false
-			actionLabel.font = UIKitFeedFont.font(
-				for: .messageMeta,
-				traitCollection: traits
+			actionLabel.font = UIFont.systemFont(
+				ofSize: UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits).pointSize,
+				weight: .medium
 			)
 			actionLabel.text = action
 		} else {
+			actionDivider.isHidden = true
 			actionRow.isHidden = true
 		}
 	}

@@ -3,8 +3,7 @@ import Foundation
 enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
 	case appearanceLayout
 	case playbackBehavior
-	case overlaysHub
-	case avHaptics
+	case mediaAudio
 	case communityPrivacy
 	case networkStorage
 	case diagnosticsAbout
@@ -13,24 +12,22 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
 
 	var englishTitle: String {
 		switch self {
-		case .appearanceLayout: "Appearance & Layout"
-		case .playbackBehavior: "Playback"
-		case .overlaysHub: "Danmaku & Subtitles"
-		case .avHaptics: "Media & Haptics"
+		case .appearanceLayout: "Appearance & Interaction"
+		case .playbackBehavior: "Playback & Controls"
+		case .mediaAudio: "Video & Audio"
 		case .communityPrivacy: "Filters & Privacy"
-		case .networkStorage: "Network & Storage"
+		case .networkStorage: "Network, Storage & Devices"
 		case .diagnosticsAbout: "Advanced & About"
 		}
 	}
 
 	var chineseTitle: String {
 		switch self {
-		case .appearanceLayout: "外观与布局"
-		case .playbackBehavior: "播放"
-		case .overlaysHub: "弹幕与字幕"
-		case .avHaptics: "音频、画面与震动"
+		case .appearanceLayout: "外观与交互"
+		case .playbackBehavior: "播放与控制"
+		case .mediaAudio: "画质与音效"
 		case .communityPrivacy: "过滤与隐私"
-		case .networkStorage: "网络与存储"
+		case .networkStorage: "网络、存储与设备"
 		case .diagnosticsAbout: "高级与关于"
 		}
 	}
@@ -43,8 +40,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
 		switch self {
 		case .appearanceLayout: "paintbrush.fill"
 		case .playbackBehavior: "play.circle.fill"
-		case .overlaysHub: "captions.bubble.fill"
-		case .avHaptics: "sparkles.tv.fill"
+		case .mediaAudio: "sparkles.tv.fill"
 		case .communityPrivacy: "shield.lefthalf.filled"
 		case .networkStorage: "network"
 		case .diagnosticsAbout: "wrench.and.screwdriver.fill"
@@ -72,6 +68,33 @@ struct SettingsSearchEntry: Identifiable, Hashable, Sendable {
 	let sectionChineseTitle: String
 	let symbol: String
 	let keywords: [String]
+	let directDetail: SettingsDetail?
+
+	init(
+		id: String,
+		category: SettingsCategory,
+		titleKey: String,
+		chineseTitle: String,
+		sectionTitleKey: String,
+		sectionChineseTitle: String,
+		symbol: String,
+		keywords: [String],
+		directDetail: SettingsDetail? = nil
+	) {
+		self.id = id
+		self.category = category
+		self.titleKey = titleKey
+		self.chineseTitle = chineseTitle
+		self.sectionTitleKey = sectionTitleKey
+		self.sectionChineseTitle = sectionChineseTitle
+		self.symbol = symbol
+		self.keywords = keywords
+		self.directDetail = directDetail
+	}
+
+	var destination: SettingsHubDestination {
+		directDetail.map(SettingsHubDestination.detail) ?? .category(category)
+	}
 
 	var localizedTitle: String {
 		String(localized: String.LocalizationValue(titleKey))
@@ -97,8 +120,8 @@ struct SettingsSearchEntry: Identifiable, Hashable, Sendable {
 enum SettingsSearchCatalog {
 	static let allEntries: [SettingsSearchEntry] = appearanceEntries
 		+ playbackEntries
+		+ mediaAudioEntries
 		+ overlayEntries
-		+ avHapticsEntries
 		+ communityEntries
 		+ networkStorageEntries
 		+ diagnosticsAboutEntries
@@ -235,8 +258,8 @@ private extension SettingsSearchCatalog {
 			category: .appearanceLayout,
 			titleKey: "Detail Page Transition",
 			chineseTitle: "详情页转场",
-			sectionTitleKey: "Theme & Appearance",
-			sectionChineseTitle: "主题与外观",
+			sectionTitleKey: "Navigation & Haptics",
+			sectionChineseTitle: "导航与触感",
 			symbol: "rectangle.portrait.and.arrow.right",
 			keywords: ["edge swipe", "zoom", "experimental", "侧滑", "返回", "退出", "缩放", "实验性", "手势"]
 		),
@@ -245,10 +268,20 @@ private extension SettingsSearchCatalog {
 			category: .appearanceLayout,
 			titleKey: "Full-Screen Swipe Back",
 			chineseTitle: "全屏侧滑返回",
-			sectionTitleKey: "Theme & Appearance",
-			sectionChineseTitle: "主题与外观",
+			sectionTitleKey: "Navigation & Haptics",
+			sectionChineseTitle: "导航与触感",
 			symbol: "hand.draw",
 			keywords: ["global back", "swipe back", "gesture", "pop", "全局返回", "全屏返回", "侧滑返回", "手势"]
+		),
+		SettingsSearchEntry(
+			id: "av.hapticFeedback",
+			category: .appearanceLayout,
+			titleKey: "Haptic Feedback",
+			chineseTitle: "交互震动反馈",
+			sectionTitleKey: "Navigation & Haptics",
+			sectionChineseTitle: "导航与触感",
+			symbol: "iphone.radiowaves.left.and.right",
+			keywords: ["haptic", "taptic", "vibration", "feedback", "touch", "震动", "震感", "触感", "交互反馈"]
 		),
 		SettingsSearchEntry(
 			id: "appearance.ambient",
@@ -406,44 +439,14 @@ private extension SettingsSearchCatalog {
 			keywords: ["mirror", "flip", "dance", "practice", "镜像", "翻转", "舞蹈", "练习", "A-B", "循环", "截图"]
 		),
 		SettingsSearchEntry(
-			id: "playback.wifiQuality",
+			id: "playback.liveReplay",
 			category: .playbackBehavior,
-			titleKey: "Wi-Fi Quality",
-			chineseTitle: "Wi-Fi 默认画质",
-			sectionTitleKey: "Default Quality",
-			sectionChineseTitle: "默认画质与音质",
-			symbol: "wifi",
-			keywords: ["wifi", "wi-fi", "quality", "resolution", "1080p", "4k", "8k", "hdr", "dolby", "画质", "清晰度", "分辨率", "默认画质"]
-		),
-		SettingsSearchEntry(
-			id: "playback.cellularQuality",
-			category: .playbackBehavior,
-			titleKey: "Cellular Quality",
-			chineseTitle: "移动网络默认画质",
-			sectionTitleKey: "Default Quality",
-			sectionChineseTitle: "默认画质与音质",
-			symbol: "antenna.radiowaves.left.and.right",
-			keywords: ["cellular", "4g", "5g", "mobile", "data", "quality", "流量", "蜂窝", "移动网络", "画质", "清晰度"]
-		),
-		SettingsSearchEntry(
-			id: "playback.wifiAudio",
-			category: .playbackBehavior,
-			titleKey: "Wi-Fi Audio Quality",
-			chineseTitle: "Wi-Fi 默认音质",
-			sectionTitleKey: "Default Quality",
-			sectionChineseTitle: "默认画质与音质",
-			symbol: "waveform",
-			keywords: ["wifi", "audio", "hires", "hi-res", "dolby", "flac", "音质", "无损", "杜比"]
-		),
-		SettingsSearchEntry(
-			id: "playback.cellularAudio",
-			category: .playbackBehavior,
-			titleKey: "Cellular Audio Quality",
-			chineseTitle: "移动网络默认音质",
-			sectionTitleKey: "Default Quality",
-			sectionChineseTitle: "默认画质与音质",
-			symbol: "waveform.badge.minus",
-			keywords: ["cellular", "audio", "mobile", "data", "音质", "流量", "蜂窝"]
+			titleKey: "Keep Recent Live Footage",
+			chineseTitle: "直播回看缓冲",
+			sectionTitleKey: "Live Replay",
+			sectionChineseTitle: "直播回看",
+			symbol: "gobackward",
+			keywords: ["live", "replay", "rewind", "timeshift", "直播", "回看", "时移", "倒退"]
 		),
 		SettingsSearchEntry(
 			id: "playback.order",
@@ -597,43 +600,90 @@ private extension SettingsSearchCatalog {
 		),
 	]
 
-	static let overlayEntries: [SettingsSearchEntry] = [
+	static let mediaAudioEntries: [SettingsSearchEntry] = [
 		SettingsSearchEntry(
-			id: "overlays.danmaku",
-			category: .overlaysHub,
-			titleKey: "Danmaku",
-			chineseTitle: "弹幕设置",
-			sectionTitleKey: "Overlays",
-			sectionChineseTitle: "弹幕、字幕与空降助手",
-			symbol: "bubble.left.and.text.bubble.right",
-			keywords: ["danmaku", "bullet", "comment", "barrage", "opacity", "density", "弹幕", "弹幕设置", "透明度", "字号", "屏蔽弹幕"]
+			id: "playback.wifiQuality",
+			category: .mediaAudio,
+			titleKey: "Wi-Fi Quality",
+			chineseTitle: "Wi-Fi 默认画质",
+			sectionTitleKey: "Default Quality",
+			sectionChineseTitle: "默认画质与音质",
+			symbol: "wifi",
+			keywords: ["wifi", "wi-fi", "quality", "resolution", "1080p", "4k", "8k", "hdr", "dolby", "画质", "清晰度", "分辨率", "默认画质"]
 		),
 		SettingsSearchEntry(
-			id: "overlays.subtitles",
-			category: .overlaysHub,
-			titleKey: "Subtitles",
-			chineseTitle: "字幕与双语设置",
-			sectionTitleKey: "Overlays",
-			sectionChineseTitle: "弹幕、字幕与空降助手",
-			symbol: "captions.bubble",
-			keywords: ["subtitle", "captions", "cc", "bilingual", "translate", "speech", "srt", "vtt", "字幕", "双语", "翻译", "语音字幕", "外挂字幕"]
+			id: "playback.cellularQuality",
+			category: .mediaAudio,
+			titleKey: "Cellular Quality",
+			chineseTitle: "移动网络默认画质",
+			sectionTitleKey: "Default Quality",
+			sectionChineseTitle: "默认画质与音质",
+			symbol: "antenna.radiowaves.left.and.right",
+			keywords: ["cellular", "4g", "5g", "mobile", "data", "quality", "流量", "蜂窝", "移动网络", "画质", "清晰度"]
 		),
 		SettingsSearchEntry(
-			id: "overlays.sponsorBlock",
-			category: .overlaysHub,
-			titleKey: "SponsorBlock",
-			chineseTitle: "空降助手",
-			sectionTitleKey: "Overlays",
-			sectionChineseTitle: "弹幕、字幕与空降助手",
-			symbol: "shield.lefthalf.filled",
-			keywords: ["sponsorblock", "sponsor", "skip", "ad", "segment", "空降", "空降助手", "跳过广告", "恰饭"]
+			id: "playback.wifiAudio",
+			category: .mediaAudio,
+			titleKey: "Wi-Fi Audio Quality",
+			chineseTitle: "Wi-Fi 默认音质",
+			sectionTitleKey: "Default Quality",
+			sectionChineseTitle: "默认画质与音质",
+			symbol: "waveform",
+			keywords: ["wifi", "audio", "hires", "hi-res", "dolby", "flac", "音质", "无损", "杜比"]
 		),
-	]
-
-	static let avHapticsEntries: [SettingsSearchEntry] = [
+		SettingsSearchEntry(
+			id: "playback.cellularAudio",
+			category: .mediaAudio,
+			titleKey: "Cellular Audio Quality",
+			chineseTitle: "移动网络默认音质",
+			sectionTitleKey: "Default Quality",
+			sectionChineseTitle: "默认画质与音质",
+			symbol: "waveform.badge.minus",
+			keywords: ["cellular", "audio", "mobile", "data", "音质", "流量", "蜂窝"]
+		),
+		SettingsSearchEntry(
+			id: "network.hardwareDecode",
+			category: .mediaAudio,
+			titleKey: "Hardware Decoding",
+			chineseTitle: "硬件解码",
+			sectionTitleKey: "Decoding & Engine",
+			sectionChineseTitle: "解码与引擎",
+			symbol: "cpu",
+			keywords: ["hardware", "decode", "videotoolbox", "gpu", "cpu", "硬解", "硬件解码", "软解", "解码"]
+		),
+		SettingsSearchEntry(
+			id: "network.preferredCodec",
+			category: .mediaAudio,
+			titleKey: "Preferred Codec",
+			chineseTitle: "首选视频编码",
+			sectionTitleKey: "Decoding & Engine",
+			sectionChineseTitle: "解码与引擎",
+			symbol: "film",
+			keywords: ["codec", "avc", "h264", "hevc", "h265", "av1", "video", "编码", "视频编码", "首选编码"]
+		),
+		SettingsSearchEntry(
+			id: "network.prewarmDecoder",
+			category: .mediaAudio,
+			titleKey: "Prewarm Decoder",
+			chineseTitle: "解码器预热",
+			sectionTitleKey: "Decoding & Engine",
+			sectionChineseTitle: "解码与引擎",
+			symbol: "bolt.badge.clock",
+			keywords: ["prewarm", "decoder", "warmup", "startup", "预热", "解码器", "秒开"]
+		),
+		SettingsSearchEntry(
+			id: "av.volumeBoost",
+			category: .mediaAudio,
+			titleKey: "Volume Boost",
+			chineseTitle: "音量增强",
+			sectionTitleKey: "Audio & Video Enhancement",
+			sectionChineseTitle: "音效与画质增强",
+			symbol: "speaker.wave.3",
+			keywords: ["volume", "boost", "gain", "loud", "150%", "200%", "audio", "音量", "音量增强", "增大音量", "放大", "增益"]
+		),
 		SettingsSearchEntry(
 			id: "av.equalizer",
-			category: .avHaptics,
+			category: .mediaAudio,
 			titleKey: "Equalizer",
 			chineseTitle: "音效均衡器",
 			sectionTitleKey: "Audio & Video Enhancement",
@@ -643,7 +693,7 @@ private extension SettingsSearchCatalog {
 		),
 		SettingsSearchEntry(
 			id: "av.videoEnhancement",
-			category: .avHaptics,
+			category: .mediaAudio,
 			titleKey: "Video Enhancement",
 			chineseTitle: "视频超分与帧率补帧",
 			sectionTitleKey: "Audio & Video Enhancement",
@@ -652,24 +702,50 @@ private extension SettingsSearchCatalog {
 			keywords: ["video enhancement", "super resolution", "metalfx", "sr", "frame interpolation", "frc", "fps", "60fps", "120fps", "upscale", "超分", "超分辨率", "补帧", "插帧", "画质增强", "帧率"]
 		),
 		SettingsSearchEntry(
-			id: "av.hapticFeedback",
-			category: .avHaptics,
-			titleKey: "Haptic Feedback",
-			chineseTitle: "交互震动反馈",
-			sectionTitleKey: "Haptics",
-			sectionChineseTitle: "震动反馈",
-			symbol: "iphone.radiowaves.left.and.right",
-			keywords: ["haptic", "taptic", "vibration", "feedback", "touch", "震动", "震感", "触感", "交互反馈"]
-		),
-		SettingsSearchEntry(
 			id: "av.dynamicHaptics",
-			category: .avHaptics,
+			category: .mediaAudio,
 			titleKey: "Dynamic Video Haptics",
 			chineseTitle: "动感视频震动",
-			sectionTitleKey: "Haptics",
-			sectionChineseTitle: "震动反馈",
+			sectionTitleKey: "Audio & Video Enhancement",
+			sectionChineseTitle: "音效与画质增强",
 			symbol: "waveform.path",
-			keywords: ["dynamic", "haptic", "vibration", "bass", "rhythm", "动感", "震动", "震感", "视频震动", "触感"]
+			keywords: ["dynamic", "haptic", "vibration", "bass", "rhythm", "动感", "动感震动", "震动", "震感", "视频震动", "触感"]
+		),
+	]
+
+	static let overlayEntries: [SettingsSearchEntry] = [
+		SettingsSearchEntry(
+			id: "overlays.danmaku",
+			category: .playbackBehavior,
+			titleKey: "Danmaku",
+			chineseTitle: "弹幕设置",
+			sectionTitleKey: "Viewing Experience",
+			sectionChineseTitle: "观看体验",
+			symbol: "bubble.left.and.text.bubble.right",
+			keywords: ["danmaku", "bullet", "comment", "barrage", "opacity", "density", "弹幕", "弹幕设置", "透明度", "字号", "屏蔽弹幕"],
+			directDetail: .danmaku
+		),
+		SettingsSearchEntry(
+			id: "overlays.subtitles",
+			category: .playbackBehavior,
+			titleKey: "Subtitles",
+			chineseTitle: "字幕与双语设置",
+			sectionTitleKey: "Viewing Experience",
+			sectionChineseTitle: "观看体验",
+			symbol: "captions.bubble",
+			keywords: ["subtitle", "captions", "cc", "bilingual", "translate", "speech", "srt", "vtt", "字幕", "双语", "翻译", "语音字幕", "外挂字幕"],
+			directDetail: .subtitles
+		),
+		SettingsSearchEntry(
+			id: "overlays.sponsorBlock",
+			category: .playbackBehavior,
+			titleKey: "SponsorBlock",
+			chineseTitle: "空降助手",
+			sectionTitleKey: "Viewing Experience",
+			sectionChineseTitle: "观看体验",
+			symbol: "shield.lefthalf.filled",
+			keywords: ["sponsorblock", "sponsor", "skip", "ad", "segment", "空降", "空降助手", "跳过广告", "恰饭"],
+			directDetail: .sponsorBlock
 		),
 	]
 
@@ -866,36 +942,6 @@ private extension SettingsSearchCatalog {
 			sectionChineseTitle: "网络与传输",
 			symbol: "antenna.radiowaves.left.and.right",
 			keywords: ["parallel", "multi", "cellular", "4g", "5g", "移动网络", "蜂窝", "流量", "多连接"]
-		),
-		SettingsSearchEntry(
-			id: "network.hardwareDecode",
-			category: .networkStorage,
-			titleKey: "Hardware Decoding",
-			chineseTitle: "硬件解码",
-			sectionTitleKey: "Decoding & Engine",
-			sectionChineseTitle: "解码与引擎",
-			symbol: "cpu",
-			keywords: ["hardware", "decode", "videotoolbox", "gpu", "cpu", "硬解", "硬件解码", "软解", "解码"]
-		),
-		SettingsSearchEntry(
-			id: "network.preferredCodec",
-			category: .networkStorage,
-			titleKey: "Preferred Codec",
-			chineseTitle: "首选视频编码",
-			sectionTitleKey: "Decoding & Engine",
-			sectionChineseTitle: "解码与引擎",
-			symbol: "film",
-			keywords: ["codec", "avc", "h264", "hevc", "h265", "av1", "video", "编码", "视频编码", "首选编码"]
-		),
-		SettingsSearchEntry(
-			id: "network.prewarmDecoder",
-			category: .networkStorage,
-			titleKey: "Prewarm Decoder",
-			chineseTitle: "解码器预热",
-			sectionTitleKey: "Decoding & Engine",
-			sectionChineseTitle: "解码与引擎",
-			symbol: "bolt.badge.clock",
-			keywords: ["prewarm", "decoder", "warmup", "startup", "预热", "解码器", "秒开"]
 		),
 		SettingsSearchEntry(
 			id: "network.multiDownloads",

@@ -30,7 +30,10 @@ enum LiveRoomWideStageLayout {
 		)
 		let panelWidth = divided?.panelWidth ?? DetailSplitPolicy.companionColumnWidth(containerWidth: size.width)
 		let columnWidth = divided?.columnWidth ?? max(0, size.width - panelWidth - margin * 2 - gap)
-		let infoReserve = hasRoomInfo ? standardHeaderHeight + headerGap : 0
+		let reservePlaceholder = !hasRoomInfo && !isRoomOffline && size.height >= 260
+		let infoReserve = hasRoomInfo
+			? standardHeaderHeight + headerGap
+			: (reservePlaceholder ? max(standardHeaderHeight, 96) + headerGap : 0)
 		let maxHeight = max(0, size.height - margin * 2 - infoReserve)
 		let playerSize: CGSize
 		if streamIsPortraitContent, !isRoomOffline {
@@ -244,7 +247,8 @@ final class LiveRoomStageState {
 					 presentation: Presentation, player: PlayerViewModel, hasInfo: Bool, offline: Bool,
 					 loggedIn: Bool, transport: Bool, division: CGRect? = nil,
 					 horizontalDivision: CGRect? = nil, rtl: Bool = false,
-					 folding: Bool = false, duoCoverBleedRatio: Double = 1.0) -> OuterLayout {
+					 folding: Bool = false, duoCoverBleedRatio: Double = 1.0,
+					 fallbackAspectRatio: CGFloat? = nil) -> OuterLayout {
 		let horizontalSafe = folding && !presentation.mode.isWide
 			? UIEdgeInsets(top: 0, left: max(0, insets.left), bottom: 0, right: max(0, insets.right))
 			: .zero
@@ -252,7 +256,8 @@ final class LiveRoomStageState {
 			? PlayerPlaybackPreferences.duoCoverHorizontalInsets(safeArea: horizontalSafe, bleedRatio: duoCoverBleedRatio)
 			: .zero
 		let compactWidth = max(0, size.width - playerHorizontal.left - playerHorizontal.right)
-		let aspect = presentation.currentSource ? DetailPlayerGeometry.normalizedAspect(player.videoAspectRatio) : nil
+		let aspect = (presentation.currentSource ? DetailPlayerGeometry.normalizedAspect(player.videoAspectRatio) : nil)
+			?? DetailPlayerGeometry.normalizedAspect(fallbackAspectRatio)
 		return outerLayout(size: size, insets: insets, window: window, windowHeight: windowHeight,
 						   immersive: presentation.mode == .immersive, wide: presentation.mode == .wide,
 						   portrait: presentation.portrait, hasInfo: hasInfo, offline: offline,
@@ -264,7 +269,7 @@ final class LiveRoomStageState {
 			DetailPlayerGeometry.expandedVideoHeight(
 				containerWidth: compactWidth, primaryColumnWidth: nil, containerHeight: box,
 				topSafeArea: window?.top ?? insets.top,
-				videoAspectRatio: presentation.currentSource ? player.videoAspectRatio : nil,
+				videoAspectRatio: aspect,
 				isPortraitFallback: presentation.portraitFraming)
 		}
 	}
@@ -1022,6 +1027,11 @@ final class LiveRoomStageController: UIViewController, UIScrollViewDelegate {
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		if let page, page.state.viewport == nil, scrollSceneActive, measuresViewport,
+		   let window = scroll.window, window.windowScene?.activationState == .foregroundActive,
+		   scroll.bounds.width > 0, scroll.bounds.height > 0 {
+			page.state.publishViewport(.measure(scroll, window: window), host: page.id)
+		}
 		layoutStage()
 		scheduleViewport()
 		keyboardUpdate?.cancel()

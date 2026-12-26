@@ -237,11 +237,13 @@ final class ChatPageController: UIViewController, UIKitCollectionControllable {
 		}
 		composer.isAuthenticated = signedIn
 		let regular = traitCollection.horizontalSizeClass == .regular
+		let width = view.bounds.width > 0 ? view.bounds.width : WindowMetricsFallback.currentWidth
+		let bubbleMax: CGFloat = regular ? 360 : min(280, max(220, floor(width * 0.72)))
 		let rows = signedIn ? model.displayRows : []
 		list.update(
-			rows: rows, rowsRevision: signedIn ? model.rowsRevision : nil,
+			rows: rows, rowsRevision: signedIn ? model.rowsRevision : nil, rowsSeries: signedIn ? model.rowsSeries : nil,
 			talkerID: model.talkerId, face: face, myUID: signedIn ? model.myUID : nil,
-			bubbleMaxWidth: regular ? 420 : 260, isRegularWidth: regular,
+			bubbleMaxWidth: bubbleMax, isRegularWidth: regular,
 			hasMore: signedIn && model.hasMore, isLoadingOlder: signedIn && model.isLoadingOlder,
 			isReading: signedIn && model.isReading, loadedOnce: signedIn && model.loadedOnce,
 			historyFailure: signedIn ? model.historyFailure : nil,

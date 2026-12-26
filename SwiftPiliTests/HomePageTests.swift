@@ -605,18 +605,44 @@ struct HomePageTests {
 		#expect(issue.menu !== menu && issue.menu?.children.count == 2)
 	}
 
-	@Test func rankingHeaderKeepsAllPartitionsBesideCount() throws {
+	@Test func rankingMovesPartitionMenuIntoHomeTopBarWithoutSecondaryHeader() throws {
+		let owner = UIViewController()
+		let nav = UINavigationController(rootViewController: owner)
+		nav.loadViewIfNeeded()
 		let model = model { _, _ in .init(item: []) }
-		let page = HomeChartsPageController(model: model, ranking: true, openVideo: { _ in }, playAll: { _, _ in })
+		let page = HomePageController(
+			model: model,
+			selection: .init(visible: [.recommend, .ranking]),
+			openMessages: {}, openVideo: { _ in }, navigate: { _ in }, playAll: { _, _ in }
+		)
 		defer { page.tearDown() }
-		page.update(environment: .init(), layout: .grid)
-		page.view.frame = CGRect(x: 0, y: 0, width: 920, height: 600)
+		owner.addChild(page)
+		owner.view.addSubview(page.view)
+		page.didMove(toParent: owner)
+		page.applyHostEnvironment(.init())
+		page.update(header: .init(visible: [.recommend, .ranking], regular: false, loggedIn: true, badge: nil), layout: .grid)
+		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
 		page.view.layoutIfNeeded()
-		let controls = page.view.subviews.flatMap(\.subviews).flatMap(\.subviews)
-		let menu = try #require(controls.compactMap { $0 as? UIButton }.first { $0.menu != nil })
-		let count = try #require(controls.compactMap { $0 as? UILabel }.first { $0.text == "TOP 100" })
-		#expect(menu.menu?.children.map(\.title) == HomeRankingPartition.allCases.map(\.label))
-		#expect((0...12).contains(count.frame.minX - menu.frame.maxX))
+		let header = try #require(page.view.subviews.compactMap { $0 as? UIStackView }.first)
+		let compactFilter = try #require(header.arrangedSubviews.first { $0.accessibilityIdentifier == "home.rankingPartition" } as? UIButton)
+		#expect(compactFilter.isHidden)
+
+		page.select(.ranking)
+		page.view.layoutIfNeeded()
+		#expect(!compactFilter.isHidden)
+		#expect(compactFilter.menu?.children.map(\.title) == HomeRankingPartition.allCases.map(\.label))
+		let ranking = try #require(page.children.first { $0 is HomeChartsPageController })
+		let rankingButtons = ranking.view.subviews.flatMap(\.subviews).compactMap { $0 as? UIButton }
+		#expect(rankingButtons.isEmpty)
+
+		page.update(header: .init(visible: [.recommend, .ranking], regular: true, loggedIn: true, badge: nil), layout: .grid)
+		#expect(compactFilter.isHidden)
+		#expect(owner.navigationItem.rightBarButtonItems?.count == 2)
+		let navFilter = try #require(owner.navigationItem.rightBarButtonItems?.last)
+		#expect(navFilter.menu?.children.map(\.title) == HomeRankingPartition.allCases.map(\.label))
+
+		page.select(.recommend)
+		#expect(owner.navigationItem.rightBarButtonItems?.count == 1)
 	}
 
 	@Test func rankingPartitionSupersedesOutstandingLoadAndReusesCache() async throws {

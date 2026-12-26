@@ -5,6 +5,8 @@ import UIKit
 extension PlayerViewModel {
 
 	func setMute(_ reason: MuteAuthority.Reason, _ active: Bool) {
+		// A mutating call on the observed value publishes even when the set stays unchanged.
+		guard muteAuthority.holds(reason) != active else { return }
 		guard let muted = muteAuthority.set(reason, active: active) else { return }
 		backend.isMuted = muted
 		reversePlayback?.setMuted(muted)
@@ -12,7 +14,7 @@ extension PlayerViewModel {
 	}
 
 	func releaseAllMute() {
-		guard let muted = muteAuthority.releaseAll() else { return }
+		guard muteAuthority.isMuted, let muted = muteAuthority.releaseAll() else { return }
 		backend.isMuted = muted
 		reversePlayback?.setMuted(muted)
 		PlayerLog.log("[Player] mute → \(muted) (teardown)")
@@ -20,6 +22,7 @@ extension PlayerViewModel {
 
 	func reassertMuteOnActiveBackend() {
 		backend.isMuted = muteAuthority.isMuted
+		backend.volume = audioBoost.multiplier
 		reversePlayback?.setMuted(muteAuthority.isMuted)
 	}
 

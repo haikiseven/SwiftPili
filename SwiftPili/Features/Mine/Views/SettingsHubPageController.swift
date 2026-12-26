@@ -11,8 +11,6 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 	private var summary = SettingsHubSummary()
 	private var summaries: [SettingsHubPageState.Row: String] = [:]
 	private var cacheTask: Task<Void, Never>?
-	private weak var cacheConfirmation: UIAlertController?
-	private var clearingCache = false
 	private var observing = false
 	private var retired = false
 	private let pages = NSHashTable<SettingsStackPage>.weakObjects()
@@ -72,7 +70,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
-		if !clearingCache { cacheTask?.cancel() }
+		cacheTask?.cancel()
 	}
 
 	func tearDown() {
@@ -84,7 +82,6 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 		openLink = nil
 		NotificationCenter.default.removeObserver(self)
 		cacheTask?.cancel()
-		cacheConfirmation?.dismiss(animated: false)
 		searchBar.delegate = nil
 	}
 
@@ -123,46 +120,23 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 
 	private func readSummaries() {
 		tableView.tintColor = .biliAccent
-		summaries[.appearance] = SettingsHubSummary.appearanceLabel(summary.appearanceMode)
-		summaries[.quality] = summary.defaultQualitySummary
-		summaries[.clearCache] = clearingCache ? nil : summary.cacheSize
 		for category in SettingsCategory.allCases {
 			summaries[.category(category)] = summary.categorySummary(for: category)
 		}
+		for shortcut in SettingsOverlayShortcut.allCases {
+			summaries[.overlay(shortcut)] = summary.overlaySummary(for: shortcut)
+		}
 	}
 
-	private func refreshCache(clear: Bool = false) {
-		guard !retired, !clearingCache else { return }
+	private func refreshCache() {
+		guard !retired else { return }
 		cacheTask?.cancel()
-		clearingCache = clear
-		if clear {
-			summary.cacheSize = "…"
-			refreshSummaries()
-		}
 		cacheTask = Task { [weak self] in
-			if clear { await CacheManager.clearAll() }
-			guard !Task.isCancelled else { return }
 			let bytes = await CacheManager.currentDiskUsage()
 			guard !Task.isCancelled, let self else { return }
-			self.clearingCache = false
 			self.summary.cacheSize = CacheManager.format(bytes)
 			self.refreshSummaries()
 		}
-	}
-
-	private func confirmClearCache(at indexPath: IndexPath) {
-		guard !clearingCache, presentedViewController == nil else { return }
-		let alert = UIAlertController(
-			title: String(localized: "Clear all cached images and data?"), message: nil, preferredStyle: .actionSheet
-		)
-		alert.addAction(UIAlertAction(title: String(localized: "Clear Cache"), style: .destructive) { [weak self] _ in
-			self?.refreshCache(clear: true)
-		})
-		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-		alert.popoverPresentationController?.sourceView = tableView
-		alert.popoverPresentationController?.sourceRect = tableView.rectForRow(at: indexPath)
-		cacheConfirmation = alert
-		present(alert, animated: true)
 	}
 
 	func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
@@ -209,50 +183,27 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 
 	override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
 		let row = state.sections[indexPath.section].rows[indexPath.row]
-		if row == .appearance {
-			let cell = SettingsHubMenuCell.dequeue(from: tableView, at: indexPath)
-			let mode = summary.appearanceMode
-			let actions = AppearanceMode.allCases.map { choice in
-				UIAction(title: SettingsHubSummary.appearanceLabel(choice), image: UIImage(systemName: choice.icon),
-						 state: choice == mode ? .on : .off) { [weak self] _ in
-					guard let self, !retired else { return }
-					UserDefaults.standard.set(choice.rawValue, forKey: AppearanceMode.storageKey)
-					refreshSummaries()
-				}
-			}
-			cell.configure(title: String(localized: "Appearance"), symbol: mode.icon, tint: .systemIndigo,
-						   value: SettingsHubSummary.appearanceLabel(mode), actions: actions)
-			return cell
-		}
 		let cell = tableView.dequeueReusableCell(withIdentifier: "setting", for: indexPath)
 		var content = UIListContentConfiguration.subtitleCell()
 		content.secondaryTextProperties.font = .preferredFont(forTextStyle: .caption1)
 		content.secondaryTextProperties.color = .secondaryLabel
 		content.secondaryTextProperties.numberOfLines = 1
-		let enabled = row != .clearCache || !clearingCache
-		cell.accessoryType = row.destination == nil ? .none : .disclosureIndicator
-		cell.isUserInteractionEnabled = enabled
-		cell.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
+		cell.accessoryType = .disclosureIndicator
+		cell.isUserInteractionEnabled = true
+		cell.accessibilityTraits = .button
 		switch row {
-		case .appearance: break
-		case .quality:
-			content.text = String(localized: "Default Video Quality")
-			content.secondaryText = summaries[row]
-			content.image = UIImage(systemName: "sparkles.rectangle.stack")
-			content.imageProperties.tintColor = .systemBlue
-		case .clearCache:
-			content = .valueCell()
-			content.text = String(localized: "Clear Cache")
-			content.secondaryText = summary.cacheSize
-			content.image = UIImage(systemName: "trash")
-			content.imageProperties.tintColor = .systemRed
-			content.textProperties.color = enabled ? .label : .secondaryLabel
 		case .category(let category):
 			content.text = category.localizedTitle
 			content.secondaryText = summaries[row]
 			content.secondaryTextProperties.numberOfLines = 2
 			content.image = UIImage(systemName: category.symbol)
 			content.imageProperties.tintColor = category.iconTint
+		case .overlay(let shortcut):
+			content = .valueCell()
+			content.text = shortcut.localizedTitle
+			content.secondaryText = summaries[row]
+			content.image = UIImage(systemName: shortcut.symbol)
+			content.imageProperties.tintColor = shortcut.iconTint
 		case .result(let entry):
 			content.text = entry.localizedTitle
 			content.secondaryText = entry.categoryBreadcrumb
@@ -276,12 +227,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 		tableView.deselectRow(at: indexPath, animated: true)
 		searchBar.resignFirstResponder()
 		let row = state.sections[indexPath.section].rows[indexPath.row]
-		if let route = row.destination {
-			open(route)
-		} else if row == .clearCache {
-			guard navigationController == nil || activeNavigation(from: self) != nil else { return }
-			confirmClearCache(at: indexPath)
-		}
+		open(row.destination)
 	}
 }
 
@@ -289,6 +235,8 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 /// A table header does not inherit the table's layout margins, so it reads them from the table.
 private final class SettingsSearchHeader: UIView {
 	let bar = UISearchBar()
+	private var lastLaidOutBounds: CGRect = .zero
+	private var lastLaidOutMargins: UIEdgeInsets = .zero
 
 	var preferredHeight: CGFloat { bar.sizeThatFits(CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude)).height }
 
@@ -303,6 +251,9 @@ private final class SettingsSearchHeader: UIView {
 	override func layoutSubviews() {
 		super.layoutSubviews()
 		let margins = superview?.layoutMargins ?? .zero
+		guard bounds != lastLaidOutBounds || margins != lastLaidOutMargins else { return }
+		lastLaidOutBounds = bounds
+		lastLaidOutMargins = margins
 		bar.frame = bounds
 		bar.layoutIfNeeded()
 		let padding = bar.searchTextField.frame.minX
@@ -346,6 +297,7 @@ extension HangReportPageController: SettingsLeafController {
 private final class SettingsStackPage: UIViewController {
 	private(set) var content: any SettingsLeafController
 	private var retired = false
+	private let binder = ObservationBinder<Void>()
 	var refresh: (() -> Void)?
 	var loadTask: Task<Void, Never>?
 
@@ -405,14 +357,22 @@ private final class SettingsStackPage: UIViewController {
 		updateContentInsets()
 	}
 
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		if binder.isSuspended { binder.resume(forceApply: true) }
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		binder.suspend()
+	}
+
 	private func observe() {
-		guard !retired else { return }
-		withObservationTracking {
-			view.tintColor = .biliAccent
-			refresh?()
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observe() }
-		}
+		binder.start(initiallySuspended: binder.isSuspended, derive: { [weak self] in
+			guard let self, !self.retired else { return }
+			self.view.tintColor = .biliAccent
+			self.refresh?()
+		}, apply: { _, _ in })
 	}
 
 	override func didMove(toParent parent: UIViewController?) {
@@ -423,6 +383,7 @@ private final class SettingsStackPage: UIViewController {
 	func tearDown() {
 		guard !retired else { return }
 		retired = true
+		binder.stop()
 		loadTask?.cancel()
 		refresh = nil
 		navigationItem.rightBarButtonItems = nil
@@ -434,8 +395,8 @@ extension SettingsHubPageController {
 	func open(_ route: SettingsHubDestination) {
 		guard let nav = activeNavigation(from: self) else { return }
 		switch route {
-		case .quality: pushCategory(.quickQuality, on: nav)
 		case .category(let category): pushCategory(.category(category), on: nav)
+		case .detail(let detail): open(detail, on: nav)
 		}
 	}
 }
@@ -467,7 +428,7 @@ private extension SettingsHubPageController {
 		let category = SettingsCategoryController(screen: screen)
 		switch screen {
 		case .picker: break
-		case .quickQuality, .category:
+		case .category:
 			category.onOpen = { [weak self, weak category] detail in
 				guard let self, let category, let nav = activeNavigation(from: category) else { return }
 				open(detail, on: nav)
@@ -693,8 +654,7 @@ private extension SettingsCategory {
 		switch self {
 		case .appearanceLayout: .systemIndigo
 		case .playbackBehavior: .systemBlue
-		case .overlaysHub: .systemTeal
-		case .avHaptics: .systemPurple
+		case .mediaAudio: .systemPurple
 		case .communityPrivacy: .systemOrange
 		case .networkStorage: .systemGreen
 		case .diagnosticsAbout: .systemGray

@@ -36,6 +36,7 @@ final class ComposeMomentSession {
 	private var loadID: UUID?
 	private(set) var text: String
 	private(set) var photos: [ComposeMomentPhoto] = []
+	private(set) var mentions: [String: Int] = [:]
 	private(set) var status: String? { didSet { onChange?() } }
 	var onChange: (() -> Void)?
 
@@ -70,11 +71,17 @@ final class ComposeMomentSession {
 		onChange?()
 	}
 
+	func registerMention(name: String, mid: Int) {
+		guard !name.isEmpty, mid > 0 else { return }
+		mentions[name] = mid
+	}
+
 	func clear() {
 		guard !isPosting else { return }
 		loadID = nil
 		text = ""
 		photos.removeAll()
+		mentions.removeAll()
 		MomentDraftStore.clear(accountScope: scope, defaults: defaults)
 		onChange?()
 	}

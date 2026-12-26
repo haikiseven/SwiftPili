@@ -5,7 +5,6 @@ import UIKit
 final class HomeChartsPageController: UIViewController, UIKitCollectionControllable {
 	private struct HeaderState: Equatable {
 		let selected: HomeVideoFeed
-		let rankingPartition: HomeRankingPartition?
 		let weeklyIssues: [PopularSeriesIssue]
 		let weeklyConfigNumber: Int?
 		let selectedWeeklyIssueNumber: Int?
@@ -48,6 +47,17 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 		super.viewDidLoad()
 		view.backgroundColor = .systemBackground
 		view.trackDivisionLayout()
+		if selected == .ranking {
+			content.translatesAutoresizingMaskIntoConstraints = false
+			view.addSubview(content)
+			NSLayoutConstraint.activate([
+				content.topAnchor.constraint(equalTo: view.topAnchor),
+				content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+				content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+				content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+			])
+			return
+		}
 		header.spacing = AppSpacing.element
 		header.alignment = .center
 		header.isLayoutMarginsRelativeArrangement = true
@@ -56,31 +66,19 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 		menu.showsMenuAsPrimaryAction = true
 		menu.setContentHuggingPriority(.required, for: .horizontal)
 		menu.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-		if selected == .ranking {
-			let label = UILabel()
-			label.text = "TOP 100"
-			label.textColor = .secondaryLabel
-			label.font = .preferredFont(forTextStyle: .caption1)
-			label.adjustsFontForContentSizeCategory = true
-			label.setContentCompressionResistancePriority(.init(751), for: .horizontal)
-			header.addArrangedSubview(menu)
-			header.addArrangedSubview(label)
-		} else {
-			header.addArrangedSubview(tabs)
-			header.addArrangedSubview(menu)
-			header.addArrangedSubview(play)
-			tabWidth.priority = .init(749)
-			NSLayoutConstraint.activate([tabWidth, tabHeight])
-			play.setImage(UIImage(systemName: "play.circle"), for: .normal)
-			play.accessibilityLabel = String(localized: "Play All")
-			play.tintColor = .biliAccent
-			play.addAction(UIAction { [weak self] _ in self?.playSelection() }, for: .touchUpInside)
-			let width = play.widthAnchor.constraint(equalToConstant: 44)
-			width.priority = UILayoutPriority(999)
-			width.isActive = true
-			play.heightAnchor.constraint(equalToConstant: 44).isActive = true
-			menu.widthAnchor.constraint(lessThanOrEqualTo: header.layoutMarginsGuide.widthAnchor, multiplier: 0.4).isActive = true
-		}
+		header.addArrangedSubview(tabs)
+		header.addArrangedSubview(menu)
+		header.addArrangedSubview(play)
+		tabWidth.priority = .init(749)
+		NSLayoutConstraint.activate([tabWidth, tabHeight])
+		play.accessibilityLabel = String(localized: "Play All")
+		applyPlayButtonConfiguration()
+		play.addAction(UIAction { [weak self] _ in self?.playSelection() }, for: .touchUpInside)
+		let width = play.widthAnchor.constraint(equalToConstant: 44)
+		width.priority = UILayoutPriority(999)
+		width.isActive = true
+		play.heightAnchor.constraint(equalToConstant: 44).isActive = true
+		menu.widthAnchor.constraint(lessThanOrEqualTo: header.layoutMarginsGuide.widthAnchor, multiplier: 0.4).isActive = true
 		let spacer = UIView()
 		header.addArrangedSubview(spacer)
 		spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
@@ -105,6 +103,7 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 
 	override func viewWillLayoutSubviews() {
 		super.viewWillLayoutSubviews()
+		guard selected != .ranking else { return }
 		header.setFeedMargins(FeedColumnPolicy.feedMargin(for: view.safeAreaLayoutGuide.layoutFrame.width,
 														 divided: view.activeVerticalDivision != nil))
 	}
@@ -121,7 +120,7 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 	private var active: Bool { !closed && environment.isActive && environment.isTabSelected }
 
 	private func syncHeaderObservation(invalidate: Bool = false) {
-		guard !closed else { headerBinder.stop(); return }
+		guard !closed, selected != .ranking else { headerBinder.stop(); return }
 		if !headerBinder.isActive {
 			headerBinder.start(initiallySuspended: !active, derive: { [unowned self] in
 				self.headerState
@@ -150,21 +149,19 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 
 	// Feed pages change the observed item arrays; the header only depends on whether they are empty.
 	private var headerState: HeaderState {
-		let ranking = selected == .ranking
-		return HeaderState(
+		HeaderState(
 			selected: selected,
-			rankingPartition: ranking ? model.selectedRankingPartition : nil,
-			weeklyIssues: ranking ? [] : model.weeklyIssues,
-			weeklyConfigNumber: ranking ? nil : model.weeklyConfig?.number,
-			selectedWeeklyIssueNumber: ranking ? nil : model.selectedWeeklyIssueNumber,
-			hasWeeklyItems: !ranking && !model.weeklyItems.isEmpty,
-			hasClassicsItems: !ranking && !model.classicsItems.isEmpty,
+			weeklyIssues: model.weeklyIssues,
+			weeklyConfigNumber: model.weeklyConfig?.number,
+			selectedWeeklyIssueNumber: model.selectedWeeklyIssueNumber,
+			hasWeeklyItems: !model.weeklyItems.isEmpty,
+			hasClassicsItems: !model.classicsItems.isEmpty,
 			contentSize: traitCollection.preferredContentSizeCategory
 		)
 	}
 
 	private func applyHeader() {
-		guard !closed else { return }
+		guard !closed, selected != .ranking else { return }
 		var config = UIButton.Configuration.plain()
 		config.image = UIImage(systemName: "chevron.down")
 		config.preferredSymbolConfigurationForImage = .init(textStyle: .caption2)
@@ -179,40 +176,35 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 			attributes.font = menuFont
 			return attributes
 		}
-		if selected == .ranking {
-			let current = model.selectedRankingPartition
-			config.background.backgroundColor = .secondarySystemFill
-			config.cornerStyle = .capsule
-			config.contentInsets = .init(top: 8, leading: 14, bottom: 8, trailing: 12)
-			config.baseForegroundColor = .label
-			config.title = current.label
-			if current != .all { config.baseForegroundColor = .biliAccent }
-			menu.menu = UIMenu(children: HomeRankingPartition.allCases.map { partition in
-				UIAction(title: partition.label, state: current == partition ? .on : .off) { [weak self] _ in
-					guard let self, active, partition != model.selectedRankingPartition else { return }
-					UISelectionFeedbackGenerator().selectionChanged()
-					selectionTask?.cancel()
-					selectionTask = Task { [model] in await model.selectRankingPartition(partition) }
-				}
-			})
-		} else {
-			updateTabs()
-			play.isHidden = selected == .weekly ? model.weeklyItems.isEmpty : selected != .classics || model.classicsItems.isEmpty
-			play.accessibilityIdentifier = selected == .weekly ? "weeklySeries.playAll" : "mustWatchClassics.playAll"
-			menu.isHidden = selected != .weekly || (model.weeklyIssues.isEmpty && model.weeklyConfig?.number == nil)
-			guard !menu.isHidden else { menu.menu = nil; return }
-			config.title = issueTitle
-			menu.menu = UIMenu(children: model.weeklyIssues.map { item in
-				let subject = item.subject.trimmingCharacters(in: .whitespacesAndNewlines)
-				let title = item.formattedDisplayTitle + (subject.isEmpty ? "" : " • \(subject)")
-				return UIAction(title: title, state: model.selectedWeeklyIssueNumber == item.number ? .on : .off) { [weak self] _ in
-					guard let self, active, selected == .weekly else { return }
-					selectionTask?.cancel()
-					selectionTask = Task { [model] in _ = await model.selectWeeklyIssue(number: item.number) }
-				}
-			})
-		}
+		updateTabs()
+		applyPlayButtonConfiguration()
+		play.isHidden = selected == .weekly ? model.weeklyItems.isEmpty : selected != .classics || model.classicsItems.isEmpty
+		play.accessibilityIdentifier = selected == .weekly ? "weeklySeries.playAll" : "mustWatchClassics.playAll"
+		menu.isHidden = selected != .weekly || (model.weeklyIssues.isEmpty && model.weeklyConfig?.number == nil)
+		guard !menu.isHidden else { menu.menu = nil; return }
+		config.title = issueTitle
+		menu.menu = UIMenu(children: model.weeklyIssues.map { item in
+			let subject = item.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+			let title = item.formattedDisplayTitle + (subject.isEmpty ? "" : " • \(subject)")
+			return UIAction(title: title, state: model.selectedWeeklyIssueNumber == item.number ? .on : .off) { [weak self] _ in
+				guard let self, active, selected == .weekly else { return }
+				selectionTask?.cancel()
+				selectionTask = Task { [model] in _ = await model.selectWeeklyIssue(number: item.number) }
+			}
+		})
 		menu.configuration = config
+	}
+
+	private func applyPlayButtonConfiguration() {
+		var config = UIButton.Configuration.plain()
+		config.image = UIImage(systemName: "play.circle")
+		config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+			pointSize: UIFont.preferredFont(forTextStyle: .title3, compatibleWith: traitCollection).pointSize,
+			weight: .regular
+		)
+		config.baseForegroundColor = .biliAccent
+		config.contentInsets = .zero
+		play.configuration = config
 	}
 
 	private func playSelection() {

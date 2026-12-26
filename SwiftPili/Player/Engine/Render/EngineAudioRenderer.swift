@@ -410,6 +410,7 @@ final class EngineAudioRenderer: MediaAudioRendering {
 	}
 	private let muteBox = OSAllocatedUnfairLock(initialState: false)
 	private let volumeBox = OSAllocatedUnfairLock(initialState: Float(1))
+	private let boostBox = AtomicFloatBox(1)
 	private var mixerRampTask: Task<Void, Never>?
 	private var softTransitionSerial: UInt64 = 0
 	private var softTransitionActions: [@MainActor () -> Void] = []
@@ -553,8 +554,9 @@ final class EngineAudioRenderer: MediaAudioRendering {
 	}
 	var volume: Float = 1 {
 		didSet {
-			let v = max(0, min(volume, 1))
-			volumeBox.withLock { $0 = v }
+			let v = max(0, min(volume, 2))
+			volumeBox.withLock { $0 = min(v, 1) }
+			boostBox.value = max(1, v)
 			applyMixerGain()
 		}
 	}
@@ -601,12 +603,13 @@ final class EngineAudioRenderer: MediaAudioRendering {
 		pullSource = source
 		pitchCorrectionActive = PathAPitchFlag.isEnabled()
 		let initialRate = max(0, playbackRate)
-		let initialVolume = max(0, min(volume, 1))
+		let initialVolume = max(0, min(volume, 2))
 		let initialMute = isMuted
 		setRenderRate(pitchCorrectionActive
 			? (initialRate <= 0.000_1 ? 0 : 1)
 			: initialRate)
-		volumeBox.withLock { $0 = initialVolume }
+		volumeBox.withLock { $0 = min(initialVolume, 1) }
+		boostBox.value = max(1, initialVolume)
 		muteBox.withLock { $0 = initialMute }
 		renderDiagnostics.reset()
 		sourceUnderflowCount = 0
@@ -1687,6 +1690,7 @@ final class EngineAudioRenderer: MediaAudioRendering {
 		let node = Self.makeSourceNode(
 			ringRouter: ringRouter,
 			rateBox: rateBox,
+			boostBox: boostBox,
 			connectFormat: connectFormat,
 			pitchMode: pitchCorrectionActive,
 			diagnostics: renderDiagnostics
@@ -1756,9 +1760,21 @@ final class EngineAudioRenderer: MediaAudioRendering {
 		return mixer.sampleRate > 0 && mixer.channelCount > 0 ? mixer : nil
 	}
 
+	nonisolated static func applyBoostedSample(_ sample: Float, gain: Float) -> Float {
+		let scaled = sample * gain
+		let absValue = abs(scaled)
+		let knee: Float = 0.85
+		guard absValue > knee else { return scaled }
+		let headroom: Float = 1.0 - knee
+		let excess = (absValue - knee) / headroom
+		let compressed = knee + headroom * tanh(excess)
+		return scaled >= 0 ? compressed : -compressed
+	}
+
 	nonisolated private static func makeSourceNode(
 		ringRouter: PCMFloatRingRouter,
 		rateBox: AtomicFloatBox,
+		boostBox: AtomicFloatBox,
 		connectFormat: AVAudioFormat,
 		pitchMode: Bool,
 		diagnostics: AudioRenderDiagnostics
@@ -1816,11 +1832,14 @@ final class EngineAudioRenderer: MediaAudioRendering {
 				resample.reset()
 			}
 
+			let boost = boostBox.value
 			let temp = scratch.buffer
 			func writeFrameSample(_ frame: Int, _ sample0: Float, _ sample1: Float) {
+				let out0 = boost > 1.000_1 ? Self.applyBoostedSample(sample0, gain: boost) : sample0
+				let out1 = boost > 1.000_1 ? Self.applyBoostedSample(sample1, gain: boost) : sample1
 				if capturesDiagnostics {
-					diagnostics.recordSourceSample(sample0)
-					if ringChannels > 1 { diagnostics.recordSourceSample(sample1) }
+					diagnostics.recordSourceSample(out0)
+					if ringChannels > 1 { diagnostics.recordSourceSample(out1) }
 				}
 				if sourceInterleaved {
 					guard abl.count >= 1, let raw = abl[0].mData else { return }
@@ -1828,7 +1847,7 @@ final class EngineAudioRenderer: MediaAudioRendering {
 					let maxFloats = Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size
 					let chOut = max(min(sourceChannels, ringChannels), 1)
 					for channel in 0..<chOut where frame * chOut + channel < maxFloats {
-						dst[frame * chOut + channel] = channel == 0 ? sample0 : sample1
+						dst[frame * chOut + channel] = channel == 0 ? out0 : out1
 					}
 				} else {
 					let chLimit = min(ringChannels, min(sourceChannels, abl.count))
@@ -1836,7 +1855,7 @@ final class EngineAudioRenderer: MediaAudioRendering {
 						guard let raw = abl[channel].mData else { continue }
 						let maxFloats = Int(abl[channel].mDataByteSize) / MemoryLayout<Float>.size
 						if frame < maxFloats {
-							raw.assumingMemoryBound(to: Float.self)[frame] = channel == 0 ? sample0 : sample1
+							raw.assumingMemoryBound(to: Float.self)[frame] = channel == 0 ? out0 : out1
 						}
 					}
 				}

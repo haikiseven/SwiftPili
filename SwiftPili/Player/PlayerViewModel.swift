@@ -1022,6 +1022,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 			owner.applyExperimentalPolicy(changes)
 		}
 		setupBackendCallbacks()
+		backend.volume = audioBoost.multiplier
 		multiConnectionSweepObserver = SmartCDNSelector.shared.observeMeasurementActivity { [weak self] active in
 			guard let self else { return }
 			self.multiConnectionQuietWindows.sweepActive = active
@@ -1370,6 +1371,18 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 			if newValue != .playNext {
 				cancelEndedAutoAdvance()
 			}
+		}
+	}
+
+	var audioBoost: PlayerAudioBoost {
+		get { session.audioBoost }
+		set {
+			guard session.audioBoost != newValue else { return }
+			session.audioBoost = newValue
+			if PlayerAudioBoostPersistence.load() == .remember {
+				UserDefaults.standard.set(newValue.rawValue, forKey: PlayerAudioBoostPersistence.rememberedLevelKey)
+			}
+			backend.volume = newValue.multiplier
 		}
 	}
 
@@ -2064,6 +2077,9 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 		skipSegments = []
 		if !reason.preservesPresentation {
 			practice.resetForNewMedia()
+			if PlayerAudioBoostPersistence.load() == .perVideo, session.audioBoost != .normal {
+				session.audioBoost = .normal
+			}
 			surfaceStill.reset()
 			LiveReplayBuffer.shared.reset()
 		}

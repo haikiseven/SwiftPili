@@ -51,6 +51,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 	private var isAnimatingScrollToBottom = false
 	private var lastRowSignatures: [RowSignature] = []
 	private var lastRowsRevision: UInt64?
+	private var lastRowsSeries: UUID?
 	private var rowModelCache: [Int: (signature: RowSignature, model: RowModel)] = [:]
 	private var measuredRowHeights: [Int: CGFloat] = [:] {
 		didSet { if measuredRowHeights.isEmpty { estimatedRowHeights.removeAll(keepingCapacity: true) } }
@@ -225,6 +226,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 	func update(
 		rows: [ChatViewModel.DisplayRow],
 		rowsRevision: UInt64? = nil,
+		rowsSeries: UUID? = nil,
 		talkerID: Int,
 		face: String?,
 		myUID: Int?,
@@ -283,17 +285,21 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 		let uidChanged = oldMyUID != myUID
 		let faceChanged = oldFace != face
 
-		let oldSignatures = lastRowSignatures
+		let sameSeries = rowsSeries == lastRowsSeries
+		lastRowsSeries = rowsSeries
+		let appended = sameSeries && rowsSeries != nil && !talkerChanged && !models.isEmpty
+			&& rows.count > models.count && models.count == lastRowSignatures.count
+		let oldSignatures = appended ? [] : lastRowSignatures
 		let newSignatures: [RowSignature]
 		let rowsChanged: Bool
-		if !talkerChanged,
+		if !talkerChanged, sameSeries,
 		   let incomingRev = rowsRevision,
 		   let currentRev = lastRowsRevision,
 		   incomingRev == currentRev {
 			newSignatures = oldSignatures
 			rowsChanged = false
 		} else {
-			let built = rows.map { row in
+			let built = rows.dropFirst(appended ? models.count : 0).map { row in
 				RowSignature(
 					id: row.id,
 					senderUid: row.message.senderUid,
@@ -304,8 +310,9 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 					previousTimestamp: row.previousTimestamp
 				)
 			}
-			newSignatures = built
-			rowsChanged = built != oldSignatures
+			if appended { lastRowSignatures.append(contentsOf: built) }
+			newSignatures = appended ? lastRowSignatures : built
+			rowsChanged = appended || built != oldSignatures
 		}
 		lastRowsRevision = rowsRevision
 
@@ -342,9 +349,18 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 				tableView.reconfigureRows(at: visible)
 			}
 		} else if rowsChanged || styleChanged || talkerChanged || uidChanged || faceChanged {
-			let previousModels = models
+			let oldCount = models.count
+			let previousModels = appended ? [] : models
 			let newModels: [RowModel]
-			if rowsChanged {
+			if appended {
+				for index in models.count..<rows.count {
+					let row = rows[index]
+					let model = RowModel(row)
+					rowModelCache[row.id] = (newSignatures[index], model)
+					models.append(model)
+				}
+				newModels = models
+			} else if rowsChanged {
 				var nextCache: [Int: (signature: RowSignature, model: RowModel)] = [:]
 				nextCache.reserveCapacity(rows.count)
 				var builtModels: [RowModel] = []
@@ -374,27 +390,26 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 				&& !talkerChanged
 				&& !uidChanged
 				&& !faceChanged
-				&& !previousModels.isEmpty
+				&& oldCount > 0
 				&& !newModels.isEmpty
-				&& tableView.numberOfRows(inSection: 0) == previousModels.count
+				&& tableView.numberOfRows(inSection: 0) == oldCount
 
 			let isAppend = canIncrementalUpdate
-				&& newModels.count > previousModels.count
-				&& zip(previousModels, newModels).allSatisfy { $0.row.id == $1.row.id }
+				&& newModels.count > oldCount
+				&& (appended || zip(previousModels, newModels).allSatisfy { $0.row.id == $1.row.id })
 
 			let isInPlaceUpdate = canIncrementalUpdate
-				&& newModels.count == previousModels.count
+				&& newModels.count == oldCount
 				&& zip(previousModels, newModels).allSatisfy { $0.row.id == $1.row.id }
 
 			models = newModels
 			lastRowSignatures = newSignatures
 
 			if isAppend {
-				let oldCount = previousModels.count
 				let insertedPaths = (oldCount..<newModels.count).map { IndexPath(row: $0, section: 0) }
 				var changedPrefixReconfigure: [IndexPath] = []
 				var changedPrefixReload: [IndexPath] = []
-				for idx in 0..<oldCount where oldSignatures[idx] != newSignatures[idx] {
+				for idx in previousModels.indices where oldSignatures[idx] != newSignatures[idx] {
 					let path = IndexPath(row: idx, section: 0)
 					if previousModels[idx].isSystemNotice == newModels[idx].isSystemNotice {
 						changedPrefixReconfigure.append(path)
@@ -621,7 +636,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 		case .text(let text):
 			let mine = model.row.message.senderUid == myUID
 			let column = min(width - 32, ReadableWidth.feed)
-			let limit = min(bubbleMaxWidth, column - 48 - (mine ? 0 : 32 + AppSpacing.s)) - 28
+			let limit = min(bubbleMaxWidth, column - 48 - (mine ? 0 : 34 + AppSpacing.s)) - 26
 			let font = UIKitFeedFont.font(for: .messageBody, traitCollection: traitCollection)
 			let body = text.isEmpty ? String(localized: "[Unsupported message]") : text
 			let bounds = (body as NSString).boundingRect(
@@ -630,7 +645,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 			)
 			// UITableView aligns fitted rows to display pixels, not whole points.
 			let scale = max(1, traitCollection.displayScale)
-			bubble = max(32, ceil(bounds.height * scale) / scale + 20)
+			bubble = max(34, ceil(bounds.height * scale) / scale + 18)
 		case .image: bubble = 150
 		case .sticker: bubble = 120
 		case .recalled: bubble = 32
@@ -919,8 +934,6 @@ private final class ChatTimestampChipView: UIView {
 @MainActor
 private final class ChatBubbleSurfaceView: UIView {
 	private let fillShape = CAShapeLayer()
-	private let gradientLayer = CAGradientLayer()
-	private let gradientMaskShape = CAShapeLayer()
 	private let borderShape = CAShapeLayer()
 	private var isMine: Bool = false
 	private var lastColorKey: (isMine: Bool, style: UIUserInterfaceStyle)?
@@ -931,8 +944,6 @@ private final class ChatBubbleSurfaceView: UIView {
 		super.init(frame: frame)
 		backgroundColor = .clear
 		layer.insertSublayer(fillShape, at: 0)
-		gradientLayer.mask = gradientMaskShape
-		layer.insertSublayer(gradientLayer, at: 1)
 		borderShape.fillColor = UIColor.clear.cgColor
 		borderShape.lineWidth = AppStroke.hairlineWidth
 		layer.addSublayer(borderShape)
@@ -965,22 +976,14 @@ private final class ChatBubbleSurfaceView: UIView {
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		if isMine {
-			let accent = UIColor.biliAccent.resolvedColor(with: traitCollection)
-			let lighter = Self.blend(accent, with: .white, fraction: 0.14, traitCollection: traitCollection)
-			fillShape.isHidden = true
-			gradientLayer.isHidden = false
-			gradientLayer.colors = [lighter.cgColor, accent.cgColor]
-			gradientLayer.startPoint = CGPoint(x: 0.5, y: 0)
-			gradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
+			fillShape.fillColor = UIColor.biliAccent.resolvedColor(with: traitCollection).cgColor
 			borderShape.isHidden = true
 		} else {
-			fillShape.isHidden = false
 			fillShape.fillColor = UIColor.secondarySystemBackground.resolvedColor(with: traitCollection).cgColor
-			gradientLayer.isHidden = true
 			borderShape.isHidden = false
 			let borderColor = style == .dark
-				? UIColor.white.withAlphaComponent(0.09)
-				: UIColor.label.withAlphaComponent(0.07)
+				? UIColor.white.withAlphaComponent(0.08)
+				: UIColor.label.withAlphaComponent(0.06)
 			borderShape.strokeColor = borderColor.resolvedColor(with: traitCollection).cgColor
 		}
 		CATransaction.commit()
@@ -995,13 +998,9 @@ private final class ChatBubbleSurfaceView: UIView {
 		let outerPath = Self.bubblePath(in: bounds, isMine: isMine).cgPath
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		if isMine {
-			gradientLayer.frame = bounds
-			gradientMaskShape.frame = bounds
-			gradientMaskShape.path = outerPath
-		} else {
-			fillShape.frame = bounds
-			fillShape.path = outerPath
+		fillShape.frame = bounds
+		fillShape.path = outerPath
+		if !isMine {
 			borderShape.frame = bounds
 			let insetRect = bounds.insetBy(dx: AppStroke.hairlineWidth / 2, dy: AppStroke.hairlineWidth / 2)
 			borderShape.path = Self.bubblePath(in: insetRect, isMine: isMine).cgPath
@@ -1011,10 +1010,10 @@ private final class ChatBubbleSurfaceView: UIView {
 
 	private static func bubblePath(in rect: CGRect, isMine: Bool) -> UIBezierPath {
 		guard rect.width > 0, rect.height > 0 else { return UIBezierPath(rect: rect) }
-		let tl: CGFloat = 18
-		let tr: CGFloat = 18
-		let bl: CGFloat = isMine ? 18 : 4
-		let br: CGFloat = isMine ? 4 : 18
+		let tl: CGFloat = 16
+		let tr: CGFloat = 16
+		let bl: CGFloat = isMine ? 16 : 5
+		let br: CGFloat = isMine ? 5 : 16
 		let maxR = min(rect.width, rect.height) / 2
 		let rTL = min(tl, maxR)
 		let rTR = min(tr, maxR)
@@ -1057,26 +1056,6 @@ private final class ChatBubbleSurfaceView: UIView {
 		)
 		path.close()
 		return path
-	}
-
-	private static func blend(
-		_ base: UIColor,
-		with overlay: UIColor,
-		fraction: CGFloat,
-		traitCollection: UITraitCollection
-	) -> UIColor {
-		let resolvedBase = base.resolvedColor(with: traitCollection)
-		let resolvedOverlay = overlay.resolvedColor(with: traitCollection)
-		var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 1
-		var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 1
-		resolvedBase.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
-		resolvedOverlay.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
-		return UIColor(
-			red: r1 + (r2 - r1) * fraction,
-			green: g1 + (g2 - g1) * fraction,
-			blue: b1 + (b2 - b1) * fraction,
-			alpha: a1 + (a2 - a1) * fraction
-		)
 	}
 }
 
@@ -1195,7 +1174,7 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 
 		avatarView.contentMode = .scaleAspectFill
 		avatarView.backgroundColor = .tertiarySystemFill
-		avatarView.layer.cornerRadius = 16
+		avatarView.layer.cornerRadius = 17
 		avatarView.clipsToBounds = true
 		avatarView.isUserInteractionEnabled = true
 		avatarView.translatesAutoresizingMaskIntoConstraints = false
@@ -1231,12 +1210,12 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 		NSLayoutConstraint.activate([
 			avatarView.leadingAnchor.constraint(equalTo: rowContainer.leadingAnchor),
 			avatarView.bottomAnchor.constraint(equalTo: rowContainer.bottomAnchor),
-			avatarView.widthAnchor.constraint(equalToConstant: 32),
-			avatarView.heightAnchor.constraint(equalToConstant: 32),
+			avatarView.widthAnchor.constraint(equalToConstant: 34),
+			avatarView.heightAnchor.constraint(equalToConstant: 34),
 
 			bubbleHost.topAnchor.constraint(equalTo: rowContainer.topAnchor),
 			bubbleHost.bottomAnchor.constraint(equalTo: rowContainer.bottomAnchor),
-			bubbleHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+			bubbleHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
 			bubbleMaxWidthConstraint,
 		])
 
@@ -1443,7 +1422,7 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 			activateBubbleContent(.media)
 
 		case .card(let card):
-			let cardWidth: CGFloat = bubbleMaxWidth > 300 ? min(bubbleMaxWidth - 60, 320) : 240
+			let cardWidth: CGFloat = bubbleMaxWidth > 300 ? min(bubbleMaxWidth - 36, 300) : min(bubbleMaxWidth, 256)
 			cardView.configure(
 				card: card,
 				width: cardWidth,
@@ -1507,7 +1486,7 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 		let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
 		let request = UIKitCoverPipeline.avatarRequest(
 			urlString: face?.httpsURL,
-			pointSize: 32,
+			pointSize: 34,
 			scale: scale
 		)
 		avatarFallbackIcon.isHidden = request.url != nil
@@ -1538,9 +1517,8 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 			with: url,
 			options: [
 				.processor(DownsamplingImageProcessor(size: size)),
+				.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 				.scaleFactor(scale),
-				.backgroundDecode,
-				.transition(.fade(0.15)),
 			]
 		)
 	}
@@ -1552,10 +1530,10 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 		view.translatesAutoresizingMaskIntoConstraints = false
 		textSurface.addSubview(view)
 		NSLayoutConstraint.activate([
-			view.topAnchor.constraint(equalTo: textSurface.topAnchor, constant: 10),
-			view.bottomAnchor.constraint(equalTo: textSurface.bottomAnchor, constant: -10),
-			view.leadingAnchor.constraint(equalTo: textSurface.leadingAnchor, constant: 14),
-			view.trailingAnchor.constraint(equalTo: textSurface.trailingAnchor, constant: -14),
+			view.topAnchor.constraint(equalTo: textSurface.topAnchor, constant: 9),
+			view.bottomAnchor.constraint(equalTo: textSurface.bottomAnchor, constant: -9),
+			view.leadingAnchor.constraint(equalTo: textSurface.leadingAnchor, constant: 13),
+			view.trailingAnchor.constraint(equalTo: textSurface.trailingAnchor, constant: -13),
 		])
 	}
 
@@ -1698,14 +1676,18 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 // MARK: - Rich Card Bubble View
 
 @MainActor
-private final class ChatRichCardView: UIView {
-	private let stack = UIStackView()
+private final class ChatRichCardView: UIControl {
+	private let rootStack = UIStackView()
 	private let thumbImageView = UIImageView()
+	private let thumbDivider = UIView()
+	private let bodyContainer = UIView()
+	private let bodyStack = UIStackView()
 	private let titleLabel = UILabel()
 	private let subtitleLabel = UILabel()
-	private let modulesContainer = UIView()
+	private let modulesDivider = UIView()
 	private let modulesStack = UIStackView()
-	private let footerRow = UIStackView()
+	private let footerDivider = UIView()
+	private let footerContainer = UIView()
 	private let footerLabel = UILabel()
 	private let footerChevron = UIImageView()
 
@@ -1717,7 +1699,7 @@ private final class ChatRichCardView: UIView {
 	override init(frame: CGRect) {
 		super.init(frame: frame)
 		backgroundColor = .secondarySystemBackground
-		layer.cornerRadius = AppRadius.card
+		layer.cornerRadius = 16
 		layer.cornerCurve = .continuous
 		layer.borderWidth = AppStroke.hairlineWidth
 		clipsToBounds = true
@@ -1728,77 +1710,116 @@ private final class ChatRichCardView: UIView {
 
 		thumbImageView.contentMode = .scaleAspectFill
 		thumbImageView.backgroundColor = .tertiarySystemFill
-		thumbImageView.layer.cornerRadius = AppRadius.control
-		thumbImageView.layer.cornerCurve = .continuous
 		thumbImageView.clipsToBounds = true
+		thumbImageView.isUserInteractionEnabled = false
 		thumbImageView.translatesAutoresizingMaskIntoConstraints = false
-		thumbHeightConstraint = thumbImageView.heightAnchor.constraint(equalToConstant: 120)
+		thumbHeightConstraint = thumbImageView.heightAnchor.constraint(equalToConstant: 144)
 		thumbHeightConstraint.priority = UILayoutPriority(999)
 		thumbHeightConstraint.isActive = true
 
+		thumbDivider.backgroundColor = AppDivider.subtle.color
+		thumbDivider.isUserInteractionEnabled = false
+		AppDivider.constraint(for: thumbDivider).isActive = true
+
 		titleLabel.textColor = .label
-		titleLabel.numberOfLines = 3
+		titleLabel.numberOfLines = 2
 
 		subtitleLabel.textColor = .secondaryLabel
-		subtitleLabel.numberOfLines = 4
+		subtitleLabel.numberOfLines = 3
 
-		modulesContainer.backgroundColor = .tertiarySystemFill
-		modulesContainer.layer.cornerRadius = AppRadius.thumbnail
-		modulesContainer.layer.cornerCurve = .continuous
+		modulesDivider.backgroundColor = AppDivider.subtle.color
+		AppDivider.constraint(for: modulesDivider).isActive = true
+
 		modulesStack.axis = .vertical
-		modulesStack.spacing = AppSpacing.s
-		modulesStack.translatesAutoresizingMaskIntoConstraints = false
-		modulesContainer.addSubview(modulesStack)
-		NSLayoutConstraint.activate([
-			modulesStack.topAnchor.constraint(equalTo: modulesContainer.topAnchor, constant: AppSpacing.s),
-			modulesStack.bottomAnchor.constraint(equalTo: modulesContainer.bottomAnchor, constant: -AppSpacing.s),
-			modulesStack.leadingAnchor.constraint(equalTo: modulesContainer.leadingAnchor, constant: AppSpacing.s),
-			modulesStack.trailingAnchor.constraint(equalTo: modulesContainer.trailingAnchor, constant: -AppSpacing.s),
-		])
+		modulesStack.spacing = 6
 
+		bodyStack.axis = .vertical
+		bodyStack.alignment = .fill
+		bodyStack.spacing = 6
+		bodyStack.isUserInteractionEnabled = false
+		bodyStack.addArrangedSubview(titleLabel)
+		bodyStack.addArrangedSubview(subtitleLabel)
+		bodyStack.addArrangedSubview(modulesDivider)
+		bodyStack.addArrangedSubview(modulesStack)
+		bodyStack.setCustomSpacing(8, after: subtitleLabel)
+		bodyStack.setCustomSpacing(8, after: modulesDivider)
+		bodyStack.translatesAutoresizingMaskIntoConstraints = false
+		bodyContainer.isUserInteractionEnabled = false
+		bodyContainer.addSubview(bodyStack)
 
-		footerLabel.textColor = .biliAccent
+		footerDivider.backgroundColor = AppDivider.subtle.color
+		footerDivider.isUserInteractionEnabled = false
+		AppDivider.constraint(for: footerDivider).isActive = true
+
+		footerLabel.textColor = .secondaryLabel
 		footerLabel.numberOfLines = 1
 		footerChevron.image = UIImage(
 			systemName: "chevron.right",
-			withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
 		)
-		footerChevron.tintColor = .biliAccent
+		footerChevron.tintColor = .tertiaryLabel
 		footerChevron.setContentHuggingPriority(.required, for: .horizontal)
 
+		let footerRow = UIStackView(arrangedSubviews: [footerLabel, UIView(), footerChevron])
 		footerRow.axis = .horizontal
 		footerRow.alignment = .center
 		footerRow.spacing = AppSpacing.xs
-		footerRow.addArrangedSubview(footerLabel)
-		footerRow.addArrangedSubview(footerChevron)
+		footerRow.isUserInteractionEnabled = false
+		footerRow.translatesAutoresizingMaskIntoConstraints = false
+		footerContainer.isUserInteractionEnabled = false
+		footerContainer.addSubview(footerRow)
 
-		stack.axis = .vertical
-		stack.alignment = .fill
-		stack.spacing = AppSpacing.s
-		stack.addArrangedSubview(thumbImageView)
-		stack.addArrangedSubview(titleLabel)
-		stack.addArrangedSubview(subtitleLabel)
-		stack.addArrangedSubview(modulesContainer)
-		stack.addArrangedSubview(footerRow)
-		stack.translatesAutoresizingMaskIntoConstraints = false
-		addSubview(stack)
+		rootStack.axis = .vertical
+		rootStack.alignment = .fill
+		rootStack.spacing = 0
+		rootStack.isUserInteractionEnabled = false
+		rootStack.addArrangedSubview(thumbImageView)
+		rootStack.addArrangedSubview(thumbDivider)
+		rootStack.addArrangedSubview(bodyContainer)
+		rootStack.addArrangedSubview(footerDivider)
+		rootStack.addArrangedSubview(footerContainer)
+		rootStack.translatesAutoresizingMaskIntoConstraints = false
+		addSubview(rootStack)
 
-		widthConstraint = widthAnchor.constraint(equalToConstant: 240)
+		widthConstraint = widthAnchor.constraint(equalToConstant: 256)
 		widthConstraint.priority = UILayoutPriority(999)
 		NSLayoutConstraint.activate([
 			widthConstraint,
-			stack.topAnchor.constraint(equalTo: topAnchor, constant: AppSpacing.m),
-			stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -AppSpacing.m),
-			stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: AppSpacing.m),
-			stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -AppSpacing.m),
+			rootStack.topAnchor.constraint(equalTo: topAnchor),
+			rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+			rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+			rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+			bodyStack.topAnchor.constraint(equalTo: bodyContainer.topAnchor, constant: 11),
+			bodyStack.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -11),
+			bodyStack.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 12),
+			bodyStack.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -12),
+
+			footerRow.topAnchor.constraint(equalTo: footerContainer.topAnchor, constant: 8),
+			footerRow.bottomAnchor.constraint(equalTo: footerContainer.bottomAnchor, constant: -9),
+			footerRow.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor, constant: 12),
+			footerRow.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor, constant: -12),
 		])
 
-		addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
+		addTarget(self, action: #selector(handleTap), for: .touchUpInside)
 	}
 
 	@available(*, unavailable)
 	required init?(coder: NSCoder) {
 		fatalError("init(coder:) has not been implemented")
+	}
+
+	override var isHighlighted: Bool {
+		didSet {
+			let targetAlpha: CGFloat = isHighlighted ? 0.72 : 1.0
+			if UIAccessibility.isReduceMotionEnabled {
+				alpha = targetAlpha
+			} else {
+				UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+					self.alpha = targetAlpha
+				}
+			}
+		}
 	}
 
 	private func updateBorderColor() {
@@ -1823,8 +1844,7 @@ private final class ChatRichCardView: UIView {
 		self.onOpenURL = onOpenURL
 
 		widthConstraint.constant = width
-		let thumbWidth = width - AppSpacing.m * 2
-		let thumbHeight = (thumbWidth * 9 / 16).rounded()
+		let thumbHeight = (width * 9 / 16).rounded()
 		thumbHeightConstraint.constant = thumbHeight
 
 		let titleFont = UIKitFeedFont.font(
@@ -1832,26 +1852,25 @@ private final class ChatRichCardView: UIView {
 			weight: .semibold,
 			traitCollection: traitCollection
 		)
-		let bodyFont = UIKitFeedFont.font(
-			for: .messageBody,
-			traitCollection: traitCollection
-		)
+		let bodyFont = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
 		let metaFont = UIKitFeedFont.font(
 			for: .messageMeta,
 			traitCollection: traitCollection
 		)
-		let controlFont = UIKitFeedFont.font(
-			for: .controlLabel,
-			weight: .medium,
-			traitCollection: traitCollection
+		let footerFont = UIFont.systemFont(
+			ofSize: UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection).pointSize,
+			weight: .medium
 		)
 
+		let hasThumb = !(card.thumb ?? "").isEmpty
 		titleLabel.font = titleFont
 		titleLabel.text = card.title
+		titleLabel.numberOfLines = hasThumb ? 2 : 3
 
 		if let subtitle = card.subtitle, !subtitle.isEmpty {
 			subtitleLabel.isHidden = false
 			subtitleLabel.font = bodyFont
+			subtitleLabel.numberOfLines = hasThumb ? 2 : 4
 			subtitleLabel.text = subtitle
 		} else {
 			subtitleLabel.isHidden = true
@@ -1859,40 +1878,41 @@ private final class ChatRichCardView: UIView {
 
 		if let thumb = card.thumb, !thumb.isEmpty {
 			thumbImageView.isHidden = false
+			thumbDivider.isHidden = false
 			let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
 			let resized = thumb.httpsURL.biliResized(
-				toPixel: CGSize(width: thumbWidth * scale, height: thumbHeight * scale)
+				toPixel: CGSize(width: width * scale, height: thumbHeight * scale)
 			)
 			if let url = URL(string: resized) {
 				thumbImageView.kf.setImage(
 					with: url,
 					options: [
-						.processor(DownsamplingImageProcessor(size: CGSize(width: thumbWidth, height: thumbHeight))),
+						.processor(DownsamplingImageProcessor(size: CGSize(width: width, height: thumbHeight))),
+						.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 						.scaleFactor(scale),
-						.backgroundDecode,
-						.transition(.fade(0.15)),
 					]
 				)
 			}
 		} else {
 			thumbImageView.isHidden = true
+			thumbDivider.isHidden = true
 			thumbImageView.kf.cancelDownloadTask()
 			thumbImageView.image = nil
 		}
 
 		modulesStack.arrangedSubviews.forEach { modulesStack.removeArrangedSubview($0); $0.removeFromSuperview() }
-		if card.modules.isEmpty {
-			modulesContainer.isHidden = true
-		} else {
-			modulesContainer.isHidden = false
+		let hasModules = !card.modules.isEmpty
+		modulesDivider.isHidden = !hasModules
+		modulesStack.isHidden = !hasModules
+		if hasModules {
 			for module in card.modules {
 				let itemStack = UIStackView()
 				itemStack.axis = .vertical
-				itemStack.spacing = 2
+				itemStack.spacing = 1.5
 				if !module.title.isEmpty {
 					let lbl = UILabel()
 					lbl.font = metaFont
-					lbl.textColor = .secondaryLabel
+					lbl.textColor = .tertiaryLabel
 					lbl.numberOfLines = 0
 					lbl.text = module.title
 					itemStack.addArrangedSubview(lbl)
@@ -1910,10 +1930,14 @@ private final class ChatRichCardView: UIView {
 		}
 
 		let isInteractive = actionURL != nil
-		footerRow.isHidden = !isInteractive
-		footerLabel.font = controlFont
+		footerDivider.isHidden = !isInteractive
+		footerContainer.isHidden = !isInteractive
+		footerLabel.font = footerFont
+		footerLabel.textColor = hasThumb ? .secondaryLabel : .biliAccent
+		footerChevron.tintColor = hasThumb ? .tertiaryLabel : .biliAccent
 		footerLabel.text = card.jumpText ?? String(localized: "View Details")
 		isUserInteractionEnabled = isInteractive
+		accessibilityTraits = isInteractive ? .button : .staticText
 	}
 
 	@objc private func handleTap() {
@@ -1935,8 +1959,7 @@ private final class ChatSystemNoticeTableCell: UITableViewCell, ChatMeasuredHeig
 	private let timestampWrapper = UIView()
 	private let timestampChip = ChatTimestampChipView()
 	private let hitButton = UIControl()
-	private let pillContainer = UIView()
-	private let pillStack = UIStackView()
+	private let noticeStack = UIStackView()
 	private let noticeLabel = UILabel()
 	private let chevronView = UIImageView()
 	private var maxWidthConstraint: NSLayoutConstraint!
@@ -1962,58 +1985,46 @@ private final class ChatSystemNoticeTableCell: UITableViewCell, ChatMeasuredHeig
 		hitButton.translatesAutoresizingMaskIntoConstraints = false
 		hitButton.addTarget(self, action: #selector(handleTap), for: .touchUpInside)
 
-		pillContainer.backgroundColor = .tertiarySystemFill
-		pillContainer.layer.cornerRadius = AppRadius.card
-		pillContainer.layer.cornerCurve = .continuous
-		pillContainer.isUserInteractionEnabled = false
-		pillContainer.translatesAutoresizingMaskIntoConstraints = false
-
 		noticeLabel.textAlignment = .center
 		noticeLabel.numberOfLines = 0
 
 		chevronView.image = UIImage(
 			systemName: "chevron.right",
-			withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
 		)
 		chevronView.tintColor = .biliAccent
 		chevronView.setContentHuggingPriority(.required, for: .horizontal)
 
-		pillStack.axis = .horizontal
-		pillStack.alignment = .center
-		pillStack.spacing = AppSpacing.xs
-		pillStack.addArrangedSubview(noticeLabel)
-		pillStack.addArrangedSubview(chevronView)
-		pillStack.translatesAutoresizingMaskIntoConstraints = false
-		pillContainer.addSubview(pillStack)
-
-		hitButton.addSubview(pillContainer)
+		noticeStack.axis = .horizontal
+		noticeStack.alignment = .center
+		noticeStack.spacing = 4
+		noticeStack.isUserInteractionEnabled = false
+		noticeStack.addArrangedSubview(noticeLabel)
+		noticeStack.addArrangedSubview(chevronView)
+		noticeStack.translatesAutoresizingMaskIntoConstraints = false
+		hitButton.addSubview(noticeStack)
 
 		NSLayoutConstraint.activate([
-			pillStack.topAnchor.constraint(equalTo: pillContainer.topAnchor, constant: 6),
-			pillStack.bottomAnchor.constraint(equalTo: pillContainer.bottomAnchor, constant: -6),
-			pillStack.leadingAnchor.constraint(equalTo: pillContainer.leadingAnchor, constant: AppSpacing.m),
-			pillStack.trailingAnchor.constraint(equalTo: pillContainer.trailingAnchor, constant: -AppSpacing.m),
-
-			pillContainer.centerYAnchor.constraint(equalTo: hitButton.centerYAnchor),
-			pillContainer.topAnchor.constraint(greaterThanOrEqualTo: hitButton.topAnchor),
-			pillContainer.bottomAnchor.constraint(lessThanOrEqualTo: hitButton.bottomAnchor),
-			pillContainer.leadingAnchor.constraint(equalTo: hitButton.leadingAnchor),
-			pillContainer.trailingAnchor.constraint(equalTo: hitButton.trailingAnchor),
+			noticeStack.topAnchor.constraint(greaterThanOrEqualTo: hitButton.topAnchor, constant: 4),
+			noticeStack.bottomAnchor.constraint(lessThanOrEqualTo: hitButton.bottomAnchor, constant: -4),
+			noticeStack.centerYAnchor.constraint(equalTo: hitButton.centerYAnchor),
+			noticeStack.leadingAnchor.constraint(equalTo: hitButton.leadingAnchor, constant: 10),
+			noticeStack.trailingAnchor.constraint(equalTo: hitButton.trailingAnchor, constant: -10),
 		])
 
-		let pillWrapper = UIView()
-		pillWrapper.addSubview(hitButton)
+		let wrapper = UIView()
+		wrapper.addSubview(hitButton)
 		maxWidthConstraint = hitButton.widthAnchor.constraint(lessThanOrEqualToConstant: 320)
-		hitButtonMinHeight = hitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+		hitButtonMinHeight = hitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
 		hitButtonMinHeight.priority = UILayoutPriority(999)
-		let hitLeading = hitButton.leadingAnchor.constraint(greaterThanOrEqualTo: pillWrapper.leadingAnchor, constant: 16)
+		let hitLeading = hitButton.leadingAnchor.constraint(greaterThanOrEqualTo: wrapper.leadingAnchor, constant: 24)
 		hitLeading.priority = UILayoutPriority(999)
-		let hitTrailing = hitButton.trailingAnchor.constraint(lessThanOrEqualTo: pillWrapper.trailingAnchor, constant: -16)
+		let hitTrailing = hitButton.trailingAnchor.constraint(lessThanOrEqualTo: wrapper.trailingAnchor, constant: -24)
 		hitTrailing.priority = UILayoutPriority(999)
 		NSLayoutConstraint.activate([
-			hitButton.centerXAnchor.constraint(equalTo: pillWrapper.centerXAnchor),
-			hitButton.topAnchor.constraint(equalTo: pillWrapper.topAnchor, constant: AppSpacing.xs),
-			hitButton.bottomAnchor.constraint(equalTo: pillWrapper.bottomAnchor, constant: -AppSpacing.xs),
+			hitButton.centerXAnchor.constraint(equalTo: wrapper.centerXAnchor),
+			hitButton.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 4),
+			hitButton.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -4),
 			hitLeading,
 			hitTrailing,
 			maxWidthConstraint,
@@ -2021,9 +2032,9 @@ private final class ChatSystemNoticeTableCell: UITableViewCell, ChatMeasuredHeig
 
 		stack.axis = .vertical
 		stack.alignment = .fill
-		stack.spacing = 4
+		stack.spacing = 2
 		stack.addArrangedSubview(timestampWrapper)
-		stack.addArrangedSubview(pillWrapper)
+		stack.addArrangedSubview(wrapper)
 		stack.translatesAutoresizingMaskIntoConstraints = false
 		contentView.addSubview(stack)
 
@@ -2072,7 +2083,7 @@ private final class ChatSystemNoticeTableCell: UITableViewCell, ChatMeasuredHeig
 		)
 		noticeLabel.text = text
 		let hasLink = actionURL != nil
-		noticeLabel.textColor = hasLink ? .biliAccent : .secondaryLabel
+		noticeLabel.textColor = hasLink ? .biliAccent : .tertiaryLabel
 		chevronView.isHidden = !hasLink
 		hitButtonMinHeight.isActive = hasLink
 		hitButton.isEnabled = hasLink

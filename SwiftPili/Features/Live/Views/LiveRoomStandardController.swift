@@ -59,7 +59,13 @@ final class LiveRoomStandardController: UIViewController {
 		view.keyboardLayoutGuide.usesBottomSafeArea = false
 		input.translatesAutoresizingMaskIntoConstraints = false
 		NSLayoutConstraint.activate([inputWidth, inputTrailing, compactBottom])
-		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLayoutDirection.self]) {
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLayoutDirection.self,
+			UITraitLegibilityWeight.self,
+		]) {
 			(self: Self, _) in self.view.setNeedsLayout()
 		}
 	}
@@ -117,7 +123,12 @@ final class LiveRoomStandardController: UIViewController {
 			(wide ? compactBottom : wideBottom).isActive = false
 			(wide ? wideBottom : compactBottom).isActive = true
 		}
-		inputTrailing.constant = wide ? -DetailStageLayout.outerMargin : 0
+		let trailingInset: CGFloat = wide
+			? -DetailStageLayout.outerMargin
+			: (view.bounds.width > 0 ? -max(0, view.bounds.width - layout.panel.maxX) : 0)
+		if abs(inputTrailing.constant - trailingInset) > 0.5 {
+			inputTrailing.constant = trailingInset
+		}
 		inputWidth.constant = layout.panel.width
 		let showsInput = showsChat && layout.inputReserve > 0
 		if showsInput {

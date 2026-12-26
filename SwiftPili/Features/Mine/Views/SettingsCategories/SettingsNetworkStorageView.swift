@@ -23,14 +23,6 @@ extension SettingsCategoryController {
 			.preference(String(localized: "Use on Cellular"), "antenna.radiowaves.left.and.right",
 						key: MultiConnectionFeatureGate.cellularDefaultsKey, enabled: parallel, changed: update),
 		])
-		let decoding = SettingsFormSection(String(localized: "Decoding & Engine"), [
-			.init(String(localized: "Hardware Decoding"), "cpu", .toggle(Prefs.hardwareDecodeEnabled) { Prefs.hardwareDecodeEnabled = $0 }),
-			.menu(String(localized: "Preferred Codec"), "film", values: VideoCodecPreference.allCases,
-				  selected: Prefs.preferredCodec, label: \.label) { Prefs.preferredCodec = $0 },
-			.init(String(localized: "Prewarm Decoder"), "bolt.badge.clock", .toggle(experiments.decoderPrewarmEnabled) { [experiments] in
-				_ = experiments.setDecoderPrewarmEnabled($0)
-			}),
-		])
 		let limit = CacheManager.sizeLimitMB
 		let storage = SettingsFormSection(String(localized: "Downloads & Storage"), [
 			.preference(String(localized: "Multi-Connection Downloads"), "arrow.triangle.branch",
@@ -46,7 +38,7 @@ extension SettingsCategoryController {
 			.init(String(localized: "Clear Cache"), "trash", enabled: !clearingCache,
 				  .destructive { [weak self] in self?.confirmCacheClear() }),
 		])
-		return [network, decoding, storage, autoCacheSection()]
+		return [network, storage, autoCacheSection()]
 	}
 
 	static func cacheLabel(_ megabytes: Int) -> String {

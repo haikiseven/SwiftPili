@@ -142,16 +142,11 @@ enum DynamicAPI {
 
 	static func buildCreateMomentDynReq(
 		text: String,
-		pictures: [ComposedPicture] = []
+		pictures: [ComposedPicture] = [],
+		mentions: [String: Int] = [:]
 	) -> String {
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-		let contents: [[String: Any]] = trimmed.isEmpty
-			? []
-			: [[
-				"raw_text": trimmed,
-				"type": 1,
-				"biz_id": "",
-			]]
+		let contents = buildRichContents(trimmed, mentions: mentions)
 		var payload: [String: Any] = [
 			"content": ["contents": contents],
 			"scene": pictures.isEmpty ? 1 : 2,
@@ -173,9 +168,64 @@ enum DynamicAPI {
 		return json
 	}
 
+	private static func buildRichContents(_ text: String, mentions: [String: Int]) -> [[String: Any]] {
+		guard !text.isEmpty else { return [] }
+		guard !mentions.isEmpty, text.contains("@") else {
+			return [["raw_text": text, "type": 1, "biz_id": ""]]
+		}
+		let orderedNames = mentions.keys.filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+		guard !orderedNames.isEmpty else {
+			return [["raw_text": text, "type": 1, "biz_id": ""]]
+		}
+		var result: [[String: Any]] = []
+		var plainBuffer = ""
+		var cursor = text.startIndex
+
+		func flushPlain() {
+			guard !plainBuffer.isEmpty else { return }
+			result.append(["raw_text": plainBuffer, "type": 1, "biz_id": ""])
+			plainBuffer.removeAll(keepingCapacity: true)
+		}
+
+		while cursor < text.endIndex {
+			if text[cursor] == "@" {
+				let afterAt = text.index(after: cursor)
+				var matched: (name: String, mid: Int, next: String.Index, raw: String)?
+				for name in orderedNames {
+					guard let end = text.index(afterAt, offsetBy: name.count, limitedBy: text.endIndex),
+						  text[afterAt..<end] == name else { continue }
+					if end == text.endIndex {
+						matched = (name, mentions[name]!, end, "@\(name) ")
+						break
+					}
+					if text[end] == " " {
+						let afterSpace = text.index(after: end)
+						matched = (name, mentions[name]!, afterSpace, "@\(name) ")
+						break
+					}
+				}
+				if let matched {
+					flushPlain()
+					result.append([
+						"raw_text": matched.raw,
+						"type": 2,
+						"biz_id": String(matched.mid),
+					])
+					cursor = matched.next
+					continue
+				}
+			}
+			plainBuffer.append(text[cursor])
+			cursor = text.index(after: cursor)
+		}
+		flushPlain()
+		return result
+	}
+
 	static func createMoment(
 		text: String,
-		pictures: [ComposedPicture] = []
+		pictures: [ComposedPicture] = [],
+		mentions: [String: Int] = [:]
 	) async throws(BiliError) -> CreateDynamicResult {
 		guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
 		return try await BiliAPIClient.shared.request(
@@ -183,7 +233,7 @@ enum DynamicAPI {
 				path: "/x/dynamic/feed/create/dyn",
 				method: .post,
 				params: [
-					"dyn_req": buildCreateMomentDynReq(text: text, pictures: pictures),
+					"dyn_req": buildCreateMomentDynReq(text: text, pictures: pictures, mentions: mentions),
 					"csrf": csrf,
 				]
 			),

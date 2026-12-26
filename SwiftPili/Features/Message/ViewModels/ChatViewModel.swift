@@ -39,6 +39,8 @@ final class ChatViewModel {
 	private(set) var messages: [SessionMsgsResult.ChatMessage] = []
 	private(set) var displayRows: [DisplayRow] = []
 	private(set) var rowsRevision: UInt64 = 0
+	@ObservationIgnored private(set) var rowsSeries = UUID()
+	@ObservationIgnored private var knownIDs = Set<Int>()
 	private(set) var scrollTargetID: Int?
 	private(set) var hasMore = false
 	private(set) var loadedOnce = false
@@ -242,11 +244,6 @@ final class ChatViewModel {
 		if let existingCatchUp = catchUp {
 			pending = existingCatchUp
 		} else {
-			var knownIDs = Set<Int>()
-			knownIDs.reserveCapacity(messages.count)
-			for message in messages where message.msgKey != nil || message.msgSeqno != nil {
-				knownIDs.insert(message.id)
-			}
 			pending = CatchUp(boundary: latestSeqno, knownIDs: knownIDs)
 		}
 		for _ in 0 ..< 4 {
@@ -265,10 +262,7 @@ final class ChatViewModel {
 			}
 			if reachedBoundary || result.hasMore == 0 {
 				let newestFirst = uniqueChatMessages(pending.newestFirst)
-				let merged = mergingChatHistory(
-					Array(newestFirst.reversed()), retaining: messages, preservingCurrentPayload: false
-				)
-				publishMessagesIfChanged(merged)
+				mergeLatest(Array(newestFirst.reversed()))
 				let nextLatest = max(latestSeqno ?? 0, newestFirst.compactMap(\.msgSeqno).max() ?? 0)
 				if latestSeqno != nextLatest { latestSeqno = nextLatest }
 				catchUp = nil
@@ -314,6 +308,7 @@ final class ChatViewModel {
 		)
 		if !messages.contains(where: { $0.id == message.id }) {
 			let previousTimestamp = messages.last?.timestamp
+			knownIDs.insert(message.id)
 			messages.append(message)
 			displayRows.append(DisplayRow(message: message, previousTimestamp: previousTimestamp))
 			rowsRevision &+= 1
@@ -358,6 +353,7 @@ final class ChatViewModel {
 		)
 		if !messages.contains(where: { $0.id == message.id }) {
 			let previousTimestamp = messages.last?.timestamp
+			knownIDs.insert(message.id)
 			messages.append(message)
 			displayRows.append(DisplayRow(message: message, previousTimestamp: previousTimestamp))
 			rowsRevision &+= 1
@@ -392,13 +388,43 @@ final class ChatViewModel {
 		}
 	}
 
+	// The latest page usually repeats the existing tail. A recall, edit, gap or
+	// unkeyed message needs the full reconciliation to preserve local messages.
+	func mergeLatest(_ page: [SessionMsgsResult.ChatMessage]) {
+		guard !page.isEmpty else { return }
+		let overlap = page.prefix { knownIDs.contains($0.id) }.count
+		let tail = page.dropFirst(overlap)
+		let followsLast = if let last = messages.last?.msgSeqno, let first = page.first?.msgSeqno {
+			first > last
+		} else { false }
+		if (overlap > 0 || messages.isEmpty || followsLast), overlap <= messages.count,
+		   page.allSatisfy({ $0.msgKey != nil || $0.msgSeqno != nil }),
+		   tail.allSatisfy({ !knownIDs.contains($0.id) }),
+		   messages.suffix(overlap).elementsEqual(page.prefix(overlap), by: sameChatMessage) {
+			guard !tail.isEmpty else { return }
+			var previous = messages.last?.timestamp
+			for message in tail {
+				knownIDs.insert(message.id)
+				displayRows.append(DisplayRow(message: message, previousTimestamp: previous))
+				previous = message.timestamp
+			}
+			messages.append(contentsOf: tail)
+			rowsRevision &+= 1
+			return
+		}
+		publishMessagesIfChanged(mergingChatHistory(page, retaining: messages, preservingCurrentPayload: false))
+	}
+
 	private func publishMessagesIfChanged(_ next: [SessionMsgsResult.ChatMessage]) {
-		guard !chatMessagesEqual(messages, next) else { return }
+		guard !messages.elementsEqual(next, by: sameChatMessage) else { return }
+		rowsSeries = UUID()
+		knownIDs.removeAll(keepingCapacity: true)
 		messages = next
 		var rows: [DisplayRow] = []
 		rows.reserveCapacity(next.count)
 		var previousTimestamp: Int?
 		for message in next {
+			if message.msgKey != nil || message.msgSeqno != nil { knownIDs.insert(message.id) }
 			rows.append(DisplayRow(message: message, previousTimestamp: previousTimestamp))
 			previousTimestamp = message.timestamp
 		}
@@ -407,25 +433,10 @@ final class ChatViewModel {
 	}
 }
 
-private func chatMessagesEqual(
-	_ lhs: [SessionMsgsResult.ChatMessage],
-	_ rhs: [SessionMsgsResult.ChatMessage]
-) -> Bool {
-	guard lhs.count == rhs.count else { return false }
-	for index in lhs.indices {
-		let left = lhs[index]
-		let right = rhs[index]
-		guard left.id == right.id,
-			  left.msgSeqno == right.msgSeqno,
-			  left.msgStatus == right.msgStatus,
-			  left.msgType == right.msgType,
-			  left.timestamp == right.timestamp,
-			  left.senderUid == right.senderUid,
-			  left.content == right.content else {
-			return false
-		}
-	}
-	return true
+private func sameChatMessage(_ lhs: SessionMsgsResult.ChatMessage, _ rhs: SessionMsgsResult.ChatMessage) -> Bool {
+	lhs.msgKey == rhs.msgKey && lhs.msgSeqno == rhs.msgSeqno && lhs.msgStatus == rhs.msgStatus
+		&& lhs.msgType == rhs.msgType && lhs.timestamp == rhs.timestamp && lhs.senderUid == rhs.senderUid
+		&& lhs.receiverId == rhs.receiverId && lhs.content == rhs.content
 }
 
 private func uniqueChatMessages(_ messages: [SessionMsgsResult.ChatMessage]) -> [SessionMsgsResult.ChatMessage] {

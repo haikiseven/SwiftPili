@@ -52,6 +52,7 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
 	private(set) var linkContext: ContentLinkContext?
 	private var animateScroll = false
 	private var reduceTransparency = false
+	private let selectionBinder = ObservationBinder<ChatAccountSource?>()
 	private lazy var sidebarWidth = sidebar.view.widthAnchor.constraint(equalToConstant: 340)
 
 	init(page: MessageCenterPage = MessageCenterPage(), coordinator: AppCoordinator,
@@ -131,6 +132,16 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
 		observeSelection()
 	}
 
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		if selectionBinder.isSuspended { selectionBinder.resume(forceApply: true) }
+	}
+
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		selectionBinder.suspend()
+	}
+
 	func configure(context: ContentLinkContext?, ownsScope: Bool = false,
 				   animateScroll: Bool, reduceTransparency: Bool,
 				   onOpenNotification: @escaping (MessageNotificationRoute) -> Void) {
@@ -173,22 +184,22 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
 	}
 
 	private func observeSelection() {
-		guard !closed else { return }
-		let source = withObservationTracking {
-			_ = page.selection
-			return accountSource()
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observeSelection() }
-		}
-		if let previous = observedAccount, previous != source {
-			notificationNavigation.tearDown()
-			if drafts.account != source { page.model.clearPrivateContent() }
-			page.clearSelection()
-			if pushedRoute != nil { title = String(localized: "Messages") }
-		}
-		observedAccount = source
-		drafts.bind(to: source)
-		updateDetail()
+		selectionBinder.start(initiallySuspended: selectionBinder.isSuspended, derive: { [weak self] in
+			guard let self, !self.closed else { return nil }
+			_ = self.page.selection
+			return self.accountSource()
+		}, apply: { [weak self] source, _ in
+			guard let self, !self.closed, let source else { return }
+			if let previous = self.observedAccount, previous != source {
+				self.notificationNavigation.tearDown()
+				if self.drafts.account != source { self.page.model.clearPrivateContent() }
+				self.page.clearSelection()
+				if self.pushedRoute != nil { self.title = String(localized: "Messages") }
+			}
+			self.observedAccount = source
+			self.drafts.bind(to: source)
+			self.updateDetail()
+		})
 	}
 
 	func expandNotification(_ tab: MessageTab, from source: MessageNotificationTableViewController) {
@@ -294,21 +305,30 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
 			page.clearSelection()
 		}, for: .touchUpInside)
 		let header = UIView()
-		for item in [back, button] {
+		let separator = UIView()
+		separator.backgroundColor = AppDivider.subtle.color
+		for item in [back, button, separator] {
 			item.translatesAutoresizingMaskIntoConstraints = false
 			header.addSubview(item)
 		}
+		let centerX = button.centerXAnchor.constraint(equalTo: header.centerXAnchor)
+		centerX.priority = .defaultHigh
 		NSLayoutConstraint.activate([
 			back.leadingAnchor.constraint(equalTo: header.leadingAnchor),
 			back.widthAnchor.constraint(equalToConstant: 44),
 			back.topAnchor.constraint(equalTo: header.topAnchor),
 			back.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-			button.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+			centerX,
 			button.leadingAnchor.constraint(greaterThanOrEqualTo: back.trailingAnchor),
+			button.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor, constant: -16),
 			button.topAnchor.constraint(equalTo: header.topAnchor),
 			button.bottomAnchor.constraint(equalTo: header.bottomAnchor),
 			button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 			button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+			separator.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+			separator.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+			separator.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+			AppDivider.constraint(for: separator),
 		])
 		backToList = back
 		return header
@@ -351,6 +371,7 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
 	func tearDown() {
 		guard !closed else { return }
 		closed = true
+		selectionBinder.stop()
 		if pushedRoute != nil, let chat = detail as? ChatPageController {
 			origin?.saveDraft(from: chat)
 		}

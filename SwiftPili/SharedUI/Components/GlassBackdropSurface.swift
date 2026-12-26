@@ -140,3 +140,105 @@ final class GlassBackdropSurface: UIView {
 		syncEffectGeometry(force: false)
 	}
 }
+
+/// Circular glass button backed by `GlassBackdropSurface` + `.plain()` configuration.
+/// Avoids iOS 26 `UIButton.Configuration.glass()`'s heavy button-to-UIMenu procedural morph hitch
+/// while keeping the native `UIGlassEffect` look and deferring menu rewrites until dismissal completes.
+@MainActor
+final class GlassCircleButton: UIButton {
+	private let backdrop = GlassBackdropSurface()
+	private(set) var isMenuPresented = false
+	private var pendingMenuUpdate: (() -> Void)?
+
+	var showsBackdrop = true {
+		didSet {
+			guard oldValue != showsBackdrop else { return }
+			backdrop.isHidden = !showsBackdrop
+			if showsBackdrop { backdrop.syncFrame(to: bounds) }
+		}
+	}
+
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		insertSubview(backdrop, at: 0)
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+	func applyGlass(
+		symbolName: String?,
+		tint: UIColor,
+		reduceTransparency: Bool,
+		loading: Bool = false
+	) {
+		backdrop.isHidden = !showsBackdrop
+		if showsBackdrop {
+			backdrop.apply(.init(
+				shape: .capsule,
+				interactive: false,
+				reduceTransparency: reduceTransparency,
+				fallbackBlur: .systemUltraThinMaterial,
+				reducedBackground: .secondarySystemGroupedBackground
+			))
+		}
+		var config = UIButton.Configuration.plain()
+		config.contentInsets = .zero
+		config.baseForegroundColor = tint
+		config.showsActivityIndicator = loading
+		config.image = loading ? nil : symbolName.flatMap { UIImage(systemName: $0) }
+		config.preferredSymbolConfigurationForImage = .init(
+			pointSize: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize,
+			weight: .semibold
+		)
+		configuration = config
+	}
+
+	func applyOrDeferMenuUpdate(_ update: @escaping () -> Void) {
+		if isMenuPresented {
+			pendingMenuUpdate = update
+		} else {
+			pendingMenuUpdate = nil
+			update()
+		}
+	}
+
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		if subviews.first !== backdrop {
+			sendSubviewToBack(backdrop)
+		}
+		if showsBackdrop {
+			backdrop.syncFrame(to: bounds)
+		}
+	}
+
+	override func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		willDisplayMenuFor configuration: UIContextMenuConfiguration,
+		animator: (any UIContextMenuInteractionAnimating)?
+	) {
+		super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+		isMenuPresented = true
+	}
+
+	override func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		willEndFor configuration: UIContextMenuConfiguration,
+		animator: (any UIContextMenuInteractionAnimating)?
+	) {
+		super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+		let finish: @MainActor () -> Void = { [weak self] in
+			guard let self else { return }
+			self.isMenuPresented = false
+			let pending = self.pendingMenuUpdate
+			self.pendingMenuUpdate = nil
+			pending?()
+		}
+		if let animator {
+			animator.addCompletion { Task { @MainActor in finish() } }
+		} else {
+			finish()
+		}
+	}
+}

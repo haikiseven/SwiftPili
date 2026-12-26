@@ -91,9 +91,13 @@ extension SettingsCategoryController {
 
 	func playbackSections() -> [SettingsFormSection] {
 		typealias Prefs = PlayerPlaybackPreferences
+		let currentOrder = PlayerViewModel.existingShared?.playbackOrder ?? Prefs.playbackOrder
 		let behavior = SettingsFormSection(String(localized: "Playback Behavior"), [
 			.menu(String(localized: "When Playback Ends"), "repeat", values: PlaybackOrder.allCases,
-				  selected: PlayerViewModel.shared.playbackOrder, label: \.label) { PlayerViewModel.shared.playbackOrder = $0 },
+				  selected: currentOrder, label: \.label) { next in
+				Prefs.playbackOrder = next
+				PlayerViewModel.existingShared?.playbackOrder = next
+			},
 			.menu(String(localized: "Portrait Video Mode"), "rectangle.portrait.arrowtriangle.2.outward",
 				  values: PortraitVideoPresentationMode.allCases, selected: Prefs.portraitVideoMode, label: \.label) {
 				Prefs.portraitVideoMode = $0
@@ -131,9 +135,9 @@ extension SettingsCategoryController {
 								   label: \.label) { Prefs.speedCapsulePersistence = $0 })
 		}
 		interface.append(.init(String(localized: "AI Video Summary"), "sparkles", .toggle(Prefs.aiVideoSummaryEnabled) { Prefs.aiVideoSummaryEnabled = $0 }))
-		return [qualitySection(videoOnly: false), behavior, playbackSpeedSection(), background,
-				.init(String(localized: "Player Interface"), interface), practiceSection(), playbackMemorySection(),
-				watchTimeSection(), liveReplaySection(), gestureSection()]
+		return [behavior, playbackSpeedSection(), background,
+				.init(String(localized: "Player Interface"), interface), gestureSection(),
+				playbackMemorySection(), practiceSection(), liveReplaySection(), watchTimeSection()]
 	}
 
 	func gestureSection(defaults: UserDefaults = .standard) -> SettingsFormSection {

@@ -4,10 +4,7 @@ extension SettingsCategoryController {
 	func appearanceSections() -> [SettingsFormSection] {
 		let defaults = UserDefaults.standard
 		let theme = AccentStore.shared.theme
-		let appearance = SettingsFormSection(
-			String(localized: "Theme & Appearance"),
-			footer: String(localized: "Full-Screen Swipe Back applies to standard navigation transitions. Zoom transition keeps leading-edge swipe."),
-			[
+		let appearance = SettingsFormSection(String(localized: "Theme & Appearance"), [
 			.menu(String(localized: "Appearance Mode"), "circle.lefthalf.filled", values: AppearanceMode.allCases,
 				  selected: SettingsHubSummary().appearanceMode, label: SettingsHubSummary.appearanceLabel) {
 				defaults.set($0.rawValue, forKey: AppearanceMode.storageKey)
@@ -15,16 +12,29 @@ extension SettingsCategoryController {
 			.init(String(localized: "Color"), "paintpalette",
 				  value: theme.map { String(localized: String.LocalizationValue($0.rawValue)) } ?? String(localized: "System (accent)"),
 				  .link(.colors)),
-			.menu(String(localized: "Detail Page Transition"), "rectangle.portrait.and.arrow.right",
-				  values: DetailTransitionStyle.allCases, selected: DetailTransitionStyle.current, label: \.label) {
-				DetailTransitionStyle.current = $0
-			},
-			.preference(String(localized: "Full-Screen Swipe Back"), "hand.draw",
-						key: PlayerPlaybackPreferences.fullScreenSwipeBackEnabledKey, fallback: false),
 			.init(String(localized: "Ambient Mode"), "sun.haze", .toggle(experiments.ambientModeEnabled) { [experiments] in
 				_ = experiments.setAmbientModeEnabled($0)
 			}),
 		])
+		let haptics = PlayerHapticsManager.shared
+		let navigation = SettingsFormSection(
+			String(localized: "Navigation & Haptics"),
+			footer: String(localized: "Full-Screen Swipe Back applies to standard navigation transitions. Zoom transition keeps leading-edge swipe."),
+			[
+				.menu(String(localized: "Detail Page Transition"), "rectangle.portrait.and.arrow.right",
+					  values: DetailTransitionStyle.allCases, selected: DetailTransitionStyle.current, label: \.label) {
+					DetailTransitionStyle.current = $0
+				},
+				.preference(String(localized: "Full-Screen Swipe Back"), "hand.draw",
+							key: PlayerPlaybackPreferences.fullScreenSwipeBackEnabledKey, fallback: false),
+				.init(String(localized: "Haptic Feedback"), "iphone.radiowaves.left.and.right",
+					  .toggle(haptics.interactionHapticsEnabled) {
+					PlayerPlaybackPreferences.interactionHapticsEnabled = $0
+					haptics.interactionHapticsEnabled = $0
+					if let player = PlayerViewModel.existingShared { haptics.syncPlaybackState(player: player) }
+				}),
+			]
+		)
 		let layout = HomeLayoutMode(rawValue: defaults.string(forKey: HomeLayoutMode.storageKey) ?? "") ?? .grid
 		var feed: [SettingsFormRow] = [
 			.menu(String(localized: "Homepage Layout"), "square.grid.2x2", values: HomeLayoutMode.allCases, selected: layout,
@@ -69,7 +79,7 @@ extension SettingsCategoryController {
 			},
 			.preference(String(localized: "Include Intro on Share Card"), "text.alignleft", key: "share_card_includes_desc", fallback: true),
 		])
-		return [appearance, .init(String(localized: "Feed & Layout"), feed), share]
+		return [appearance, .init(String(localized: "Feed & Layout"), feed), navigation, share]
 	}
 }
 
@@ -412,9 +422,12 @@ private final class DuoCoverPlayerPreviewView: UIControl {
 		screen.layer.cornerCurve = .continuous
 		screen.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
 		screen.layer.borderWidth = 1.5
-		screen.layer.borderColor = UIColor.separator.cgColor
+		screen.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
 		screen.clipsToBounds = true
 		addSubview(screen)
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+			view.screen.layer.borderColor = UIColor.separator.resolvedColor(with: view.traitCollection).cgColor
+		}
 
 		ambient.colors = [
 			UIColor.biliAccent.withAlphaComponent(0.24).cgColor,

@@ -515,7 +515,7 @@ struct LiveRoomStandardControllerTests {
 		let table = try #require(controller.chat.children.first as? LiveChatTableViewController)
 		let field = controller.input.field
 		#expect(!controller.spinner.isAnimating && controller.chat.parent === controller)
-		#expect(controller.panel.layer.cornerRadius == 0 && !controller.header.divider.isHidden)
+		#expect(controller.panel.layer.cornerRadius == 0 && controller.header.divider.isHidden)
 		#expect(controller.input.frame.maxY == 600)
 		bind(controller, model: model, draft: draft, session: session, wide: true, event: { events.append($0) })
 		#expect(controller.chat.children.first === table && controller.input.field === field)
@@ -532,6 +532,36 @@ struct LiveRoomStandardControllerTests {
 		bind(controller, model: model, draft: draft, session: session, offline: true, event: { events.append($0) })
 		#expect(controller.chat.view.isHidden && controller.input.isHidden && !controller.header.isHidden)
 		#expect(events == ["profile:42", "submit"])
+	}
+
+	@Test func wideStageReservesHeaderHeightBeforeRoomInfoLoadsAndCachesRoomGeometry() {
+		let size = CGSize(width: 1180, height: 820)
+		let beforeInfo = LiveRoomWideStageLayout.metrics(
+			in: size,
+			hasRoomInfo: false,
+			standardHeaderHeight: 56,
+			streamIsPortraitContent: false,
+			isRoomOffline: false
+		)
+		let afterInfo = LiveRoomWideStageLayout.metrics(
+			in: size,
+			hasRoomInfo: true,
+			standardHeaderHeight: 96,
+			streamIsPortraitContent: false,
+			isRoomOffline: false
+		)
+		#expect(abs(beforeInfo.playerSize.width - afterInfo.playerSize.width) < 1)
+		#expect(abs(beforeInfo.playerSize.height - afterInfo.playerSize.height) < 1)
+
+		let cache = LiveRoomGeometryCache.shared
+		cache.clear()
+		defer { cache.clear() }
+		cache.record(roomID: 990011, isPortrait: true, aspectRatio: 9.0 / 16.0)
+		let model = LiveRoomViewModel()
+		model.seedCachedGeometry(roomID: 990011)
+		#expect(model.isPortraitHint == true)
+		#expect(model.hasResolvedInitialOrientation == true)
+		#expect(abs((model.cachedAspectRatio ?? 0) - (9.0 / 16.0)) < 0.01)
 	}
 
 	@Test func replacingSessionCancelsOldMeasurementsAndUnbindDisconnectsActions() async throws {

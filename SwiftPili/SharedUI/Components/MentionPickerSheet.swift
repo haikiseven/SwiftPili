@@ -13,6 +13,7 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
 
 	var isCurrent: (() -> Bool)?
 	var onPick: ((String) -> Void)?
+	var onPickUser: ((FollowingResult.FollowingItem) -> Void)?
 	var onClose: (() -> Void)?
 	var onLayoutChange: (() -> Void)?
 
@@ -447,7 +448,9 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
 	func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
 		tableView.deselectRow(at: indexPath, animated: true)
 		guard lifetimeIsCurrent, followings.indices.contains(indexPath.row) else { return }
-		onPick?(followings[indexPath.row].uname)
+		let user = followings[indexPath.row]
+		onPick?(user.uname)
+		onPickUser?(user)
 	}
 }
 
@@ -575,9 +578,9 @@ private final class MentionTrayUserCell: UITableViewCell {
 				with: url,
 				options: [
 					.processor(DownsamplingImageProcessor(size: CGSize(width: 34, height: 34))),
+					.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 					.scaleFactor(scale),
 					.onlyLoadFirstFrame,
-					.backgroundDecode,
 				]
 			)
 		}

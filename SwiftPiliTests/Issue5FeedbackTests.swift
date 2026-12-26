@@ -344,24 +344,25 @@ struct Issue5FeedbackTests {
 
 	// MARK: - 6. Duo Cover Polish: Live Tags, 2-Mode Layout, Side Rail, Bezel & Adaptive Status Bar
 
-	@Test func liveListHeaderAppliesNonZeroEdgeMaskAfterLayout() {
-		let header = LiveListHeader(frame: CGRect(x: 0, y: 0, width: 420, height: 60))
-		header.configure(section: .recommended, areas: [], loggedIn: true)
-		header.layoutIfNeeded()
-
-		func findMaskLayer(in view: UIView) -> CAGradientLayer? {
-			if let gradient = view.layer.mask as? CAGradientLayer { return gradient }
-			for child in view.subviews {
-				if let found = findMaskLayer(in: child) { return found }
-			}
-			return nil
+	@Test func liveListHeaderFadesOnlyTheTrailingEdgeWithoutMaskingTheTabStrip() throws {
+		for rtl in [false, true] {
+			let header = LiveListHeader(frame: CGRect(x: 0, y: 0, width: 420, height: 60))
+			header.configure(section: .recommended, areas: [], loggedIn: true)
+			let primary = try #require(header.arrangedSubviews.first as? UIStackView)
+			let tabs = try #require(primary.arrangedSubviews.first)
+			tabs.semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
+			header.layoutIfNeeded()
+			let fade = try #require(tabs.layer.sublayers?.last as? CAGradientLayer)
+			#expect(tabs.layer.mask == nil && !fade.isHidden)
+			#expect(tabs.bounds.width > 100 && fade.frame.height >= 40)
+			#expect(fade.frame.width == 20 && fade.frame.height == tabs.bounds.height)
+			#expect(rtl ? fade.frame.minX == 0 : fade.frame.maxX == tabs.bounds.maxX)
+			let colors = try #require(fade.colors as? [CGColor])
+			#expect(colors.map(\.alpha) == (rtl ? [1, 0] : [0, 1]))
+			header.configure(section: .recommended, areas: [], loggedIn: true, showsInlineAreas: false)
+			header.layoutIfNeeded()
+			#expect(fade.isHidden)
 		}
-
-		let mask = findMaskLayer(in: header)
-		#expect(mask != nil)
-		#expect((mask?.frame.width ?? 0) > 100)
-		#expect((mask?.frame.height ?? 0) >= 40)
-		#expect((mask?.colors?.count ?? 0) == 3)
 	}
 
 	@Test func duoCoverModePreferenceMapsTwoModesAndAdaptiveStatusBarDefaultsOn() {

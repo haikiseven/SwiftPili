@@ -439,11 +439,11 @@ private final class DynamicsRailActionButton: UIButton {
 	}
 
 	private func applyBorderColors() {
-		let accent = UIColor.biliAccent
+		let accent = UIColor.biliAccent.resolvedColor(with: traitCollection)
 		ringView.layer.borderColor = accent.cgColor
 		circleView.layer.borderColor = isSelectedState
 			? UIColor.clear.cgColor
-			: UIColor.label.withAlphaComponent(0.10).cgColor
+			: UIColor.label.withAlphaComponent(0.10).resolvedColor(with: traitCollection).cgColor
 	}
 
 	func configure(isSelected: Bool, animated: Bool) {
@@ -920,7 +920,7 @@ private final class DynamicsFollowingPersonCell: UICollectionViewCell {
 		unreadDot.backgroundColor = .biliAccent
 		unreadDot.layer.cornerRadius = 5
 		unreadDot.layer.borderWidth = 2
-		unreadDot.layer.borderColor = UIColor.systemBackground.cgColor
+		unreadDot.layer.borderColor = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
 		unreadDot.translatesAutoresizingMaskIntoConstraints = false
 		avatarBox.addSubview(unreadDot)
 
@@ -1002,17 +1002,17 @@ private final class DynamicsFollowingPersonCell: UICollectionViewCell {
 		let accent = UIColor.biliAccent
 		if isSelectedState {
 			ringView.isHidden = false
-			ringView.layer.borderColor = accent.cgColor
+			ringView.layer.borderColor = accent.resolvedColor(with: traitCollection).cgColor
 			ringView.layer.borderWidth = 2
 		} else if hasUpdateState {
 			ringView.isHidden = false
-			ringView.layer.borderColor = accent.withAlphaComponent(0.45).cgColor
+			ringView.layer.borderColor = accent.withAlphaComponent(0.45).resolvedColor(with: traitCollection).cgColor
 			ringView.layer.borderWidth = 1.5
 		} else {
 			ringView.isHidden = true
 		}
 		unreadDot.backgroundColor = accent
-		unreadDot.layer.borderColor = UIColor.systemBackground.cgColor
+		unreadDot.layer.borderColor = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
 	}
 
 	func configure(

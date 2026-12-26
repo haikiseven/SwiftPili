@@ -12,14 +12,13 @@ struct SettingsCatalogAndTaxonomyTests {
 			.deletingLastPathComponent()
 	}
 
-	@Test("Seven canonical settings categories exist with complete metadata and coverage")
+	@Test("Six canonical settings categories exist with complete metadata and coverage")
 	func categoryTaxonomyCompleteness() {
-		#expect(SettingsCategory.allCases.count == 7)
+		#expect(SettingsCategory.allCases.count == 6)
 		#expect(SettingsCategory.allCases == [
 			.appearanceLayout,
 			.playbackBehavior,
-			.overlaysHub,
-			.avHaptics,
+			.mediaAudio,
 			.communityPrivacy,
 			.networkStorage,
 			.diagnosticsAbout,
@@ -78,9 +77,11 @@ struct SettingsCatalogAndTaxonomyTests {
 		let expectations: [(query: String, category: SettingsCategory, entryID: String?)] = [
 			("GIF", .appearanceLayout, "appearance.shareCardStyle"),
 			("海报", .appearanceLayout, "appearance.shareCardStyle"),
-			("震动", .avHaptics, "av.hapticFeedback"),
-			("超分", .avHaptics, "av.videoEnhancement"),
-			("补帧", .avHaptics, "av.videoEnhancement"),
+			("震动", .appearanceLayout, "av.hapticFeedback"),
+			("动感震动", .mediaAudio, "av.dynamicHaptics"),
+			("音量增强", .mediaAudio, "av.volumeBoost"),
+			("超分", .mediaAudio, "av.videoEnhancement"),
+			("补帧", .mediaAudio, "av.videoEnhancement"),
 			("CDN", .networkStorage, "network.cdn"),
 			("多线程加速", .networkStorage, "network.multiConnectionPreset"),
 			("激进", .networkStorage, "network.multiConnectionPreset"),
@@ -94,12 +95,12 @@ struct SettingsCatalogAndTaxonomyTests {
 			("reverse playback", .playbackBehavior, "playback.reverse"),
 			("HTTP/2", .diagnosticsAbout, "diagnostics.experiments"),
 			("http2", .diagnosticsAbout, "diagnostics.experiments"),
-			("硬解", .networkStorage, "network.hardwareDecode"),
-			("编码", .networkStorage, "network.preferredCodec"),
+			("硬解", .mediaAudio, "network.hardwareDecode"),
+			("编码", .mediaAudio, "network.preferredCodec"),
 			("缓存", .networkStorage, "network.cachedData"),
-			("弹幕", .overlaysHub, "overlays.danmaku"),
-			("字幕", .overlaysHub, "overlays.subtitles"),
-			("空降", .overlaysHub, "overlays.sponsorBlock"),
+			("弹幕", .playbackBehavior, "overlays.danmaku"),
+			("字幕", .playbackBehavior, "overlays.subtitles"),
+			("空降", .playbackBehavior, "overlays.sponsorBlock"),
 		]
 
 		for expectation in expectations {

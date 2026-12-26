@@ -51,6 +51,8 @@ enum PlayerMoreTopAction: String, CaseIterable, Identifiable, Equatable, Hashabl
 
 enum PlayerMorePlaybackItem: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
 	case playbackSpeed
+	case playbackOrder
+	case audioBoost
 	case resolution
 	case subtitles
 	case chapters
@@ -123,6 +125,10 @@ enum PlayerMoreSheetPolicy {
 		if context.mode.supportsPlaybackRate {
 			items.append(.playbackSpeed)
 		}
+		if context.mode != .live {
+			items.append(.playbackOrder)
+		}
+		items.append(.audioBoost)
 		if context.isPortraitFullscreen,
 		   context.mode.usesOnlineVODServices,
 		   context.hasAvailableQualities {
@@ -473,6 +479,12 @@ enum PlayerMoreUIMenuBuilder {
 		case .playbackSpeed:
 			return speedMenu(player: player, actionAdmission: actionAdmission)
 
+		case .playbackOrder:
+			return playbackOrderMenu(player: player, actionAdmission: actionAdmission)
+
+		case .audioBoost:
+			return audioBoostMenu(player: player, actionAdmission: actionAdmission)
+
 		case .resolution:
 			return resolutionMenu(player: player, actionAdmission: actionAdmission)
 
@@ -658,6 +670,49 @@ enum PlayerMoreUIMenuBuilder {
 			image: UIImage(systemName: "speedometer"),
 			options: .singleSelection,
 			children: elements
+		)
+	}
+
+	static func playbackOrderMenu(player: PlayerViewModel,
+								  actionAdmission: @escaping @MainActor () -> Bool) -> UIMenu {
+		let current = player.playbackOrder
+		let children = PlaybackOrder.allCases.map { order in
+			UIAction(
+				title: order.label,
+				image: UIImage(systemName: order.icon),
+				state: order == current ? .on : .off
+			) { _ in
+				guard actionAdmission(), player.mode != .live else { return }
+				player.playbackOrder = order
+			}
+		}
+		return UIMenu(
+			title: String(localized: "When Playback Ends"),
+			subtitle: current.label,
+			image: UIImage(systemName: current.icon),
+			options: .singleSelection,
+			children: children
+		)
+	}
+
+	static func audioBoostMenu(player: PlayerViewModel,
+							   actionAdmission: @escaping @MainActor () -> Bool) -> UIMenu {
+		let current = player.audioBoost
+		let children = PlayerAudioBoost.allCases.map { level in
+			UIAction(
+				title: level.label,
+				state: level == current ? .on : .off
+			) { _ in
+				guard actionAdmission() else { return }
+				player.audioBoost = level
+			}
+		}
+		return UIMenu(
+			title: String(localized: "Volume Boost"),
+			subtitle: current.label,
+			image: UIImage(systemName: current.isBoosted ? "speaker.wave.3.fill" : "speaker.wave.2"),
+			options: .singleSelection,
+			children: children
 		)
 	}
 

@@ -8,8 +8,13 @@ final class LiveRoomPillSurface: UIView {
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
-		backdrop.clipsToBounds = true
 		backdrop.isUserInteractionEnabled = false
+		if #available(iOS 26.0, *) {
+			backdrop.cornerConfiguration = .capsule()
+			backdrop.clipsToBounds = false
+		} else {
+			backdrop.clipsToBounds = true
+		}
 		addSubview(backdrop)
 	}
 
@@ -24,12 +29,15 @@ final class LiveRoomPillSurface: UIView {
 		backdrop.backgroundColor = nil
 		if !glass || reduceTransparency {
 			backdrop.effect = nil
+			backdrop.clipsToBounds = true
 			backdrop.backgroundColor = glass ? .secondarySystemGroupedBackground : .tertiarySystemFill
 		} else if #available(iOS 26, *) {
 			let effect = UIGlassEffect(style: .regular)
 			effect.isInteractive = interactive
+			backdrop.clipsToBounds = false
 			backdrop.effect = effect
 		} else {
+			backdrop.clipsToBounds = true
 			backdrop.effect = UIBlurEffect(style: .regular)
 			layer.shadowOpacity = 0.14
 			layer.shadowRadius = 12
@@ -39,9 +47,17 @@ final class LiveRoomPillSurface: UIView {
 
 	override func layoutSubviews() {
 		super.layoutSubviews()
-		backdrop.frame = bounds
-		backdrop.layer.cornerRadius = bounds.height / 2
-		layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).cgPath
+		UIView.performWithoutAnimation {
+			if backdrop.frame != bounds {
+				backdrop.frame = bounds
+			}
+			if #unavailable(iOS 26.0) {
+				backdrop.layer.cornerRadius = bounds.height / 2
+			}
+			if layer.shadowOpacity > 0 {
+				layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).cgPath
+			}
+		}
 	}
 }
 

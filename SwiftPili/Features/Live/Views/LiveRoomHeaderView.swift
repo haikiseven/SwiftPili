@@ -97,6 +97,23 @@ final class LiveRoomHeaderView: UIView {
 			guard let self, uid > 0, follow.isEnabled, !follow.isHidden else { return }
 			actions?.follow(uid)
 		}, for: .touchUpInside)
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (view: LiveRoomHeaderView, _) in
+			view.applyTitleFont()
+			view.invalidateIntrinsicContentSize()
+			view.setNeedsLayout()
+		}
+	}
+
+	private func applyTitleFont() {
+		let immersive = mode.immersive
+		let wide = mode.wide
+		title.font = immersive ? LiveRoomTypography.font(.caption1, weight: .medium)
+			: UIKitFeedFont.font(for: wide ? .screenTitle : .sectionTitle, weight: .semibold, traitCollection: traitCollection)
 	}
 
 	@available(*, unavailable)
@@ -113,12 +130,11 @@ final class LiveRoomHeaderView: UIView {
 		follow.configure(following: uid > 0 ? following : nil, busy: busy, immersive: immersive, accent: accent)
 		back.isHidden = !immersive
 		pill.isHidden = !immersive
-		divider.isHidden = immersive || wide
+		divider.isHidden = true
 		title.text = info.title
 		title.isHidden = immersive && info.title.isEmpty
 		title.numberOfLines = immersive ? 1 : 2
-		title.font = immersive ? LiveRoomTypography.font(.caption1, weight: .medium)
-			: UIKitFeedFont.font(for: wide ? .screenTitle : .sectionTitle, weight: .semibold, traitCollection: traitCollection)
+		applyTitleFont()
 		title.textColor = immersive ? .white.withAlphaComponent(0.90) : .label
 		title.layer.shadowOpacity = immersive ? 0.65 : 0
 		title.layer.shadowRadius = 2

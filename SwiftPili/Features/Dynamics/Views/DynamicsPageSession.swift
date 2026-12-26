@@ -108,7 +108,7 @@ final class DynamicsPageSession {
 		self.page = page
 		self.account = account
 		self.coordinator = coordinator
-		if PerformanceFixture.isEnabled { model.items = PerformanceFixture.makeDynamicsItems(count: 80) }
+		if PerformanceFixture.isEnabled { model.replaceFeed(with: PerformanceFixture.makeDynamicsItems(count: 80)) }
 	}
 
 	func start() {

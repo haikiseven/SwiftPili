@@ -356,10 +356,67 @@ enum LiveNowPlayingPublicationPolicy {
 }
 
 @MainActor
+final class LiveRoomGeometryCache {
+	struct Entry: Codable, Equatable {
+		let isPortrait: Bool
+		let aspectRatio: Double?
+		let updatedAt: TimeInterval
+	}
+
+	static let shared = LiveRoomGeometryCache()
+	private static let storageKey = "live_room_geometry_cache_v1"
+	private static let maxEntries = 64
+
+	private var entries: [Int: Entry] = [:]
+	private var loaded = false
+
+	private func loadIfNeeded() {
+		guard !loaded else { return }
+		loaded = true
+		guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
+			  let decoded = try? JSONDecoder().decode([Int: Entry].self, from: data) else { return }
+		entries = decoded
+	}
+
+	func entry(for roomID: Int) -> Entry? {
+		guard roomID > 0 else { return nil }
+		loadIfNeeded()
+		return entries[roomID]
+	}
+
+	func record(roomID: Int, isPortrait: Bool, aspectRatio: CGFloat? = nil) {
+		guard roomID > 0 else { return }
+		loadIfNeeded()
+		let normalizedAspect = DetailPlayerGeometry.normalizedAspect(aspectRatio).map(Double.init)
+		let existing = entries[roomID]
+		let resolvedAspect = normalizedAspect ?? (existing?.isPortrait == isPortrait ? existing?.aspectRatio : nil)
+		if let existing, existing.isPortrait == isPortrait, existing.aspectRatio == resolvedAspect {
+			return
+		}
+		entries[roomID] = Entry(isPortrait: isPortrait, aspectRatio: resolvedAspect, updatedAt: Date().timeIntervalSince1970)
+		if entries.count > Self.maxEntries {
+			let sorted = entries.sorted { $0.value.updatedAt > $1.value.updatedAt }
+			entries = Dictionary(uniqueKeysWithValues: sorted.prefix(Self.maxEntries).map { ($0.key, $0.value) })
+		}
+		if let data = try? JSONEncoder().encode(entries) {
+			UserDefaults.standard.set(data, forKey: Self.storageKey)
+		}
+	}
+
+	func clear() {
+		loaded = true
+		entries.removeAll()
+		UserDefaults.standard.removeObject(forKey: Self.storageKey)
+	}
+}
+
+@MainActor
 @Observable
 final class LiveRoomViewModel {
 	var roomInfo: LiveRoomInfo?
 	var isPortraitHint: Bool?
+	var cachedAspectRatio: CGFloat?
+	var hasResolvedInitialOrientation = false
 	var playbackState: LiveRoomPlaybackState?
 	var streamUnavailable: LiveRoomStatusPolicy.Refusal?
 	var isLoading = false
@@ -413,7 +470,9 @@ final class LiveRoomViewModel {
 			}
 			return
 		}
-		if roomInfo?.roomId != roomID, committedRoomID != roomID { isPortraitHint = nil }
+		if roomInfo?.roomId != roomID, committedRoomID != roomID {
+			seedCachedGeometry(roomID: roomID)
+		}
 		loadRequestSerial &+= 1
 		let requestSerial = loadRequestSerial
 		PlayerLog.log("[LiveRoomVM] loading roomID=\(roomID)")
@@ -439,7 +498,11 @@ final class LiveRoomViewModel {
 		do {
 			let playInfo = try await LiveAPI.getPlayInfo(roomID: roomID, quality: currentQuality)
 			try requireCurrentLoad(requestSerial, requestAdmission: requestAdmission)
-			if let isPortrait = playInfo.isPortrait { isPortraitHint = isPortrait }
+			if let isPortrait = playInfo.isPortrait {
+				isPortraitHint = isPortrait
+				LiveRoomGeometryCache.shared.record(roomID: roomID, isPortrait: isPortrait)
+			}
+			hasResolvedInitialOrientation = true
 			let preloadedCurrentQn = updateQualities(from: playInfo)
 			let decision = LiveRoomStatusPolicy.decide(
 				liveStatus: playInfo.liveStatus,
@@ -493,6 +556,7 @@ final class LiveRoomViewModel {
 		} catch {
 			guard admitsLoad(requestSerial, requestAdmission: requestAdmission),
 				  !BiliAPIRetryPolicy.isCancellation(error) else { return }
+			hasResolvedInitialOrientation = true
 			self.error = error.localizedDescription
 			PlayerLog.log("[LiveRoomVM] play info failed: \(error)")
 		}
@@ -514,8 +578,22 @@ final class LiveRoomViewModel {
 		}
 	}
 
+	func seedCachedGeometry(roomID: Int) {
+		if let cached = LiveRoomGeometryCache.shared.entry(for: roomID) {
+			isPortraitHint = cached.isPortrait
+			cachedAspectRatio = cached.aspectRatio.map { CGFloat($0) }
+			hasResolvedInitialOrientation = true
+		} else {
+			isPortraitHint = nil
+			cachedAspectRatio = nil
+			hasResolvedInitialOrientation = false
+		}
+	}
+
 	private func publishRoomInfo(_ room: LiveRoomInfo, publicationLease: PlayerOwnerLease?) {
 		isPortraitHint = room.isPortrait
+		hasResolvedInitialOrientation = true
+		LiveRoomGeometryCache.shared.record(roomID: room.roomId, isPortrait: room.isPortrait)
 		roomInfo = room
 		PlayerLog.log("[LiveRoomVM] room info loaded: \(room.title)")
 		guard publicationLease != nil else { return }

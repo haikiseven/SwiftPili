@@ -5,7 +5,7 @@ import UIKit
 @MainActor
 @Suite("Native settings categories", .serialized)
 struct SettingsCategoryPageTests {
-	@Test("All seven sections render native controls, including dynamically gated rows")
+	@Test("All six settings categories render native controls, including dynamically gated rows")
 	func categoryCoverage() {
 		for category in SettingsCategory.allCases {
 			let page = SettingsCategoryController(screen: .category(category))
@@ -79,22 +79,20 @@ struct SettingsCategoryPageTests {
 		#expect(try toggle(2).isOn)
 	}
 
-	@Test("Quick quality opens the same two video pickers as playback settings")
+	@Test("Video & Audio quality rows open all four video and audio quality pickers")
 	func qualityNavigation() {
-		for screen in [SettingsScreen.quickQuality, .category(.playbackBehavior)] {
-			let page = SettingsCategoryController(screen: screen)
-			var destinations: [SettingsDetail] = []
-			page.onOpen = { destinations.append($0) }
-			page.loadViewIfNeeded()
-			for row in page.sections[0].rows.indices {
-				page.tableView(page.tableView, didSelectRowAt: .init(row: row, section: 0))
-			}
-			let expected: [QualityPreference] = screen == .quickQuality ? [.wifi, .cellular] : QualityPreference.allCases
-			#expect(destinations == expected.map(SettingsDetail.quality))
-			page.tearDown()
-			page.tableView(page.tableView, didSelectRowAt: .init(row: 0, section: 0))
-			#expect(destinations.count == expected.count)
+		let page = SettingsCategoryController(screen: .category(.mediaAudio))
+		var destinations: [SettingsDetail] = []
+		page.onOpen = { destinations.append($0) }
+		page.loadViewIfNeeded()
+		for row in page.sections[0].rows.indices {
+			page.tableView(page.tableView, didSelectRowAt: .init(row: row, section: 0))
 		}
+		let expected = QualityPreference.allCases
+		#expect(destinations == expected.map(SettingsDetail.quality))
+		page.tearDown()
+		page.tableView(page.tableView, didSelectRowAt: .init(row: 0, section: 0))
+		#expect(destinations.count == expected.count)
 	}
 
 	@Test("Pickers preserve player order, eligibility labels and audio tiers")
@@ -239,5 +237,64 @@ struct SettingsCategoryPageTests {
 		#expect(page.sections[0].rows[row].value == MultiConnectionPreset.standard.label)
 		presentation(id, false)
 		#expect(page.sections[0].rows[row].value == MultiConnectionPreset.gentle.label)
+	}
+
+	@Test("Flipping one toggle keeps sibling toggles and menus interactive")
+	func siblingTogglesAndMenusStayInteractiveAfterToggle() throws {
+		let defaults = UserDefaults.standard
+		let parallelKey = MultiConnectionFeatureGate.defaultsKey
+		let cellularKey = MultiConnectionFeatureGate.cellularDefaultsKey
+		let dlMultiKey = DownloadNetworkPolicy.multiConnectionSettingsKey
+		let presetKey = MultiConnectionPreset.defaultsKey
+		let saved = (
+			defaults.object(forKey: parallelKey),
+			defaults.object(forKey: cellularKey),
+			defaults.object(forKey: dlMultiKey),
+			defaults.object(forKey: presetKey)
+		)
+		defaults.set(true, forKey: parallelKey)
+		defaults.set(false, forKey: cellularKey)
+		defaults.set(true, forKey: dlMultiKey)
+		MultiConnectionPreset.standard.save()
+
+		let page = SettingsCategoryController(screen: .category(.networkStorage))
+		defer {
+			page.tearDown()
+			defaults.set(saved.0, forKey: parallelKey)
+			defaults.set(saved.1, forKey: cellularKey)
+			defaults.set(saved.2, forKey: dlMultiKey)
+			defaults.set(saved.3, forKey: presetKey)
+		}
+		page.loadViewIfNeeded()
+		let table = try #require(page.tableView)
+		table.frame = CGRect(x: 0, y: 0, width: 390, height: 1200)
+		table.layoutIfNeeded()
+
+		let cellularRow = try #require(page.sections[0].rows.firstIndex { $0.title == String(localized: "Use on Cellular") })
+		let dlMultiRow = try #require(page.sections[1].rows.firstIndex { $0.title == String(localized: "Multi-Connection Downloads") })
+		let presetRow = try #require(page.sections[0].rows.firstIndex { $0.title == String(localized: "Acceleration Level") })
+
+		let cellularCell = try #require(table.cellForRow(at: IndexPath(row: cellularRow, section: 0)))
+		let cellularSwitch = try #require(cellularCell.accessoryView as? UISwitch)
+		let dlMultiCell = try #require(table.cellForRow(at: IndexPath(row: dlMultiRow, section: 1)))
+		let dlMultiSwitch = try #require(dlMultiCell.accessoryView as? UISwitch)
+		let presetCell = try #require(table.cellForRow(at: IndexPath(row: presetRow, section: 0)) as? SettingsHubMenuCell)
+		let presetButton = try #require(presetCell.contentView.subviews.compactMap { $0 as? UIButton }.first)
+
+		// Flip first toggle.
+		cellularSwitch.isOn = true
+		cellularSwitch.sendActions(for: .valueChanged)
+		#expect(defaults.bool(forKey: cellularKey) == true)
+
+		// Sibling toggle must still work.
+		dlMultiSwitch.isOn = false
+		dlMultiSwitch.sendActions(for: .valueChanged)
+		#expect(defaults.bool(forKey: dlMultiKey) == false)
+
+		// Sibling menu must still work.
+		let actions = try #require(presetButton.menu?.children.compactMap { $0 as? UIAction })
+		let gentle = try #require(actions.first { $0.title == MultiConnectionPreset.gentle.label })
+		presetButton.sendAction(gentle)
+		#expect(MultiConnectionPreset.load() == .gentle)
 	}
 }

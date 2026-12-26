@@ -205,4 +205,38 @@ struct ComposeMomentTests {
 		#expect(session.photos.count == 1 && session.text == "keep")
 		#expect(makeSession().text == "keep")
 	}
+
+	@Test("Rich dynamic payload encodes @mentions with biz_id and composer toolbar exposes emote, mention and topic tools")
+	func mentionsAndToolbarTools() throws {
+		defer { defaults.removePersistentDomain(forName: suite) }
+		let json = DynamicAPI.buildCreateMomentDynReq(
+			text: "你好 @测试UP主 [doge] #话题#",
+			mentions: ["测试UP主": 123456]
+		)
+		let obj = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+		let content = try #require(obj["content"] as? [String: Any])
+		let nodes = try #require(content["contents"] as? [[String: Any]])
+		#expect(nodes.count == 3)
+		#expect((nodes[0]["type"] as? Int) == 1 && (nodes[0]["raw_text"] as? String) == "你好 ")
+		#expect((nodes[1]["type"] as? Int) == 2 && (nodes[1]["biz_id"] as? String) == "123456")
+		#expect((nodes[2]["type"] as? Int) == 1 && (nodes[2]["raw_text"] as? String) == "[doge] #话题#")
+
+		let session = makeSession()
+		let controller = ComposeMomentController(session: session, onPost: { _, _ in .cancelled }, onClose: {})
+		controller.loadViewIfNeeded()
+		func findButton(_ id: String, in view: UIView) -> UIButton? {
+			if let btn = view as? UIButton, btn.accessibilityIdentifier == id { return btn }
+			for child in view.subviews {
+				if let found = findButton(id, in: child) { return found }
+			}
+			return nil
+		}
+		_ = try #require(findButton("composeMoment.photo", in: controller.view))
+		_ = try #require(findButton("composeMoment.emote", in: controller.view))
+		_ = try #require(findButton("composeMoment.mention", in: controller.view))
+		let topic = try #require(findButton("composeMoment.topic", in: controller.view))
+		topic.sendActions(for: .touchUpInside)
+		#expect(controller.editor.text == "##")
+		#expect(controller.editor.selectedRange == NSRange(location: 1, length: 0))
+	}
 }

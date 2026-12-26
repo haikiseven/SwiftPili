@@ -64,6 +64,41 @@ enum PlaybackOrder: String, CaseIterable, Sendable {
 	}
 }
 
+enum PlayerAudioBoost: Int, CaseIterable, Sendable {
+	case normal = 100
+	case boost125 = 125
+	case boost150 = 150
+	case boost200 = 200
+
+	var multiplier: Float { Float(rawValue) / 100.0 }
+	var label: String { "\(rawValue)%" }
+	var isBoosted: Bool { self != .normal }
+}
+
+enum PlayerAudioBoostPersistence: String, CaseIterable, Sendable {
+	case perVideo
+	case remember
+
+	static let defaultsKey = "player_audio_boost_persistence"
+	static let rememberedLevelKey = "player_audio_boost_level"
+
+	var localizedTitle: String {
+		switch self {
+		case .perVideo: String(localized: "Current Video Only")
+		case .remember: String(localized: "Remember Across Videos")
+		}
+	}
+
+	static func load(from defaults: UserDefaults = .standard) -> Self {
+		defaults.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .perVideo
+	}
+
+	static func loadRememberedBoost(from defaults: UserDefaults = .standard) -> PlayerAudioBoost {
+		guard load(from: defaults) == .remember else { return .normal }
+		return PlayerAudioBoost(rawValue: defaults.integer(forKey: rememberedLevelKey)) ?? .normal
+	}
+}
+
 struct PlaybackStats: Equatable {
 	var codec = ""
 	var resolution = ""

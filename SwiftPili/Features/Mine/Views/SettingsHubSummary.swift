@@ -39,18 +39,20 @@ struct SettingsHubSummary {
 		switch category {
 		case .appearanceLayout: appearanceSummary
 		case .playbackBehavior: playbackSummary
-		case .overlaysHub: overlaysSummary
-		case .avHaptics: avHapticsSummary
+		case .mediaAudio: mediaAudioSummary
 		case .communityPrivacy: communitySummary
 		case .networkStorage: networkStorageSummary
 		case .diagnosticsAbout: diagnosticsAboutSummary
 		}
 	}
 
+	func overlaySummary(for shortcut: SettingsOverlayShortcut) -> String {
+		shortcut.summary
+	}
+
 	private var appearanceSummary: String {
 		let defaults = UserDefaults.standard
 		let homeLayoutRaw = defaults.string(forKey: HomeLayoutMode.storageKey) ?? ""
-		let shareCardStyleRaw = defaults.string(forKey: "share_card_style") ?? ""
 		let modeText = Self.appearanceLabel(appearanceMode)
 		let accentText: String = if let theme = AccentStore.shared.theme {
 			String(localized: String.LocalizationValue(theme.rawValue))
@@ -61,49 +63,35 @@ struct SettingsHubSummary {
 		case .grid: String(localized: "Grid")
 		case .list: String(localized: "List")
 		}
-		let shareStyleText: String = switch ShareCardStyle(rawValue: shareCardStyleRaw) ?? .ambientDark {
-		case .editorialLight: String(localized: "Light Card")
-		case .ambientDark: String(localized: "Dark Glow")
-		}
-		return SettingsSummaryFormatter.join([modeText, accentText, layoutText, shareStyleText])
+		return SettingsSummaryFormatter.join([modeText, accentText, layoutText])
 	}
 
 	private var playbackSummary: String {
 		let playbackOrder = PlayerViewModel.existingShared?.playbackOrder ?? PlayerPlaybackPreferences.playbackOrder
 		return SettingsSummaryFormatter.join([
-			"Wi-Fi \(Self.qualityLabel(for: PlayerPlaybackPreferences.wifiQuality))",
 			playbackOrder.label,
 			PlayerPlaybackPreferences.loadingDisplayMode.label,
 		])
 	}
 
-	private var overlaysSummary: String {
-		let onText = String(localized: "On")
-		let offText = String(localized: "Off")
-		let subtitleStatus = SubtitleStylePreferences.shared.hasAutoSubtitleBehaviorEnabled
-			? String(localized: "Auto") : String(localized: "Manual")
-		return SettingsSummaryFormatter.join([
-			"\(String(localized: "Danmaku")) \(DanmakuFeatureGate.isEnabled() ? onText : offText)",
-			"\(String(localized: "Subtitles")) \(subtitleStatus)",
-			"\(String(localized: "SponsorBlock")) \(SponsorBlockManager.shared.isEnabled ? onText : offText)",
-		])
-	}
-
-	private var avHapticsSummary: String {
-		var parts: [String] = []
+	private var mediaAudioSummary: String {
+		var parts: [String] = [
+			"Wi-Fi \(Self.qualityLabel(for: PlayerPlaybackPreferences.wifiQuality))",
+			PlayerPlaybackPreferences.preferredCodec.shortLabel,
+		]
 		if experiments.isAllowed(.equalizer) {
 			let config = PlayerViewModel.existingShared?.equalizerConfiguration
 				?? PlayerEqualizerPreferences.equalizerConfiguration
-			let eq = PlayerEqualizerDisplay.summary(for: config)
-			parts.append("\(String(localized: "Equalizer")) \(eq)")
+			if config.enabled {
+				parts.append("\(String(localized: "Equalizer")) \(PlayerEqualizerDisplay.summary(for: config))")
+			}
 		}
 		if experiments.isAllowed(.videoEnhancement) {
-			parts.append("\(String(localized: "Video Enhancement")) \(videoEnhancementSummary)")
+			let enhancement = videoEnhancementSummary
+			if enhancement != String(localized: "Off") {
+				parts.append("\(String(localized: "Video Enhancement")) \(enhancement)")
+			}
 		}
-		let haptics = PlayerHapticsManager.shared
-		let active = haptics.interactionHapticsEnabled || haptics.dynamicVideoHapticsEnabled
-		let status = active ? String(localized: "On") : String(localized: "Off")
-		parts.append("\(String(localized: "Haptic Feedback")) \(status)")
 		return SettingsSummaryFormatter.join(parts)
 	}
 
@@ -127,7 +115,6 @@ struct SettingsHubSummary {
 	private var networkStorageSummary: String {
 		SettingsSummaryFormatter.join([
 			SmartCDNSelector.isEnabled ? String(localized: "Smart CDN") : CDNService.current.label,
-			PlayerPlaybackPreferences.preferredCodec.shortLabel,
 			cacheSize,
 		])
 	}

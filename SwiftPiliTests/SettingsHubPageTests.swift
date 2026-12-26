@@ -36,7 +36,7 @@ struct SettingsHubPageTests {
 		return try #require(owner.children.first as? Page)
 	}
 
-	@Test func quickQualityUsesEnclosingStackAndRetiresOnlyPoppedPages() throws {
+	@Test func mediaAudioQualityUsesEnclosingStackAndRetiresOnlyPoppedPages() throws {
 		let hub = SettingsHubPageController(style: .insetGrouped)
 		defer { hub.tearDown() }
 		let owner = UIViewController()
@@ -45,10 +45,10 @@ struct SettingsHubPageTests {
 		hub.didMove(toParent: owner)
 		let nav = UINavigationController(rootViewController: owner)
 		nav.loadViewIfNeeded()
-		let quality = IndexPath(row: 1, section: 0)
-		hub.tableView(hub.tableView, didSelectRowAt: quality)
+		let mediaAudio = IndexPath(row: 1, section: 1)
+		hub.tableView(hub.tableView, didSelectRowAt: mediaAudio)
 		let category = try top(SettingsCategoryController.self, in: nav)
-		#expect(category.screen == .quickQuality)
+		#expect(category.screen == .category(.mediaAudio))
 		let host = try #require(category.parent)
 		#expect(host.contentScrollView(for: .top) === category.tableView)
 		#expect(!host.view.clipsToBounds)
@@ -65,7 +65,7 @@ struct SettingsHubPageTests {
 		#expect(picker.screen == .picker(.wifi))
 		#expect(picker.onOpen == nil)
 		open(.quality(.cellular))
-		hub.tableView(hub.tableView, didSelectRowAt: quality)
+		hub.tableView(hub.tableView, didSelectRowAt: mediaAudio)
 		#expect(nav.viewControllers.count == 3)
 		nav.popViewController(animated: false)
 		#expect(picker.sections.isEmpty)
@@ -86,8 +86,7 @@ struct SettingsHubPageTests {
 		var videos: [VideoRouteTarget] = []
 		hub.updateRoutes(openUser: { _ in Issue.record("Stale environment") }, openVideo: { _ in },
 						 openLink: { _ in }, accounts: .shared, auth: .shared)
-		let index = try #require(SettingsCategory.allCases.firstIndex(of: .communityPrivacy))
-		hub.tableView(hub.tableView, didSelectRowAt: .init(row: index, section: 1))
+		hub.tableView(hub.tableView, didSelectRowAt: .init(row: 0, section: 2))
 		let category = try top(SettingsCategoryController.self, in: nav)
 		#expect(category.screen == .category(.communityPrivacy))
 		category.onOpen?(.localFilter)
@@ -129,7 +128,7 @@ struct SettingsHubPageTests {
 		#expect(ExperimentalSettingsStore.shared.snapshot.masterEnabled == original)
 	}
 
-	@Test("The hub restores quick actions and canonical categories after searching")
+	@Test("The hub restores grouped categories and direct viewing shortcuts after searching")
 	func sections() {
 		var state = SettingsHubPageState()
 		state.search("  HTTP/2 \n")
@@ -138,33 +137,30 @@ struct SettingsHubPageTests {
 		state.search("no-match-for-settings-hub-1234567")
 		#expect(state.sections.isEmpty)
 		state.search(" \n")
-		#expect(state.sections.map(\.rows) == [
-			[.appearance, .quality, .clearCache],
-			SettingsCategory.allCases.map(SettingsHubPageState.Row.category),
-		])
+		#expect(state.sections.map(\.rows) == SettingsHubPageState.mainSections.map(\.rows))
 	}
 
-	@Test("Quick actions stay local except for the existing quality destination")
-	func quickRoutes() {
+	@Test("Hub rows map categories and direct overlay shortcuts to their destinations")
+	func directRoutes() {
 		typealias Row = SettingsHubPageState.Row
-		#expect(Row.appearance.destination == nil)
-		#expect(Row.clearCache.destination == nil)
-		#expect(Row.quality.destination == .quality)
 		for category in SettingsCategory.allCases {
 			#expect(Row.category(category).destination == .category(category))
 		}
+		for shortcut in SettingsOverlayShortcut.allCases {
+			#expect(Row.overlay(shortcut).destination == .detail(shortcut.detail))
+		}
 	}
 
-	@Test("Search keeps catalog ordering and routes every match to the correct category")
+	@Test("Search keeps catalog ordering and routes every match to its category or direct detail")
 	func searchRoutes() {
 		var state = SettingsHubPageState()
-		for query in ["wifi quality", "AI 评论", "海报", "HTTP/2", "缓存", "震动", "弹幕"] {
+		for query in ["wifi quality", "AI 评论", "海报", "HTTP/2", "缓存", "震动", "弹幕", "音量增强"] {
 			state.search(query)
 			let rows = state.sections.flatMap(\.rows)
 			let matches = SettingsSearchCatalog.search(query)
 			#expect(!matches.isEmpty)
 			#expect(rows == matches.map(SettingsHubPageState.Row.result))
-			#expect(rows.compactMap(\.destination) == matches.map { .category($0.category) })
+			#expect(rows.map(\.destination) == matches.map(\.destination))
 		}
 	}
 
@@ -213,15 +209,21 @@ struct SettingsHubPageTests {
 		#expect(table.numberOfSections == 1)
 		controller.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
 		#expect(nav.viewControllers.count == 2)
-		#expect(nav.topViewController?.title == SettingsCategory.playbackBehavior.localizedTitle)
+		#expect(nav.topViewController?.title == SettingsCategory.mediaAudio.localizedTitle)
+		_ = nav.popViewController(animated: false)
+		controller.searchBar(bar, textDidChange: "弹幕")
+		controller.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+		#expect(nav.viewControllers.count == 2)
+		#expect(nav.topViewController?.title == String(localized: "Danmaku"))
 		_ = nav.popViewController(animated: false)
 		controller.searchBar(bar, textDidChange: "nonexistent_settings_token_xyz")
 		#expect(table.numberOfSections == 0)
 		#expect(table.backgroundView is UIContentUnavailableView)
 		controller.searchBarCancelButtonClicked(bar)
 		#expect(table.backgroundView == nil)
-		#expect(table.numberOfSections == 2)
-		#expect(table.numberOfRows(inSection: 0) == 3)
-		#expect(table.numberOfRows(inSection: 1) == SettingsCategory.allCases.count)
+		#expect(table.numberOfSections == SettingsHubPageState.mainSections.count)
+		for (index, section) in SettingsHubPageState.mainSections.enumerated() {
+			#expect(table.numberOfRows(inSection: index) == section.rows.count)
+		}
 	}
 }

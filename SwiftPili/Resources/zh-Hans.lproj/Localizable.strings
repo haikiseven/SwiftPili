@@ -2670,6 +2670,8 @@
 "Slight" = "轻微";
 "Hide Status Bar with Playback Controls" = "跟随播放控件隐藏状态栏";
 "Hide Status Bar on Inner Display" = "内屏播放时隐藏状态栏";
+"Add Topic" = "添加话题";
+"Ranking Partition" = "排行榜分区";
 "Toggle playback controls" = "切换播放控件显隐";
 "Adaptive color is paused while the status bar follows playback controls." = "状态栏跟随播放控件隐藏时，暂停自适应颜色。";
 "Adaptive color is paused while the status bar follows playback controls. Hiding the status bar on the inner display gives split-screen comments more vertical space." = "状态栏跟随播放控件隐藏时，暂停自适应颜色；开启内屏播放隐藏状态栏可为分栏评论区腾出更多纵向空间。";
@@ -2687,3 +2689,15 @@
 "%lld voted" = "%lld 人已投票";
 "%lld points" = "%lld 分";
 "Avg %@ (%lld rated)" = "均分 %@（%lld 人参与）";
+
+"Filter" = "筛选";
+"Following Group" = "关注分组";
+"Volume Boost" = "音量增强";
+"Appearance & Interaction" = "外观与交互";
+"Playback & Controls" = "播放与控制";
+"Video & Audio" = "画质与音效";
+"Network, Storage & Devices" = "网络、存储与设备";
+"Interface & Interaction" = "界面与交互";
+"Viewing Experience" = "观看体验";
+"Content & System" = "内容与系统";
+"Navigation & Haptics" = "导航与触感";

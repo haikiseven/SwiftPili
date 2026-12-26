@@ -2668,6 +2668,8 @@
 "Slight" = "Slight";
 "Hide Status Bar with Playback Controls" = "Hide Status Bar with Playback Controls";
 "Hide Status Bar on Inner Display" = "Hide Status Bar on Inner Display";
+"Add Topic" = "Add Topic";
+"Ranking Partition" = "Ranking Partition";
 "Toggle playback controls" = "Toggle playback controls";
 "Adaptive color is paused while the status bar follows playback controls." = "Adaptive color is paused while the status bar follows playback controls.";
 "Adaptive color is paused while the status bar follows playback controls. Hiding the status bar on the inner display gives split-screen comments more vertical space." = "Adaptive color is paused while the status bar follows playback controls. Hiding the status bar on the inner display gives split-screen comments more vertical space.";
@@ -2685,3 +2687,15 @@
 "%lld voted" = "%lld voted";
 "%lld points" = "%lld points";
 "Avg %@ (%lld rated)" = "Avg %@ (%lld rated)";
+
+"Filter" = "Filter";
+"Following Group" = "Following Group";
+"Volume Boost" = "Volume Boost";
+"Appearance & Interaction" = "Appearance & Interaction";
+"Playback & Controls" = "Playback & Controls";
+"Video & Audio" = "Video & Audio";
+"Network, Storage & Devices" = "Network, Storage & Devices";
+"Interface & Interaction" = "Interface & Interaction";
+"Viewing Experience" = "Viewing Experience";
+"Content & System" = "Content & System";
+"Navigation & Haptics" = "Navigation & Haptics";

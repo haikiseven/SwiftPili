@@ -739,7 +739,7 @@ struct MessageCenterPageTests {
 		#expect(reply.avatarUID == 42 && reply.title == "Ada")
 		#expect(reply.bodyText == "answer" && reply.quoteText == "quoted")
 		let mention = try #require(MessageTab.at.snapshot(model).items.first)
-		#expect(mention.quoteText == "title")
+		#expect(mention.source?.title == "title")
 		guard case .comment(let payload) = mention.destination else {
 			Issue.record("Expected mention payload")
 			return
@@ -782,7 +782,7 @@ struct MessageCenterPageTests {
 		""")
 		let like = try #require(MessageTab.like.snapshot(model).items.first)
 		#expect(like.title == "A, B, C +3")
-		#expect(like.avatarUID == 1 && like.quoteText == "summary")
+		#expect(like.avatarUID == 1 && like.source?.title == "summary")
 		#expect(like.bodyLineLimit == 2 && like.bodyIsSecondary)
 		model.systemItems = try decode([SystemNotifyResult.SystemNotifyItem].self, """
 		[{"id":2,"title":"Info","content":"Read only"},
@@ -791,7 +791,7 @@ struct MessageCenterPageTests {
 		let rows = MessageTab.system.snapshot(model).items
 		let info = try #require(rows.first)
 		#expect(!info.isInteractive && info.actionLabel == nil && info.avatarUID == nil)
-		#expect(info.fallbackIcon == "bell.badge.fill")
+		#expect(info.fallbackIcon == "bell.fill" && info.isSystemCard)
 		let link = try #require(rows.last)
 		#expect(link.isInteractive && link.actionLabel == "Open")
 		let url = try #require(URL(string: "https://space.bilibili.com/42"))
@@ -943,5 +943,49 @@ struct MessageCenterPageTests {
 		await Task.yield()
 		#expect(requests == ["initial", "more"])
 		#expect(!controller.isRequesting)
+	}
+
+	@Test("Reply notifications preserve both original comment quote and video source metadata")
+	func replyShowsVideoSourceAlongsideQuote() throws {
+		let model = MessageCenterViewModel()
+		let decoded = try JSONDecoder().decode(ReplyMessageResult.self, from: Data("""
+		{
+		  "items": [{
+		    "id": 901,
+		    "reply_time": 1700000000,
+		    "user": {"mid": 42, "nickname": "Alice", "avatar": "https://i0.hdslb.com/a.jpg"},
+		    "item": {
+		      "subject_id": 100,
+		      "root_id": 200,
+		      "source_id": 300,
+		      "target_id": 200,
+		      "source_content": "同意这个观点",
+		      "target_reply_content": "我之前发的原评论",
+		      "title": "某个测试视频标题",
+		      "business": "视频",
+		      "business_id": 1,
+		      "image": "https://i0.hdslb.com/cover.jpg",
+		      "uri": "https://www.bilibili.com/video/av100"
+		    }
+		  }]
+		}
+		""".utf8))
+		model.replyItems = decoded.items ?? []
+		let snapshot = MessageTab.reply.snapshot(model)
+		let row = try #require(snapshot.items.first)
+		#expect(row.bodyText == "同意这个观点")
+		#expect(row.quoteText == "我之前发的原评论")
+		#expect(row.source?.title == "某个测试视频标题")
+		#expect(row.source?.badge == "视频")
+		#expect(row.source?.imageURL == "https://i0.hdslb.com/cover.jpg")
+		#expect(!row.isSystemCard)
+
+		let sysDecoded = try JSONDecoder().decode(SystemNotifyResult.self, from: Data("""
+		{"system_notify_list":[{"id":77,"title":"系统提醒","content":"测试正文","time_at":"2026-12-25 10:00:00"}]}
+		""".utf8))
+		model.systemItems = sysDecoded.systemNotifyList ?? []
+		let sysRow = try #require(MessageTab.system.snapshot(model).items.first)
+		#expect(sysRow.isSystemCard)
+		#expect(!sysRow.hasAvatarSlot)
 	}
 }

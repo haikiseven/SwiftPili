@@ -47,13 +47,19 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 	private var account: DynamicsPageAccount?
 	private weak var model: DynamicsViewModel?
 	private var pickerState: DynamicsFollowingPickerState?
-	private var showsNavigationCompose = false
+	private var navigationItems: [UIBarButtonItem] = []
+	private var lastHeaderState: DynamicsPageHeader?
 	private lazy var composeItem: UIBarButtonItem = {
 		let item = UIBarButtonItem(image: UIImage(systemName: "square.and.pencil"), primaryAction: UIAction {
 			[weak self] _ in self?.compose()
 		})
 		item.tintColor = .label
 		item.accessibilityLabel = String(localized: "New Moment")
+		return item
+	}()
+	private lazy var filterItem: UIBarButtonItem = {
+		let item = UIBarButtonItem(image: UIImage(systemName: "line.3.horizontal.decrease"), menu: nil)
+		item.accessibilityLabel = String(localized: "Filter")
 		return item
 	}()
 
@@ -67,9 +73,10 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 
 	func compose() {
 		guard let account, account.isCurrent, let model else { return }
-		let composer = ComposeMomentController(session: ComposeMomentSession(), onPost: { text, pictures in
+		let composeSession = ComposeMomentSession()
+		let composer = ComposeMomentController(session: composeSession, onPost: { text, pictures in
 			guard account.isCurrent else { return .cancelled }
-			let result = await model.postMoment(text: text, pictures: pictures,
+			let result = await model.postMoment(text: text, pictures: pictures, mentions: composeSession.mentions,
 												expectedSession: account.generation, expectedIdentityRevision: account.revision)
 			if case .posted = result, account.isCurrent {
 				Task { if account.isCurrent { await model.refresh() } }
@@ -96,7 +103,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
-		trailing.update(showsNavigationCompose ? composeItem : nil, from: self)
+		trailing.update(navigationItems, from: self)
 		if covered {
 			covered = false
 			syncFeedEnvironments()
@@ -131,7 +138,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 			headerLeading.constant = margin
 			headerTrailing.constant = -margin
 		}
-		let offset = max(4, view.phoneHeaderClearance)
+		let offset = max(0, view.phoneHeaderClearance)
 		if headerTop?.constant != offset { headerTop?.constant = offset }
 	}
 
@@ -149,7 +156,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 		NSLayoutConstraint.activate([
 			top,
 			headerLeading, headerTrailing,
-			content.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+			content.topAnchor.constraint(equalTo: header.bottomAnchor),
 			content.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
 			content.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
 			content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -201,9 +208,37 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 
 	func render(_ state: DynamicsPageHeader, accent: UIColor, reduceTransparency: Bool) {
 		loadViewIfNeeded()
-		showsNavigationCompose = account?.loggedIn == true && !state.showsCompose
-		trailing.update(showsNavigationCompose ? composeItem : nil, from: self)
-		header.configure(state, accent: accent, reduceTransparency: reduceTransparency)
+		let usesNavigationActions = account?.loggedIn == true && !state.showsCompose
+		var barItems: [UIBarButtonItem] = []
+		if usesNavigationActions {
+			barItems.append(composeItem)
+			let hasGroups = state.tags.contains { $0.tagid != 0 }
+			if state.showsSort || hasGroups {
+				let selected = state.selectedTag
+				let special = selected?.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID
+				let activeFilter = (state.showsSort && state.sortOrder != .updatesFirst) || selected != nil
+				filterItem.image = UIImage(systemName: special ? "star.fill" : "line.3.horizontal.decrease")
+				filterItem.tintColor = activeFilter ? accent : .label
+				filterItem.accessibilityLabel = String(localized: "Filter")
+				filterItem.accessibilityValue = Self.filterAccessibilityValue(state: state, hasGroups: hasGroups)
+				let menuUnchanged = Self.filterMenuMatches(previous: lastHeaderState, current: state)
+				if filterItem.menu == nil || !menuUnchanged {
+					filterItem.menu = Self.makeFilterMenu(
+						showsSort: state.showsSort,
+						sortOrder: state.sortOrder,
+						onSelectSort: { [weak self] order in self?.lastHeaderState?.onSelectSort(order) },
+						tags: hasGroups ? state.tags : [],
+						selectedTag: selected,
+						onSelectGroup: { [weak self] tag in self?.lastHeaderState?.onSelectGroup(tag) }
+					)
+				}
+				barItems.append(filterItem)
+			}
+		}
+		lastHeaderState = state
+		navigationItems = barItems
+		trailing.update(barItems, from: self)
+		header.configure(state, accent: accent, reduceTransparency: reduceTransparency, hidesTrailingActions: usesNavigationActions)
 		let feed = feeds[state.activeTab] ?? installFeed(for: state.activeTab)
 		let previous = activeFeed
 		activeFeed = feed
@@ -247,8 +282,9 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 		refreshAction = nil
 		environment.onRefresh = nil
 		sheet.dismiss(animated: false)
-		trailing.update(nil, from: self)
-		showsNavigationCompose = false
+		navigationItems = []
+		lastHeaderState = nil
+		trailing.update([], from: self)
 		account = nil
 		pickerState = nil
 		model = nil
@@ -261,90 +297,137 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 		feeds.removeAll()
 		activeFeed = nil
 	}
+
+	static func groupTitle(for tag: RelationTag?) -> String {
+		if tag?.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID { return String(localized: "Special Follow") }
+		return tag?.name ?? String(localized: "All Following")
+	}
+
+	static func filterMenuMatches(previous: DynamicsPageHeader?, current: DynamicsPageHeader) -> Bool {
+		guard let previous else { return false }
+		return previous.showsSort == current.showsSort
+			&& previous.sortOrder == current.sortOrder
+			&& previous.selectedTag?.tagid == current.selectedTag?.tagid
+			&& previous.tags.elementsEqual(current.tags, by: { $0.tagid == $1.tagid && $0.name == $1.name })
+	}
+
+	static func filterAccessibilityValue(state: DynamicsPageHeader, hasGroups: Bool) -> String? {
+		var parts: [String] = []
+		if hasGroups { parts.append(groupTitle(for: state.selectedTag)) }
+		if state.showsSort { parts.append(state.sortOrder.title) }
+		return parts.isEmpty ? nil : parts.joined(separator: ", ")
+	}
+
+	static func makeFilterMenu(
+		showsSort: Bool,
+		sortOrder: DynamicsUpSortOrder,
+		onSelectSort: @escaping (DynamicsUpSortOrder) -> Void,
+		tags: [RelationTag],
+		selectedTag: RelationTag?,
+		onSelectGroup: @escaping (RelationTag?) -> Void
+	) -> UIMenu {
+		var sections: [UIMenuElement] = []
+		if showsSort {
+			let sortActions = DynamicsUpSortOrder.allCases.map { order in
+				UIAction(
+					title: order.title,
+					image: UIImage(systemName: order.symbolName),
+					state: order == sortOrder ? .on : .off
+				) { _ in
+					guard order != sortOrder else { return }
+					UISelectionFeedbackGenerator().selectionChanged()
+					onSelectSort(order)
+				}
+			}
+			sections.append(UIMenu(title: String(localized: "Sort Following"), options: .displayInline, children: sortActions))
+		}
+		if tags.contains(where: { $0.tagid != 0 }) {
+			let groupActions = ([nil] + tags.map(Optional.some)).map { tag in
+				let checked = tag?.tagid == selectedTag?.tagid
+				let special = tag?.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID
+				return UIAction(
+					title: groupTitle(for: tag),
+					image: special ? UIImage(systemName: "star.fill") : nil,
+					state: checked ? .on : .off
+				) { _ in
+					guard selectedTag?.tagid != tag?.tagid else { return }
+					UISelectionFeedbackGenerator().selectionChanged()
+					onSelectGroup(tag)
+				}
+			}
+			sections.append(UIMenu(title: String(localized: "Following Group"), options: .displayInline, children: groupActions))
+		}
+		return UIMenu(children: sections)
+	}
 }
 
 @MainActor
 private final class DynamicsHeaderView: UIStackView {
 	private let tabs = PillBarView<DynamicsPrimaryTab>()
-	private let sort = UIButton(type: .system)
-	private let group = UIButton(type: .system)
-	private let compose = UIButton(type: .system)
-	private let material = UIVisualEffectView()
+	private let filter = GlassCircleButton(type: .system)
+	private let compose = GlassCircleButton(type: .system)
 	private var state: DynamicsPageHeader?
-	private var lastGroupButtonKey: (tagID: Int?, title: String, loading: Bool, accent: UIColor)?
-	private var lastSortButtonKey: (order: DynamicsUpSortOrder, accent: UIColor)?
-	private var reducedTransparency: Bool?
+	private var lastAccent: UIColor = .biliAccent
+	private var lastReduceTransparency = false
+	private var lastHidesTrailingActions = false
+	private var lastFilterButtonKey: (
+		special: Bool, active: Bool, loading: Bool, accent: UIColor,
+		reduced: Bool, contentSize: UIContentSizeCategory
+	)?
+	private var lastComposeKey: (reduced: Bool, contentSize: UIContentSizeCategory)?
 	private lazy var tabHeight = tabs.heightAnchor.constraint(equalToConstant: 42)
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
 		alignment = .center
-		spacing = 12
+		spacing = AppSpacing.s
+		isLayoutMarginsRelativeArrangement = true
+		insetsLayoutMarginsFromSafeArea = false
+		directionalLayoutMargins = .init(top: AppSpacing.xs, leading: 0, bottom: AppSpacing.xs, trailing: 0)
 		addArrangedSubview(tabs)
-		addArrangedSubview(sort)
-		addArrangedSubview(group)
+		addArrangedSubview(filter)
 		addArrangedSubview(compose)
-		sort.showsMenuAsPrimaryAction = true
-		sort.setContentHuggingPriority(.required, for: .horizontal)
-		sort.setContentCompressionResistancePriority(.required, for: .horizontal)
-		sort.accessibilityIdentifier = "dynamics.sort"
-		sort.accessibilityLabel = String(localized: "Sort Following")
-		group.showsMenuAsPrimaryAction = true
-		group.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-		group.accessibilityIdentifier = "dynamics.group"
+		tabs.setContentHuggingPriority(.defaultLow, for: .horizontal)
+		filter.showsMenuAsPrimaryAction = true
+		filter.setContentHuggingPriority(.required, for: .horizontal)
+		filter.setContentCompressionResistancePriority(.required, for: .horizontal)
+		filter.accessibilityIdentifier = "dynamics.filter"
+		filter.accessibilityLabel = String(localized: "Filter")
+		compose.setContentHuggingPriority(.required, for: .horizontal)
+		compose.setContentCompressionResistancePriority(.required, for: .horizontal)
 		compose.accessibilityIdentifier = "dynamics.compose"
 		compose.accessibilityLabel = String(localized: "New Moment")
-		compose.tintColor = .label
-		compose.setImage(UIImage(systemName: "square.and.pencil"), for: .normal)
 		compose.addAction(UIAction { [weak self] _ in self?.state?.onCompose() }, for: .touchUpInside)
-		let diameter = AppTopBarCircleButton.visualDiameter
-		material.layer.cornerRadius = diameter / 2
-		material.clipsToBounds = true
-		material.isUserInteractionEnabled = false
-		material.translatesAutoresizingMaskIntoConstraints = false
-		compose.insertSubview(material, at: 0)
-		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: DynamicsHeaderView, _) in
-			self.updateMaterialBorder()
-		}
-		let target = max(44, diameter)
-		let composeWidth = compose.widthAnchor.constraint(equalToConstant: target)
-		composeWidth.priority = UILayoutPriority(999)
-		let groupWidth = group.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
-		groupWidth.priority = UILayoutPriority(999)
+		let target = max(44, AppTopBarCircleButton.visualDiameter)
+		let tabsMinWidth = tabs.widthAnchor.constraint(greaterThanOrEqualToConstant: 90)
+		tabsMinWidth.priority = UILayoutPriority(998)
 		NSLayoutConstraint.activate([
-			tabHeight, composeWidth, compose.heightAnchor.constraint(equalToConstant: target),
-			sort.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
-			sort.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-			material.centerXAnchor.constraint(equalTo: compose.centerXAnchor),
-			material.centerYAnchor.constraint(equalTo: compose.centerYAnchor),
-			material.widthAnchor.constraint(equalToConstant: diameter),
-			material.heightAnchor.constraint(equalToConstant: diameter),
-			groupWidth, group.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-			group.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.42),
+			tabHeight, tabsMinWidth,
+			compose.widthAnchor.constraint(equalToConstant: target),
+			compose.heightAnchor.constraint(equalToConstant: target),
+			filter.widthAnchor.constraint(equalToConstant: target),
+			filter.heightAnchor.constraint(equalToConstant: target),
 		])
+		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (header: DynamicsHeaderView, _) in
+			guard let state = header.state else { return }
+			header.configure(
+				state, accent: header.lastAccent,
+				reduceTransparency: header.lastReduceTransparency,
+				hidesTrailingActions: header.lastHidesTrailingActions
+			)
+		}
 	}
 
 	@available(*, unavailable)
 	required init(coder: NSCoder) { fatalError() }
 
-	private func updateMaterialBorder() {
-		let dark = traitCollection.userInterfaceStyle == .dark
-		let opacity: CGFloat
-		if reducedTransparency == true {
-			opacity = dark ? 0.09 : 0.07
-		} else if #available(iOS 26, *) {
-			material.layer.borderWidth = 0
-			return
-		} else {
-			opacity = dark ? 0.14 : 0.10
-		}
-		material.layer.borderWidth = AppStroke.hairlineWidth
-		material.layer.borderColor = (dark ? UIColor.white : .black).withAlphaComponent(opacity).cgColor
-	}
-
-	func configure(_ state: DynamicsPageHeader, accent: UIColor, reduceTransparency: Bool) {
+	func configure(_ state: DynamicsPageHeader, accent: UIColor, reduceTransparency: Bool, hidesTrailingActions: Bool) {
 		let previous = self.state
 		self.state = state
+		lastAccent = accent
+		lastReduceTransparency = reduceTransparency
+		lastHidesTrailingActions = hidesTrailingActions
+		let contentSize = traitCollection.preferredContentSizeCategory
 		tabs.configure(entries: [
 			.init(id: .all, title: DynamicsViewModel.FeedFilter.all.title),
 			.init(id: .article, title: DynamicsViewModel.FeedFilter.article.title),
@@ -353,116 +436,65 @@ private final class DynamicsHeaderView: UIStackView {
 			state.onSelectTab(tab)
 		}
 		tabHeight.constant = tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0)
-		compose.isHidden = !state.showsCompose
-		compose.setPreferredSymbolConfiguration(
-			.init(pointSize: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize,
-				  weight: .semibold), forImageIn: .normal
-		)
-		if reducedTransparency != reduceTransparency {
-			reducedTransparency = reduceTransparency
-			material.backgroundColor = reduceTransparency ? .secondarySystemGroupedBackground : .clear
-			updateMaterialBorder()
-			if reduceTransparency {
-				material.effect = nil
-			} else if #available(iOS 26, *) {
-				let effect = UIGlassEffect(style: .regular)
-				effect.isInteractive = true
-				material.effect = effect
-			} else {
-				material.effect = UIBlurEffect(style: .systemUltraThinMaterial)
-			}
+		compose.isHidden = hidesTrailingActions || !state.showsCompose
+		if !compose.isHidden, lastComposeKey?.reduced != reduceTransparency || lastComposeKey?.contentSize != contentSize {
+			lastComposeKey = (reduceTransparency, contentSize)
+			compose.applyGlass(
+				symbolName: "square.and.pencil",
+				tint: .label,
+				reduceTransparency: reduceTransparency
+			)
 		}
-		sort.isHidden = !state.showsSort
-		if !sort.isHidden {
-			let needsSortUpdate = lastSortButtonKey == nil
-				|| lastSortButtonKey?.order != state.sortOrder
-				|| lastSortButtonKey?.accent !== accent
-			if needsSortUpdate {
-				lastSortButtonKey = (state.sortOrder, accent)
-				var config = UIButton.Configuration.plain()
-				config.contentInsets = .init(top: 6, leading: 4, bottom: 6, trailing: 4)
-				config.baseForegroundColor = state.sortOrder == .updatesFirst ? .secondaryLabel : accent
-				config.image = UIImage(
-					systemName: "arrow.up.arrow.down",
-					withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
-				)
-				sort.configuration = config
-				sort.accessibilityValue = state.sortOrder.title
-			}
-			if previous == nil || sort.menu == nil || previous?.sortOrder != state.sortOrder {
-				sort.menu = UIMenu(
-					title: String(localized: "Sort Following"),
-					children: DynamicsUpSortOrder.allCases.map { order in
-						UIAction(
-							title: order.title,
-							image: UIImage(systemName: order.symbolName),
-							state: order == state.sortOrder ? .on : .off
-						) { [weak self] _ in
-							guard let current = self?.state, current.sortOrder != order else { return }
-							UISelectionFeedbackGenerator().selectionChanged()
-							current.onSelectSort(order)
-						}
-					}
-				)
-			}
-		} else {
-			sort.menu = nil
-		}
-		group.isHidden = !state.tags.contains { $0.tagid != 0 }
-		guard !group.isHidden else { group.menu = nil; return }
+		let hasGroups = state.tags.contains { $0.tagid != 0 }
+		filter.isHidden = hidesTrailingActions || (!state.showsSort && !hasGroups)
+		guard !filter.isHidden else { filter.menu = nil; return }
 		let selected = state.selectedTag
-		let title = Self.title(for: selected)
-		let needsButtonUpdate = lastGroupButtonKey == nil
-			|| lastGroupButtonKey?.tagID != selected?.tagid
-			|| lastGroupButtonKey?.title != title
-			|| lastGroupButtonKey?.loading != state.loading
-			|| lastGroupButtonKey?.accent !== accent
-		if needsButtonUpdate {
-			lastGroupButtonKey = (selected?.tagid, title, state.loading, accent)
-			var config = UIButton.Configuration.plain()
-			config.contentInsets = .init(top: 6, leading: 2, bottom: 6, trailing: 2)
-			config.baseForegroundColor = selected == nil ? .secondaryLabel : accent
-			if selected?.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID {
-				let star = NSTextAttachment()
-				star.image = UIImage(systemName: "star.fill", withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2))
-				let label = NSMutableAttributedString(attachment: star)
-				label.append(NSAttributedString(string: " " + title))
-				config.attributedTitle = AttributedString(label)
-			} else {
-				config.title = title
+		let special = selected?.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID
+		let active = (state.showsSort && state.sortOrder != .updatesFirst) || selected != nil
+		let needsFilterUpdate = lastFilterButtonKey == nil
+			|| lastFilterButtonKey?.special != special
+			|| lastFilterButtonKey?.active != active
+			|| lastFilterButtonKey?.loading != state.loading
+			|| lastFilterButtonKey?.accent != accent
+			|| lastFilterButtonKey?.reduced != reduceTransparency
+			|| lastFilterButtonKey?.contentSize != contentSize
+		let needsMenuUpdate = filter.menu == nil || !DynamicsPageController.filterMenuMatches(previous: previous, current: state)
+		filter.accessibilityValue = DynamicsPageController.filterAccessibilityValue(state: state, hasGroups: hasGroups)
+		guard needsFilterUpdate || needsMenuUpdate else { return }
+		filter.applyOrDeferMenuUpdate { [weak self] in
+			guard let self, let current = self.state else { return }
+			let currentHasGroups = current.tags.contains { $0.tagid != 0 }
+			let currentSelected = current.selectedTag
+			let currentSpecial = currentSelected?.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID
+			let currentActive = (current.showsSort && current.sortOrder != .updatesFirst) || currentSelected != nil
+			let currentSize = self.traitCollection.preferredContentSizeCategory
+			let currentNeedsStyle = self.lastFilterButtonKey == nil
+				|| self.lastFilterButtonKey?.special != currentSpecial
+				|| self.lastFilterButtonKey?.active != currentActive
+				|| self.lastFilterButtonKey?.loading != current.loading
+				|| self.lastFilterButtonKey?.accent != self.lastAccent
+				|| self.lastFilterButtonKey?.reduced != self.lastReduceTransparency
+				|| self.lastFilterButtonKey?.contentSize != currentSize
+			if currentNeedsStyle {
+				self.lastFilterButtonKey = (
+					currentSpecial, currentActive, current.loading,
+					self.lastAccent, self.lastReduceTransparency, currentSize
+				)
+				self.filter.applyGlass(
+					symbolName: currentSpecial ? "star.fill" : "line.3.horizontal.decrease",
+					tint: currentActive ? self.lastAccent : .label,
+					reduceTransparency: self.lastReduceTransparency,
+					loading: current.loading
+				)
 			}
-			config.titleLineBreakMode = .byTruncatingTail
-			config.titleTextAttributesTransformer = .init { incoming in
-				var attributes = incoming
-				attributes.font = .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize,
-											  weight: selected == nil ? .regular : .semibold)
-				return attributes
-			}
-			config.imagePadding = 4
-			config.imagePlacement = .trailing
-			config.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold))
-			config.showsActivityIndicator = state.loading
-			group.configuration = config
-			group.accessibilityLabel = title
+			self.filter.menu = DynamicsPageController.makeFilterMenu(
+				showsSort: current.showsSort,
+				sortOrder: current.sortOrder,
+				onSelectSort: { [weak self] order in self?.state?.onSelectSort(order) },
+				tags: currentHasGroups ? current.tags : [],
+				selectedTag: currentSelected,
+				onSelectGroup: { [weak self] tag in self?.state?.onSelectGroup(tag) }
+			)
 		}
-		if let previous, group.menu != nil, previous.selectedTag?.tagid == selected?.tagid,
-		   previous.tags.elementsEqual(state.tags, by: { $0.tagid == $1.tagid && $0.name == $1.name }) {
-			return
-		}
-		group.menu = UIMenu(children: ([nil] + state.tags.map(Optional.some)).map { tag in
-			let checked = tag?.tagid == selected?.tagid
-			let special = tag?.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID
-			return UIAction(title: Self.title(for: tag), image: special ? UIImage(systemName: "star.fill") : nil,
-							state: checked ? .on : .off) { [weak self] _ in
-				guard let current = self?.state, current.selectedTag?.tagid != tag?.tagid else { return }
-				UISelectionFeedbackGenerator().selectionChanged()
-				current.onSelectGroup(tag)
-			}
-		})
-	}
-
-	private static func title(for tag: RelationTag?) -> String {
-		if tag?.tagid == DynamicsFollowGroupFilterPolicy.specialFollowTagID { return String(localized: "Special Follow") }
-		return tag?.name ?? String(localized: "All Following")
 	}
 }

@@ -131,7 +131,7 @@ struct LiveRoomChromeTests {
 		layout(view, width: 375)
 		#expect(view.title.numberOfLines == 2 && view.title.frame.minX == AppSpacing.l)
 		#expect(view.title.bounds.height > view.title.font.lineHeight)
-		#expect(!view.divider.isHidden && view.host.avatar.bounds.width == 36)
+		#expect(view.divider.isHidden && view.host.avatar.bounds.width == 36)
 		#expect(view.host.status.isHidden && !view.fallback.isHidden)
 		#expect(view.fallback.text == LiveRoomAvailability.offline.statusText)
 		let crumb = view.host.breadcrumb

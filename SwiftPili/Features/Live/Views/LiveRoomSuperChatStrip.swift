@@ -118,7 +118,7 @@ final class LiveRoomSuperChatStrip: UIView {
 		}
 		if let expandedID, !ids.contains(expandedID) { self.expandedID = nil }
 		isHidden = events.isEmpty
-		divider.isHidden = mode == .immersive
+		divider.isHidden = true
 		card.isHidden = expandedID == nil
 		for (index, event) in events.enumerated() {
 			let pill: LiveRoomSuperChatPill
@@ -164,7 +164,7 @@ final class LiveRoomSuperChatStrip: UIView {
 		onSelectUser?(event.uid)
 	}
 
-	private var bottom: CGFloat { mode == .immersive ? 6 : AppDivider.thickness(traitCollection) }
+	private var bottom: CGFloat { mode == .immersive ? 6 : 0 }
 
 	override func sizeThatFits(_ size: CGSize) -> CGSize {
 		guard !events.isEmpty else { return .zero }

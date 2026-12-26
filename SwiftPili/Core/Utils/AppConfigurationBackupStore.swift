@@ -189,6 +189,8 @@ enum AppConfigurationBackupStore {
 		"wifi_audio_quality",
 		"cellular_audio_quality",
 		"playback_order",
+		PlayerAudioBoostPersistence.defaultsKey,
+		PlayerAudioBoostPersistence.rememberedLevelKey,
 		PlaybackRateOptions.minimumKey,
 		PlaybackRateOptions.maximumKey,
 		PlaybackRateOptions.reverseEnabledKey,

@@ -5,6 +5,26 @@ import UIKit
 @MainActor
 @Suite("Native direct messages")
 struct ChatPageTests {
+	@Test func pollingRetainsHistoryAndAcceptsRecallsAndGaps() {
+		let model = ChatViewModel(talkerId: 12)
+		func message(_ id: Int, recalled: Bool = false) -> SessionMsgsResult.ChatMessage {
+			.init(senderUid: 12, receiverId: 1, msgType: recalled ? 5 : 1, content: "message",
+				  msgSeqno: id, timestamp: id * 100, msgKey: id, msgStatus: recalled ? 1 : 0)
+		}
+		model.mergeLatest((1...500).map { message($0) })
+		let revision = model.rowsRevision
+		let series = model.rowsSeries
+		model.mergeLatest([message(499), message(500)])
+		#expect(model.rowsRevision == revision)
+		model.mergeLatest([message(500), message(501)])
+		#expect(model.rowsSeries == series && model.displayRows.count == 501)
+		#expect(model.displayRows.last?.previousTimestamp == 50_000)
+		model.mergeLatest([message(500, recalled: true), message(501)])
+		#expect(model.displayRows[499].message.msgType == 5 && model.rowsSeries != series)
+		model.mergeLatest([message(505)])
+		#expect(model.messages.count == 502 && model.messages.suffix(2).map(\.id) == [501, 505])
+	}
+
 	@Test("iPad chat only lifts for a keyboard covering this column", arguments: [
 		CGSize(width: 744, height: 1133), CGSize(width: 1133, height: 744),
 		CGSize(width: 834, height: 1194), CGSize(width: 1194, height: 834),

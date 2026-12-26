@@ -89,6 +89,7 @@ final class PlayerSessionState {
 	var equalizerConfiguration = PlayerEqualizerPreferences.equalizerConfiguration
 
 	var playbackOrder = PlayerPlaybackPreferences.playbackOrder
+	var audioBoost: PlayerAudioBoost = PlayerAudioBoostPersistence.loadRememberedBoost()
 	var scaleMode: VideoScaleMode = .fit
 	struct RateHold {
 		let previousRate: Float

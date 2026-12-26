@@ -782,6 +782,8 @@ struct PlayerMoreSheetPolicyTests {
 		#expect(
 			PlayerMoreSheetPolicy.playbackItems(for: context) == [
 				.playbackSpeed,
+				.playbackOrder,
+				.audioBoost,
 				.subtitles,
 				.chapters,
 				.displayAndAudio,
@@ -880,9 +882,11 @@ struct PlayerMoreSheetPolicyTests {
 
 		let items = PlayerMoreSheetPolicy.playbackItems(for: context)
 		#expect(!items.contains(.playbackSpeed))
+		#expect(!items.contains(.playbackOrder))
+		#expect(items.contains(.audioBoost))
 		#expect(!items.contains(.subtitles))
 		#expect(!items.contains(.resolution))
-		#expect(items == [.displayAndAudio, .sleepTimer])
+		#expect(items == [.audioBoost, .displayAndAudio, .sleepTimer])
 
 		let displayFeatures = PlayerMoreSheetPolicy.displayAudioFeatures(for: context)
 		#expect(displayFeatures == [.aspectMode])
@@ -969,11 +973,38 @@ struct PlayerMoreSheetPolicyTests {
 		#expect(
 			PlayerMoreSheetPolicy.playbackItems(for: context) == [
 				.playbackSpeed,
+				.playbackOrder,
+				.audioBoost,
 				.chapters,
 				.displayAndAudio,
 				.sleepTimer,
 			]
 		)
+	}
+
+	@Test("Audio boost soft limiter preserves linear headroom and bounds peaks within [-1, 1]")
+	func audioBoostSoftLimiterMath() {
+		#expect(abs(EngineAudioRenderer.applyBoostedSample(0.3, gain: 1.5) - 0.45) < 0.0001)
+		#expect(abs(EngineAudioRenderer.applyBoostedSample(-0.4, gain: 2.0) - (-0.8)) < 0.0001)
+		let peakPos = EngineAudioRenderer.applyBoostedSample(1.0, gain: 2.0)
+		let peakNeg = EngineAudioRenderer.applyBoostedSample(-1.0, gain: 2.0)
+		#expect(peakPos > 0.85 && peakPos < 1.0)
+		#expect(abs(peakPos + peakNeg) < 0.0001)
+		#expect(EngineAudioRenderer.applyBoostedSample(0.6, gain: 2.0) < EngineAudioRenderer.applyBoostedSample(0.9, gain: 2.0))
+	}
+
+	@Test("Audio boost defaults to per-video reset and loads remembered boost only when opted in")
+	func audioBoostPersistence() throws {
+		let suite = "test.audio.boost.\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suite))
+		defer { defaults.removePersistentDomain(forName: suite) }
+
+		#expect(PlayerAudioBoostPersistence.load(from: defaults) == .perVideo)
+		defaults.set(PlayerAudioBoost.boost150.rawValue, forKey: PlayerAudioBoostPersistence.rememberedLevelKey)
+		#expect(PlayerAudioBoostPersistence.loadRememberedBoost(from: defaults) == .normal)
+
+		defaults.set(PlayerAudioBoostPersistence.remember.rawValue, forKey: PlayerAudioBoostPersistence.defaultsKey)
+		#expect(PlayerAudioBoostPersistence.loadRememberedBoost(from: defaults) == .boost150)
 	}
 
 	@Test("PlayerMoreUIKitButton keeps its active UIMenu instance untouched across SwiftUI updates while presented")

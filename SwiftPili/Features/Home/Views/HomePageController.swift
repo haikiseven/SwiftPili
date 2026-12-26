@@ -45,12 +45,25 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 	private let playAll: (String, [PlaylistQueueEntry]) -> Void
 	private let tabs = PillBarView<HomeSection>()
 	private let trailing = PageTrailingButton()
+	private lazy var compactRankingFilter = makeCompactRankingFilter()
+	private lazy var navigationRankingFilter: UIBarButtonItem = {
+		let item = UIBarButtonItem(image: UIImage(systemName: "line.3.horizontal.decrease"), menu: nil)
+		item.accessibilityLabel = String(localized: "Ranking Partition")
+		return item
+	}()
 	private lazy var compactBell = makeBell(compact: true)
 	private lazy var navigationBell = makeBell(compact: false)
 	private lazy var navigationItemBell = UIBarButtonItem(customView: navigationBell)
-	private lazy var header = UIStackView(arrangedSubviews: [tabs, compactBell])
+	private lazy var header = UIStackView(arrangedSubviews: [tabs, compactRankingFilter, compactBell])
 	private lazy var tabHeight = tabs.heightAnchor.constraint(equalToConstant: 44)
 	private let content = UIView()
+	private let rankingBinder = ObservationBinder<HomeRankingPartition>()
+	private var rankingSelectionTask: Task<Void, Never>?
+	private var lastRankingPartition: HomeRankingPartition?
+	private var lastCompactRankingKey: (
+		partition: HomeRankingPartition, reduced: Bool, theme: AccentTheme?,
+		scope: AccentScope, contentSize: UIContentSizeCategory
+	)?
 	private var hostEnvironment: UIKitHostEnvironment?
 	private var environment = UIKitHostEnvironment()
 	private var state: HomePageHeader?
@@ -174,11 +187,32 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 	}
 
 	private func syncObservationState() {
-		guard let observation else { return }
-		if canObserve {
-			observation.resume()
+		if let observation {
+			if canObserve {
+				observation.resume()
+			} else {
+				observation.suspend()
+			}
+		}
+		syncRankingObservation()
+	}
+
+	private func syncRankingObservation() {
+		let active = !closed && !covered && environment.isActive && environment.isTabSelected && selection.selected == .ranking
+		if active {
+			if !rankingBinder.isActive {
+				rankingBinder.start(derive: { [model] in
+					model.selectedRankingPartition
+				}, apply: { [weak self] _, _ in
+					self?.updateRankingFilter()
+				})
+			} else if rankingBinder.isSuspended {
+				rankingBinder.resume(forceApply: true)
+			} else {
+				updateRankingFilter()
+			}
 		} else {
-			observation.suspend()
+			rankingBinder.suspend()
 		}
 	}
 
@@ -242,6 +276,7 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 			content.layer.add(fade, forKey: "homeChannel")
 		}
 		renderHeader()
+		syncRankingObservation()
 		updatePages()
 	}
 
@@ -256,16 +291,111 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 		tabHeight.constant = tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: inset)
 		header.directionalLayoutMargins = regular ? .zero : .init(top: AppSpacing.xs, leading: pageInset,
 																 bottom: AppSpacing.xs, trailing: pageInset)
+		header.spacing = AppSpacing.s
 		compactBell.isHidden = regular || !state.loggedIn
 		let badge = state.loggedIn ? state.badge : nil
 		compactBell.update(badge: badge, reduceTransparency: state.reduceTransparency)
 		navigationBell.update(badge: badge, reduceTransparency: state.reduceTransparency)
+		updateRankingFilter()
 		syncNavigationItem()
 	}
 
 	func syncNavigationItem() {
 		guard !closed, let state else { return }
-		trailing.update(state.regular && state.loggedIn ? navigationItemBell : nil, from: self)
+		guard state.regular else {
+			trailing.update([], from: self)
+			return
+		}
+		var items: [UIBarButtonItem] = []
+		if state.loggedIn { items.append(navigationItemBell) }
+		if selection.selected == .ranking { items.append(navigationRankingFilter) }
+		trailing.update(items, from: self)
+	}
+
+	private func makeCompactRankingFilter() -> GlassCircleButton {
+		let button = GlassCircleButton(type: .system)
+		button.showsMenuAsPrimaryAction = true
+		button.accessibilityIdentifier = "home.rankingPartition"
+		button.accessibilityLabel = String(localized: "Ranking Partition")
+		button.isHidden = true
+		let size = max(44, AppTopBarCircleButton.visualDiameter)
+		let width = button.widthAnchor.constraint(equalToConstant: size)
+		width.priority = .defaultHigh
+		NSLayoutConstraint.activate([width, button.heightAnchor.constraint(equalToConstant: size)])
+		return button
+	}
+
+	private func updateRankingFilter() {
+		guard !closed, let state else { return }
+		let isRanking = selection.selected == .ranking
+		compactRankingFilter.isHidden = state.regular || !isRanking
+		guard isRanking else {
+			compactRankingFilter.menu = nil
+			navigationRankingFilter.menu = nil
+			return
+		}
+		let current = model.selectedRankingPartition
+		let tint: UIColor = current == .all ? .label : .biliAccent
+		navigationRankingFilter.tintColor = tint
+		navigationRankingFilter.accessibilityValue = current.label
+		compactRankingFilter.accessibilityValue = current.label
+
+		func buildRankingMenu(for selected: HomeRankingPartition) -> UIMenu {
+			UIMenu(
+				title: String(localized: "Ranking Partition"),
+				children: HomeRankingPartition.allCases.map { partition in
+					UIAction(title: partition.label, state: selected == partition ? .on : .off) { [weak self] _ in
+						guard let self, !self.closed, self.environment.isActive, self.environment.isTabSelected,
+							  partition != self.model.selectedRankingPartition else { return }
+						UISelectionFeedbackGenerator().selectionChanged()
+						self.rankingSelectionTask?.cancel()
+						self.rankingSelectionTask = Task { [model = self.model] in
+							await model.selectRankingPartition(partition)
+						}
+					}
+				}
+			)
+		}
+
+		let navMenuChanged = lastRankingPartition != current || navigationRankingFilter.menu == nil
+		if navMenuChanged {
+			lastRankingPartition = current
+			navigationRankingFilter.menu = buildRankingMenu(for: current)
+		}
+
+		let compactKey = (
+			current, state.reduceTransparency, state.theme, state.scope,
+			traitCollection.preferredContentSizeCategory
+		)
+		let styleChanged = lastCompactRankingKey?.partition != compactKey.0
+			|| lastCompactRankingKey?.reduced != compactKey.1
+			|| lastCompactRankingKey?.theme != compactKey.2
+			|| lastCompactRankingKey?.scope != compactKey.3
+			|| lastCompactRankingKey?.contentSize != compactKey.4
+		let compactMenuChanged = navMenuChanged || compactRankingFilter.menu == nil
+		guard compactMenuChanged || styleChanged else { return }
+		compactRankingFilter.applyOrDeferMenuUpdate { [weak self] in
+			guard let self, !self.closed, let currentState = self.state else { return }
+			let partition = self.model.selectedRankingPartition
+			let currentTint: UIColor = partition == .all ? .label : .biliAccent
+			let latestKey = (
+				partition, currentState.reduceTransparency, currentState.theme, currentState.scope,
+				self.traitCollection.preferredContentSizeCategory
+			)
+			if self.lastCompactRankingKey?.partition != latestKey.0
+				|| self.lastCompactRankingKey?.reduced != latestKey.1
+				|| self.lastCompactRankingKey?.theme != latestKey.2
+				|| self.lastCompactRankingKey?.scope != latestKey.3
+				|| self.lastCompactRankingKey?.contentSize != latestKey.4 {
+				self.lastCompactRankingKey = latestKey
+				self.compactRankingFilter.applyGlass(
+					symbolName: "line.3.horizontal.decrease",
+					tint: currentTint,
+					reduceTransparency: currentState.reduceTransparency
+				)
+			}
+			self.compactRankingFilter.menu = buildRankingMenu(for: partition)
+		}
 	}
 
 	private func makeBell(compact: Bool) -> HomeUnreadButton {
@@ -342,13 +472,17 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 		guard !closed else { return }
 		closed = true
 		observation?.stop()
+		rankingBinder.stop()
+		rankingSelectionTask?.cancel()
+		rankingSelectionTask = nil
 		hostEnvironment = nil
-		trailing.update(nil, from: self)
+		trailing.update([], from: self)
 		for key in Array(pages.keys) { removePage(key) }
 	}
 }
 
 private final class HomeUnreadButton: UIButton {
+	private let backdrop = GlassBackdropSurface()
 	private let badge = UILabel()
 	private let compact: Bool
 
@@ -356,6 +490,9 @@ private final class HomeUnreadButton: UIButton {
 		self.compact = compact
 		super.init(frame: .zero)
 		accessibilityLabel = String(localized: "Messages")
+		if compact {
+			insertSubview(backdrop, at: 0)
+		}
 		badge.font = .monospacedDigitSystemFont(ofSize: 9, weight: .bold)
 		badge.textColor = .white
 		badge.textAlignment = .center
@@ -369,28 +506,37 @@ private final class HomeUnreadButton: UIButton {
 		let size = max(44, AppTopBarCircleButton.visualDiameter)
 		let width = widthAnchor.constraint(equalToConstant: size)
 		width.priority = .defaultHigh
+		let badgeInset: CGFloat = compact ? 1 : 5
 		NSLayoutConstraint.activate([
 			width, heightAnchor.constraint(equalToConstant: size),
 			badge.heightAnchor.constraint(equalToConstant: 14),
 			badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 14),
-			badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
-			badge.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+			badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -badgeInset),
+			badge.topAnchor.constraint(equalTo: topAnchor, constant: badgeInset),
 		])
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-	func update(badge text: String?, reduceTransparency: Bool) {
-		var config = UIButton.Configuration.plain()
+	override func layoutSubviews() {
+		super.layoutSubviews()
 		if compact {
-			if #available(iOS 26, *), !reduceTransparency {
-				config = .glass()
-			} else {
-				config.background.backgroundColor = .secondarySystemGroupedBackground
-				if !reduceTransparency { config.background.visualEffect = UIBlurEffect(style: .systemUltraThinMaterial) }
-			}
-			config.cornerStyle = .capsule
+			if subviews.first !== backdrop { sendSubviewToBack(backdrop) }
+			backdrop.syncFrame(to: bounds)
 		}
+	}
+
+	func update(badge text: String?, reduceTransparency: Bool) {
+		if compact {
+			backdrop.apply(.init(
+				shape: .capsule,
+				interactive: false,
+				reduceTransparency: reduceTransparency,
+				fallbackBlur: .systemUltraThinMaterial,
+				reducedBackground: .secondarySystemGroupedBackground
+			))
+		}
+		var config = UIButton.Configuration.plain()
 		config.image = UIImage(systemName: "bell")
 		config.preferredSymbolConfigurationForImage = .init(
 			pointSize: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize,

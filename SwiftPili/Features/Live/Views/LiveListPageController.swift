@@ -9,6 +9,15 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 	private let header = LiveListHeader()
 	private let container = UIView()
 	private let sheet = PageNavigationSheet()
+	private let trailing = PageTrailingButton()
+	private lazy var allAreasItem: UIBarButtonItem = {
+		let item = UIBarButtonItem(image: UIImage(systemName: "square.grid.2x2"), primaryAction: UIAction {
+			[weak self] _ in self?.showAreas()
+		})
+		item.tintColor = .label
+		item.accessibilityLabel = String(localized: "All Tags")
+		return item
+	}()
 	private var environment = UIKitHostEnvironment()
 	private var feeds: [LiveSection: LiveFeedCollectionViewController] = [:]
 	private var recent: [LiveSection] = []
@@ -133,7 +142,18 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 
 	private func updateHeader() {
 		guard !retired else { return }
-		header.configure(section: model.section, areas: model.areas, loggedIn: isLoggedIn())
+		let usesNavigationBarAreas = ShellNavigationPolicy.showsSidebar(
+			isPad: DeviceCapability.supportsSidebarNavigation,
+			isRegularWidth: traitCollection.horizontalSizeClass == .regular
+		)
+		trailing.update(usesNavigationBarAreas ? allAreasItem : nil, from: self)
+		header.configure(
+			section: model.section,
+			areas: model.areas,
+			loggedIn: isLoggedIn(),
+			showsInlineAreas: !usesNavigationBarAreas,
+			reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
+		)
 		if let page = sheet.root as? LiveAreaPageController { configureAreas(page) }
 	}
 
@@ -358,6 +378,7 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 		pageTask?.cancel()
 		model.cancelLoads()
 		sheet.dismiss(animated: false)
+		trailing.update(nil, from: self)
 		for feed in feeds.values { detach(feed) }
 		feeds.removeAll()
 	}

@@ -80,7 +80,7 @@ final class DynamicsViewModel {
 		}
 	}
 
-	var items: [DynamicFeedResult.DynamicItem] = [] {
+	private(set) var items: [DynamicFeedResult.DynamicItem] = [] {
 		didSet { itemsRevision &+= 1 }
 	}
 	@ObservationIgnored private(set) var itemsRevision: UInt64 = 0
@@ -388,6 +388,7 @@ final class DynamicsViewModel {
 	func postMoment(
 		text: String,
 		pictures: [ComposedPicture] = [],
+		mentions: [String: Int] = [:],
 		expectedSession: UUID,
 		expectedIdentityRevision: UInt64
 	) async -> MomentPostOutcome {
@@ -399,7 +400,7 @@ final class DynamicsViewModel {
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard (!trimmed.isEmpty || !pictures.isEmpty), !Task.isCancelled else { return .cancelled }
 		do {
-			_ = try await DynamicAPI.createMoment(text: trimmed, pictures: pictures)
+			_ = try await DynamicAPI.createMoment(text: trimmed, pictures: pictures, mentions: mentions)
 			return .posted
 		} catch {
 			PlayerLog.log("[DynamicsVM] post failed: \(error)")

@@ -81,7 +81,7 @@ final class LiveRoomChatPanelController: UIViewController {
 		self.mode = mode
 		routeActive = active
 		header.isHidden = mode == .immersive
-		divider.isHidden = header.isHidden
+		divider.isHidden = true
 		updateRendering(bindingChanged: changed)
 	}
 
@@ -146,9 +146,8 @@ final class LiveRoomChatPanelController: UIViewController {
 			let height = header.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height
 			header.frame = CGRect(x: inset, y: wide ? AppSpacing.l : AppSpacing.m,
 								  width: max(0, width - inset * 2), height: ceil(height))
-			divider.frame = CGRect(x: 0, y: header.frame.maxY + (wide ? AppSpacing.m : AppSpacing.s),
-								   width: width, height: AppDivider.thickness(traitCollection))
-			top = divider.frame.maxY
+			divider.frame = .zero
+			top = header.frame.maxY + (wide ? AppSpacing.m : AppSpacing.s)
 		}
 		let available = max(0, view.bounds.height - top)
 		let stripHeight = min(available, strip.sizeThatFits(CGSize(width: width, height: available)).height)

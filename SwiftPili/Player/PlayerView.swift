@@ -848,9 +848,8 @@ struct PlayerStageInput {
 	}
 
 	private var resolvedContainerHeight: CGFloat {
-		session.surfaceSize.height > 0
-			? session.surfaceSize.height
-			: (allocatedInlineViewport?.height ?? 0)
+		if let height = allocatedInlineViewport?.height, height > 0 { return height }
+		return session.surfaceSize.height
 	}
 
 	private var isFullscreenPresentation: Bool {

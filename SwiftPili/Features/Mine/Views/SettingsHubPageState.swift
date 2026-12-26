@@ -1,8 +1,8 @@
 import Foundation
 
 enum SettingsHubDestination: Hashable {
-	case quality
 	case category(SettingsCategory)
+	case detail(SettingsDetail)
 }
 
 struct SettingsHubExperimentState {
@@ -20,18 +20,15 @@ struct SettingsHubExperimentState {
 
 struct SettingsHubPageState {
 	enum Row: Hashable {
-		case appearance
-		case quality
-		case clearCache
 		case category(SettingsCategory)
+		case overlay(SettingsOverlayShortcut)
 		case result(SettingsSearchEntry)
 
-		var destination: SettingsHubDestination? {
+		var destination: SettingsHubDestination {
 			switch self {
-			case .appearance, .clearCache: nil
-			case .quality: .quality
 			case .category(let category): .category(category)
-			case .result(let entry): .category(entry.category)
+			case .overlay(let shortcut): .detail(shortcut.detail)
+			case .result(let entry): entry.destination
 			}
 		}
 	}
@@ -41,9 +38,22 @@ struct SettingsHubPageState {
 		let rows: [Row]
 	}
 
-	private static let mainSections = [
-		Section(title: String(localized: "Quick Settings"), rows: [.appearance, .quality, .clearCache]),
-		Section(title: String(localized: "All Settings"), rows: SettingsCategory.allCases.map(Row.category)),
+	static let mainSections = [
+		Section(title: String(localized: "Interface & Interaction"), rows: [
+			.category(.appearanceLayout),
+		]),
+		Section(title: String(localized: "Viewing Experience"), rows: [
+			.category(.playbackBehavior),
+			.category(.mediaAudio),
+			.overlay(.danmaku),
+			.overlay(.subtitles),
+			.overlay(.sponsorBlock),
+		]),
+		Section(title: String(localized: "Content & System"), rows: [
+			.category(.communityPrivacy),
+			.category(.networkStorage),
+			.category(.diagnosticsAbout),
+		]),
 	]
 
 	private(set) var query = ""

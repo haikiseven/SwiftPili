@@ -122,6 +122,7 @@ private final class MessageCenterPageDetail: UIViewController {
 	private let links: ContentLinkController
 	private let lifetime = ContentLinkLifetime()
 	private let feedback = ContentLinkFeedbackController()
+	private let feedbackBinder = ObservationBinder<Void>()
 	private var parentContext: ContentLinkContext?
 	private var reducesMotion = false
 
@@ -171,24 +172,26 @@ private final class MessageCenterPageDetail: UIViewController {
 	}
 
 	private func observeFeedback() {
-		guard !notifications.isTornDown else { return }
-		withObservationTracking {
-			_ = links.presentation
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observeFeedback() }
-		}
-		updateFeedback()
+		feedbackBinder.start(initiallySuspended: feedbackBinder.isSuspended, derive: { [weak self] in
+			guard let self, !self.notifications.isTornDown else { return }
+			_ = self.links.presentation
+		}, apply: { [weak self] _, _ in
+			guard let self, !self.notifications.isTornDown else { return }
+			self.updateFeedback()
+		})
 	}
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		guard !notifications.isTornDown else { return }
+		if feedbackBinder.isSuspended { feedbackBinder.resume(forceApply: true) }
 		lifetime.activate()
 		updateLinks()
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		feedbackBinder.suspend()
 		lifetime.deactivate()
 		links.cancel(lifetimeID: lifetime.id)
 	}
@@ -211,6 +214,7 @@ private final class MessageCenterPageDetail: UIViewController {
 
 	func retire() {
 		guard !notifications.isTornDown else { return }
+		feedbackBinder.stop()
 		lifetime.deactivate()
 		links.cancel(lifetimeID: lifetime.id)
 		feedback.update(nil)
@@ -365,12 +369,32 @@ extension MessageCenterViewModel.PageSnapshot where Item == UIKitMessageNotifica
 
 @MainActor
 private extension UIKitMessageNotificationRowModel {
+	static func makeSource(title: String?, fallback: String? = nil, business: String?, image: String?) -> Source? {
+		let primary = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		let secondary = fallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		let resolvedTitle = !primary.isEmpty ? primary : secondary
+		let cleanImage = image?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let validImage = (cleanImage?.isEmpty == false) ? cleanImage : nil
+		let cleanBusiness = business?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let validBusiness = (cleanBusiness?.isEmpty == false) ? cleanBusiness : nil
+		guard !resolvedTitle.isEmpty || validImage != nil else { return nil }
+		return Source(
+			title: resolvedTitle.isEmpty ? (validBusiness ?? String(localized: "View Details")) : resolvedTitle,
+			badge: validBusiness,
+			imageURL: validImage
+		)
+	}
+
 	static func reply(_ item: ReplyMessageResult.ReplyMsgItem) -> Self {
 		let message = item.item
+		let quote = message?.targetReplyContent?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let source = makeSource(title: message?.title, fallback: message?.desc,
+								business: message?.business, image: message?.image)
 		return comment(
 			id: item.id, user: item.user, time: item.replyTime,
 			body: message?.sourceContent ?? String(localized: "replied to you"),
-			quote: message?.targetReplyContent ?? message?.title,
+			quote: quote?.isEmpty == false ? quote : nil,
+			source: source,
 			payload: MessageCommentAnchorPayload(
 				uri: message?.uri, nativeURI: message?.nativeUri, subjectID: message?.subjectId,
 				rootID: message?.rootId, sourceID: message?.sourceId, targetID: message?.targetId,
@@ -381,9 +405,12 @@ private extension UIKitMessageNotificationRowModel {
 
 	static func mention(_ item: AtMessageResult.AtMsgItem) -> Self {
 		let message = item.item
+		let source = makeSource(title: message?.title, business: message?.business, image: message?.image)
 		return comment(
 			id: item.id, user: item.user, time: item.atTime,
-			body: message?.sourceContent ?? String(localized: "mentioned you"), quote: message?.title,
+			body: message?.sourceContent ?? String(localized: "mentioned you"),
+			quote: nil,
+			source: source,
 			payload: MessageCommentAnchorPayload(
 				uri: message?.uri, nativeURI: message?.nativeUri, subjectID: message?.subjectId,
 				rootID: message?.rootId, sourceID: message?.sourceId, targetID: message?.targetId,
@@ -393,11 +420,11 @@ private extension UIKitMessageNotificationRowModel {
 	}
 
 	static func comment(id: Int, user: MsgUser?, time: Int?, body: String, quote: String?,
-						payload: MessageCommentAnchorPayload) -> Self {
+						source: Source?, payload: MessageCommentAnchorPayload) -> Self {
 		Self(id: String(id), avatarURL: user?.avatarURL, hasAvatarSlot: true, avatarUID: user?.mid,
 			 title: user?.displayName ?? "", timeText: time.map { FormatUtils.timeAgo(from: $0) },
 			 bodyText: body, bodyIsSecondary: false, bodyLineLimit: 3,
-			 quoteText: quote, actionLabel: nil, destination: .comment(payload))
+			 quoteText: quote, source: source, actionLabel: nil, destination: .comment(payload))
 	}
 
 	static func like(_ item: LikeMessageResult.LikeMsgItem) -> Self {
@@ -405,12 +432,17 @@ private extension UIKitMessageNotificationRowModel {
 		let names = (item.users ?? []).prefix(3).map(\.displayName)
 		let extra = (item.counts ?? 0) - names.count
 		let business = item.item?.business ?? String(localized: "content")
+		let title = item.item?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		let desc = item.item?.desc?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		let quote: String? = (!desc.isEmpty && !title.isEmpty && desc != title) ? desc : nil
+		let source = makeSource(title: item.item?.title, fallback: quote == nil ? item.item?.desc : nil,
+								business: item.item?.business, image: item.item?.image)
 		return Self(
 			id: String(item.id), avatarURL: first?.avatarURL, hasAvatarSlot: true, avatarUID: first?.mid,
 			title: names.joined(separator: ", ") + (extra > 0 ? " +\(extra)" : ""),
 			timeText: item.likeTime.map { FormatUtils.timeAgo(from: $0) },
 			bodyText: String(localized: "liked your \(business)"), bodyIsSecondary: true, bodyLineLimit: 2,
-			quoteText: item.item?.title ?? item.item?.desc, actionLabel: nil,
+			quoteText: quote, source: source, actionLabel: nil,
 			destination: .comment(MessageCommentAnchorPayload(
 				uri: item.item?.uri, nativeURI: item.item?.nativeUri, business: item.item?.business, source: "like"
 			))
@@ -420,12 +452,13 @@ private extension UIKitMessageNotificationRowModel {
 	static func system(_ item: SystemNotifyResult.SystemNotifyItem) -> Self {
 		let url = item.actionURL
 		return Self(
-			id: String(item.id), avatarURL: item.avatarURL, hasAvatarSlot: true, avatarUID: nil,
-			fallbackIcon: "bell.badge.fill", fallbackTint: .systemPurple,
+			id: String(item.id), avatarURL: item.avatarURL, hasAvatarSlot: item.avatarURL != nil, avatarUID: nil,
+			fallbackIcon: "bell.fill", fallbackTint: .secondaryLabel,
 			title: item.displayTitle, timeText: item.timestampText,
 			bodyText: item.displayContent.isEmpty ? nil : item.displayContent,
-			bodyIsSecondary: true, bodyLineLimit: 5, quoteText: nil,
+			bodyIsSecondary: true, bodyLineLimit: 6, quoteText: nil, source: nil,
 			actionLabel: url == nil ? nil : (item.linkLabel ?? String(localized: "View Details")),
+			isSystemCard: true,
 			destination: url.map(MessageNotificationDestination.link)
 		)
 	}
