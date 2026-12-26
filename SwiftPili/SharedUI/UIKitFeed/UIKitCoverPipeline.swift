@@ -188,6 +188,21 @@ enum UIKitCoverPipeline {
 		let processorIdentifier: String
 	}
 
+	// Downsample cached bytes directly, before Kingfisher promotes the image to memory.
+	struct CoverSerializer: CacheSerializer {
+		static let shared = CoverSerializer()
+
+		var producesDecodableImageData: Bool { true }
+
+		func data(with image: UIImage, original: Data?) -> Data? {
+			FastCoverCacheSerializer.shared.data(with: image, original: original)
+		}
+
+		func image(with data: Data, options: KingfisherParsedOptionsInfo) -> UIImage? {
+			options.processor.process(item: .data(data), options: options)
+		}
+	}
+
 	@MainActor private static var optionsCache: [OptionsCacheKey: CachedOptionsEntry] = [:]
 
 	@MainActor
@@ -215,6 +230,7 @@ enum UIKitCoverPipeline {
 			let processor = DownsamplingImageProcessor(size: request.requestBox)
 			processorID = processor.identifier
 			items.append(.processor(processor))
+			items.append(.cacheSerializer(CoverSerializer.shared))
 			if key.cacheOriginal { items.append(.cacheOriginalImage) }
 		} else {
 			processorID = ""
@@ -279,6 +295,7 @@ enum UIKitCoverPipeline {
 		}
 
 		guard activeRequest != request else { return }
+		UIKitPrefetchCoordinator.releaseVisible(imageView)
 		activeRequest = request
 
 		guard let url = request.url else {
@@ -301,10 +318,26 @@ enum UIKitCoverPipeline {
 			return
 		}
 
-		UIKitPrefetchCoordinator.claimVisible(key: cacheKey)
 		if imageView.kf.taskIdentifier != nil { imageView.kf.cancelDownloadTask() }
 		onStateChange?(.loading)
 		let sharpTrace = FeedPerformanceSignposts.start("CoverSharp", stage: .coverSharp)
+		let joined = UIKitPrefetchCoordinator.claimVisible(key: cacheKey, view: imageView, request: request) { [weak imageView] result in
+			FeedPerformanceSignposts.finish("CoverSharp", sharpTrace, stage: .coverSharp)
+			guard let imageView, imageView.kf.taskIdentifier == nil else { return }
+			switch result {
+			case .loaded(let image):
+				imageView.image = image
+				onStateChange?(.loaded(fromMemory: false))
+			case .failed:
+				onStateChange?(.failed)
+			case .cancelled:
+				break
+			}
+		}
+		if joined {
+			replaceImage(on: imageView, with: placeholderImage)
+			return
+		}
 		if onStateChange != nil || sharpTrace != nil {
 			imageView.kf.setImage(
 				with: url,
@@ -335,6 +368,7 @@ enum UIKitCoverPipeline {
 		activeRequest: inout CoverRequest?,
 		placeholderImage: UIImage? = nil
 	) {
+		UIKitPrefetchCoordinator.releaseVisible(imageView)
 		replaceImage(on: imageView, with: placeholderImage)
 		activeRequest = nil
 	}
@@ -433,22 +467,30 @@ final class UIKitPrefetchCoordinator {
 		let indexPath: IndexPath
 	}
 
+	enum Delivery {
+		case loaded(UIImage), failed, cancelled
+	}
+
 	@MainActor private final class Job {
 		let key: String
 		let url: URL
 		let options: KingfisherOptionsInfo
+		let request: UIKitCoverPipeline.CoverRequest
+		var visible: [ObjectIdentifier: (Delivery) -> Void] = [:]
 		var interests: [Interest] = []
 		var task: Task<Void, Never>?
 
 		init(key: String, url: URL, request: UIKitCoverPipeline.CoverRequest) {
 			self.key = key
 			self.url = url
+			self.request = request
 			options = UIKitCoverPipeline.options(for: request)
 		}
 	}
 
-	// One queue across windows. Visible loads still go straight to Kingfisher.
+	// Only in-flight prefetches can acquire visible consumers.
 	private static var jobs: [Job] = []
+	private static var claims: [ObjectIdentifier: Job] = [:]
 	private static let queueLimit = 48
 	private static let monitoring: Void = {
 		for event in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification,
@@ -456,8 +498,12 @@ final class UIKitPrefetchCoordinator {
 			NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) { _ in
 				MainActor.assumeIsolated {
 					if event == UIApplication.didReceiveMemoryWarningNotification || event == UIApplication.didEnterBackgroundNotification {
-						for job in jobs { job.task?.cancel() }
-						jobs.removeAll()
+						jobs.removeAll { job in
+							job.interests.removeAll()
+							guard job.visible.isEmpty else { return false }
+							job.task?.cancel()
+							return true
+						}
 					} else {
 						drain()
 					}
@@ -465,6 +511,7 @@ final class UIKitPrefetchCoordinator {
 			}
 		}
 	}()
+	var capacityForScene: @MainActor (UUID?) -> Int = UIKitPrefetchCoordinator.capacity(for:)
 	var sceneID: UUID? {
 		didSet {
 			if sceneID != oldValue { Self.drain() }
@@ -577,10 +624,28 @@ final class UIKitPrefetchCoordinator {
 		didSet { if fastScroll && !oldValue { cancelAll() } }
 	}
 
-	/// Drops an unstarted speculative job so a visible cell load owns the request directly.
-	static func claimVisible(key: String) {
-		guard let index = jobs.firstIndex(where: { $0.key == key && $0.task == nil }) else { return }
-		jobs.remove(at: index)
+	static func claimVisible(key: String, view: UIImageView, request: UIKitCoverPipeline.CoverRequest,
+							 completion: @escaping (Delivery) -> Void) -> Bool {
+		guard let index = jobs.firstIndex(where: { $0.key == key }) else { return false }
+		let job = jobs[index]
+		guard job.task != nil else {
+			jobs.remove(at: index)
+			drain()
+			return false
+		}
+		guard job.request.scale == request.scale, job.request.onlyLoadFirstFrame == request.onlyLoadFirstFrame else {
+			return false
+		}
+		let id = ObjectIdentifier(view)
+		claims[id] = job
+		job.visible[id] = completion
+		return true
+	}
+
+	static func releaseVisible(_ view: UIImageView) {
+		let id = ObjectIdentifier(view)
+		guard let job = claims.removeValue(forKey: id) else { return }
+		job.visible.removeValue(forKey: id)?(.cancelled)
 		drain()
 	}
 
@@ -617,7 +682,7 @@ final class UIKitPrefetchCoordinator {
 	) {
 		guard isActive, !fastScroll, lookaheadMultiplier > 0 else { return }
 		_ = Self.monitoring
-		let budget = Self.capacity(for: sceneID)
+		let budget = capacityForScene(sceneID)
 		guard budget > 0 else { Self.drain(); return }
 		let memory = KingfisherManager.shared.cache.memoryStorage
 		for path in indexPaths.prefix(max(1, budget * lookaheadMultiplier)) {
@@ -661,7 +726,7 @@ final class UIKitPrefetchCoordinator {
 		var best = 0
 		for interest in job.interests {
 			guard let owner = interest.owner, owner.isActive, !owner.fastScroll else { continue }
-			best = max(best, capacity(for: owner.sceneID))
+			best = max(best, owner.capacityForScene(owner.sceneID))
 		}
 		return best
 	}
@@ -671,6 +736,10 @@ final class UIKitPrefetchCoordinator {
 		var active = 0
 		jobs.removeAll { job in
 			job.interests.removeAll { $0.owner == nil }
+			if !job.visible.isEmpty {
+				active += 1
+				return false
+			}
 			let budget = jobBudget(for: job)
 			if budget == 0 || job.interests.isEmpty {
 				job.task?.cancel()
@@ -690,13 +759,21 @@ final class UIKitPrefetchCoordinator {
 			guard active < budget else { continue }
 			active += 1
 			job.task = Task { @MainActor in
+				var image: UIImage?
 				defer {
 					jobs.removeAll { $0 === job }
+					for (id, complete) in job.visible where claims[id] === job {
+						claims[id] = nil
+						complete(image.map(Delivery.loaded) ?? .failed)
+					}
+					job.visible.removeAll()
 					drain()
 				}
-				guard !Task.isCancelled, job.interests.contains(where: { $0.owner != nil }),
-					  !KingfisherManager.shared.cache.memoryStorage.isCached(forKey: job.key) else { return }
-				_ = try? await KingfisherManager.shared.retrieveImage(with: job.url, options: job.options)
+				guard !Task.isCancelled, !job.visible.isEmpty || job.interests.contains(where: { $0.owner != nil }) else { return }
+				image = KingfisherManager.shared.cache.memoryStorage.value(forKey: job.key)
+				if image == nil {
+					image = try? await KingfisherManager.shared.retrieveImage(with: job.url, options: job.options).image
+				}
 			}
 		}
 	}

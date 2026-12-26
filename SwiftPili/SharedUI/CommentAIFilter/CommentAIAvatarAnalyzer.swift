@@ -46,8 +46,8 @@ enum CommentAIAvatarAnalyzer {
 	private static func loadCGImage(for url: URL) async -> CGImage? {
 		await withCheckedContinuation { continuation in
 			let options: KingfisherOptionsInfo = [
-				.backgroundDecode,
 				.processor(DownsamplingImageProcessor(size: CGSize(width: 64, height: 64))),
+				.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 				.scaleFactor(1.0)
 			]
 			KingfisherManager.shared.retrieveImage(with: url, options: options) { result in

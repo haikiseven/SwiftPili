@@ -632,9 +632,9 @@ private final class EmoteGridCell: UICollectionViewCell {
 					with: url,
 					options: [
 						.processor(DownsamplingImageProcessor(size: CGSize(width: side, height: side))),
+						.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 						.scaleFactor(scale),
 						.onlyLoadFirstFrame,
-						.backgroundDecode,
 					]
 				)
 			}

@@ -119,11 +119,8 @@ final class PlayerStageArtworkCoverView: UIView {
 
 	private func clearFit() {
 		guard request != nil else { return }
-		fit.kf.cancelDownloadTask()
-		fit.kf.setImage(with: nil as URL?)
+		UIKitCoverPipeline.cancel(on: fit, activeRequest: &request)
 		fit.layer.removeAllAnimations()
-		fit.image = nil
-		request = nil
 	}
 
 	private func clearPortrait() {

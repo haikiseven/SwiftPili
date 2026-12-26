@@ -23,7 +23,6 @@ enum CacheManager {
 			.map { ImageTransition.fade($0) } ?? ImageTransition.none
 		KingfisherManager.shared.defaultOptions = [
 			.transition(transition),
-			.backgroundDecode,
 			.cacheSerializer(FastCoverCacheSerializer.shared),
 			.diskCacheAccessExtendingExpiration(.none),
 			.retryStrategy(DelayRetryStrategy(maxRetryCount: 2, retryInterval: .seconds(1))),

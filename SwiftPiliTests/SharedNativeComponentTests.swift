@@ -6,6 +6,57 @@ import UIKit
 
 @Suite("Shared native components")
 struct SharedNativeComponentTests {
+	@MainActor @Test func visiblePrefetchFinishesAfterScrollCancellationAndSkipsReusedView() async throws {
+		let owner = UIKitPrefetchCoordinator()
+		owner.capacityForScene = { _ in 1 }
+		let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+		let request = UIKitCoverPipeline.CoverRequest(url: url, requestBox: .init(width: 32, height: 32),
+													  scale: 2, displayMode: .fill, sourceURL: url.absoluteString)
+		let cache = KingfisherManager.shared.cache
+		let processor = KingfisherParsedOptionsInfo(UIKitCoverPipeline.options(for: request)).processor.identifier
+		let bytes = UIGraphicsImageRenderer(size: .init(width: 160, height: 160)).pngData { context in
+			UIColor.green.setFill()
+			context.fill(CGRect(x: 0, y: 0, width: 160, height: 160))
+		}
+		try await cache.storeToDisk(bytes, forKey: url.cacheKey, processorIdentifier: processor)
+		defer { cache.removeImage(forKey: url.cacheKey, processorIdentifier: processor, completionHandler: nil) }
+		let path = IndexPath(item: 0, section: 0)
+		owner.prefetch(at: [path], requestForIndexPath: { _ in request })
+		let visible = UIImageView()
+		let reused = UIImageView()
+		var a: UIKitCoverPipeline.CoverRequest?
+		var b: UIKitCoverPipeline.CoverRequest?
+		UIKitCoverPipeline.apply(to: visible, request: request, activeRequest: &a)
+		UIKitCoverPipeline.apply(to: reused, request: request, activeRequest: &b)
+		#expect(visible.kf.taskIdentifier == nil && reused.kf.taskIdentifier == nil)
+		owner.cancelPrefetching(at: [path])
+		let placeholder = try #require(UIImage(systemName: "play.fill"))
+		UIKitCoverPipeline.cancel(on: reused, activeRequest: &b, placeholderImage: placeholder)
+		for _ in 0..<100 where visible.image == nil { try await Task.sleep(for: .milliseconds(10)) }
+		#expect(visible.image?.cgImage?.width == 64)
+		#expect(reused.image === placeholder)
+	}
+
+	@MainActor @Test func coverDiskHitUsesSameSizedPixelsAsFreshBytes() throws {
+		let request = UIKitCoverPipeline.avatarRequest(urlString: "https://example.com/a.jpg", pointSize: 40, scale: 2)
+		let options = KingfisherParsedOptionsInfo(UIKitCoverPipeline.options(for: request))
+		let format = UIGraphicsImageRendererFormat()
+		format.scale = 1
+		let data = UIGraphicsImageRenderer(size: .init(width: 640, height: 320), format: format).jpegData(
+			withCompressionQuality: 0.85
+		) { context in
+			UIColor.red.setFill()
+			context.fill(CGRect(x: 0, y: 0, width: 640, height: 320))
+		}
+		let first = try #require(options.processor.process(item: .data(data), options: options))
+		let bytes = try #require(options.cacheSerializer.data(with: first, original: data))
+		#expect(bytes == data)
+		let restored = try #require(options.cacheSerializer.image(with: bytes, options: options))
+		#expect(restored.cgImage?.width == 80 && restored.cgImage?.height == 40)
+		#expect(restored.size == first.size && restored.scale == first.scale)
+		#expect(!options.cacheSerializer.originalDataUsed)
+	}
+
 	@MainActor
 	@Test func sizedCoverKeepsOneDiskEntryWithoutChangingOtherProcessorOptions() throws {
 		let box = CGSize(width: 192, height: 108)

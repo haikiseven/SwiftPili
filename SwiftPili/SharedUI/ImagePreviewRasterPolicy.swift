@@ -156,8 +156,8 @@ enum ImagePreviewRasterPolicy {
 		let scale = validScale(displayScale)
 		var options: KingfisherOptionsInfo = [
 			.processor(fullProcessor(pixelEdge: pixelEdge, displayScale: scale)),
+			.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 			.scaleFactor(scale),
-			.backgroundDecode,
 			.transition(.none),
 		]
 		if cacheOriginal {

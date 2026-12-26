@@ -149,9 +149,22 @@ private extension ImagePreviewPageCell {
 			viewportWidth: viewport.width,
 			displayScale: displayScale
 		)
-		let hasCachedOriginal = KingfisherManager.shared.cache.isCached(forKey: url.cacheKey)
-		originalDeferred = thumbURL != url && !hasCachedOriginal && mode == .fitted && viewport.width > 1
+		originalDeferred = thumbURL != url && mode == .fitted && viewport.width > 1
 			&& PlayerViewModel.resolvedDownloadNetworkPath()?.constrained == true
+		if originalDeferred {
+			Task { @MainActor [weak self] in
+				let hit = await KingfisherManager.shared.cache.imageCachedTypeAsync(forKey: url.cacheKey)
+				guard let self, self.loadGeneration == generation, self.originalDeferred else { return }
+				self.originalDeferred = !hit.cached
+				self.loadStill(url: url, thumbnail: thumbURL, edge: initialPixelEdge, generation: generation)
+			}
+			return
+		}
+		loadStill(url: url, thumbnail: thumbURL, edge: initialPixelEdge, generation: generation)
+	}
+
+	private func loadStill(url: URL, thumbnail thumbURL: URL, edge initialPixelEdge: CGFloat, generation: UInt64) {
+		let displayScale = effectiveDisplayScale
 		if thumbURL != url, imageView.image == nil || originalDeferred {
 			let thumbOpts = ImagePreviewRasterPolicy.stillOptions(
 				pixelEdge: initialPixelEdge,

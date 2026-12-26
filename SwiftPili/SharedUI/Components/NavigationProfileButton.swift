@@ -1,4 +1,3 @@
-import Kingfisher
 import UIKit
 
 @MainActor
@@ -293,9 +292,7 @@ final class NavigationProfileButton: UIButton {
 		guard request != next || window == nil else { return }
 		if request != nil {
 			loadGeneration &+= 1
-			avatar.kf.cancelDownloadTask()
-			avatar.kf.setImage(with: nil as URL?)
-			request = nil
+			UIKitCoverPipeline.cancel(on: avatar, activeRequest: &request)
 		}
 		avatar.tintColor = placement == .chat ? nil : .secondaryLabel
 		let fallback = UIImage(systemName: placement == .chat ? "person.circle.fill" : "person.crop.circle.fill")

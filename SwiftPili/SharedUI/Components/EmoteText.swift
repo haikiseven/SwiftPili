@@ -137,26 +137,47 @@ actor EmoteImageLoader {
 	}
 
 	private let resident = OSAllocatedUnfairLock(initialState: ResidentState())
-	private var inflight: [CacheKey: Task<UIImage?, Never>] = [:]
+	private struct Load {
+		let task: Task<UIImage?, Never>
+		var consumers: Set<UUID>
+	}
+	private var inflight: [CacheKey: Load] = [:]
 
 	func image(
 		for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0, scale: CGFloat = 3.0,
 		source: Source = .resized
 	) async -> UIImage? {
+		guard !Task.isCancelled else { return nil }
 		let key = CacheKey(urlString, height: height, baselineFromBottom: baselineFromBottom, source: source)
 		if let hit = resident.withLock({ $0.get(key) }) { return hit }
-		if let task = inflight[key] { return await task.value }
-
-		let task = Task.detached(priority: .utility) {
-			await Self.loadAndDecode(
-				urlString: key.url, height: height, baselineFromBottom: baselineFromBottom, scale: scale, source: source
-			)
+		let id = UUID()
+		let task: Task<UIImage?, Never>
+		if let existing = inflight[key]?.task {
+			inflight[key]?.consumers.insert(id)
+			task = existing
+		} else {
+			task = Task.detached(priority: .utility) {
+				await Self.loadAndDecode(
+					urlString: key.url, height: height, baselineFromBottom: baselineFromBottom, scale: scale, source: source
+				)
+			}
+			inflight[key] = Load(task: task, consumers: [id])
 		}
-		inflight[key] = task
-		let result = await task.value
-		inflight[key] = nil
-		if let result { resident.withLock { $0.store(key, image: result, maxEntries: Self.maxEntries) } }
-		return result
+		let result = await withTaskCancellationHandler {
+			await task.value
+		} onCancel: {
+			Task { await self.cancel(key, consumer: id) }
+		}
+		if inflight[key]?.task == task {
+			inflight[key] = nil
+			if let result { resident.withLock { $0.store(key, image: result, maxEntries: Self.maxEntries) } }
+		}
+		return Task.isCancelled ? nil : result
+	}
+
+	private func cancel(_ key: CacheKey, consumer: UUID) {
+		guard inflight[key]?.consumers.remove(consumer) != nil, inflight[key]?.consumers.isEmpty == true else { return }
+		inflight.removeValue(forKey: key)?.task.cancel()
 	}
 
 	nonisolated func residentImage(
@@ -169,7 +190,7 @@ actor EmoteImageLoader {
 	private nonisolated static func loadAndDecode(
 		urlString: String, height: CGFloat, baselineFromBottom: CGFloat, scale: CGFloat, source: Source
 	) async -> UIImage? {
-		guard height > 0 else { return nil }
+		guard !Task.isCancelled, height > 0 else { return nil }
 		let safeScale = scale.isFinite && scale > 0 ? scale : 3.0
 		// Comment stickers need the original alpha channel. The generic CDN thumbnail can add a matte.
 		let requested = source == .original ? urlString : urlString.biliResized(
@@ -196,6 +217,7 @@ actor EmoteImageLoader {
 			  let decoded = decodeEmote(
 				  data: data, height: height, baselineFromBottom: baselineFromBottom, scale: safeScale
 			  ) else { return nil }
+		guard !Task.isCancelled else { return nil }
 		cache.storeToDisk(data, forKey: cacheKey, completionHandler: nil)
 		return decoded
 	}

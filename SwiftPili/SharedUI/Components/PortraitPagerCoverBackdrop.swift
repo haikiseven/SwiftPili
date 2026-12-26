@@ -31,9 +31,7 @@ final class PortraitAvatarImageView: UIImageView {
 	}
 
 	func cancel() {
-		kf.cancelDownloadTask()
-		kf.setImage(with: nil as URL?)
-		request = nil
+		UIKitCoverPipeline.cancel(on: self, activeRequest: &request)
 	}
 }
 
@@ -150,9 +148,7 @@ final class PortraitPagerCoverView: UIView {
 		let next = active ? pending : nil
 		guard next != request else { return }
 		let changedSource = next?.sourceURL != request?.sourceURL
-		artwork.kf.cancelDownloadTask()
-		artwork.kf.setImage(with: nil as URL?)
-		request = nil
+		UIKitCoverPipeline.cancel(on: artwork, activeRequest: &request)
 		if changedSource {
 			fill.kf.cancelDownloadTask()
 			fill.kf.setImage(with: nil as URL?)
@@ -163,7 +159,10 @@ final class PortraitPagerCoverView: UIView {
 		let box = PagerBackdropDecoration.box
 		let background = UIKitCoverPipeline.request(urlString: next.sourceURL, drawnBox: box, scale: 1)
 		let processor = AmbientImageProcessor(tile: nil, radius: PagerBackdropDecoration.blurRadius, box: box, saturation: 1)
-		fill.kf.setImage(with: background.url, options: [.processor(processor), .scaleFactor(1), .onlyLoadFirstFrame, .backgroundDecode])
+		fill.kf.setImage(with: background.url, options: [
+			.processor(processor), .cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
+			.scaleFactor(1), .onlyLoadFirstFrame,
+		])
 	}
 
 	override func safeAreaInsetsDidChange() {

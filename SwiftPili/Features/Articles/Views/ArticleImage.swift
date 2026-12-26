@@ -61,7 +61,9 @@ final class NativeArticleImage: UIControl {
 		requestScale = scale
 		let url = picture.displayURL(pixelSize: CGSize(width: box.width * scale, height: box.height * scale))
 		var options: KingfisherOptionsInfo = [
-			.processor(DownsamplingImageProcessor(size: box)), .backgroundDecode, .scaleFactor(scale),
+			.processor(DownsamplingImageProcessor(size: box)),
+			.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
+			.scaleFactor(scale),
 			.keepCurrentImageWhileLoading
 		]
 		if url != picture.url { options.append(.alternativeSources([.network(picture.url)])) }

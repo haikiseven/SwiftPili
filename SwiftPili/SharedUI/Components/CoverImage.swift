@@ -148,7 +148,7 @@ private struct RequestedCoverImage: View, Equatable {
 	var body: some View {
 		var kf = KFImage(request.url)
 			.setProcessor(DownsamplingImageProcessor(size: request.requestBox))
-			.backgroundDecode()
+			.serialize(by: UIKitCoverPipeline.CoverSerializer.shared)
 			.scaleFactor(request.scale)
 			.cancelOnDisappear(true)
 			.imageFadePolicy(reduceMotion: reduceMotion)

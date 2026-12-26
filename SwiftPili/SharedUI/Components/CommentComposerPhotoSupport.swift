@@ -178,9 +178,9 @@ private final class PhotoTileView: UIView {
 					for: .normal,
 					options: [
 						.processor(DownsamplingImageProcessor(size: CGSize(width: 56, height: 56))),
+						.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 						.scaleFactor(scale),
 						.onlyLoadFirstFrame,
-						.backgroundDecode,
 					]
 				)
 			} else {
@@ -354,9 +354,9 @@ final class CommentPhotoPreviewController: UIViewController {
 				with: url,
 				options: [
 					.processor(DownsamplingImageProcessor(size: targetSize)),
+					.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 					.scaleFactor(scale),
 					.onlyLoadFirstFrame,
-					.backgroundDecode,
 				]
 			) { [weak self] _ in
 				self?.spinner.stopAnimating()

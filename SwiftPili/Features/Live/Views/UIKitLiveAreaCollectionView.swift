@@ -87,6 +87,7 @@ private final class UIKitLiveAreaIconView: UIView {
 		let processor = DownsamplingImageProcessor(size: CGSize(width: inner, height: inner))
 		var options: KingfisherOptionsInfo = [
 			.processor(processor),
+			.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 			.scaleFactor(scale),
 			.cacheOriginalImage,
 		]
