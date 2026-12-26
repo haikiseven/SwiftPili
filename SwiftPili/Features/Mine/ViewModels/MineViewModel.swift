@@ -49,32 +49,35 @@ final class MineViewModel {
 
 		let mid = Int(authManager.dedeUserID ?? "0") ?? 0
 
+		async let fetchedStat: UserStatResult? = mid > 0 ? (try? await UserAPI.getStat()) : nil
+		var resolvedInfo: UserInfo?
 		do {
 			let info = try await UserAPI.getMyInfo()
 			guard current(), mid == 0 || info.mid == mid else { return }
-			userInfo = info
-			accountManager.noteUserInfo(info)
+			resolvedInfo = info
 		} catch {
 			guard current() else { return }
 			PlayerLog.log("[MineVM] getMyInfo failed: \(error), trying getUserInfo with mid=\(mid)")
 		}
 
-		if userInfo == nil, mid > 0 {
+		if resolvedInfo == nil, userInfo == nil, mid > 0 {
 			do {
 				let info = try await UserAPI.getUserInfo(mid: mid)
 				guard current(), info.mid == mid else { return }
-				userInfo = info
+				resolvedInfo = info
 			} catch {
 				guard current() else { return }
 				PlayerLog.log("[MineVM] getUserInfo fallback failed: \(error)")
 			}
 		}
 
-		if mid > 0 {
-			let counts = try? await UserAPI.getStat()
-			guard current() else { return }
-			if let counts { userStat = counts }
+		let counts = await fetchedStat
+		guard current() else { return }
+		if let info = resolvedInfo {
+			userInfo = info
+			accountManager.noteUserInfo(info)
 		}
+		if let counts { userStat = counts }
 	}
 
 	func clearHistory() {

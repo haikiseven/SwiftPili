@@ -378,8 +378,13 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 			guard let self, self.state?.synopsis != nil else { return }
 			self.actions?.onToggleSynopsis()
 		}, for: .touchUpInside)
-		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self,
-								 UITraitUserInterfaceStyle.self]) { (view: BangumiDetailColumnView, _) in
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitUserInterfaceStyle.self,
+			UITraitLegibilityWeight.self,
+		]) { (view: BangumiDetailColumnView, _) in
 			view.configureRows()
 			view.setNeedsLayout()
 		}

@@ -15,6 +15,10 @@ final class DownloadsLibraryHeaderBar: UIView {
 	let sortButton = UIButton(type: .system)
 	private var currentSort: DownloadSortOption = .recentlyAdded
 	private var accent: UIColor = .biliAccent
+	private var lastCount: Int?
+	private var lastCanPlayAll: Bool?
+	private var lastMenuSort: DownloadSortOption?
+	private var lastStyledAccent: UIColor?
 	var onPlayAll: (() -> Void)?
 	var onSelectSort: ((DownloadSortOption) -> Void)?
 
@@ -40,21 +44,41 @@ final class DownloadsLibraryHeaderBar: UIView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
 	func configure(count: Int, canPlayAll: Bool, sort: DownloadSortOption, accent: UIColor) {
+		let sortChanged = lastMenuSort != sort
+		let countChanged = lastCount != count
+		let playAllChanged = lastCanPlayAll != canPlayAll
+		let accentChanged = lastStyledAccent != accent
 		self.currentSort = sort
 		self.accent = accent
-		countLabel.text = String(format: String(localized: "%lld videos"), count)
-		playAllButton.isHidden = !canPlayAll
-		playAllButton.isEnabled = canPlayAll
-		let options = DownloadSortOption.allCases.map { option in
-			UIAction(title: option.label, state: option == sort ? .on : .off) { [weak self] _ in
-				self?.onSelectSort?(option)
-			}
+		if countChanged {
+			lastCount = count
+			countLabel.text = String(format: String(localized: "%lld videos"), count)
 		}
-		sortButton.menu = UIMenu(options: .singleSelection, children: options)
-		updateStyle()
+		if playAllChanged {
+			lastCanPlayAll = canPlayAll
+			playAllButton.isHidden = !canPlayAll
+			playAllButton.isEnabled = canPlayAll
+		}
+		if sortChanged || sortButton.menu == nil {
+			lastMenuSort = sort
+			let options = DownloadSortOption.allCases.map { option in
+				UIAction(title: option.label, state: option == sort ? .on : .off) { [weak self] _ in
+					self?.onSelectSort?(option)
+				}
+			}
+			sortButton.menu = UIMenu(options: .singleSelection, children: options)
+			sortButton.accessibilityValue = sort.label
+		}
+		if accentChanged {
+			updateStyle()
+		} else if countChanged || playAllChanged {
+			invalidateIntrinsicContentSize()
+			setNeedsLayout()
+		}
 	}
 
 	private func updateStyle() {
+		lastStyledAccent = accent
 		countLabel.font = UIKitFeedFont.font(for: .libraryRowMeta, traitCollection: traitCollection)
 		countLabel.textColor = .secondaryLabel
 		let font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .semibold, traitCollection: traitCollection)
@@ -142,9 +166,6 @@ final class DownloadsModeControl: UIView {
 		super.layoutSubviews()
 		guard tabs.frame != bounds else { return }
 		tabs.frame = bounds
-		// The first indicator needs the button frames from the stack's initial layout.
-		tabs.layoutIfNeeded()
-		tabs.setNeedsLayout()
 	}
 }
 

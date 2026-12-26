@@ -22,8 +22,19 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 	private var installedTitle: String?
 	private var environment = UIKitHostEnvironment()
 	private var bottom: NSLayoutConstraint?
+	private struct MoreMenuKey: Equatable {
+		let canUnsubscribe: Bool
+		let ownsFolder: Bool
+		let canSelect: Bool
+		let canEdit: Bool
+		let title: String
+	}
+
 	private var covered = false
 	private var closed = false
+	private var lastSortMenuOrder: FavoriteDetailViewModel.SortOrder?
+	private var lastMoreMenuKey: MoreMenuKey?
+	private var lastMoreMenuHasActions = false
 	private var canObserve: Bool { !closed && !covered && environment.isActive && environment.isTabSelected }
 	private let binder = ObservationBinder<Void>()
 	private let tasks = LibraryPageTasks()
@@ -258,15 +269,29 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		} else {
 			play.isEnabled = !busy && items.contains(where: \.isPlayableVideo)
 			sort.isEnabled = !busy
-			sort.menu = UIMenu(children: FavoriteDetailViewModel.SortOrder.allCases.map { order in
-				UIAction(title: order.label, state: order == model.sortOrder ? .on : .off) { [weak self] _ in
-					guard let self, model.activeActionID == nil else { return }
-					model.setSortOrder(order)
-				}
-			})
-			let actions = folderActions(canSelect: total > 0)
-			more.menu = UIMenu(children: actions)
-			more.isEnabled = !busy && !actions.isEmpty
+			if sort.menu == nil || lastSortMenuOrder != model.sortOrder {
+				lastSortMenuOrder = model.sortOrder
+				sort.menu = UIMenu(children: FavoriteDetailViewModel.SortOrder.allCases.map { order in
+					UIAction(title: order.label, state: order == model.sortOrder ? .on : .off) { [weak self] _ in
+						guard let self, model.activeActionID == nil else { return }
+						model.setSortOrder(order)
+					}
+				})
+			}
+			let moreKey = MoreMenuKey(
+				canUnsubscribe: model.canUnsubscribe,
+				ownsFolder: model.ownsFolder,
+				canSelect: total > 0,
+				canEdit: model.canEditFolder,
+				title: model.displayTitle
+			)
+			if more.menu == nil || lastMoreMenuKey != moreKey {
+				lastMoreMenuKey = moreKey
+				let actions = folderActions(canSelect: total > 0)
+				lastMoreMenuHasActions = !actions.isEmpty
+				more.menu = UIMenu(children: actions)
+			}
+			more.isEnabled = !busy && lastMoreMenuHasActions
 		}
 		installNavigation()
 	}

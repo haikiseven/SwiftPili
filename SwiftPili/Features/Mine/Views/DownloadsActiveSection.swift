@@ -613,8 +613,12 @@ final class DownloadsActiveSummaryCard: UIView {
 		addSubview(textStack)
 		addSubview(chevron)
 
-		registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
-								 UITraitHorizontalSizeClass.self]) { (view: DownloadsActiveSummaryCard, _) in
+		registerForTraitChanges([
+			UITraitUserInterfaceStyle.self,
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+		]) { (view: DownloadsActiveSummaryCard, _) in
 			view.updateStyle()
 		}
 		updateStyle()
@@ -690,9 +694,9 @@ final class DownloadsActiveSummaryCard: UIView {
 	}
 
 	private func updateRingColors() {
-		ringTrack.strokeColor = UIColor.tertiaryLabel.withAlphaComponent(0.24).cgColor
+		ringTrack.strokeColor = UIColor.tertiaryLabel.withAlphaComponent(0.24).resolvedColor(with: traitCollection).cgColor
 		let isAllFailed = (summary?.failedCount ?? 0) > 0 && (summary?.runningCount ?? 0) == 0 && (summary?.pausedCount ?? 0) == 0
-		ringFill.strokeColor = (isAllFailed ? UIColor.systemRed : accent).cgColor
+		ringFill.strokeColor = (isAllFailed ? UIColor.systemRed : accent).resolvedColor(with: traitCollection).cgColor
 		ringFill.strokeEnd = CGFloat(summary?.fraction ?? (summary?.runningCount ?? 0 > 0 ? 0.15 : 0))
 	}
 

@@ -5,11 +5,18 @@ import UIKit
 enum DeviceCapability {
 	// Window-level fallbacks for services without a presenting view; layout code should use its own bounds and traits.
 	// Large phones report a regular width in landscape, so only regular width with regular height counts as an expanded canvas.
-	static func isExpandedRegularCanvas(
+	nonisolated static func isExpandedRegularCanvas(
 		horizontalSizeClass: UIUserInterfaceSizeClass,
 		verticalSizeClass: UIUserInterfaceSizeClass
 	) -> Bool {
 		horizontalSizeClass == .regular && verticalSizeClass == .regular
+	}
+
+	nonisolated static func isExpandedRegularCanvas(for traitCollection: UITraitCollection) -> Bool {
+		isExpandedRegularCanvas(
+			horizontalSizeClass: traitCollection.horizontalSizeClass,
+			verticalSizeClass: traitCollection.verticalSizeClass
+		)
 	}
 
 	static func supportsOrientationLock(

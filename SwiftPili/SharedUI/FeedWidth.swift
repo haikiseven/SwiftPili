@@ -67,11 +67,13 @@ extension Font {
 
 private struct AppFontModifier: ViewModifier {
 	@Environment(\.horizontalSizeClass) private var sizeClass
+	@Environment(\.verticalSizeClass) private var verticalSizeClass
 	let role: AppTextRole
 	let monospacedDigit: Bool
 
 	func body(content: Content) -> some View {
-		let font = Font.app(AppTypeScale.style(role, isRegularWidth: sizeClass == .regular))
+		let isRegular = sizeClass == .regular && verticalSizeClass == .regular
+		let font = Font.app(AppTypeScale.style(role, isRegularWidth: isRegular))
 		content.font(monospacedDigit ? font.monospacedDigit() : font)
 	}
 }

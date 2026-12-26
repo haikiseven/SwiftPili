@@ -491,7 +491,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		}
 		liveTasks = tasks
 		let text = query
-		if active.updateProgress(tasks.filter { $0.matchesDownloadsQuery(text) }) { view.setNeedsLayout() }
+		if active.updateProgress(tasks.filter { $0.matchesDownloadsQuery(text) }) { markHeaderDirty() }
 	}
 
 	/// Only the transfer numbers moved: same tasks, order, phases and metadata as the rendered page.
@@ -761,7 +761,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		addChild(exportProgress)
 		active.collapsesMultipleTasks = true
 		active.onToggleExpanded = { [weak self] in
-			self?.view.setNeedsLayout()
+			self?.markHeaderDirty()
 		}
 		for child in headerSections { header.addSubview(child) }
 		exportProgress.didMove(toParent: self)
@@ -922,7 +922,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		if let summary { batch.configure(summary, accent: accent) }
 		if let notice { showNotice(notice) }
 		toolbar.install(on: libraryChromeOwner)
-		view.setNeedsLayout()
+		markHeaderDirty()
 	}
 
 	private func configureEmpty(_ state: DownloadsCompletedList.Empty?) {
@@ -1023,7 +1023,38 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		}
 	}
 
+	private struct HeaderLayoutKey: Equatable {
+		let width: CGFloat
+		let controls: CGRect
+		let hiddenMask: Int
+		let rowsEmpty: Bool
+		let contentSize: UIContentSizeCategory
+		let headerRevision: UInt64
+	}
+	private var lastHeaderLayoutKey: HeaderLayoutKey?
+	private var headerRevision: UInt64 = 0
+
+	private func markHeaderDirty() {
+		headerRevision &+= 1
+		viewIfLoaded?.setNeedsLayout()
+	}
+
 	private func layoutHeader(width: CGFloat, controls: CGRect) {
+		var hiddenMask = 0
+		for (idx, child) in headerSections.enumerated() where child.isHidden {
+			hiddenMask |= (1 << idx)
+		}
+		let key = HeaderLayoutKey(
+			width: width,
+			controls: controls,
+			hiddenMask: hiddenMask,
+			rowsEmpty: rows.isEmpty,
+			contentSize: traitCollection.preferredContentSizeCategory,
+			headerRevision: headerRevision
+		)
+		guard lastHeaderLayoutKey != key || table.tableHeaderView !== header else { return }
+		lastHeaderLayoutKey = key
+
 		var y = AppSpacing.m
 		exporting.font = UIKitFeedFont.font(for: .libraryRowTitle, weight: .semibold, traitCollection: traitCollection)
 		for child in headerSections where !child.isHidden {

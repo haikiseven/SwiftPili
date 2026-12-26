@@ -82,7 +82,7 @@ private extension ArticleReaderPageController {
 			environment: CommentFeedEnvironment,
 			title: String?
 		)?
-		readerBinder.start(derive: { [weak self, weak coordinator] in
+		readerBinder.start(initiallySuspended: readerBinder.isSuspended, derive: { [weak self, weak coordinator] in
 			guard let self, let coordinator else {
 				pending = nil
 				return
@@ -355,7 +355,6 @@ private extension ArticleReaderPageController {
 	) -> CommentLoadFeedbackView {
 		let model = capture.model
 		let requestedCvid = capture.requestedCvid
-		let source = capture.source
 		return CommentLoadFeedbackView(
 			feedback: model.commentFeedback, isLoading: model.isLoadingComments,
 			isEmpty: model.comments.isEmpty, retry: {

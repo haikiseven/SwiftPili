@@ -268,6 +268,14 @@ extension CommentThreadHeader {
 		title.font = UIKitFeedFont.font(for: .commentAuthor, weight: .semibold, traitCollection: title.traitCollection)
 		title.adjustsFontForContentSizeCategory = true
 		title.accessibilityTraits = .header
+		title.registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (label: UILabel, _) in
+			label.font = UIKitFeedFont.font(for: .commentAuthor, weight: .semibold, traitCollection: label.traitCollection)
+		}
 		let total = UILabel()
 		total.text = count.formatted()
 		total.font = .preferredFont(forTextStyle: .caption1)

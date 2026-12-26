@@ -486,6 +486,9 @@ final class DanmakuListCell: UITableViewCell {
 			accentBar.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
 			accentBar.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
 		])
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: Self, _) in
+			cell.swatch.layer.borderColor = UIColor.separator.resolvedColor(with: cell.traitCollection).cgColor
+		}
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -501,7 +504,7 @@ final class DanmakuListCell: UITableViewCell {
 		let isWhite = elem.color & 0xFF_FF_FF == 0xFF_FF_FF
 		swatch.isHidden = isWhite
 		swatch.backgroundColor = color
-		swatch.layer.borderColor = UIColor.separator.cgColor
+		swatch.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
 		let badge: String? = switch elem.renderKind {
 		case .top: String(localized: "Top")
 		case .bottom: String(localized: "Bottom")

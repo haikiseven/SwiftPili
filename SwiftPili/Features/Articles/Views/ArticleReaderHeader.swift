@@ -45,6 +45,14 @@ struct ArticleReaderHeader {
 		reads.font = UIKitFeedFont.font(for: .cardMeta, traitCollection: reads.traitCollection)
 		reads.textColor = .secondaryLabel
 		reads.adjustsFontForContentSizeCategory = true
+		reads.registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (label: UILabel, _) in
+			label.font = UIKitFeedFont.font(for: .cardMeta, traitCollection: label.traitCollection)
+		}
 		return reads
 	}
 
@@ -73,6 +81,14 @@ struct ArticleReaderHeader {
 		name.textColor = .label
 		name.numberOfLines = 0
 		name.adjustsFontForContentSizeCategory = true
+		name.registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (label: UILabel, _) in
+			label.font = UIKitFeedFont.font(for: .screenOwner, weight: .medium, traitCollection: label.traitCollection)
+		}
 		let byline = UIStackView(arrangedSubviews: [name])
 		byline.axis = .vertical
 		byline.spacing = AppSpacing.xs
@@ -124,6 +140,27 @@ struct ArticleReaderHeader {
 		button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
 		button.setContentHuggingPriority(.required, for: .horizontal)
 		button.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+		let rel = relationship
+		button.registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (btn: ContentActionButton, _) in
+			switch rel {
+			case .hidden:
+				break
+			case .failed:
+				var updated = UIButton.Configuration.plain()
+				updated.image = UIImage(systemName: "arrow.clockwise")
+				updated.imagePadding = 6
+				let font = UIKitFeedFont.font(for: .controlLabel, weight: .semibold, traitCollection: btn.traitCollection)
+				updated.attributedTitle = AttributedString(String(localized: "Retry"), attributes: AttributeContainer([.font: font]))
+				btn.configuration = updated
+			case .ready(let following, _):
+				btn.configuration = FollowButtonStyle(following: following, traits: btn.traitCollection).configuration
+			}
+		}
 		row.addArrangedSubview(button)
 		return row
 	}

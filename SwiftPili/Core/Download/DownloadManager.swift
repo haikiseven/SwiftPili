@@ -911,7 +911,7 @@ final class DownloadManager {
 				audio: PlayURLResult.DashInfo.DashStream?
 			)? {
 				guard let video = dash.video.first(where: { $0.id == requested })
-					?? dash.video.filter { $0.id <= requested }.max(by: { $0.id < $1.id })
+					?? dash.video.filter({ $0.id <= requested }).max(by: { $0.id < $1.id })
 					?? dash.video.max(by: { $0.id < $1.id })
 				else { return nil }
 				let audio = dash.audio?.max(by: { $0.bandwidth < $1.bandwidth })

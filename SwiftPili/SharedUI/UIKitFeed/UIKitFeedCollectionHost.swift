@@ -491,8 +491,10 @@ class UIKitBaseCollectionViewController: UIViewController,
 	private func registerTraitObservers() {
 		registerForTraitChanges([
 			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
 			UITraitPreferredContentSizeCategory.self,
 			UITraitDisplayScale.self,
+			UITraitLegibilityWeight.self,
 		]) { (self: UIKitBaseCollectionViewController, _) in
 			self.prefetchCoordinator.cancelAll()
 			self.collectionView.collectionViewLayout.invalidateLayout()

@@ -174,6 +174,8 @@ final class AccentStore {
 
 	private(set) var theme: AccentTheme?
 	private(set) var scope: AccentScope
+	@ObservationIgnored private var cachedUIAccentKey: (AccentTheme?, AccentScope)?
+	@ObservationIgnored private var cachedUIAccent: UIColor?
 
 	private init() {
 		theme = AccentTheme.current
@@ -192,6 +194,17 @@ final class AccentStore {
 	var semanticAccent: Color {
 		guard scope.includesControls, let theme else { return .accentColor }
 		return theme.color
+	}
+
+	var uiSemanticAccent: UIColor {
+		let key = (theme, scope)
+		if let cached = cachedUIAccent, cachedUIAccentKey?.0 == key.0, cachedUIAccentKey?.1 == key.1 {
+			return cached
+		}
+		let color = UIColor(semanticAccent)
+		cachedUIAccentKey = key
+		cachedUIAccent = color
+		return color
 	}
 
 	var contentTint: Color? {
@@ -290,5 +303,5 @@ extension ShapeStyle where Self == Color {
 }
 
 extension UIColor {
-	@MainActor static var biliAccent: UIColor { UIColor(AccentStore.shared.semanticAccent) }
+	@MainActor static var biliAccent: UIColor { AccentStore.shared.uiSemanticAccent }
 }

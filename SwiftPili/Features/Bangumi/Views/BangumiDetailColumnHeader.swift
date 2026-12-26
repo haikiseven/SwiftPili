@@ -60,8 +60,13 @@ final class BangumiDetailColumnHeader: UIView {
 			cover.widthAnchor.constraint(equalToConstant: coverSize.width),
 			cover.heightAnchor.constraint(equalToConstant: coverSize.height),
 		])
-		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self,
-								 UITraitUserInterfaceStyle.self]) { (view: BangumiDetailColumnHeader, _) in
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitUserInterfaceStyle.self,
+			UITraitLegibilityWeight.self,
+		]) { (view: BangumiDetailColumnHeader, _) in
 			view.render()
 		}
 	}

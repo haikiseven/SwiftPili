@@ -164,6 +164,355 @@ enum MinePageContent {
 	}
 }
 
+/// Reusable shortcuts grid cell so the 5 quick-access buttons are built once instead of on every reload.
+@MainActor
+final class MineShortcutsGridCell: UITableViewCell {
+	private var onNavigate: ((Route) -> Void)?
+
+	override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+		super.init(style: style, reuseIdentifier: reuseIdentifier)
+		accessoryType = .none
+		selectionStyle = .none
+		preservesSuperviewLayoutMargins = false
+		directionalLayoutMargins.leading = AppSpacing.s
+		directionalLayoutMargins.trailing = AppSpacing.s
+		let stack = UIStackView()
+		stack.distribution = .fillEqually
+		stack.spacing = AppSpacing.xs
+		for item in MineQuickAccessItem.allCases {
+			let button = MineShortcutButton(item: item)
+			button.addAction(UIAction { [weak self] _ in self?.onNavigate?(item.route) }, for: .touchUpInside)
+			button.accessibilityLabel = item.title
+			stack.addArrangedSubview(button)
+		}
+		installMineContent(stack)
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+	func configure(onNavigate: @escaping (Route) -> Void) {
+		self.onNavigate = onNavigate
+	}
+
+	override func prepareForReuse() {
+		super.prepareForReuse()
+		onNavigate = nil
+	}
+}
+
+/// Reusable profile header cell that updates labels and avatar in place instead of rebuilding the view tree.
+@MainActor
+final class MineProfileCell: UITableViewCell {
+	enum State: Equatable {
+		case user(
+			mid: Int, name: String, face: String, level: Int?,
+			vipText: String?, coins: Double?, sign: String?,
+			following: Int?, follower: Int?, dynamicCount: Int?,
+			showsEdit: Bool, accessible: Bool
+		)
+		case loading
+		case retry
+	}
+
+	private let avatar = UIKitMessageAvatarView(size: 72)
+	private let nameLabel = UILabel()
+	private let levelLabel = UILabel()
+	private let vipLabel = UILabel()
+	private let coinsLabel = UILabel()
+	private let badgesSpacer = UIView()
+	private let badgesStack = UIStackView()
+	private let signLabel = UILabel()
+	private let summaryStack = UIStackView()
+	private let identityRow = UIStackView()
+	private let identityControl = UIControl()
+	private let editButton = UIButton(type: .system)
+	private let topStack = UIStackView()
+	private let statsStack = UIStackView()
+	private var statValueLabels: [UILabel] = []
+	private var statControls: [UIControl?] = []
+	private let profileContainer = UIStackView()
+	private let spinner = UIActivityIndicatorView(style: .medium)
+	private let retryRow = UIStackView()
+	private let retryIcon = UIImageView(image: UIImage(systemName: "arrow.clockwise"))
+	private let retryLabel = UILabel()
+
+	private struct TraitKey: Equatable {
+		let contentSizeCategory: UIContentSizeCategory
+		let horizontalSizeClass: UIUserInterfaceSizeClass
+		let verticalSizeClass: UIUserInterfaceSizeClass
+		let userInterfaceStyle: UIUserInterfaceStyle
+		let legibilityWeight: UILegibilityWeight
+	}
+
+	private var appliedState: State?
+	private var appliedTraits: TraitKey?
+	private var onOpen: (() -> Void)?
+	private var onEdit: (() -> Void)?
+	private var onNavigate: ((Route) -> Void)?
+
+	override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+		super.init(style: style, reuseIdentifier: reuseIdentifier)
+		setupViews()
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+	private func setupViews() {
+		nameLabel.numberOfLines = 2
+		nameLabel.textColor = .label
+		nameLabel.adjustsFontForContentSizeCategory = true
+		nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+		levelLabel.textColor = .secondaryLabel
+		levelLabel.adjustsFontForContentSizeCategory = true
+
+		vipLabel.adjustsFontForContentSizeCategory = true
+
+		coinsLabel.textColor = .secondaryLabel
+		coinsLabel.adjustsFontForContentSizeCategory = true
+
+		badgesStack.spacing = 6
+		badgesStack.addArrangedSubview(levelLabel)
+		badgesStack.addArrangedSubview(vipLabel)
+		badgesStack.addArrangedSubview(coinsLabel)
+		badgesStack.addArrangedSubview(badgesSpacer)
+
+		signLabel.textColor = .secondaryLabel
+		signLabel.numberOfLines = 2
+		signLabel.adjustsFontForContentSizeCategory = true
+
+		summaryStack.axis = .vertical
+		summaryStack.spacing = AppSpacing.tight
+		summaryStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+		summaryStack.addArrangedSubview(nameLabel)
+		summaryStack.addArrangedSubview(badgesStack)
+		summaryStack.addArrangedSubview(signLabel)
+
+		identityRow.spacing = AppSpacing.l
+		identityRow.isUserInteractionEnabled = false
+		identityRow.translatesAutoresizingMaskIntoConstraints = false
+		identityRow.addArrangedSubview(avatar)
+		identityRow.addArrangedSubview(summaryStack)
+
+		identityControl.addSubview(identityRow)
+		identityControl.isAccessibilityElement = true
+		identityControl.accessibilityTraits = .button
+		identityControl.accessibilityHint = String(localized: "View Personal Space")
+		identityControl.addAction(UIAction { [weak self] _ in self?.onOpen?() }, for: .touchUpInside)
+		NSLayoutConstraint.activate([
+			identityRow.leadingAnchor.constraint(equalTo: identityControl.leadingAnchor),
+			identityRow.trailingAnchor.constraint(equalTo: identityControl.trailingAnchor),
+			identityRow.topAnchor.constraint(equalTo: identityControl.topAnchor),
+			identityRow.bottomAnchor.constraint(equalTo: identityControl.bottomAnchor),
+		])
+
+		editButton.setImage(UIImage(systemName: "square.and.pencil"), for: .normal)
+		editButton.accessibilityLabel = String(localized: "Edit Profile")
+		editButton.addAction(UIAction { [weak self] _ in self?.onEdit?() }, for: .touchUpInside)
+		editButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+		editButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+
+		topStack.alignment = .center
+		topStack.spacing = AppSpacing.s
+		topStack.addArrangedSubview(identityControl)
+		topStack.addArrangedSubview(editButton)
+
+		statsStack.distribution = .fillEqually
+		statsStack.alignment = .center
+		let statSpecs: [(String, Route?)] = [
+			(String(localized: "Following"), .following(mid: nil)),
+			(String(localized: "Followers"), .followers(mid: nil)),
+			(String(localized: "Moments"), nil),
+		]
+		for (captionText, route) in statSpecs {
+			let valueLabel = MinePageContent.label("0", style: .headline)
+			let captionLabel = MinePageContent.label(captionText, style: .caption1, tint: .secondaryLabel)
+			captionLabel.numberOfLines = 2
+			captionLabel.textAlignment = .center
+			let column = UIStackView(arrangedSubviews: [valueLabel, captionLabel])
+			column.axis = .vertical
+			column.alignment = .center
+			column.spacing = 3
+			statValueLabels.append(valueLabel)
+			if let route {
+				let control = UIControl()
+				control.addAction(UIAction { [weak self] _ in self?.onNavigate?(route) }, for: .touchUpInside)
+				control.isAccessibilityElement = true
+				control.accessibilityLabel = captionText
+				control.accessibilityTraits = .button
+				column.isUserInteractionEnabled = false
+				column.translatesAutoresizingMaskIntoConstraints = false
+				control.addSubview(column)
+				NSLayoutConstraint.activate([
+					column.leadingAnchor.constraint(equalTo: control.leadingAnchor),
+					column.trailingAnchor.constraint(equalTo: control.trailingAnchor),
+					column.centerYAnchor.constraint(equalTo: control.centerYAnchor),
+					column.topAnchor.constraint(greaterThanOrEqualTo: control.topAnchor),
+					control.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+				])
+				statsStack.addArrangedSubview(control)
+				statControls.append(control)
+			} else {
+				statsStack.addArrangedSubview(column)
+				statControls.append(nil)
+			}
+		}
+
+		profileContainer.axis = .vertical
+		profileContainer.spacing = AppSpacing.l
+		profileContainer.isLayoutMarginsRelativeArrangement = true
+		profileContainer.directionalLayoutMargins = .init(top: AppSpacing.s, leading: 0, bottom: AppSpacing.xs, trailing: 0)
+		profileContainer.addArrangedSubview(topStack)
+		profileContainer.addArrangedSubview(statsStack)
+
+		spinner.accessibilityLabel = String(localized: "Loading profile")
+		spinner.hidesWhenStopped = true
+
+		retryIcon.tintColor = .biliAccent
+		retryIcon.contentMode = .scaleAspectFit
+		retryIcon.setContentHuggingPriority(.required, for: .horizontal)
+		retryLabel.text = String(localized: "Retry")
+		retryLabel.font = .preferredFont(forTextStyle: .body)
+		retryLabel.adjustsFontForContentSizeCategory = true
+		retryRow.axis = .horizontal
+		retryRow.alignment = .center
+		retryRow.spacing = 12
+		retryRow.addArrangedSubview(retryIcon)
+		retryRow.addArrangedSubview(retryLabel)
+
+		let root = UIStackView(arrangedSubviews: [profileContainer, spinner, retryRow])
+		root.axis = .vertical
+		installMineContent(root)
+	}
+
+	func configure(
+		state: State,
+		traits: UITraitCollection,
+		onOpen: @escaping () -> Void,
+		onEdit: @escaping () -> Void,
+		onNavigate: @escaping (Route) -> Void
+	) {
+		self.onOpen = onOpen
+		self.onEdit = onEdit
+		self.onNavigate = onNavigate
+		let traitKey = TraitKey(
+			contentSizeCategory: traits.preferredContentSizeCategory,
+			horizontalSizeClass: traits.horizontalSizeClass,
+			verticalSizeClass: traits.verticalSizeClass,
+			userInterfaceStyle: traits.userInterfaceStyle,
+			legibilityWeight: traits.legibilityWeight
+		)
+		guard appliedState != state || appliedTraits != traitKey else { return }
+		appliedState = state
+		appliedTraits = traitKey
+
+		switch state {
+		case let .user(_, name, face, level, vipText, coins, sign, following, follower, dynamicCount, showsEdit, accessible):
+			accessoryType = .none
+			selectionStyle = .none
+			isAccessibilityElement = false
+			profileContainer.isHidden = false
+			spinner.stopAnimating()
+			spinner.isHidden = true
+			retryRow.isHidden = true
+
+			avatar.configure(urlString: face, onTap: nil)
+			nameLabel.text = name
+			nameLabel.font = UIKitFeedFont.systemFont(textStyle: .title2, weight: .bold, traitCollection: traits)
+			badgesStack.axis = accessible ? .vertical : .horizontal
+			badgesSpacer.isHidden = accessible
+			identityRow.axis = accessible ? .vertical : .horizontal
+			identityRow.alignment = accessible ? .leading : .center
+
+			if let level {
+				levelLabel.isHidden = false
+				levelLabel.text = "LV\(level)"
+				levelLabel.font = UIKitFeedFont.font(for: .cardMeta, weight: .bold, monospacedDigit: true, traitCollection: traits)
+			} else {
+				levelLabel.isHidden = true
+			}
+
+			if let vipText, !vipText.isEmpty {
+				vipLabel.isHidden = false
+				vipLabel.attributedText = ProfileBadge.membership(vipText, traits: traits)
+				vipLabel.accessibilityLabel = vipText
+			} else {
+				vipLabel.isHidden = true
+			}
+
+			if let coins {
+				coinsLabel.isHidden = false
+				let amount = String(format: coins.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f", coins)
+				let font = UIKitFeedFont.font(for: .cardMeta, monospacedDigit: true, traitCollection: traits)
+				if let icon = UIImage(systemName: "b.circle", withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)) {
+					let attributed = NSMutableAttributedString(attachment: NSTextAttachment(image: icon.withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal)))
+					attributed.append(NSAttributedString(string: " " + amount, attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel]))
+					coinsLabel.attributedText = attributed
+				} else {
+					coinsLabel.font = font
+					coinsLabel.text = amount
+				}
+				coinsLabel.accessibilityLabel = amount
+			} else {
+				coinsLabel.isHidden = true
+			}
+
+			badgesStack.isHidden = levelLabel.isHidden && vipLabel.isHidden && coinsLabel.isHidden
+
+			if let sign, !sign.isEmpty {
+				signLabel.isHidden = false
+				signLabel.font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .regular, traitCollection: traits)
+				signLabel.text = sign
+			} else {
+				signLabel.isHidden = true
+			}
+
+			editButton.isHidden = !showsEdit
+
+			let counts = [following, follower, dynamicCount]
+			for (idx, count) in counts.enumerated() {
+				let formatted = FormatUtils.viewCount(count ?? 0)
+				statValueLabels[idx].text = formatted
+				statControls[idx]?.accessibilityValue = formatted
+			}
+
+			identityControl.accessibilityLabel = name
+			let details = [
+				levelLabel.isHidden ? "" : (levelLabel.text ?? ""),
+				vipLabel.isHidden ? "" : (vipLabel.accessibilityLabel ?? ""),
+				coinsLabel.isHidden ? "" : (coinsLabel.accessibilityLabel ?? ""),
+				sign ?? "",
+			].filter { !$0.isEmpty }
+			identityControl.accessibilityValue = details.joined(separator: ", ")
+
+		case .loading:
+			accessoryType = .none
+			selectionStyle = .none
+			isAccessibilityElement = false
+			profileContainer.isHidden = true
+			retryRow.isHidden = true
+			spinner.isHidden = false
+			spinner.startAnimating()
+
+		case .retry:
+			accessoryType = .disclosureIndicator
+			selectionStyle = .default
+			isAccessibilityElement = false
+			profileContainer.isHidden = true
+			spinner.stopAnimating()
+			spinner.isHidden = true
+			retryRow.isHidden = false
+		}
+	}
+
+	override func prepareForReuse() {
+		super.prepareForReuse()
+		onOpen = nil
+		onEdit = nil
+		onNavigate = nil
+	}
+}
+
 private final class MineShortcutButton: UIButton {
 	init(item: MineQuickAccessItem) {
 		super.init(frame: .zero)
@@ -242,7 +591,12 @@ final class MineHistoryCell: UITableViewCell {
 			duration.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -4),
 			duration.bottomAnchor.constraint(equalTo: cover.bottomAnchor, constant: -4),
 		])
-		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) { (cell: MineHistoryCell, _) in
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
+		]) { (cell: MineHistoryCell, _) in
 			cell.applyFonts()
 		}
 	}

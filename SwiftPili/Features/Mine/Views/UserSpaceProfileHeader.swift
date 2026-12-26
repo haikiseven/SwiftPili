@@ -133,6 +133,9 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
 		registerForTraitChanges([
 			UITraitUserInterfaceStyle.self,
 			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitLegibilityWeight.self,
 		]) { (self: UIKitUserSpaceBioCell, _) in
 			if let model = self.currentModel, let onToggle = self.onToggle {
 				self.configure(model: model, animated: false, onToggle: onToggle)

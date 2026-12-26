@@ -1157,4 +1157,49 @@ struct LibraryPageTests {
 			#expect(paths.map { collection.cellForItem(at: $0)?.frame } == frames)
 		}
 	}
+
+	@Test("Swipe-enabled library list keeps pagination footer below items instead of pinning over visible rows")
+	func swipeHistoryListFooterIsNotPinnedOverRows() throws {
+		let feed = MineLibraryRowFeedController()
+		defer { feed.tearDown() }
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+		window.rootViewController = feed
+		window.makeKeyAndVisible()
+		let items = (0..<12).map { index in
+			MineLibraryCardItem(
+				id: .string("row-\(index)"),
+				title: "History Item \(index)",
+				sources: VideoCoverSources(widescreen: ""),
+				duration: 180,
+				subtitle: "Creator \(index)",
+				footer: .text("1h ago"),
+				allowsSwipeDelete: true,
+				swipeDeleteTitle: "Delete"
+			)
+		}
+		feed.updateSectioned(MineLibrarySectionedFeedConfig(
+			sections: [MineLibraryRowSection(id: "history", title: nil, items: items)],
+			placeholderCount: 0,
+			placeholderLabel: "",
+			footerState: .loading,
+			coverPresentation: .init(aspect: .sixteenByNine, display: .fill),
+			onNearEndAppear: nil,
+			onFooterAction: nil,
+			onSelectItem: { _ in },
+			makeTrailingMenu: nil,
+			makeContextMenu: nil,
+			onSwipeDelete: { _ in }
+		))
+		window.layoutIfNeeded()
+		feed.collectionView.layoutIfNeeded()
+
+		let lastItemPath = IndexPath(item: items.count - 1, section: 0)
+		let lastItemAttributes = try #require(feed.collectionView.layoutAttributesForItem(at: lastItemPath))
+		let footerAttributes = try #require(feed.collectionView.layoutAttributesForSupplementaryElement(
+			ofKind: UICollectionView.elementKindSectionFooter,
+			at: IndexPath(item: 0, section: 0)
+		))
+		#expect(footerAttributes.frame.minY >= lastItemAttributes.frame.maxY - 1)
+		window.isHidden = true
+	}
 }

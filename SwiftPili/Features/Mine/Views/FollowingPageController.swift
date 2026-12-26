@@ -15,6 +15,7 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 	private var search: UISearchController { navigationSearch.controller }
 	private let sort = UIBarButtonItem()
 	private let manage = UIBarButtonItem()
+	private let stateBinder = ObservationBinder<Void>()
 	private weak var owner: UIViewController?
 
 	init(model: FollowingListViewModel, coordinator: AppCoordinator) {
@@ -24,6 +25,8 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+	private var lastSortMenuOrder: FollowingSortOrder?
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
@@ -88,6 +91,7 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
+		if stateBinder.isSuspended { stateBinder.resume(forceApply: true) }
 		installNavigation()
 		tasks.appear(model.loadInitialIfNeeded)
 	}
@@ -101,41 +105,40 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
 		guard sheet.root == nil else { return }
+		stateBinder.suspend()
 		tasks.disappear()
 		model.cancelPendingSearch()
 	}
 
 	private func observe() {
-		withObservationTracking {
-			guard model.isCurrentSession else { return }
-			let rows = model.rowModels
-			let failure = model.loadFailure
-			let state = LibraryPageState.people(mode: model.mode, hasRows: !rows.isEmpty,
-				initial: model.showsInitialPlaceholder, query: model.trimmedSearchQuery,
-				failure: failure?.failure, footer: model.footerState)
+		stateBinder.start(initiallySuspended: stateBinder.isSuspended, derive: { [weak self] in
+			guard let self, self.model.isCurrentSession else { return }
+			let rows = self.model.rowModels
+			let failure = self.model.loadFailure
+			let state = LibraryPageState.people(mode: self.model.mode, hasRows: !rows.isEmpty,
+				initial: self.model.showsInitialPlaceholder, query: self.model.trimmedSearchQuery,
+				failure: failure?.failure, footer: self.model.footerState)
 			let retry = { [weak self] in
 				if let failure { self?.model.requestMore(retrying: failure) }
 			}
-			feed.update(FollowingCollectionConfig(
+			self.feed.update(FollowingCollectionConfig(
 				rows: rows, placeholderCount: state.placeholderCount,
-				placeholderLabel: String(format: String(localized: "Loading %@"), model.mode.title),
-				footerState: state.footer, paginationGeneration: model.paginationGeneration,
+				placeholderLabel: String(format: String(localized: "Loading %@"), self.model.mode.title),
+				footerState: state.footer, paginationGeneration: self.model.paginationGeneration,
 				onNearEndAppear: { [weak self] in self?.model.requestMore() }, onFooterAction: retry,
 				onSelectUser: { [weak self] mid in self?.openProfile(mid) },
 				onGroupTap: { [weak self] mid in self?.openGroups(for: mid) },
 				onFollowTap: { [weak self] mid in self?.model.toggleFollow(userMid: mid) }
 			))
-			feedback.configure(state, accent: .biliAccent, onAction: retry)
-			configureGroups()
-			installNavigation()
-			showError()
-		} onChange: { [weak self] in
-			Task { @MainActor in
-				guard let self, self.model.isCurrentSession else { return }
-				self.observe()
-				self.didFinishHostUpdate()
+			self.feedback.configure(state, accent: .biliAccent, onAction: retry)
+			self.configureGroups()
+			self.installNavigation()
+			self.showError()
+		}, apply: { [weak self] _, previous in
+			if previous != nil {
+				self?.didFinishHostUpdate()
 			}
-		}
+		})
 	}
 
 	private func configureGroups() {
@@ -176,12 +179,15 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 		}
 		sort.isEnabled = model.supportsSorting
 		sort.tintColor = model.sortOrder == .recent ? .label : .biliAccent
-		sort.menu = UIMenu(children: FollowingSortOrder.allCases.map { order in
-			UIAction(title: order.title, state: model.sortOrder == order ? .on : .off) { [weak self] _ in
-				guard let self, model.supportsSorting else { return }
-				model.selectSortOrder(order)
-			}
-		})
+		if sort.menu == nil || lastSortMenuOrder != model.sortOrder {
+			lastSortMenuOrder = model.sortOrder
+			sort.menu = UIMenu(children: FollowingSortOrder.allCases.map { order in
+				UIAction(title: order.title, state: model.sortOrder == order ? .on : .off) { [weak self] _ in
+					guard let self, model.supportsSorting else { return }
+					model.selectSortOrder(order)
+				}
+			})
+		}
 		manage.isEnabled = !model.isMutatingGroup
 		if item.rightBarButtonItems != [manage, sort] { item.rightBarButtonItems = [manage, sort] }
 	}
@@ -245,6 +251,7 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 	func didFinishHostUpdate() { feed.didFinishHostUpdate() }
 
 	func tearDown() {
+		stateBinder.stop()
 		model.retire()
 		tasks.cancel()
 		sheet.dismiss(animated: false)

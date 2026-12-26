@@ -168,6 +168,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 	private var cardHeight: CGFloat = 80
 	private var coverPresentation = CoverPresentationStore.shared.presentation
 	private var lastShelfRenderKey: ShelfRenderKey?
+	private var lastBoundFolderID: Int?
 	private var onOpenFolder: (() -> Void)?
 	private var onSelectVideo: ((VideoRouteTarget) -> Void)?
 	private var onRetryPreview: (() -> Void)?
@@ -417,9 +418,14 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 			sizeCategory: traits.preferredContentSizeCategory
 		)
 		guard lastShelfRenderKey != nextRenderKey else { return }
+		let folderChanged = lastBoundFolderID != row.folder.id
+		lastBoundFolderID = row.folder.id
 		lastShelfRenderKey = nextRenderKey
 
 		prefetchCoordinator.cancelAll()
+		if folderChanged {
+			shelfCollectionView.setContentOffset(.zero, animated: false)
+		}
 		shelfLayout.invalidateLayout()
 		shelfCollectionView.reloadData()
 	}
@@ -520,9 +526,6 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 		onSelectVideo = nil
 		onRetryPreview = nil
 		headerButton.alpha = 1.0
-		shelfItems = []
-		lastShelfRenderKey = nil
-		shelfCollectionView.setContentOffset(.zero, animated: false)
 	}
 }
 

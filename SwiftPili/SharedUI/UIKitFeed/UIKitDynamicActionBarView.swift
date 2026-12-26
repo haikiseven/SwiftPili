@@ -10,10 +10,11 @@ final class UIKitDynamicActionBarView: UIView {
 
 	private var item: DynamicFeedResult.DynamicItem?
 	private weak var interactionStore: MomentInteractionStore?
+	private weak var observedStore: MomentInteractionStore?
+	private var likeObserverToken: UUID?
 	private var fallbackLikeState: (liked: Bool, count: Int) = (false, 0)
 	private var lastRenderedLike: (liked: Bool, count: Int)?
 	private var lastButtonKeys: [ObjectIdentifier: RenderedButtonKey] = [:]
-	private var observationToken = UUID()
 	private var onRepost: (() -> Void)?
 	private var onComment: (() -> Void)?
 	private var onLike: (() -> Void)?
@@ -67,6 +68,16 @@ final class UIKitDynamicActionBarView: UIView {
 		}
 	}
 
+	override func didMoveToWindow() {
+		super.didMoveToWindow()
+		if window == nil {
+			detachLikeObserver()
+		} else {
+			attachLikeObserverIfNeeded()
+			refreshLikeButton()
+		}
+	}
+
 	func configure(
 		item: DynamicFeedResult.DynamicItem,
 		interactionStore: MomentInteractionStore?,
@@ -75,29 +86,51 @@ final class UIKitDynamicActionBarView: UIView {
 		onComment: (() -> Void)?,
 		onLike: (() -> Void)?
 	) {
+		if observedStore !== interactionStore {
+			detachLikeObserver()
+		}
 		self.item = item
 		self.interactionStore = interactionStore
 		self.fallbackLikeState = fallbackLikeState
 		self.onRepost = onRepost
 		self.onComment = onComment
 		self.onLike = onLike
-		self.observationToken = UUID()
 		self.lastRenderedLike = nil
 
 		refreshAllButtons()
-		if interactionStore != nil {
-			trackLikeState(token: observationToken)
-		}
+		attachLikeObserverIfNeeded()
 	}
 
 	func prepareForReuse() {
-		observationToken = UUID()
+		detachLikeObserver()
 		item = nil
 		interactionStore = nil
 		lastRenderedLike = nil
 		onRepost = nil
 		onComment = nil
 		onLike = nil
+	}
+
+	private func detachLikeObserver() {
+		if let token = likeObserverToken {
+			observedStore?.removeLikeObserver(token)
+		}
+		likeObserverToken = nil
+		observedStore = nil
+	}
+
+	private func attachLikeObserverIfNeeded() {
+		guard window != nil, let store = interactionStore, item != nil else {
+			detachLikeObserver()
+			return
+		}
+		if observedStore === store, likeObserverToken != nil { return }
+		detachLikeObserver()
+		observedStore = store
+		likeObserverToken = store.addLikeObserver { [weak self] changedID in
+			guard let self, self.item?.id == changedID else { return }
+			self.refreshLikeButton()
+		}
 	}
 
 	private struct ButtonAppearance: Equatable {
@@ -140,21 +173,6 @@ final class UIKitDynamicActionBarView: UIView {
 			isActive: state.liked,
 			isEnabled: onLike != nil || interactionStore != nil
 		))
-	}
-
-	private func trackLikeState(token: UUID) {
-		guard let item, let store = interactionStore, observationToken == token else { return }
-		withObservationTracking {
-			let state = store.likeState(for: item)
-			if lastRenderedLike?.liked != state.liked || lastRenderedLike?.count != state.count {
-				refreshLikeButton()
-			}
-		} onChange: { [weak self] in
-			Task { @MainActor [weak self] in
-				guard let self, self.observationToken == token else { return }
-				self.trackLikeState(token: token)
-			}
-		}
 	}
 
 	private func configureButton(_ button: UIButton, appearance: ButtonAppearance) {

@@ -1547,8 +1547,6 @@ private final class SpaceStatsCell: SpaceStackCell {
 
 	override func layoutSubviews() {
 		super.layoutSubviews()
-		// A rebuilt row has no frame yet. Resolve it now, or the spacing and the tab
-		// offset below would only apply in some later, unrelated layout pass.
 		if statsRow?.superview?.bounds.width == 0 {
 			stack.setNeedsLayout()
 			stack.layoutIfNeeded()
@@ -1559,7 +1557,9 @@ private final class SpaceStatsCell: SpaceStackCell {
 			if row.spacing != spacing { row.spacing = spacing }
 		}
 		guard let scroll = tabScroll, let button = selectedButton, let selection, scroll.bounds.width > 0 else { return }
-		scroll.layoutIfNeeded()
+		if scroll.contentSize.width == 0 {
+			scroll.layoutIfNeeded()
+		}
 		let frame = button.convert(button.bounds, to: scroll)
 		guard frame.width > 0, scroll.contentSize.width > 0 else { return }
 		let next = SpaceTabViewport(mid: selection.mid, tabs: selection.tabs, selection: selection.tab,
@@ -1577,8 +1577,13 @@ private final class SpaceStatsCell: SpaceStackCell {
 }
 
 private final class SpaceShelfHeaderCell: SpaceStackCell {
+	private let titleLabel = UILabel()
+	private let chevronView = UIImageView()
+	private let numberLabel = UILabel()
+	private var didBuildRow = false
+	private var onSelect: (() -> Void)?
+
 	func configure(_ kind: UserSpaceShelfKind, state: UserSpaceFeedTrigger, select: @escaping (UserSpaceTab) -> Void) {
-		resetStack(inset: 0)
 		let tab: UserSpaceTab
 		let count: Int
 		switch kind {
@@ -1586,34 +1591,50 @@ private final class SpaceShelfHeaderCell: SpaceStackCell {
 		case .moments: (tab, count) = (.dynamic, 0)
 		case .favorites: (tab, count) = (.favorite, state.favoriteCount)
 		}
-		let title = UILabel()
-		title.text = NSLocalizedString(tab.rawValue, comment: "")
-		title.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
-		title.adjustsFontForContentSizeCategory = true
-		title.numberOfLines = 0
-		let chevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote)))
-		let number = UILabel()
-		number.font = UIKitFeedFont.font(for: .cardMeta, monospacedDigit: true, traitCollection: traitCollection)
-		number.textColor = .secondaryLabel
-		number.text = count > 0 ? FormatUtils.viewCount(count) : nil
-		let row = UIStackView(arrangedSubviews: [title, chevron, UIView(), number])
-		row.alignment = .center
-		row.spacing = 5
-		row.isUserInteractionEnabled = false
-		row.translatesAutoresizingMaskIntoConstraints = false
-		let button = UIButton(type: .system)
-		button.addAction(UIAction { _ in select(tab) }, for: .touchUpInside)
-		button.accessibilityLabel = title.text
-		button.accessibilityValue = number.text
-		button.addSubview(row)
-		NSLayoutConstraint.activate([
-			row.leadingAnchor.constraint(equalTo: button.leadingAnchor),
-			row.trailingAnchor.constraint(equalTo: button.trailingAnchor),
-			row.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-			button.heightAnchor.constraint(greaterThanOrEqualTo: row.heightAnchor),
-			button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-		])
-		stack.addArrangedSubview(button)
+		onSelect = { select(tab) }
+		if !didBuildRow {
+			didBuildRow = true
+			resetStack(inset: 0)
+			titleLabel.adjustsFontForContentSizeCategory = true
+			titleLabel.numberOfLines = 0
+			numberLabel.textColor = .secondaryLabel
+			let row = UIStackView(arrangedSubviews: [titleLabel, chevronView, UIView(), numberLabel])
+			row.alignment = .center
+			row.spacing = 6
+			row.isUserInteractionEnabled = false
+			let control = UIControl()
+			control.addAction(UIAction { [weak self] _ in self?.onSelect?() }, for: .touchUpInside)
+			control.isAccessibilityElement = true
+			control.accessibilityTraits = .button
+			row.translatesAutoresizingMaskIntoConstraints = false
+			control.addSubview(row)
+			NSLayoutConstraint.activate([
+				row.leadingAnchor.constraint(equalTo: control.leadingAnchor),
+				row.trailingAnchor.constraint(equalTo: control.trailingAnchor),
+				row.topAnchor.constraint(equalTo: control.topAnchor),
+				row.bottomAnchor.constraint(equalTo: control.bottomAnchor),
+				control.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+			])
+			stack.addArrangedSubview(control)
+		}
+		titleLabel.text = NSLocalizedString(tab.rawValue, comment: "")
+		titleLabel.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
+		chevronView.image = UIImage(
+			systemName: "chevron.right",
+			withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote)
+		)
+		chevronView.tintColor = .tertiaryLabel
+		numberLabel.font = UIKitFeedFont.font(for: .cardMeta, monospacedDigit: true, traitCollection: traitCollection)
+		numberLabel.text = count > 0 ? FormatUtils.viewCount(count) : nil
+		if let control = stack.arrangedSubviews.first {
+			control.accessibilityLabel = titleLabel.text
+			control.accessibilityValue = numberLabel.text
+		}
+	}
+
+	override func prepareForReuse() {
+		super.prepareForReuse()
+		onSelect = nil
 	}
 }
 

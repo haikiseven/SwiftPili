@@ -123,6 +123,15 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	private var scrollTick: Int?
 	private var retired = false
 	private var configured = false
+	private struct AppearanceKey: Equatable {
+		let presentation: CoverPresentation
+		let theme: AccentTheme?
+		let scope: AccentScope
+	}
+	private var lastProfileCellState: MineProfileCell.State?
+	private var lastHistorySignature: [String] = []
+	private var lastAppearanceKey: AppearanceKey?
+	private let stateBinder = ObservationBinder<Void>()
 	var onDestination: ((MineDestination) -> Void)?
 	var openLink: ((URL) -> Void)?
 	var historySession: MineHistorySession? {
@@ -167,7 +176,10 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 			table.delegate = self
 			table.rowHeight = UITableView.automaticDimension
 			table.estimatedRowHeight = 58
+			table.register(MineProfileCell.self, forCellReuseIdentifier: "profile")
+			table.register(MineShortcutsGridCell.self, forCellReuseIdentifier: "grid")
 			table.register(MineHistoryCell.self, forCellReuseIdentifier: "history")
+			table.register(UITableViewCell.self, forCellReuseIdentifier: "row")
 			table.register(UITableViewCell.self, forCellReuseIdentifier: "unavailable")
 			view.addSubview(table)
 		}
@@ -175,8 +187,26 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		control.addAction(UIAction { [weak self] _ in self?.reload(force: true) }, for: .valueChanged)
 		tableView.refreshControl = control
 		setContentScrollView(tableView, for: .top)
-		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: MinePageController, _) in page.render() }
+		registerForTraitChanges([
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitUserInterfaceStyle.self,
+			UITraitLegibilityWeight.self,
+		]) { (page: MinePageController, _) in
+			page.refreshForTraitChange()
+		}
 		observe()
+	}
+
+	private func refreshForTraitChange() {
+		lastProfileCellState = nil
+		guard current, configured else { return }
+		render()
+		tableView.reloadData()
+		if !secondary.isHidden {
+			secondary.reloadData()
+		}
 	}
 
 	func configure(signedIn: Bool, hasAccounts: Bool, sidebar: Bool) {
@@ -210,6 +240,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		navigationVisible = true
+		if stateBinder.isSuspended { stateBinder.resume(forceApply: true) }
 		installNavigation()
 		if load == nil, sheet.root == nil { reload() }
 	}
@@ -229,6 +260,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		if sheet.root == nil { stateBinder.suspend() }
 		removeEditItem()
 		cancelLoad()
 	}
@@ -310,36 +342,37 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 			refreshControl?.endRefreshing()
 			return
 		}
-		lastReloadAt = Date()
 		load?.cancel()
 		load = Task { [weak self, model] in
 			guard !Task.isCancelled, self?.current == true else { return }
 			async let profile: Void = model.load()
 			async let history: Void = model.loadHistory()
 			_ = await (profile, history)
-			guard !Task.isCancelled, self?.current == true else { return }
-			self?.refreshControl?.endRefreshing()
-			self?.load = nil
-			self?.render()
+			guard let self, !Task.isCancelled, self.current else { return }
+			self.refreshControl?.endRefreshing()
+			self.load = nil
+			self.lastReloadAt = self.profile != nil ? Date() : nil
+			self.render()
 		}
 	}
 
 	private func observe() {
-		guard current else { tearDown(); return }
-		withObservationTracking {
-			_ = accounts.identityRevision
-			_ = accounts.expiredSessionAlert
-			_ = model.userInfo
-			_ = model.userStat
-			_ = model.history
-			_ = model.isLoading
+		stateBinder.start(initiallySuspended: stateBinder.isSuspended, derive: { [weak self] in
+			guard let self, self.current else { return }
+			_ = self.accounts.identityRevision
+			_ = self.accounts.expiredSessionAlert
+			_ = self.model.userInfo
+			_ = self.model.userStat
+			_ = self.model.history
+			_ = self.model.isLoading
 			_ = CoverPresentationStore.shared.presentation
 			_ = AccentStore.shared.theme
 			_ = AccentStore.shared.scope
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observe() }
-		}
-		render()
+		}, apply: { [weak self] _, _ in
+			guard let self else { return }
+			guard self.current else { self.tearDown(); return }
+			self.render()
+		})
 	}
 
 	static func sections(signedIn: Bool, hasAccounts: Bool, sidebar: Bool, accessible: Bool, historyCount: Int) -> [[Row]] {
@@ -354,6 +387,33 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		result.append(settings)
 		if signedIn { result.append([.logout]) }
 		return result
+	}
+
+	private func currentProfileCellState() -> MineProfileCell.State {
+		if let user = profile {
+			let vip = user.vip?.status == 1
+				? user.vip?.label?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+				: nil
+			let sign = user.sign?.trimmingCharacters(in: .whitespacesAndNewlines)
+			return .user(
+				mid: user.mid,
+				name: user.name,
+				face: user.face,
+				level: user.level,
+				vipText: vip?.isEmpty == true ? nil : vip,
+				coins: user.coins,
+				sign: sign?.isEmpty == true ? nil : sign,
+				following: model.userStat?.following,
+				follower: model.userStat?.follower,
+				dynamicCount: model.userStat?.dynamicCount,
+				showsEdit: !sidebar,
+				accessible: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+			)
+		}
+		if model.isLoading || load != nil {
+			return .loading
+		}
+		return .retry
 	}
 
 	private func render() {
@@ -371,16 +431,101 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		historyAccount = model.historyAccount
 		let all = Self.sections(signedIn: signedIn, hasAccounts: hasAccounts, sidebar: sidebar,
 							 accessible: traitCollection.preferredContentSizeCategory.isAccessibilityCategory, historyCount: history.count)
+		let nextRows: [[Row]]
+		let nextSecondaryRows: [[Row]]
 		if separateHistory, signedIn {
-			rows = all
-			secondaryRows = [rows.remove(at: Self.splitIndex(all))]
+			var primary = all
+			nextSecondaryRows = [primary.remove(at: Self.splitIndex(all))]
+			nextRows = primary
 		} else {
 			let split = divided ? Self.splitIndex(all) : all.count
-			rows = Array(all.prefix(split))
-			secondaryRows = Array(all.dropFirst(split))
+			nextRows = Array(all.prefix(split))
+			nextSecondaryRows = Array(all.dropFirst(split))
 		}
-		tableView.reloadData()
-		secondary.reloadData()
+		let primaryStructureChanged = rows != nextRows
+		let secondaryStructureChanged = secondaryRows != nextSecondaryRows
+		rows = nextRows
+		secondaryRows = nextSecondaryRows
+
+		let profileState = currentProfileCellState()
+		let profileChanged = lastProfileCellState != profileState
+		lastProfileCellState = profileState
+
+		let appearanceKey = AppearanceKey(
+			presentation: CoverPresentationStore.shared.presentation,
+			theme: AccentStore.shared.theme,
+			scope: AccentStore.shared.scope
+		)
+		let appearanceChanged = lastAppearanceKey != nil && lastAppearanceKey != appearanceKey
+		lastAppearanceKey = appearanceKey
+
+		let historySignature = history.map { "\($0.id)|\($0.progress)|\($0.viewAt)|\($0.title)|\($0.cover)" }
+		let historyChanged = lastHistorySignature != historySignature
+		lastHistorySignature = historySignature
+
+		if primaryStructureChanged || appearanceChanged {
+			tableView.reloadData()
+		} else {
+			var pathsToReconfigure: [IndexPath] = []
+			if profileChanged, let sectionIndex = rows.firstIndex(where: { $0 == [.profile] }) {
+				let path = IndexPath(row: 0, section: sectionIndex)
+				if let cell = tableView.cellForRow(at: path) as? MineProfileCell {
+					configureProfileCell(cell, state: profileState)
+					UIView.performWithoutAnimation {
+						tableView.beginUpdates()
+						tableView.endUpdates()
+					}
+				} else {
+					pathsToReconfigure.append(path)
+				}
+			}
+			if historyChanged, let sectionIndex = rows.firstIndex(where: { $0.first == .history(0) }) {
+				for rowIdx in rows[sectionIndex].indices {
+					let path = IndexPath(row: rowIdx, section: sectionIndex)
+					if let cell = tableView.cellForRow(at: path) as? MineHistoryCell, history.indices.contains(rowIdx) {
+						cell.configure(history[rowIdx])
+					}
+				}
+			}
+			if !pathsToReconfigure.isEmpty {
+				tableView.reconfigureRows(at: pathsToReconfigure)
+			}
+		}
+
+		if !secondary.isHidden {
+			if secondaryStructureChanged || appearanceChanged {
+				secondary.reloadData()
+			} else if historyChanged, let sectionIndex = secondaryRows.firstIndex(where: { $0.first == .history(0) }) {
+				for rowIdx in secondaryRows[sectionIndex].indices {
+					let path = IndexPath(row: rowIdx, section: sectionIndex)
+					if let cell = secondary.cellForRow(at: path) as? MineHistoryCell, history.indices.contains(rowIdx) {
+						cell.configure(history[rowIdx])
+					}
+				}
+			}
+		}
+	}
+
+	private func configureProfileCell(_ cell: MineProfileCell, state: MineProfileCell.State) {
+		let targetMid: Int? = if case .user(let mid, _, _, _, _, _, _, _, _, _, _, _) = state { mid } else { nil }
+		cell.configure(
+			state: state,
+			traits: traitCollection,
+			onOpen: { [weak self, weak cell] in
+				guard let self, let cell, self.tableView.indexPath(for: cell) != nil,
+					  targetMid == nil || self.profile?.mid == targetMid else { return }
+				self.openProfile()
+			},
+			onEdit: { [weak self, weak cell] in
+				guard let self, let cell, self.tableView.indexPath(for: cell) != nil,
+					  targetMid == nil || self.profile?.mid == targetMid else { return }
+				self.editProfile()
+			},
+			onNavigate: { [weak self, weak cell] route in
+				guard let self, let cell, self.tableView.indexPath(for: cell) != nil else { return }
+				self.open(route)
+			}
+		)
 	}
 
 	static func splitIndex(_ sections: [[Row]]) -> Int {
@@ -434,108 +579,77 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 			return tableView.dequeueReusableCell(withIdentifier: "unavailable", for: path)
 		}
 		let row = rows[path.section][path.row]
-		if case .history(let index) = row {
+		switch row {
+		case .history(let index):
 			let dequeued = tableView.dequeueReusableCell(withIdentifier: "history", for: path)
 			guard let cell = dequeued as? MineHistoryCell, history.indices.contains(index) else { return dequeued }
 			cell.configure(history[index])
 			return cell
-		}
-		let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-		cell.accessoryType = .disclosureIndicator
-		var config = cell.defaultContentConfiguration()
-		config.textProperties.numberOfLines = 0
-		switch row {
 		case .profile:
-			if let user = profile {
-				cell.accessoryType = .none
-				cell.selectionStyle = .none
-				cell.isAccessibilityElement = false
-				let edit = sidebar ? nil : UIButton(type: .system, primaryAction: UIAction(
-					image: UIImage(systemName: "square.and.pencil")
-				) { [weak self, weak cell] _ in
-					guard let self, let cell, self.tableView.indexPath(for: cell) != nil,
-						  profile?.mid == user.mid else { return }
-					editProfile()
-				})
-				edit?.accessibilityLabel = String(localized: "Edit Profile")
-				let content = MinePageContent.profile(user, stats: model.userStat, traits: traitCollection,
-					edit: edit, open: { [weak self, weak cell] in
-						guard let self, let cell, self.tableView.indexPath(for: cell) != nil,
-							  profile?.mid == user.mid else { return }
-						openProfile()
-					}, navigate: { [weak self, weak cell] route in
-						guard let self, let cell, self.tableView.indexPath(for: cell) != nil else { return }
-						self.open(route)
-					})
-				cell.installMineContent(content)
-				return cell
-			}
-			if model.isLoading || load != nil {
-				let spinner = UIActivityIndicatorView(style: .medium)
-				spinner.startAnimating()
-				spinner.accessibilityLabel = String(localized: "Loading profile")
-				cell.accessoryType = .none
-				cell.installMineContent(spinner)
-				return cell
-			}
-			config.text = String(localized: "Retry")
-			config.image = UIImage(systemName: "arrow.clockwise")
-		case .grid:
-			cell.accessoryType = .none
-			cell.selectionStyle = .none
-			cell.preservesSuperviewLayoutMargins = false
-			cell.directionalLayoutMargins.leading = AppSpacing.s
-			cell.directionalLayoutMargins.trailing = AppSpacing.s
-			let navigate: (Route) -> Void = { [weak self, weak cell] route in
-				guard let self, let cell, self.tableView.indexPath(for: cell) != nil else { return }
-				open(route)
-			}
-			let content = MinePageContent.shortcuts(navigate)
-			cell.installMineContent(content)
+			let dequeued = tableView.dequeueReusableCell(withIdentifier: "profile", for: path)
+			guard let cell = dequeued as? MineProfileCell else { return dequeued }
+			configureProfileCell(cell, state: currentProfileCellState())
 			return cell
-		case .shortcut(let item):
-			config.text = item.title
-			config.image = UIImage(systemName: item.icon)
-			config.imageProperties.tintColor = item.tint
-		case .destination(.login):
-			config.text = String(localized: "Log In")
-			config.textProperties.font = .preferredFont(forTextStyle: .title3)
-			config.secondaryText = String(localized: "Access history, favorites, and more.")
-			config.image = UIImage(systemName: "person.crop.circle.fill")
-			config.imageProperties.preferredSymbolConfiguration = .init(pointSize: 38)
-			config.imageProperties.reservedLayoutSize = CGSize(width: 48, height: 48)
-			config.imageToTextPadding = 12
-			config.secondaryTextProperties.numberOfLines = 0
-			config.imageProperties.tintColor = .secondaryLabel
-		case .destination(.accounts):
-			config.text = String(localized: "Accounts")
-			config.image = UIImage(systemName: "person.2.fill")
-			config.imageProperties.tintColor = .systemBlue
-		case .destination(.settings):
-			config.text = String(localized: "Settings")
-			config.image = UIImage(systemName: "gearshape.fill")
-			config.imageProperties.tintColor = .systemGray
-		case .emptyHistory:
-			cell.selectionStyle = .none
-			cell.accessoryType = .none
-			config.text = String(localized: "No Watch History")
-			config.textProperties.color = .secondaryLabel
-			config.image = UIImage(systemName: "clock.arrow.circlepath")
-			config.imageProperties.tintColor = .secondaryLabel
-		case .logout:
-			cell.accessoryType = .none
-			config.text = String(localized: "Logout")
-			config.textProperties.color = .systemRed
-			config.textProperties.alignment = .center
-		case .history: break
+		case .grid:
+			let dequeued = tableView.dequeueReusableCell(withIdentifier: "grid", for: path)
+			guard let cell = dequeued as? MineShortcutsGridCell else { return dequeued }
+			cell.configure { [weak self, weak cell] route in
+				guard let self, let cell, self.tableView.indexPath(for: cell) != nil else { return }
+				self.open(route)
+			}
+			return cell
+		default:
+			let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: path)
+			cell.accessoryType = .disclosureIndicator
+			cell.selectionStyle = .default
+			cell.isAccessibilityElement = false
+			var config = cell.defaultContentConfiguration()
+			config.textProperties.numberOfLines = 0
+			switch row {
+			case .shortcut(let item):
+				config.text = item.title
+				config.image = UIImage(systemName: item.icon)
+				config.imageProperties.tintColor = item.tint
+			case .destination(.login):
+				config.text = String(localized: "Log In")
+				config.textProperties.font = .preferredFont(forTextStyle: .title3)
+				config.secondaryText = String(localized: "Access history, favorites, and more.")
+				config.image = UIImage(systemName: "person.crop.circle.fill")
+				config.imageProperties.preferredSymbolConfiguration = .init(pointSize: 38)
+				config.imageProperties.reservedLayoutSize = CGSize(width: 48, height: 48)
+				config.imageToTextPadding = 12
+				config.secondaryTextProperties.numberOfLines = 0
+				config.imageProperties.tintColor = .secondaryLabel
+			case .destination(.accounts):
+				config.text = String(localized: "Accounts")
+				config.image = UIImage(systemName: "person.2.fill")
+				config.imageProperties.tintColor = .systemBlue
+			case .destination(.settings):
+				config.text = String(localized: "Settings")
+				config.image = UIImage(systemName: "gearshape.fill")
+				config.imageProperties.tintColor = .systemGray
+			case .emptyHistory:
+				cell.selectionStyle = .none
+				cell.accessoryType = .none
+				config.text = String(localized: "No Watch History")
+				config.textProperties.color = .secondaryLabel
+				config.image = UIImage(systemName: "clock.arrow.circlepath")
+				config.imageProperties.tintColor = .secondaryLabel
+			case .logout:
+				cell.accessoryType = .none
+				config.text = String(localized: "Logout")
+				config.textProperties.color = .systemRed
+				config.textProperties.alignment = .center
+			case .profile, .grid, .history: break
+			}
+			cell.contentConfiguration = config
+			return cell
 		}
-		cell.contentConfiguration = config
-		return cell
 	}
 
 	private func openProfile() {
 		guard canInteract else { return }
-		guard let user = profile else { if load == nil { reload() }; return }
+		guard let user = profile else { if load == nil { reload(force: true) }; return }
 		UserSpaceSeedCache.seedProfile(mid: user.mid, name: user.name, face: user.face)
 		open(.userSpace(user.mid))
 	}
@@ -623,6 +737,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	func tearDown() {
 		guard !retired else { return }
 		retired = true
+		stateBinder.stop()
 		if isViewLoaded { tableView.scrollsToTop = false }
 		cancelLoad()
 		removeEditItem()

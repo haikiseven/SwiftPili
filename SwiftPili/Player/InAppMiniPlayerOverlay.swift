@@ -268,7 +268,8 @@ final class MiniPlayerStageView: UIView {
 
 	private func positionCard(animated: Bool) {
 		guard !dismissing, let card, let presentation, let configuration, !bounds.isEmpty else { return }
-		let preferred = Policy.cardSize(isPortrait: presentation.portrait, isPad: traitCollection.horizontalSizeClass == .regular,
+		let preferred = Policy.cardSize(isPortrait: presentation.portrait,
+								   isPad: DeviceCapability.isExpandedRegularCanvas(for: traitCollection),
 								   containerSize: bounds.size, videoAspectRatio: presentation.aspect)
 		let division = activeDivision
 		let usable = safeAreaLayoutGuide.layoutFrame.inset(by: UIEdgeInsets(

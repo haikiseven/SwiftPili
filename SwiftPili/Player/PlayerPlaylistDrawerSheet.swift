@@ -37,7 +37,8 @@ final class FloatingPlaylistButton: UIButton {
 		order.tintColor = .secondaryLabel
 		chevron.tintColor = .tertiaryLabel
 		updateFonts()
-		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) {
+		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self,
+								 UITraitVerticalSizeClass.self]) {
 			(view: FloatingPlaylistButton, _) in view.updateFonts()
 		}
 		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: FloatingPlaylistButton, _) in
@@ -78,7 +79,10 @@ final class FloatingPlaylistButton: UIButton {
 		func pointSize(_ style: UIFont.TextStyle) -> CGFloat {
 			UIFont.preferredFont(forTextStyle: style, compatibleWith: traitCollection).pointSize
 		}
-		let style = AppTypeScale.style(.controlLabel, isRegularWidth: traitCollection.horizontalSizeClass == .regular)
+		let style = AppTypeScale.style(
+			.controlLabel,
+			isRegularWidth: DeviceCapability.isExpandedRegularCanvas(for: traitCollection)
+		)
 		name.font = .systemFont(ofSize: pointSize(style.uiTextStyle), weight: .medium)
 		position.font = .monospacedDigitSystemFont(ofSize: pointSize(.caption1), weight: .medium)
 		playback.preferredSymbolConfiguration = .init(pointSize: pointSize(.footnote), weight: .semibold)

@@ -55,7 +55,7 @@ enum UIKitFeedFont {
 		monospacedDigit: Bool = false,
 		traitCollection: UITraitCollection
 	) -> UIFont {
-		let isRegular = traitCollection.horizontalSizeClass == .regular
+		let isRegular = DeviceCapability.isExpandedRegularCanvas(for: traitCollection)
 		let style = AppTypeScale.style(role, isRegularWidth: isRegular)
 		return scaledFont(
 			textStyle: style.uiTextStyle,
@@ -87,6 +87,7 @@ enum UIKitFeedFont {
 		let weightRaw: CGFloat
 		let monospacedDigit: Bool
 		let categoryRaw: String
+		let legibilityWeightRaw: Int
 	}
 
 	private static let fontCache = OSAllocatedUnfairLock(uncheckedState: [FontKey: UIFont]())
@@ -103,7 +104,8 @@ enum UIKitFeedFont {
 			nominalSize: nominalSize,
 			weightRaw: weight.rawValue,
 			monospacedDigit: monospacedDigit,
-			categoryRaw: traitCollection.preferredContentSizeCategory.rawValue
+			categoryRaw: traitCollection.preferredContentSizeCategory.rawValue,
+			legibilityWeightRaw: traitCollection.legibilityWeight.rawValue
 		)
 		if let cached = fontCache.withLockUnchecked({ $0[key] }) {
 			return cached

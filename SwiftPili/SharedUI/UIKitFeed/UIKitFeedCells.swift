@@ -44,6 +44,8 @@ final class UIKitGridVideoCell: UICollectionViewCell, ZoomCoverCellProviding {
 	private struct TraitKey: Equatable {
 		let contentSizeCategory: UIContentSizeCategory
 		let horizontalSizeClass: UIUserInterfaceSizeClass
+		let verticalSizeClass: UIUserInterfaceSizeClass
+		let legibilityWeight: UILegibilityWeight
 	}
 
 	private var coverHeightConstraint: NSLayoutConstraint?
@@ -260,7 +262,7 @@ extension UIKitGridVideoCell {
 			sources: model.sources,
 			drawnBox: coverSize,
 			presentation: model.coverPresentation,
-			scale: traits.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		coverBox.setCover(request: request)
 		configureProgress(model.watchProgress)
@@ -274,7 +276,9 @@ extension UIKitGridVideoCell {
 	private func configureTypographyAndBadge(_ model: Model, traits: UITraitCollection) -> String? {
 		let traitKey = TraitKey(
 			contentSizeCategory: traits.preferredContentSizeCategory,
-			horizontalSizeClass: traits.horizontalSizeClass
+			horizontalSizeClass: traits.horizontalSizeClass,
+			verticalSizeClass: traits.verticalSizeClass,
+			legibilityWeight: traits.legibilityWeight
 		)
 		let traitsChanged = lastAppliedTraitKey != traitKey
 		if traitsChanged {

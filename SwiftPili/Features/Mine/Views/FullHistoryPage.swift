@@ -61,7 +61,7 @@ struct FullHistoryPage: LibraryPageSource {
 			sections: visibleSections,
 			state: .history(
 				hasItems: !model.items.isEmpty, hasVisibleItems: !visibleSections.isEmpty, query: trimmedQuery,
-				loaded: model.hasLoaded, loading: model.isLoading, hasMore: model.hasMore, error: model.loadError
+				loaded: model.hasLoaded, loading: model.isLoadingForFooter, hasMore: model.hasMore, error: model.loadError
 			),
 			loadingTitle: String(localized: "Watch History"),
 			query: model.searchText, onSearch: { model.searchText = $0 },
@@ -205,6 +205,7 @@ private final class FullHistoryListModel {
 											 sections: [MineLibraryRowSection])?
 	private(set) var selectedKind: HistoryItemKind = .all
 	var isLoading: Bool { loadRequestID != nil }
+	var isLoadingForFooter: Bool { loadRequestID != nil && (!activeLoadIsRefresh || items.isEmpty) }
 	var isMutating: Bool { mutationID != nil }
 	private(set) var hasLoaded = false
 	private(set) var loadError: String?
@@ -214,6 +215,7 @@ private final class FullHistoryListModel {
 	private var seenCursors: Set<HistoryResult.HistoryCursor> = []
 	private(set) var hasMore = true
 	private var lastFailureWasRefresh = false
+	private var activeLoadIsRefresh = false
 	private var loadRequestID: UUID?
 	private var mutationID: UUID?
 	@ObservationIgnored private var loadWork: Task<Void, Never>?
@@ -312,6 +314,7 @@ private final class FullHistoryListModel {
 		let requestID = UUID()
 		let previousError = loadError
 		let previousFailureWasRefresh = lastFailureWasRefresh
+		activeLoadIsRefresh = true
 		loadRequestID = requestID
 		loadError = nil
 		lastFailureWasRefresh = false
@@ -319,6 +322,7 @@ private final class FullHistoryListModel {
 		loadWork = work
 		defer {
 			if loadRequestID == requestID {
+				activeLoadIsRefresh = false
 				loadRequestID = nil
 				loadWork = nil
 				if Task.isCancelled, !hasLoaded, items.isEmpty, loadError == nil {
@@ -349,6 +353,7 @@ private final class FullHistoryListModel {
 		loadWork?.cancel()
 		let requestID = UUID()
 		let requestedCursor = cursor ?? .initial
+		activeLoadIsRefresh = false
 		loadRequestID = requestID
 		loadError = nil
 		lastFailureWasRefresh = false
@@ -358,6 +363,7 @@ private final class FullHistoryListModel {
 		loadWork = work
 		defer {
 			if loadRequestID == requestID {
+				activeLoadIsRefresh = false
 				loadRequestID = nil
 				loadWork = nil
 			}

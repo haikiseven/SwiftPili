@@ -16,8 +16,17 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	private weak var owner: UIViewController?
 	private lazy var navigationSearch = LibraryNavigationSearch()
 	private var search: UISearchController { navigationSearch.controller }
+	private enum ToolbarSignature: Equatable {
+		case history(paused: Bool, updating: Bool, canClear: Bool)
+		case watchLater(canPlay: Bool, canManage: Bool, hasWatched: Bool)
+	}
+
 	private let primary = UIBarButtonItem()
 	private let secondary = UIBarButtonItem()
+	private var lastToolbarSignature: ToolbarSignature?
+	private var onPrimaryAction: (() -> Void)?
+	private var onClearAction: (() -> Void)?
+	private var onRemoveWatchedAction: (() -> Void)?
 	private var onSearch: ((String) -> Void)?
 	private let toast = NativeToastView()
 	private var toastBottom: NSLayoutConstraint?
@@ -168,48 +177,73 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 			search.hidesNavigationBarDuringPresentation = false
 		}
 		self.onSearch = onSearch
+		let signature: ToolbarSignature
 		switch toolbar {
 		case let .history(paused, updating, canClear, toggle, clear):
-			search.searchBar.placeholder = String(localized: "Search history")
-			primary.primaryAction = UIAction(image: UIImage(systemName: paused ? "eye.slash.fill" : "eye.slash")) { _ in toggle() }
-			primary.tintColor = paused ? .biliAccent : .label
-			primary.accessibilityLabel = paused ? String(localized: "Resume Watch History") : String(localized: "Pause Watch History")
-			primary.isEnabled = !updating
-			secondary.primaryAction = nil
-			secondary.image = UIImage(systemName: NavigationButtonStyle.more)
-			secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
-			secondary.isEnabled = true
-			secondary.menu = UIMenu(children: [
-				UIAction(title: String(localized: "Watch Statistics"), image: UIImage(systemName: "chart.bar.xaxis")) {
-					[weak self] _ in self?.openWatchStatistics()
-				},
-				UIAction(title: String(localized: "Clear History"), image: UIImage(systemName: "trash"),
-						 attributes: canClear ? .destructive : [.destructive, .disabled]) { [weak self] _ in
-					self?.confirm(title: String(localized: "Clear all watch history?"),
-								  action: String(localized: "Clear History"), perform: clear)
-				},
-			])
+			onPrimaryAction = toggle
+			onClearAction = clear
+			onRemoveWatchedAction = nil
+			signature = .history(paused: paused, updating: updating, canClear: canClear)
+			if lastToolbarSignature != signature {
+				lastToolbarSignature = signature
+				search.searchBar.placeholder = String(localized: "Search history")
+				primary.primaryAction = UIAction(image: UIImage(systemName: paused ? "eye.slash.fill" : "eye.slash")) {
+					[weak self] _ in self?.onPrimaryAction?()
+				}
+				primary.tintColor = paused ? .biliAccent : .label
+				primary.accessibilityLabel = paused ? String(localized: "Resume Watch History") : String(localized: "Pause Watch History")
+				primary.isEnabled = !updating
+				secondary.primaryAction = nil
+				secondary.image = UIImage(systemName: NavigationButtonStyle.more)
+				secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
+				secondary.isEnabled = true
+				secondary.menu = UIMenu(children: [
+					UIAction(title: String(localized: "Watch Statistics"), image: UIImage(systemName: "chart.bar.xaxis")) {
+						[weak self] _ in self?.openWatchStatistics()
+					},
+					UIAction(title: String(localized: "Clear History"), image: UIImage(systemName: "trash"),
+							 attributes: canClear ? .destructive : [.destructive, .disabled]) { [weak self] _ in
+						self?.confirm(title: String(localized: "Clear all watch history?"),
+									  action: String(localized: "Clear History")) { [weak self] in
+							self?.onClearAction?()
+						}
+					},
+				])
+			}
 		case let .watchLater(canPlay, canManage, hasWatched, play, removeWatched, clear):
-			search.searchBar.placeholder = String(localized: "Search Watch Later")
-			primary.primaryAction = UIAction(image: UIImage(systemName: "play.fill")) { _ in play() }
-			primary.accessibilityIdentifier = "watchLater.playAll"
-			primary.accessibilityLabel = String(localized: "Play All")
-			primary.isEnabled = canPlay
-			secondary.image = UIImage(systemName: NavigationButtonStyle.more)
-			secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
-			secondary.isEnabled = canManage
-			secondary.menu = UIMenu(children: [
-				UIAction(title: String(localized: "Remove Watched"), image: UIImage(systemName: "checkmark.circle"),
-						 attributes: hasWatched ? [] : .disabled) { [weak self] action in
-					self?.confirm(title: String(localized: "Remove all watched videos from Watch Later?"),
-								  action: action.title, perform: removeWatched)
-				},
-				UIAction(title: String(localized: "Clear All"), image: UIImage(systemName: "trash"),
-						 attributes: .destructive) { [weak self] action in
-					self?.confirm(title: String(localized: "Clear the entire Watch Later list?"),
-								  action: action.title, perform: clear)
-				},
-			])
+			onPrimaryAction = play
+			onRemoveWatchedAction = removeWatched
+			onClearAction = clear
+			signature = .watchLater(canPlay: canPlay, canManage: canManage, hasWatched: hasWatched)
+			if lastToolbarSignature != signature {
+				lastToolbarSignature = signature
+				search.searchBar.placeholder = String(localized: "Search Watch Later")
+				primary.primaryAction = UIAction(image: UIImage(systemName: "play.fill")) {
+					[weak self] _ in self?.onPrimaryAction?()
+				}
+				primary.accessibilityIdentifier = "watchLater.playAll"
+				primary.accessibilityLabel = String(localized: "Play All")
+				primary.isEnabled = canPlay
+				secondary.image = UIImage(systemName: NavigationButtonStyle.more)
+				secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
+				secondary.isEnabled = canManage
+				secondary.menu = UIMenu(children: [
+					UIAction(title: String(localized: "Remove Watched"), image: UIImage(systemName: "checkmark.circle"),
+							 attributes: hasWatched ? [] : .disabled) { [weak self] action in
+						self?.confirm(title: String(localized: "Remove all watched videos from Watch Later?"),
+									  action: action.title) { [weak self] in
+							self?.onRemoveWatchedAction?()
+						}
+					},
+					UIAction(title: String(localized: "Clear All"), image: UIImage(systemName: "trash"),
+							 attributes: .destructive) { [weak self] action in
+						self?.confirm(title: String(localized: "Clear the entire Watch Later list?"),
+									  action: action.title) { [weak self] in
+							self?.onClearAction?()
+						}
+					},
+				])
+			}
 		}
 		installNavigation()
 		configureFeedback(notice: notice, error: error, clearError: clearError)
@@ -302,6 +336,10 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 		tasks.cancel()
 		source = nil
 		search.searchBar.delegate = nil
+		lastToolbarSignature = nil
+		onPrimaryAction = nil
+		onClearAction = nil
+		onRemoveWatchedAction = nil
 		onSearch = nil
 		clearError = nil
 		removeNavigation()

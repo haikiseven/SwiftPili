@@ -88,6 +88,7 @@ final class SearchIdleCollectionViewController: UIViewController,
 		registerForTraitChanges([
 			UITraitPreferredContentSizeCategory.self,
 			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
 		]) { (self: Self, _) in
 			self.collectionView.collectionViewLayout.invalidateLayout()
 			self.collectionView.reloadData()
@@ -389,6 +390,7 @@ final class SearchSuggestionsTableViewController: UIViewController,
 		registerForTraitChanges([
 			UITraitPreferredContentSizeCategory.self,
 			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
 		]) { (self: Self, _) in
 			self.tableView.reloadData()
 		}
@@ -902,7 +904,7 @@ private final class SearchTrendingWordCell: UICollectionViewCell {
 		rankWidth.constant = max(18, ceil(("88" as NSString).size(withAttributes: [.font: rankLabel.font!]).width))
 
 		titleLabel.numberOfLines = traits.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
-		titleLabel.font = traits.horizontalSizeClass == .regular
+		titleLabel.font = DeviceCapability.isExpandedRegularCanvas(for: traits)
 			? .preferredFont(forTextStyle: .body, compatibleWith: traits)
 			: UIKitFeedFont.font(for: .messageTitle, traitCollection: traits)
 		titleLabel.text = title

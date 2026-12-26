@@ -211,6 +211,8 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 		lifecycle.view.clipsToBounds = pane != nil
 	}
 
+	private var boundInWindow = false
+
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		resumeRouteObservation()
@@ -224,6 +226,7 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		boundInWindow = false
 		routeBinder.suspend()
 		DuoAdaptiveStatusBarController.shared.unregister(host: self)
 		handoff.detach()
@@ -259,7 +262,7 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 		guard input != nil else { return }
 		if routeBinder.isSuspended {
 			routeBinder.resume(forceApply: true)
-		} else {
+		} else if !routeBinder.isActive || (!boundInWindow && view.window != nil) {
 			refresh()
 		}
 	}
@@ -335,6 +338,7 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 	}
 
 	private func applyRouteSnapshot(_ snapshot: RouteSnapshot) {
+		boundInWindow = view.window != nil
 		applyGeneration &+= 1
 		let token = applyGeneration
 		let input = snapshot.input

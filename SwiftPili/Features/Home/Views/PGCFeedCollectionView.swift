@@ -143,7 +143,46 @@ final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
 	}
 
 	override func traitsDidChange() {
+		updateVisibleSectionHeaders()
 		scheduleGeometryReconfigure()
+	}
+
+	private func configureSectionHeader(_ view: UIKitFeedSectionHeaderView, for sectionKey: PGCSectionKey?) {
+		let style: AppTextStyle = DeviceCapability.isExpandedRegularCanvas(for: traitCollection) ? .title3 : .headline
+		switch sectionKey {
+		case .followedRail:
+			view.configure(
+				title: followedTitle,
+				showsDivider: false,
+				textStyle: style,
+				weight: .semibold,
+				color: .label,
+				topPadding: 14,
+				bottomPadding: 10
+			)
+		case .posters, .skeletonPosters:
+			view.configure(
+				title: catalogTitle,
+				showsDivider: false,
+				textStyle: style,
+				weight: .semibold,
+				color: .label,
+				topPadding: AppSpacing.row,
+				bottomPadding: 10
+			)
+		case nil:
+			view.configure(title: followedTitle, showsDivider: false)
+		}
+	}
+
+	private func updateVisibleSectionHeaders() {
+		let kind = UICollectionView.elementKindSectionHeader
+		for indexPath in collectionView.indexPathsForVisibleSupplementaryElements(ofKind: kind) {
+			guard let header = collectionView.supplementaryView(forElementKind: kind, at: indexPath)
+				as? UIKitFeedSectionHeaderView else { continue }
+			let sectionKey = indexPath.section < currentSections.count ? currentSections[indexPath.section] : nil
+			configureSectionHeader(header, for: sectionKey)
+		}
 	}
 
 	func update(_ config: PGCFeedConfiguration) {
@@ -299,30 +338,7 @@ private extension PGCFeedCollectionViewController {
 		) { [weak self] view, _, indexPath in
 			guard let self else { return }
 			let sectionKey = indexPath.section < currentSections.count ? currentSections[indexPath.section] : nil
-			switch sectionKey {
-			case .followedRail:
-				view.configure(
-					title: followedTitle,
-					showsDivider: false,
-					textStyle: traitCollection.horizontalSizeClass == .regular ? .title3 : .headline,
-					weight: .semibold,
-					color: .label,
-					topPadding: 14,
-					bottomPadding: 10
-				)
-			case .posters, .skeletonPosters:
-				view.configure(
-					title: catalogTitle,
-					showsDivider: false,
-					textStyle: traitCollection.horizontalSizeClass == .regular ? .title3 : .headline,
-					weight: .semibold,
-					color: .label,
-					topPadding: AppSpacing.row,
-					bottomPadding: 10
-				)
-			case nil:
-				view.configure(title: followedTitle, showsDivider: false)
-			}
+			configureSectionHeader(view, for: sectionKey)
 		}
 
 		let source = UICollectionViewDiffableDataSource<PGCSectionKey, PGCCellKey>(

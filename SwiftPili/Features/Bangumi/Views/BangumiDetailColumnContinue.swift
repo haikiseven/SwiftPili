@@ -175,6 +175,9 @@ final class BangumiDetailColumnContinueView: UIView {
 	private let close = UIButton(type: .system)
 	private var onResume: (() -> Void)?
 	private var onDismiss: (() -> Void)?
+	private var lastCinematic = false
+	private var lastReduced = false
+	private var hasConfigured = false
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -230,6 +233,17 @@ final class BangumiDetailColumnContinueView: UIView {
 			close.widthAnchor.constraint(greaterThanOrEqualToConstant: 28),
 			close.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
 		])
+		registerForTraitChanges([
+			UITraitUserInterfaceStyle.self,
+			UITraitPreferredContentSizeCategory.self,
+			UITraitHorizontalSizeClass.self,
+			UITraitVerticalSizeClass.self,
+			UITraitAccessibilityContrast.self,
+			UITraitLegibilityWeight.self,
+		]) { (view: BangumiDetailColumnContinueView, _) in
+			guard view.hasConfigured else { return }
+			view.applyStyleAndTypography(cinematic: view.lastCinematic, reduced: view.lastReduced)
+		}
 	}
 
 	@available(*, unavailable)
@@ -239,9 +253,16 @@ final class BangumiDetailColumnContinueView: UIView {
 				   onResume: @escaping () -> Void, onDismiss: @escaping () -> Void) {
 		self.onResume = onResume
 		self.onDismiss = onDismiss
+		hasConfigured = true
+		lastCinematic = cinematic
+		lastReduced = reduced
 		resume.accessibilityValue = title
 		episode.text = title
 		play.tintColor = .biliAccent
+		applyStyleAndTypography(cinematic: cinematic, reduced: reduced)
+	}
+
+	private func applyStyleAndTypography(cinematic: Bool, reduced: Bool) {
 		caption.font = UIKitFeedFont.font(for: .messageMeta, traitCollection: traitCollection)
 		episode.font = UIKitFeedFont.font(for: .controlLabel, weight: .medium, traitCollection: traitCollection)
 		if !reduced, #available(iOS 26, *) {

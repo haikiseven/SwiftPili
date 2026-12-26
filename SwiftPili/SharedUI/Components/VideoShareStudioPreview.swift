@@ -30,6 +30,9 @@ final class VideoShareStudioPreview: UIView, UIContextMenuInteractionDelegate {
 		spinner.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
 		refresh.contentView.addSubview(spinner)
 		addSubview(refresh)
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+			view.poster.layer.borderColor = UIColor.label.withAlphaComponent(0.08).resolvedColor(with: view.traitCollection).cgColor
+		}
 		update(image: nil, rendering: true)
 	}
 
@@ -46,7 +49,7 @@ final class VideoShareStudioPreview: UIView, UIContextMenuInteractionDelegate {
 		shadow.bounds.size = CGSize(width: size.width * scale, height: size.height * scale)
 		shadow.center = loading.center
 		poster.frame = shadow.bounds
-		poster.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
+		poster.layer.borderColor = UIColor.label.withAlphaComponent(0.08).resolvedColor(with: traitCollection).cgColor
 	}
 
 	func update(image: UIImage?, rendering: Bool) {

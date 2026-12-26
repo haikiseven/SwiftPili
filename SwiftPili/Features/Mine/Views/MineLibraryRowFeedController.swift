@@ -750,55 +750,49 @@ private extension MineLibraryRowFeedController {
 		let bottomInset = isLastSection ? UIKitFeedLayoutMetrics.bottomInset : AppSpacing.s
 
 		let usesSwipeList = !isSkeleton && count == 1 && onSwipeDelete != nil && anyItemAllowsSwipeDelete
+		let section: NSCollectionLayoutSection
 		if usesSwipeList {
 			var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
 			listConfig.backgroundColor = .clear
 			listConfig.showsSeparators = false
-			listConfig.headerMode = hasHeader ? .supplementary : .none
-			listConfig.footerMode = hasFooter ? .supplementary : .none
+			listConfig.headerMode = .none
+			listConfig.footerMode = .none
 			listConfig.headerTopPadding = 0
 			listConfig.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
 				self?.trailingSwipeActions(at: indexPath)
 			}
-			let section = NSCollectionLayoutSection.list(using: listConfig, layoutEnvironment: layoutEnvironment)
-			section.interGroupSpacing = UIKitFeedLayoutMetrics.listRowSpacing
-			section.contentInsets = NSDirectionalEdgeInsets(
-				top: topInset,
-				leading: horizontalInset,
-				bottom: bottomInset,
-				trailing: horizontalInset
+			section = NSCollectionLayoutSection.list(using: listConfig, layoutEnvironment: layoutEnvironment)
+		} else {
+			let colWidth = FeedColumnPolicy.columnWidth(
+				availableWidth: contentWidth,
+				count: count,
+				spacing: rows.gap
 			)
-			return section
+			let isRegular = DeviceCapability.isExpandedRegularCanvas(for: layoutEnvironment.traitCollection)
+			let coverHeight = coverPresentation.height(
+				forWidth: LibraryRowMetrics.coverWidth(columnWidth: colWidth, isRegularWidth: isRegular)
+			)
+			let estimatedHeight = max(84, coverHeight)
+
+			let itemSize = NSCollectionLayoutSize(
+				widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
+				heightDimension: .estimated(estimatedHeight)
+			)
+			let item = NSCollectionLayoutItem(layoutSize: itemSize)
+			let groupSize = NSCollectionLayoutSize(
+				widthDimension: .fractionalWidth(1.0),
+				heightDimension: .estimated(estimatedHeight)
+			)
+			let group = NSCollectionLayoutGroup.horizontal(
+				layoutSize: groupSize,
+				repeatingSubitem: item,
+				count: count
+			)
+			group.interItemSpacing = .fixed(rows.gap)
+
+			section = NSCollectionLayoutSection(group: group)
 		}
 
-		let colWidth = FeedColumnPolicy.columnWidth(
-			availableWidth: contentWidth,
-			count: count,
-			spacing: rows.gap
-		)
-		let isRegular = layoutEnvironment.traitCollection.horizontalSizeClass == .regular
-		let coverHeight = coverPresentation.height(
-			forWidth: LibraryRowMetrics.coverWidth(columnWidth: colWidth, isRegularWidth: isRegular)
-		)
-		let estimatedHeight = max(84, coverHeight)
-
-		let itemSize = NSCollectionLayoutSize(
-			widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
-			heightDimension: .estimated(estimatedHeight)
-		)
-		let item = NSCollectionLayoutItem(layoutSize: itemSize)
-		let groupSize = NSCollectionLayoutSize(
-			widthDimension: .fractionalWidth(1.0),
-			heightDimension: .estimated(estimatedHeight)
-		)
-		let group = NSCollectionLayoutGroup.horizontal(
-			layoutSize: groupSize,
-			repeatingSubitem: item,
-			count: count
-		)
-		group.interItemSpacing = .fixed(rows.gap)
-
-		let section = NSCollectionLayoutSection(group: group)
 		section.interGroupSpacing = UIKitFeedLayoutMetrics.listRowSpacing
 		section.contentInsets = NSDirectionalEdgeInsets(
 			top: topInset,
@@ -813,22 +807,26 @@ private extension MineLibraryRowFeedController {
 				widthDimension: .fractionalWidth(1.0),
 				heightDimension: .estimated(32)
 			)
-			supplementaries.append(NSCollectionLayoutBoundarySupplementaryItem(
+			let header = NSCollectionLayoutBoundarySupplementaryItem(
 				layoutSize: headerSize,
 				elementKind: UICollectionView.elementKindSectionHeader,
 				alignment: .top
-			))
+			)
+			header.pinToVisibleBounds = false
+			supplementaries.append(header)
 		}
 		if hasFooter {
 			let footerSize = NSCollectionLayoutSize(
 				widthDimension: .fractionalWidth(1.0),
 				heightDimension: .estimated(64)
 			)
-			supplementaries.append(NSCollectionLayoutBoundarySupplementaryItem(
+			let footer = NSCollectionLayoutBoundarySupplementaryItem(
 				layoutSize: footerSize,
 				elementKind: UICollectionView.elementKindSectionFooter,
 				alignment: .bottom
-			))
+			)
+			footer.pinToVisibleBounds = false
+			supplementaries.append(footer)
 		}
 		section.boundarySupplementaryItems = supplementaries
 		return section

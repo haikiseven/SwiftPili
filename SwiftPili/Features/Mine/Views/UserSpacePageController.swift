@@ -95,29 +95,22 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 	}
 
 	private var environment = UIKitHostEnvironment()
-	private var routeRevision = 0
-	private var renderRoute: (() -> Void)?
+	private let routeBinder = ObservationBinder<(UserSpacePage, UserSpacePage.Content, Bool)?>()
 
 	func observeRoute(_ state: UserSpaceRouteState,
 					  render: @escaping (UserSpacePageController, UserSpacePage, UserSpacePage.Content, Bool) -> Void) {
-		renderRoute = { [weak self] in
-			guard let self else { return }
-			self.routeRevision += 1
-			let revision = self.routeRevision
-			let (page, content, ownProfile) = withObservationTracking {
-				let page = state.page
-				return (page, page.content, page.isOwnProfile)
-			} onChange: { [weak self] in
-				DispatchQueue.main.async {
-					guard let self, self.routeRevision == revision else { return }
-					self.renderRoute?()
-					self.didFinishHostUpdate()
-				}
-			}
+		routeBinder.start(initiallySuspended: routeBinder.isSuspended, derive: { [weak state] in
+			guard let state else { return nil }
+			let page = state.page
+			return (page, page.content, page.isOwnProfile)
+		}, apply: { [weak self, weak state] snapshot, previous in
+			guard let self, let state, let (page, content, ownProfile) = snapshot else { return }
 			if !content.isFeed { state.showsInlineTitle = false }
 			render(self, page, content, ownProfile)
-		}
-		renderRoute?()
+			if previous != nil {
+				self.didFinishHostUpdate()
+			}
+		})
 	}
 
 	private var page: UserSpacePage?
@@ -147,6 +140,7 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		isPageVisible = true
+		if routeBinder.isSuspended { routeBinder.resume(forceApply: true) }
 		startPageLoads()
 		trailing.update(feed == nil ? nil : menuItem, from: self)
 		if videoSearchMounted {
@@ -156,6 +150,7 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		if sheet.root == nil { routeBinder.suspend() }
 		stopPageLoads()
 	}
 
@@ -493,8 +488,7 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 	}
 
 	func tearDown() {
-		routeRevision += 1
-		renderRoute = nil
+		routeBinder.stop()
 		stopPageLoads()
 		clearPresentations()
 		search.delegate = nil

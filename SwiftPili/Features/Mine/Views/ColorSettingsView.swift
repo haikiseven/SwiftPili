@@ -181,7 +181,10 @@ private final class ColorSettingsPreviewCell: UITableViewCell {
 											  bottom: AppSpacing.s, trailing: AppSpacing.l)
 		tabs.backgroundColor = UIAccessibility.isReduceTransparencyEnabled ? .secondarySystemGroupedBackground : .tertiarySystemFill
 		tabs.layer.borderWidth = AppStroke.hairlineWidth
-		tabs.layer.borderColor = UIColor.separator.cgColor
+		tabs.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: ColorSettingsPreviewCell, _) in
+			cell.tabs.layer.borderColor = UIColor.separator.resolvedColor(with: cell.traitCollection).cgColor
+		}
 		tabs.addArrangedSubview(chip("house.fill", color: navColor, fill: 0.14))
 		tabs.addArrangedSubview(chip("bolt.horizontal.fill", color: .secondaryLabel))
 		tabs.addArrangedSubview(chip("person.fill", color: .secondaryLabel))
