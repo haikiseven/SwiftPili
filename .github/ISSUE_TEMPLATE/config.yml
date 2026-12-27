@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Releases / 下载最新版本
+    url: https://github.com/haikiseven/SwiftPili/releases
+    about: 提交问题前请先确认是否已在最新版本中修复

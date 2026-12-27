@@ -1,0 +1,33 @@
+name: 功能建议与交互改进 / Feature Request
+description: 提议新增功能或调整现有操作方式
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        如果需要新增功能或调整现有操作方式，请尽量把具体细节写清楚，减少反复确认的成本，能明显提高评估和实现效率。尽量一个 Issue 只讨论一项功能。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景与当前不便之处
+      description: 说明你在什么场景下需要这个功能，或者当前的操作哪里不顺手
+    validations:
+      required: true
+  - type: textarea
+    id: detail
+    attributes:
+      label: 功能与交互详细说明
+      description: 请尽量写清期望的入口位置、触发方式、具体行为以及边界情况（例如横竖屏、iPad、开关是否需要记忆等）
+      placeholder: |
+        - 入口位置：例如播放器更多菜单 / 详情页操作栏 / 设置项
+        - 操作方式：点击、长按还是滑动触发
+        - 预期效果：具体显示什么、状态如何切换或保存
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: 参考截图或示例（可选）
+      description: 如有参考应用、草图或对应截图可以直接贴在这里
+    validations:
+      required: false
