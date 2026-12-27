@@ -333,7 +333,7 @@ final class BangumiDetailContainerView: UIView {
 }
 
 @MainActor
-final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
+final class BangumiDetailColumnView: UIView, UIScrollViewDelegate, UIContextMenuInteractionDelegate {
 	private let scrollClipView = UIView()
 	private let scroll = UIScrollView()
 	private let topScrimLayer = CAGradientLayer()
@@ -383,6 +383,8 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 		synopsisTitle.text = String(localized: "Synopsis")
 		summary.textColor = .secondaryLabel
 		summary.accessibilityIdentifier = "bangumi.synopsis"
+		summary.isUserInteractionEnabled = true
+		summary.addInteraction(UIContextMenuInteraction(delegate: self))
 		toggle.accessibilityIdentifier = "bangumi.toggleSynopsis"
 		toggle.addAction(UIAction { [weak self] _ in
 			guard let self, self.state?.synopsis != nil else { return }
@@ -651,6 +653,31 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 		updateTopScrimVisibility(force: false)
 		guard !applyingLayout, state?.presentation != nil else { return }
 		actions?.onOffset(scrollView.contentOffset.y + scrollView.contentInset.top)
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		configurationForMenuAtLocation location: CGPoint
+	) -> UIContextMenuConfiguration? {
+		guard let synopsis = state?.synopsis, !synopsis.isEmpty else { return nil }
+		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+			guard let self else { return nil }
+			return UIMenu(children: TextCopyMenu.actions(text: synopsis, sourceView: self.summary))
+		}
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: summary)
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: summary)
 	}
 
 	func detach() {

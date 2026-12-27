@@ -587,4 +587,36 @@ struct SharedNativeComponentTests {
 			#expect(sub.layer.mask == nil)
 		}
 	}
+
+	@MainActor @Test func textSelectionSheetAndPaddedContextPreviewDoNotClipText() throws {
+		let sample = "Line 1: SwiftPili\nLine 2: 自由选择复制测试"
+		let sheet = TextSelectionCopySheet(text: sample)
+		sheet.loadViewIfNeeded()
+		#expect(sheet.textView.text == sample)
+		#expect(!sheet.textView.isEditable)
+		#expect(sheet.textView.isSelectable)
+		#expect(sheet.navigationItem.rightBarButtonItem?.accessibilityIdentifier == "textSelectionCopySheet.copyAll")
+
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+		window.isHidden = false
+		let host = UIView(frame: window.bounds)
+		window.addSubview(host)
+		let label = UILabel(frame: CGRect(x: 16, y: 100, width: 260, height: 44))
+		label.text = sample
+		label.numberOfLines = 0
+		host.addSubview(label)
+		window.layoutIfNeeded()
+
+		let actions = TextCopyMenu.actions(text: sample, sourceView: label)
+		#expect(actions.map(\.title) == [String(localized: "Copy All"), String(localized: "Select Text")])
+
+		let preview = try #require(TextContextMenuPreview.makePreview(for: label))
+		#expect(preview.view.bounds.width > label.bounds.width)
+		#expect(preview.view.bounds.height > label.bounds.height)
+		#expect(preview.parameters.visiblePath != nil)
+		let snapshot = try #require(preview.view.subviews.first)
+		#expect(snapshot.frame.minX >= 6)
+		#expect(snapshot.frame.minY >= TextContextMenuPreview.padding.top)
+		window.isHidden = true
+	}
 }

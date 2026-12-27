@@ -158,7 +158,7 @@ final class VideoCollectionInlineButton: UIControl {
 // MARK: - 1. Title + Stats + AI Summary Cell
 
 @MainActor
-final class UIKitVideoTitleStatsCell: UICollectionViewCell {
+final class UIKitVideoTitleStatsCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
 	static let reuseIdentifier = "UIKitVideoTitleStatsCell"
 
 	struct Model: Equatable {
@@ -213,6 +213,8 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
 		titleLabel.numberOfLines = 2
 		titleLabel.lineBreakMode = .byTruncatingTail
 		titleLabel.contentMode = .topLeft
+		titleLabel.isUserInteractionEnabled = true
+		titleLabel.addInteraction(UIContextMenuInteraction(delegate: self))
 		titleLabel.adjustsFontForContentSizeCategory = true
 		titleLabel.setContentHuggingPriority(.required, for: .vertical)
 		titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -476,6 +478,31 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
 		UIImpactFeedbackGenerator(style: .light).impactOccurred()
 		onOpenAISummary?()
 	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		configurationForMenuAtLocation location: CGPoint
+	) -> UIContextMenuConfiguration? {
+		guard let title = lastModel?.title, !title.isEmpty, lastModel?.showsTitle == true else { return nil }
+		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+			guard let self else { return nil }
+			return UIMenu(children: TextCopyMenu.actions(text: title, sourceView: self.titleLabel))
+		}
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: titleLabel)
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: titleLabel)
+	}
 }
 
 @MainActor
@@ -594,7 +621,7 @@ private final class AISummaryCapsuleButton: UIButton {
 // MARK: - 2. Creator Row + Action Bar (with Triple-Combo Hold Ring) Cell
 
 @MainActor
-final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
+final class UIKitVideoCreatorActionsCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
 	static let reuseIdentifier = "UIKitVideoCreatorActionsCell"
 
 	static func fitsSingleRow(
@@ -670,6 +697,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 	private var onlinePills: [UIView] { [likePill, dislikePill, coinPill, favPill, sharePill, watchPill] }
 	private var offlineActions: OfflineActions?
 	private var presentation: DetailStagePresentation?
+	private var currentHeroTitle: UIKitVideoTitleStatsCell.Model?
 
 	private var leadingConstraint: NSLayoutConstraint!
 	private var trailingConstraint: NSLayoutConstraint!
@@ -794,7 +822,11 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 
 		heroTitle.contentHorizontalAlignment = .leading
 		heroTitle.accessibilityIdentifier = "videoDetail.heroTitle"
-		heroTitle.addAction(UIAction { [weak self] _ in self?.onToggleTitle?() }, for: .touchUpInside)
+		heroTitle.addAction(UIAction { [weak self] _ in
+			guard self?.currentHeroTitle?.canExpand == true else { return }
+			self?.onToggleTitle?()
+		}, for: .touchUpInside)
+		heroTitle.addInteraction(UIContextMenuInteraction(delegate: self))
 		comments.accessibilityIdentifier = "videoDetail.comments"
 		comments.accessibilityLabel = String(localized: "Comments")
 		comments.addAction(UIAction { [weak self] _ in self?.onComments?() }, for: .touchUpInside)
@@ -916,6 +948,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		titleLine.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
 		titleLine.alignment = titleLine.axis == .vertical ? .leading : .center
 		heroTitle.isHidden = !hero
+		currentHeroTitle = hero ? title : nil
 		if hero, let collection = title?.collection {
 			heroCollectionLine.isHidden = false
 			heroCollectionLine.configure(collection)
@@ -934,8 +967,10 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 			config.imagePlacement = .trailing
 			config.imagePadding = 8
 			heroTitle.configuration = config
-			heroTitle.isEnabled = title.canExpand
-			heroTitle.accessibilityHint = title.isExpanded ? String(localized: "Show Less") : String(localized: "Show More")
+			heroTitle.isEnabled = true
+			heroTitle.accessibilityHint = title.canExpand
+				? (title.isExpanded ? String(localized: "Show Less") : String(localized: "Show More"))
+				: nil
 		}
 		let inline = inline && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
 		comments.isHidden = !hero || commentCount == nil
@@ -1284,6 +1319,31 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		onTapShare?()
 	}
 	@objc private func handleWatchLater() { onToggleWatchLater?() }
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		configurationForMenuAtLocation location: CGPoint
+	) -> UIContextMenuConfiguration? {
+		guard let title = currentHeroTitle?.title, !title.isEmpty else { return nil }
+		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+			guard let self else { return nil }
+			return UIMenu(children: TextCopyMenu.actions(text: title, sourceView: self.heroTitle))
+		}
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: heroTitle)
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: heroTitle)
+	}
 }
 
 extension UIKitVideoCreatorActionsCell {
@@ -2467,16 +2527,24 @@ final class UIKitVideoDescriptionCell: UICollectionViewCell, UITextViewDelegate,
 	) -> UIContextMenuConfiguration? {
 		guard !rawDesc.isEmpty else { return nil }
 		let text = rawDesc
-		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-			UIMenu(children: [
-				UIAction(
-					title: String(localized: "Copy Description"),
-					image: UIImage(systemName: "doc.on.doc")
-				) { _ in
-					UIPasteboard.general.string = text
-				}
-			])
+		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+			guard let self else { return nil }
+			return UIMenu(children: TextCopyMenu.actions(text: text, sourceView: self.descTextView))
 		}
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: descTextView)
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: descTextView)
 	}
 }
 

@@ -25,7 +25,7 @@ enum BangumiDetailColumnStyle {
 }
 
 @MainActor
-final class BangumiDetailColumnHeader: UIView {
+final class BangumiDetailColumnHeader: UIView, UIContextMenuInteractionDelegate {
 	private typealias Style = BangumiDetailColumnStyle
 	private typealias Header = BangumiDetailColumnState.Header
 
@@ -149,6 +149,8 @@ final class BangumiDetailColumnHeader: UIView {
 		title.numberOfLines = hero ? 1 : 2
 		title.accessibilityTraits.insert(.header)
 		title.accessibilityIdentifier = "bangumi.title"
+		title.isUserInteractionEnabled = true
+		title.addInteraction(UIContextMenuInteraction(delegate: self))
 		parts.title = title
 		var metadata: [UIView] = []
 		if let episode = model.episode {
@@ -333,5 +335,31 @@ final class BangumiDetailColumnHeader: UIView {
 		guard let model, model.seasonID == seasonID, model.canFollow, !model.updating,
 			  model.followed == followed else { return nil }
 		return actions
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		configurationForMenuAtLocation location: CGPoint
+	) -> UIContextMenuConfiguration? {
+		guard let title = model?.title, !title.isEmpty, let label = parts.title else { return nil }
+		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+			UIMenu(children: TextCopyMenu.actions(text: title, sourceView: label))
+		}
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		guard let label = parts.title else { return nil }
+		return TextContextMenuPreview.makePreview(for: label)
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		guard let label = parts.title else { return nil }
+		return TextContextMenuPreview.makePreview(for: label)
 	}
 }

@@ -307,4 +307,18 @@ final class UIKitUserSpaceMetadataCell: UICollectionViewCell, UIContextMenuInter
 			])
 		}
 	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: label)
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: label)
+	}
 }

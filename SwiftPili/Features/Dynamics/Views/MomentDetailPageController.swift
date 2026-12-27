@@ -274,7 +274,7 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
 
 	private func makeMenu(_ state: MenuState) -> UIMenu {
 		var actions: [UIMenuElement] = []
-		let copy: (String) -> Void = { text in
+		let copy: @MainActor (String) -> Void = { text in
 			UIPasteboard.general.string = text
 			AppNoticeCenter.shared.show(String(localized: "Copied"), style: .success)
 		}
@@ -287,7 +287,11 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
 			})
 		}
 		if let text = state.body {
-			actions.append(UIAction(title: String(localized: "Copy Text"), image: UIImage(systemName: "doc.on.doc")) { _ in copy(text) })
+			actions.append(contentsOf: TextCopyMenu.actions(
+				text: text,
+				presenter: { [weak self] in self },
+				onCopyAll: copy
+			))
 		}
 		if let mid = state.mid, mid > 0 {
 			let profile = UIAction(title: String(localized: "UP Space"), image: UIImage(systemName: "person.crop.circle")) {

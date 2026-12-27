@@ -1916,6 +1916,16 @@ extension NativeCommentRow {
 								configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
 		UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in self?.menu() }
 	}
+
+	func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+								previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: primaryMessage)
+	}
+
+	func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+								previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+		TextContextMenuPreview.makePreview(for: primaryMessage)
+	}
 }
 
 private extension NativeCommentRow {
@@ -1937,9 +1947,10 @@ private extension NativeCommentRow {
 		let target = comment
 		let own = AuthManager.shared.dedeUserID == String(target.mid)
 		let loggedIn = AuthManager.shared.isLoggedIn
-		var items: [UIMenuElement] = [UIAction(title: String(localized: "Copy Text"), image: UIImage(systemName: "doc.on.doc")) { _ in
-			UIPasteboard.general.string = target.content.message
-		}]
+		var items: [UIMenuElement] = TextCopyMenu.actions(
+			text: target.content.message,
+			sourceView: primaryMessage
+		)
 		let translation = CommentTranslationStore.shared
 		if translation.canTranslate(target) {
 			let display = translation.display(for: target)

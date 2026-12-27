@@ -46,9 +46,11 @@ private func rail(_ items: [UIView], inset: CGFloat = 0) -> UIScrollView {
 }
 
 @MainActor
-class PortraitDetailsPageCell: UICollectionViewCell {
+class PortraitDetailsPageCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
 	typealias Action = PortraitDetailsPageState.Action
 	var send: ((Action) -> Void)?
+	private var titleCopyText: String?
+	private weak var titleCopyView: UIView?
 
 	func install(_ view: UIView, inset: CGFloat = 16) {
 		contentView.subviews.forEach { $0.removeFromSuperview() }
@@ -65,21 +67,24 @@ class PortraitDetailsPageCell: UICollectionViewCell {
 	override func prepareForReuse() {
 		super.prepareForReuse()
 		send = nil
+		titleCopyText = nil
+		titleCopyView = nil
 	}
 
 	func configureRelated(count: Int) { install(heading(String(localized: "Related"), count: count)) }
 
 	func configureTitle(_ state: PortraitDetailsPageState, accent: UIColor) {
 		let info = state.info
-		let title = UITextView()
-		title.textContainerInset = .zero
-		title.textContainer.lineFragmentPadding = 0
-		title.isEditable = false
-		title.isScrollEnabled = false
-		title.backgroundColor = .clear
+		let title = UILabel()
+		title.numberOfLines = 0
 		title.font = .preferredFont(forTextStyle: .headline)
+		title.adjustsFontForContentSizeCategory = true
 		title.textColor = .label
 		title.text = info.title
+		title.isUserInteractionEnabled = true
+		title.addInteraction(UIContextMenuInteraction(delegate: self))
+		titleCopyText = info.title
+		titleCopyView = title
 		let stats = UIStackView()
 		stats.alignment = .center
 		stats.spacing = 10
@@ -195,10 +200,40 @@ class PortraitDetailsPageCell: UICollectionViewCell {
 		}
 		install(row)
 	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		configurationForMenuAtLocation location: CGPoint
+	) -> UIContextMenuConfiguration? {
+		guard let title = titleCopyText, !title.isEmpty, let sourceView = titleCopyView else { return nil }
+		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+			UIMenu(children: TextCopyMenu.actions(
+				text: title,
+				sourceView: sourceView,
+				onCopyAll: { self?.send?(.copyID($0)) }
+			))
+		}
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		guard let sourceView = titleCopyView else { return nil }
+		return TextContextMenuPreview.makePreview(for: sourceView)
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		guard let sourceView = titleCopyView else { return nil }
+		return TextContextMenuPreview.makePreview(for: sourceView)
+	}
 }
 
 @MainActor
-final class PortraitDetailsPageDescriptionCell: PortraitDetailsPageCell, UITextViewDelegate, UIContextMenuInteractionDelegate {
+final class PortraitDetailsPageDescriptionCell: PortraitDetailsPageCell, UITextViewDelegate {
 	private let text = UITextView()
 
 	func configure(desc: String, links: [String: URL], accent: UIColor) {
@@ -238,19 +273,39 @@ final class PortraitDetailsPageDescriptionCell: PortraitDetailsPageCell, UITextV
 		return UIAction { [weak self] _ in self?.send?(.url(url)) }
 	}
 
-	func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-								configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+	override func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		configurationForMenuAtLocation location: CGPoint
+	) -> UIContextMenuConfiguration? {
 		if let range = text.characterRange(at: location) {
 			let index = text.offset(from: text.beginningOfDocument, to: range.start)
 			if index >= 0, index < text.attributedText.length,
 			   text.attributedText.attribute(.link, at: index, effectiveRange: nil) != nil { return nil }
 		}
 		let desc = text.attributedText.string
+		guard !desc.isEmpty else { return nil }
 		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-			UIMenu(children: [UIAction(title: String(localized: "Copy Description"), image: UIImage(systemName: "doc.on.doc")) { _ in
-				self?.send?(.copyDescription(desc))
-			}])
+			guard let self else { return nil }
+			return UIMenu(children: TextCopyMenu.actions(
+				text: desc,
+				sourceView: self.text,
+				onCopyAll: { self.send?(.copyDescription($0)) }
+			))
 		}
+	}
+
+	override func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		nil
+	}
+
+	override func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		nil
 	}
 }
 

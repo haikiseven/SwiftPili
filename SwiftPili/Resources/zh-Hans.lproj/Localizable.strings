@@ -2736,3 +2736,4 @@
 "Confirm Security Verification" = "确认安全验证";
 "Complete security verification and send the verification result over local HTTP to %@?" = "确定完成安全验证并通过局域网 HTTP 将结果发送至 %@ 吗？";
 "Continue" = "继续";
+"Select Text" = "自由复制";

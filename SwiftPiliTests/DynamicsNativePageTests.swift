@@ -181,7 +181,8 @@ struct DynamicsNativePageTests {
 		for _ in 0..<20 where more.menu === original { await Task.yield() }
 		let updated = try #require(more.menu)
 		#expect(page.single === single && updated !== original)
-		#expect(updated.children.contains { $0.title == String(localized: "Copy Text") })
+		#expect(updated.children.contains { $0.title == String(localized: "Copy All") })
+		#expect(updated.children.contains { $0.title == String(localized: "Select Text") })
 		let replacement = UIView()
 		let button = UIBarButtonItem()
 		owner.navigationItem.titleView = replacement

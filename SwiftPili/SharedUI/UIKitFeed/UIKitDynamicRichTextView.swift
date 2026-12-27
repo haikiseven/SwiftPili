@@ -1,7 +1,7 @@
 import UIKit
 
 @MainActor
-final class UIKitDynamicRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
+final class UIKitDynamicRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
 	struct Configuration: Equatable {
 		let text: String?
 		let nodes: [DynamicRichContent.Node]?
@@ -92,6 +92,7 @@ final class UIKitDynamicRichTextView: UIView, UITextViewDelegate, UIGestureRecog
 		let tap = UITapGestureRecognizer(target: self, action: #selector(handleTextViewBlankTap(_:)))
 		tap.delegate = self
 		textView.addGestureRecognizer(tap)
+		textView.addInteraction(UIContextMenuInteraction(delegate: self))
 	}
 
 	func configure(_ configuration: Configuration) {
@@ -216,6 +217,39 @@ final class UIKitDynamicRichTextView: UIView, UITextViewDelegate, UIGestureRecog
 
 	@objc private func handleOpenPostTap() {
 		onOpenPost?()
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		configurationForMenuAtLocation location: CGPoint
+	) -> UIContextMenuConfiguration? {
+		guard onOpenPost == nil,
+			  let textView = interaction.view as? UITextView,
+			  !UIKitDynamicRichTextBuilder.hasLink(at: location, in: textView) else {
+			return nil
+		}
+		let raw = configuration?.text ?? textView.attributedText.string
+		let body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !body.isEmpty else { return nil }
+		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+			UIMenu(children: TextCopyMenu.actions(text: raw, sourceView: textView))
+		}
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		guard let sourceView = interaction.view else { return nil }
+		return TextContextMenuPreview.makePreview(for: sourceView)
+	}
+
+	func contextMenuInteraction(
+		_ interaction: UIContextMenuInteraction,
+		previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+	) -> UITargetedPreview? {
+		guard let sourceView = interaction.view else { return nil }
+		return TextContextMenuPreview.makePreview(for: sourceView)
 	}
 }
 
