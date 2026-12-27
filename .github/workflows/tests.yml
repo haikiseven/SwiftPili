@@ -2,82 +2,74 @@ name: Unit Tests
 
 on:
   push:
-    branches:
-      - develop
-    paths-ignore:
+    branches: [develop]
+    paths-ignore: &ignored
       - '**/*.md'
       - '.gitignore'
+      - '.github/actionlint.yaml'
+      - '.github/ISSUE_TEMPLATE/**'
       - '.github/workflows/build.yml'
       - '.github/workflows/nightly.yml'
+      - 'scripts/ci/package-ipa.sh'
+      - 'scripts/ci/publish-release.sh'
   pull_request:
-    branches:
-      - main
-      - develop
-    paths-ignore:
-      - '**/*.md'
-      - '.gitignore'
-      - '.github/workflows/build.yml'
-      - '.github/workflows/nightly.yml'
+    branches: [main, develop]
+    paths-ignore: *ignored
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  group: tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  SWIFTVLC_REPO: https://github.com/haikiseven/SwiftVLC.git
-  SWIFTVLC_SHA: 2bc7995c1fd0f22735f70e1b1584979f151b503a
-
 jobs:
-  unit-tests:
-    name: iOS Simulator Unit Tests
-    runs-on: xcode-27
-    timeout-minutes: 45
-
+  check-pr:
+    name: Check for an active PR test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+    outputs:
+      duplicate: ${{ steps.lookup.outputs.duplicate }}
     steps:
-      - name: Checkout SwiftPili
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 20
-
-      - name: Print runner toolchain
-        run: |
-          sw_vers
-          xcodebuild -version
-          swift --version
-
-      - name: Checkout pinned sibling SwiftVLC and apply patches
-        run: |
-          set -euo pipefail
-          SWIFTVLC_DIR="${GITHUB_WORKSPACE}/../SwiftVLC"
-          rm -rf "$SWIFTVLC_DIR"
-          mkdir -p "$SWIFTVLC_DIR"
-          git -C "$SWIFTVLC_DIR" init -q
-          git -C "$SWIFTVLC_DIR" remote add origin "$SWIFTVLC_REPO"
-          git -C "$SWIFTVLC_DIR" fetch --depth 1 origin "$SWIFTVLC_SHA"
-          git -C "$SWIFTVLC_DIR" checkout -q FETCH_HEAD
-          ./patches/apply.sh "$SWIFTVLC_DIR"
-          echo "SWIFTVLC_DIR=$SWIFTVLC_DIR" >> "$GITHUB_ENV"
-
-      - name: Fetch and verify prebuilt native XCFrameworks
+      - id: lookup
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/fetch-prebuilt-deps.sh --swiftvlc "$SWIFTVLC_DIR"
-
-      - name: Install XcodeGen and generate project
+        shell: bash
         run: |
-          set -euo pipefail
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          # A PR run tests the merge result. Skip the branch build only when that run exists.
+          url="repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs?event=pull_request&head_sha=$GITHUB_SHA"
+          if ! runs=$(gh api "$url"); then
+            echo "::warning::Unable to check PR runs. Running branch tests."
+          elif jq -e 'any(.workflow_runs[];
+            .head_repository.full_name == env.GITHUB_REPOSITORY and
+            .head_branch == env.GITHUB_REF_NAME and .head_sha == env.GITHUB_SHA and
+            (.status == "queued" or .status == "in_progress" or .status == "pending"))' <<< "$runs" >/dev/null; then
+            echo "duplicate=true" >> "$GITHUB_OUTPUT"
+            echo "An active PR run covers $GITHUB_SHA. Skipping the duplicate branch build." >> "$GITHUB_STEP_SUMMARY"
           fi
-          xcodegen generate
+
+  unit-tests:
+    name: iOS Simulator Unit Tests
+    needs: check-pr
+    if: ${{ !cancelled() && needs.check-pr.outputs.duplicate != 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: SwiftPili
+          persist-credentials: false
+
+      - uses: ./SwiftPili/.github/actions/prepare-ios
 
       - name: Run iOS Simulator unit tests
+        working-directory: SwiftPili
+        shell: bash
         run: |
-          set -euo pipefail
           DEVICE="$(./scripts/pick-simulator.sh)"
           echo "Using iOS Simulator: $DEVICE"
           xcodebuild test \
@@ -89,5 +81,6 @@ jobs:
             -collect-test-diagnostics never \
             -skipPackagePluginValidation \
             -skipMacroValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGN_IDENTITY=- \
             CODE_SIGNING_ALLOWED=YES

@@ -2,81 +2,47 @@ name: Build & Release IPA
 
 on:
   push:
-    tags:
-      - 'v*'
-  pull_request:
-    branches:
-      - main
-    paths-ignore:
-      - '**/*.md'
-      - '.gitignore'
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       run_debug_build:
-        description: 'Also run Debug iOS Simulator build'
-        required: false
+        description: Also run a Debug iOS Simulator build
         type: boolean
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  group: ipa-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
-
-env:
-  SWIFTVLC_REPO: https://github.com/haikiseven/SwiftVLC.git
-  SWIFTVLC_SHA: 2bc7995c1fd0f22735f70e1b1584979f151b503a
 
 jobs:
   build-and-release:
     name: Build & Release IPA
     runs-on: xcode-27
     timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: SwiftPili
+        shell: bash
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact }}
+      tag: ${{ steps.package.outputs.tag }}
 
     steps:
-      - name: Checkout SwiftPili
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          path: SwiftPili
+          # Tag feeds use eight commits. Branch builds count the full history.
+          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/v') && 8 || 0 }}
+          persist-credentials: false
 
-      - name: Print runner toolchain
+      - uses: ./SwiftPili/.github/actions/prepare-ios
+
+      - name: Build Debug simulator app
+        if: github.event_name == 'workflow_dispatch' && inputs.run_debug_build
         run: |
-          sw_vers
-          xcodebuild -version
-          swift --version
-
-      - name: Checkout pinned sibling SwiftVLC and apply patches
-        run: |
-          set -euo pipefail
-          SWIFTVLC_DIR="${GITHUB_WORKSPACE}/../SwiftVLC"
-          rm -rf "$SWIFTVLC_DIR"
-          mkdir -p "$SWIFTVLC_DIR"
-          git -C "$SWIFTVLC_DIR" init -q
-          git -C "$SWIFTVLC_DIR" remote add origin "$SWIFTVLC_REPO"
-          git -C "$SWIFTVLC_DIR" fetch --depth 1 origin "$SWIFTVLC_SHA"
-          git -C "$SWIFTVLC_DIR" checkout -q FETCH_HEAD
-          ./patches/apply.sh "$SWIFTVLC_DIR"
-          echo "SWIFTVLC_DIR=$SWIFTVLC_DIR" >> "$GITHUB_ENV"
-
-      - name: Fetch and verify prebuilt native XCFrameworks
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./scripts/fetch-prebuilt-deps.sh --swiftvlc "$SWIFTVLC_DIR"
-
-      - name: Install XcodeGen and generate project
-        run: |
-          set -euo pipefail
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          fi
-          xcodegen generate
-
-      - name: Build (Debug Simulator, optional)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_debug_build }}
-        run: |
-          set -euo pipefail
           DEVICE="$(./scripts/pick-simulator.sh)"
           xcodebuild build \
             -project SwiftPili.xcodeproj \
@@ -86,15 +52,14 @@ jobs:
             -destination "platform=iOS Simulator,name=$DEVICE" \
             -skipPackagePluginValidation \
             -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO \
-            -quiet
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO -quiet
 
-      - name: Archive (Release iOS, unsigned)
+      - name: Archive unsigned Release
         run: |
-          set -euo pipefail
-          BUILD_ARGS=(-quiet)
-          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
-            BUILD_ARGS+=("CURRENT_PROJECT_VERSION=$(git rev-list --count HEAD)")
+          args=(-quiet)
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            args+=("CURRENT_PROJECT_VERSION=$(git rev-list --count HEAD)")
           fi
           xcodebuild archive \
             -project SwiftPili.xcodeproj \
@@ -105,150 +70,39 @@ jobs:
             -destination 'generic/platform=iOS' \
             -skipPackagePluginValidation \
             -skipMacroValidation \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM="" \
-            VALIDATE_PRODUCT=NO \
-            "${BUILD_ARGS[@]}"
-
-      - name: Fix embedded framework bundle IDs
-        run: |
-          set -euo pipefail
-          find build/SwiftPili.xcarchive -name "*.framework" -type d | while IFS= read -r fw; do
-            plist="${fw}/Info.plist"
-            [ -f "$plist" ] || continue
-            bid=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plist" 2>/dev/null || true)
-            [ -n "$bid" ] || continue
-            fixed=$(echo "$bid" | tr '_' '-')
-            if [ "$bid" != "$fixed" ]; then
-              /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $fixed" "$plist"
-              echo "Fixed: $bid -> $fixed"
-            fi
-          done
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" VALIDATE_PRODUCT=NO "${args[@]}"
 
       - name: Package IPA and prepare release metadata
-        run: |
-          set -euo pipefail
-          APP_BUNDLE="build/SwiftPili.xcarchive/Products/Applications/SwiftPili.app"
-          if [ ! -d "$APP_BUNDLE" ]; then
-            echo "::error::Archive did not produce $APP_BUNDLE"
-            exit 1
-          fi
+        id: package
+        run: ./scripts/ci/package-ipa.sh
 
-          SHORT_SHA="$(git rev-parse --short HEAD)"
-          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Info.plist")"
-          APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_BUNDLE/Info.plist")"
-          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          XCODE_VER="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-
-          RELEASE_MODE="none"
-          RELEASE_TAG=""
-          IPA_NAME="SwiftPili.ipa"
-
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            RELEASE_MODE="tag"
-            RELEASE_TAG="${GITHUB_REF_NAME}"
-            if [[ "${RELEASE_TAG%%-*}" != "v${APP_VERSION}" ]]; then
-              echo "::error::Tag ${RELEASE_TAG} does not match the archived version ${APP_VERSION}"
-              exit 1
-            fi
-            IPA_NAME="SwiftPili-${RELEASE_TAG}.ipa"
-          fi
-
-          rm -rf build/Payload
-          mkdir -p build/Payload
-          cp -R "$APP_BUNDLE" build/Payload/
-          (cd build && zip -qr "$IPA_NAME" Payload && shasum -a 256 "$IPA_NAME" > "${IPA_NAME}.sha256")
-
-          IPA_SIZE="$(du -sh "build/${IPA_NAME}" | awk '{print $1}')"
-          IPA_BYTES="$(wc -c < "build/${IPA_NAME}" | tr -d ' ')"
-          IPA_SHA256="$(awk '{print $1}' "build/${IPA_NAME}.sha256")"
-          echo "Packaged build/${IPA_NAME} (${IPA_SIZE}, sha256=${IPA_SHA256})"
-
-          if [ "$RELEASE_MODE" != "none" ]; then
-            RECENT_LOG="$(git log -n 8 --pretty=format:'• %h %s')"
-            ALTSOURCE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/altsource/altsource.json"
-            python3 ./scripts/generate-altsource.py \
-              --output build/altsource.json \
-              --repo "${GITHUB_REPOSITORY}" \
-              --version "${APP_VERSION}" \
-              --build-version "${APP_BUILD}" \
-              --commit "${SHORT_SHA}" \
-              --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${IPA_NAME}" \
-              --size "${IPA_BYTES}" \
-              --sha256 "${IPA_SHA256}" \
-              --date "${BUILD_DATE}" \
-              --changelog "${RECENT_LOG}" \
-              --source-url "${ALTSOURCE_URL}"
-          fi
-
-          {
-            echo "### Build Info"
-            echo "- **Version**: \`${APP_VERSION}\`"
-            echo "- **Commit**: \`${SHORT_SHA}\` (\`${GITHUB_SHA}\`)"
-            echo "- **Built at**: \`${BUILD_DATE}\`"
-            echo "- **Toolchain**: \`${XCODE_VER}\`"
-            echo "- **SHA-256** (\`${IPA_NAME}\`): \`${IPA_SHA256}\`"
-            echo ""
-            echo "> Unsigned Release IPA for sideloading (TrollStore, AltStore, SideStore, Sideloadly, etc.)."
-            if [ "$RELEASE_MODE" != "tag" ]; then
-              echo ""
-              echo "### Recent Commits"
-              git log -n 10 --pretty=format:'- `%h` %s'
-              echo ""
-            fi
-          } > build/release-notes.md
-
-          {
-            echo "SHORT_SHA=${SHORT_SHA}"
-            echo "RELEASE_MODE=${RELEASE_MODE}"
-            echo "RELEASE_TAG=${RELEASE_TAG}"
-            echo "IPA_NAME=${IPA_NAME}"
-          } >> "$GITHUB_ENV"
-
-      - name: Upload IPA workflow artifact
+      - name: Upload IPA
         uses: actions/upload-artifact@v7
         with:
-          name: SwiftPili-${{ env.SHORT_SHA }}
-          path: |
-            build/${{ env.IPA_NAME }}
-            build/${{ env.IPA_NAME }}.sha256
-          retention-days: 14
+          name: ${{ steps.package.outputs.artifact }}
+          path: SwiftPili/build/artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
-      - name: Publish GitHub Release
-        if: env.RELEASE_MODE != 'none'
+  publish:
+    name: Publish GitHub Release
+    needs: build-and-release
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-and-release.outputs.tag == github.ref_name
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build-and-release.outputs.artifact }}
+          path: build/artifacts
+
+      - name: Publish IPA and update the version feed
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          IPA_PATH="build/${IPA_NAME}"
-          SHA_PATH="build/${IPA_NAME}.sha256"
-
-          if [ "$RELEASE_MODE" = "tag" ]; then
-            PRERELEASE_ARGS=(--latest)
-            if [[ "$RELEASE_TAG" == *-* ]]; then
-              PRERELEASE_ARGS=(--prerelease --latest=false)
-            fi
-
-            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-              gh release upload "$RELEASE_TAG" "$IPA_PATH" "$SHA_PATH" build/altsource.json --clobber
-            else
-              gh release create "$RELEASE_TAG" "$IPA_PATH" "$SHA_PATH" build/altsource.json \
-                --title "SwiftPili ${RELEASE_TAG}" \
-                --generate-notes \
-                --notes-file build/release-notes.md \
-                "${PRERELEASE_ARGS[@]}"
-            fi
-
-            BLOB_SHA="$(git hash-object -w build/altsource.json)"
-            TREE_SHA="$(printf '100644 blob %s\taltsource.json\n' "$BLOB_SHA" | git mktree)"
-            COMMIT_SHA="$(
-              GIT_AUTHOR_NAME="github-actions[bot]" \
-              GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" \
-              GIT_COMMITTER_NAME="github-actions[bot]" \
-              GIT_COMMITTER_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" \
-              git commit-tree "$TREE_SHA" -m "chore(altsource): publish ${RELEASE_TAG}"
-            )"
-            git push origin "${COMMIT_SHA}:refs/heads/altsource" --force
-          fi
+        run: ./scripts/ci/publish-release.sh

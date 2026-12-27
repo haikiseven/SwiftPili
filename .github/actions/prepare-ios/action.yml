@@ -1,0 +1,40 @@
+name: Prepare iOS
+description: Set up SwiftPili and SwiftVLC as sibling checkouts inside the runner workspace.
+runs:
+  using: composite
+  steps:
+    - name: Check out pinned SwiftVLC
+      uses: actions/checkout@v7
+      with:
+        repository: haikiseven/SwiftVLC
+        ref: 2bc7995c1fd0f22735f70e1b1584979f151b503a
+        path: SwiftVLC
+        persist-credentials: false
+
+    - name: Restore pinned native frameworks
+      id: native
+      uses: actions/cache/restore@v6
+      with:
+        key: native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('SwiftPili/scripts/fetch-prebuilt-deps.sh') }}
+        path: |
+          SwiftVLC/Vendor
+          SwiftPili/Packages/MediaExportNative/Vendor
+
+    - name: Prepare dependencies and generate project
+      shell: bash
+      working-directory: SwiftPili
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: ./scripts/ci/prepare-ios.sh
+
+    # PR and release tag caches cannot be reused by other PRs or releases.
+    - name: Save verified frameworks on shared branches
+      if: >-
+        (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') &&
+        steps.native.outputs.cache-primary-key && steps.native.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        key: ${{ steps.native.outputs.cache-primary-key }}
+        path: |
+          SwiftVLC/Vendor
+          SwiftPili/Packages/MediaExportNative/Vendor

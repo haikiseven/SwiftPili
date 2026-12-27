@@ -219,9 +219,13 @@ xcodebuild build \
 
 ## GitHub Actions 与自动发布
 
-- [`build.yml`](.github/workflows/build.yml)：推送 `main` 或提交 PR 时归档未签名的 Release IPA 作为构建产物；推送 `v*` 标签时发布对应的 Release 并同步更新 `altsource` 分支的 `altsource.json`。
+- [`build.yml`](.github/workflows/build.yml) 在推送或手动选择 `v*` 版本标签时发布 Release，并更新 `altsource` 分支的 `altsource.json`。带连字符的版本标签（如 `v1.1.0-rc1`）发布为 Pre-release。
+  - 手动选择分支时只打包未签名的 Release IPA，可额外编译 Debug 模拟器版本。
+  - 该工作流的临时产物保留 7 天，Release 附件不受影响。
 - [`nightly.yml`](.github/workflows/nightly.yml)：每天凌晨 2 点（UTC+8）检查 `develop` 是否有新提交，有更新时自动构建并发布滚动的 `nightly` Pre-release 与 `altsource.json`。
-- [`tests.yml`](.github/workflows/tests.yml)：在模拟器上运行全部单元测试。
+- [`tests.yml`](.github/workflows/tests.yml) 在推送到 `develop`、向 `main` 或 `develop` 提交 PR 时运行模拟器单元测试，也支持手动运行。PR 不自动归档 IPA。
+  - 仅修改 Markdown、议题模板或部分发布配置时跳过自动测试。
+  - 同一提交已有排队或运行中的 PR 测试时，`develop` 跳过重复测试。
 - [`scripts/publish-nightly-local.sh`](scripts/publish-nightly-local.sh)：在本机归档 Release IPA，并发布到 `nightly`、`nightly-develop` 或指定的版本标签。
 
 ## 致谢
