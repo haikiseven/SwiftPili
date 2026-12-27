@@ -120,9 +120,22 @@ enum TextContextMenuPreview {
 		guard let window = sourceView.window,
 			  let superview = sourceView.superview,
 			  sourceView.bounds.width > 1,
-			  sourceView.bounds.height > 1,
-			  let snapshot = sourceView.snapshotView(afterScreenUpdates: false) else {
+			  sourceView.bounds.height > 1 else {
 			return nil
+		}
+		let content: UIView
+		if let snapshot = sourceView.snapshotView(afterScreenUpdates: false)
+			?? sourceView.snapshotView(afterScreenUpdates: true) {
+			content = snapshot
+		} else {
+			let format = UIGraphicsImageRendererFormat()
+			format.scale = max(window.screen.scale, 1)
+			let image = UIGraphicsImageRenderer(bounds: sourceView.bounds, format: format).image { context in
+				sourceView.layer.render(in: context.cgContext)
+			}
+			let imageView = UIImageView(image: image)
+			imageView.contentMode = .scaleToFill
+			content = imageView
 		}
 		let horizontalPad = min(
 			padding.left,
@@ -138,13 +151,13 @@ enum TextContextMenuPreview {
 			? UIColor.secondarySystemBackground.resolvedColor(with: sourceView.traitCollection)
 			: UIColor.systemBackground.resolvedColor(with: sourceView.traitCollection)
 		wrapper.backgroundColor = platterColor
-		snapshot.frame = CGRect(
+		content.frame = CGRect(
 			x: horizontalPad,
 			y: verticalPad,
 			width: sourceView.bounds.width,
 			height: sourceView.bounds.height
 		)
-		wrapper.addSubview(snapshot)
+		wrapper.addSubview(content)
 
 		let parameters = UIPreviewParameters()
 		parameters.backgroundColor = platterColor

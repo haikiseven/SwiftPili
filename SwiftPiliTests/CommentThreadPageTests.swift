@@ -136,7 +136,7 @@ struct CommentThreadPageTests {
 		)
 		page.update(content, environment: .init(coordinator: app))
 
-		let (first, make) = try reviewedRow(page.feed)
+		let (_, make) = try reviewedRow(page.feed)
 		let row = make()
 		row.onAvatarTap?(replyMid)
 

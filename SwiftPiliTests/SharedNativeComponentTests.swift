@@ -597,8 +597,11 @@ struct SharedNativeComponentTests {
 		#expect(sheet.textView.isSelectable)
 		#expect(sheet.navigationItem.rightBarButtonItem?.accessibilityIdentifier == "textSelectionCopySheet.copyAll")
 
-		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+		let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+		let window = scene.map(UIWindow.init(windowScene:)) ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+		window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
 		window.isHidden = false
+		defer { window.isHidden = true }
 		let host = UIView(frame: window.bounds)
 		window.addSubview(host)
 		let label = UILabel(frame: CGRect(x: 16, y: 100, width: 260, height: 44))
@@ -617,6 +620,5 @@ struct SharedNativeComponentTests {
 		let snapshot = try #require(preview.view.subviews.first)
 		#expect(snapshot.frame.minX >= 6)
 		#expect(snapshot.frame.minY >= TextContextMenuPreview.padding.top)
-		window.isHidden = true
 	}
 }

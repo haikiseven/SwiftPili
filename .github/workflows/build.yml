@@ -2,13 +2,8 @@ name: Build & Release IPA
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
-    paths-ignore:
-      - '**/*.md'
-      - '.gitignore'
   pull_request:
     branches:
       - main
