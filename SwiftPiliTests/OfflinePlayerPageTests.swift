@@ -33,7 +33,8 @@ struct OfflinePlayerPageTests {
 		#expect(child.traitCollection.userInterfaceStyle == .dark)
 		#expect(child.collectionView.traitCollection.userInterfaceStyle == .dark)
 		if split { #expect(child.collectionView.contentInsetAdjustmentBehavior == .never) }
-		let list = child.collectionView.convert(child.collectionView.bounds, to: page.view)
+		let row = try #require(child.collectionView.layoutAttributesForItem(at: .init(item: 0, section: 0)))
+		let list = child.collectionView.convert(row.frame, to: page.view)
 		#expect(list.minY >= stage.playerFrame.maxY)
 		if split {
 			let related = try #require(page.children.last as? OfflineMetadataController)

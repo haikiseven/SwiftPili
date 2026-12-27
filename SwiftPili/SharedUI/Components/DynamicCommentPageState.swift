@@ -128,41 +128,44 @@ final class DynamicCommentPageState {
 		navigation.content(source: session.source, upMid: upMid, animated: animated, actions: actions, state: self)
 	}
 
-	func feedItems(upMid: Int?, page: DynamicCommentPageController) -> [UIKitCommentFeedItem] {
-		guard let source = session.source, !session.closed else { return [] }
+	func feedRows(upMid: Int?, page: DynamicCommentPageController) -> UIKitCommentFeedConfiguration.Rows? {
+		guard let source = session.source, !session.closed else { return nil }
 		let lineage = session.lineage
 		let context = draft.context
 		let fingerprint = AnyHashableSendable(CommentListRowFingerprint(
-			upMid: upMid, oid: source.oid, type: source.type, sort: session.sort, lineage: lineage, composer: context
+			upMid: upMid, oid: source.oid, type: source.type, sort: session.sort, lineage: lineage,
+			composer: context, filterRevision: LocalContentFilterStore.shared.revision
 		))
 		let visible = CommentDisplayPipeline.visibleComments(from: session.comments, upMid: upMid)
-		return visible.map { comment in
-			UIKitCommentFeedItem(comment: comment, extraFingerprint: fingerprint, nativeRow: { [self, weak page] in
-				let active = { [weak page] in
-					page?.isCurrent == true && self.rootActive && self.session.lineage == lineage
-						&& self.session.comments.contains { $0.rpid == comment.rpid }
+		return UIKitCommentFeedConfiguration.Rows(
+			series: lineage ?? UUID(),
+			comments: visible,
+			extra: fingerprint
+		) { [self, weak page] comment in
+			let active = { [weak page] in
+				page?.isCurrent == true && self.rootActive && self.session.lineage == lineage
+					&& self.session.comments.contains { $0.rpid == comment.rpid }
+			}
+			let openThread = { (root: CommentResult.CommentItem, highlight: Int?) in
+				guard active() else { return }
+				page?.actions?.cancelLinks()
+				self.draft.collapse()
+				self.navigation.open(.init(oid: source.oid, type: source.type, root: root, highlightRpid: highlight))
+			}
+			return CommentRowView(
+				comment: comment, upMid: upMid,
+				onReply: { [self] target in
+					guard active(), canCompose, draft.context == context else { return }
+					draft.open(replyingTo: target)
+				},
+				onViewThread: { openThread($0, nil) }, onOpenReply: { openThread($0, $1) },
+				onImageTap: { if active() { page?.showPreview($0) } },
+				onAvatarTap: { if active() { page?.actions?.openProfile($0) } },
+				onDelete: { [self] in
+					guard page?.isCurrent == true else { return }
+					session.remove(comment.rpid, lineage: lineage)
 				}
-				let openThread = { (root: CommentResult.CommentItem, highlight: Int?) in
-					guard active() else { return }
-					page?.actions?.cancelLinks()
-					self.draft.collapse()
-					self.navigation.open(.init(oid: source.oid, type: source.type, root: root, highlightRpid: highlight))
-				}
-				return CommentRowView(
-					comment: comment, upMid: upMid,
-					onReply: { [self] target in
-						guard active(), canCompose, draft.context == context else { return }
-						draft.open(replyingTo: target)
-					},
-					onViewThread: { openThread($0, nil) }, onOpenReply: { openThread($0, $1) },
-					onImageTap: { if active() { page?.showPreview($0) } },
-					onAvatarTap: { if active() { page?.actions?.openProfile($0) } },
-					onDelete: { [self] in
-						guard page?.isCurrent == true else { return }
-						session.remove(comment.rpid, lineage: lineage)
-					}
-				)
-			})
+			)
 		}
 	}
 
@@ -200,11 +203,15 @@ final class DynamicCommentPageState {
 	}
 
 	private func post(_ request: SingleDraftCommentComposer.Post, to source: Source) async -> SingleDraftCommentComposer.Outcome {
+		guard let authentication = UserAPI.RelationMutationAuthentication.captureCurrent() else {
+			return .sendFailed(CommentSendFailure(.authRequired), .authRequired)
+		}
 		let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
 		do {
 			let result = try await CommentAPI.postComment(
 				oid: source.oid, message: request.message, type: source.type,
-				root: request.target, parent: request.target, pictures: request.pictures
+				root: request.target, parent: request.target, pictures: request.pictures,
+				authentication: authentication, expectedSessionGeneration: authentication.sessionGeneration
 			)
 			guard !Task.isCancelled, canCompose else { return .failed(nil) }
 			guard let rpid = result.rpid, rpid > 0 else {

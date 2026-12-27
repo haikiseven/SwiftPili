@@ -27,15 +27,9 @@ enum CommentAIAvatarAnalyzer {
 	static func analyze(urlString: String) async -> CommentAIAvatarBlueResult? {
 		let key = normalizedCacheKey(for: urlString)
 		guard !key.isEmpty else { return nil }
-		let request = await MainActor.run {
-			// Same URL as the comment row avatar, so this reads the image the row already cached.
-			UIKitCoverPipeline.avatarRequest(urlString: key, pointSize: CommentRowView.defaultAvatarSize,
-			                                 scale: UIKitCoverPipeline.resolvedDisplayScale())
-		}
-		guard let url = request.url else { return nil }
 		guard !Task.isCancelled else { return nil }
 
-		guard let cgImage = await loadCGImage(for: url) else { return nil }
+		guard let cgImage = await loadCGImage(for: key) else { return nil }
 		guard !Task.isCancelled else { return nil }
 
 		return await Task.detached(priority: .utility) {
@@ -43,13 +37,21 @@ enum CommentAIAvatarAnalyzer {
 		}.value
 	}
 
-	private static func loadCGImage(for url: URL) async -> CGImage? {
-		await withCheckedContinuation { continuation in
-			let options: KingfisherOptionsInfo = [
-				.processor(DownsamplingImageProcessor(size: CGSize(width: 64, height: 64))),
-				.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
-				.scaleFactor(1.0)
-			]
+	@MainActor
+	private static func loadCGImage(for key: String) async -> CGImage? {
+		// Same URL and processor options as NativeCommentRow so this reuses the decoded avatar cache.
+		let request = UIKitCoverPipeline.avatarRequest(
+			urlString: key,
+			pointSize: CommentRowView.defaultAvatarSize,
+			scale: UIKitCoverPipeline.resolvedDisplayScale()
+		)
+		guard let url = request.url else { return nil }
+		let memoryKey = UIKitCoverPipeline.memoryCacheKey(for: url, request: request)
+		if let cached = KingfisherManager.shared.cache.memoryStorage.value(forKey: memoryKey)?.cgImage {
+			return cached
+		}
+		let options = UIKitCoverPipeline.options(for: request)
+		return await withCheckedContinuation { continuation in
 			KingfisherManager.shared.retrieveImage(with: url, options: options) { result in
 				switch result {
 				case .success(let value):

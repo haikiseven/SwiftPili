@@ -353,7 +353,7 @@ struct MusicDetailPageTests {
 		#expect(frame.size == CGSize(width: 156, height: 156))
 		#expect(frame.midX == CGFloat(width) / 2)
 		#expect(frame.minY == 16)
-		#expect(cover.layer.cornerRadius == 18)
+		#expect((cover as? UIKitCoverBoxView)?.imageView.layer.cornerRadius == 18)
 	}
 
 	private func buttons(_ view: UIView) -> [UIButton] { descendants(view).compactMap { $0 as? UIButton } }

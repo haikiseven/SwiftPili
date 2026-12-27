@@ -334,8 +334,9 @@ final class BangumiDetailContainerView: UIView {
 
 @MainActor
 final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
+	private let scrollClipView = UIView()
 	private let scroll = UIScrollView()
-	private let fade = CAGradientLayer()
+	private let topScrimLayer = CAGradientLayer()
 	private let header = BangumiDetailColumnHeader()
 	private let actionBar = BangumiActionBarView()
 	private let seasonTitle = UILabel()
@@ -352,6 +353,8 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 	private var actions: BangumiDetailColumn.Actions?
 	private var accent: UIColor?
 	private var hidesInlineActions = false
+	private var hasTranslucentBackdrop = false
+	private var isScrolledPastTop = false
 	private var reportedHeight: CGFloat = 0
 	private var applyingLayout = false
 	// Row heights only depend on these inputs; offset and geometry animations relayout far more often.
@@ -361,13 +364,20 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
+		scrollClipView.clipsToBounds = true
+		scrollClipView.backgroundColor = .clear
+		addSubview(scrollClipView)
 		scroll.contentInsetAdjustmentBehavior = .never
 		scroll.delegate = self
-		addSubview(scroll)
+		scrollClipView.addSubview(scroll)
 		for row in [header, actionBar, seasonTitle, seasons, episodes, spinner, feedback, synopsisTitle, summary, toggle, comments] as [UIView] {
 			scroll.addSubview(row)
 		}
-		fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
+		topScrimLayer.startPoint = CGPoint(x: 0.5, y: 0)
+		topScrimLayer.endPoint = CGPoint(x: 0.5, y: 1)
+		topScrimLayer.isHidden = true
+		layer.addSublayer(topScrimLayer)
+		updateTopScrimColors()
 		seasonTitle.accessibilityTraits.insert(.header)
 		synopsisTitle.accessibilityTraits.insert(.header)
 		synopsisTitle.text = String(localized: "Synopsis")
@@ -385,6 +395,7 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 			UITraitUserInterfaceStyle.self,
 			UITraitLegibilityWeight.self,
 		]) { (view: BangumiDetailColumnView, _) in
+			view.updateTopScrimColors()
 			view.configureRows()
 			view.setNeedsLayout()
 		}
@@ -401,7 +412,9 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 		actionBar.actions = actions
 		header.configure(next.header, hero: next.presentation == .hero, cinematic: cinematic, reduced: reduced)
 		let color = UIColor.biliAccent
-		guard state != next || metrics != layout || accent != color || self.hidesInlineActions != hidesInlineActions else { return }
+		let backdropChanged = hasTranslucentBackdrop != cinematic
+		hasTranslucentBackdrop = cinematic
+		guard state != next || metrics != layout || accent != color || self.hidesInlineActions != hidesInlineActions || backdropChanged else { return }
 		accent = color
 		self.hidesInlineActions = hidesInlineActions
 		let changedMode = state?.presentation != next.presentation
@@ -525,24 +538,23 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 		let wasApplying = applyingLayout
 		applyingLayout = true
 		defer { applyingLayout = wasApplying }
-		scroll.frame = bounds
+		let clipTop: CGFloat
 		if let presentation = state.presentation {
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			fade.frame = bounds
 			let gap = DetailStageLayout.contentGap(for: presentation)
-			let height = max(1, bounds.height)
-			let end = min(1, metrics.top / height)
-			let start = max(0, end - gap / height)
-			let clear = UIColor.clear.cgColor
-			let solid = UIColor.black.cgColor
-			fade.startPoint = CGPoint(x: 0.5, y: 0)
-			fade.endPoint = CGPoint(x: 0.5, y: 1)
-			fade.colors = [clear, solid]
-			fade.locations = [NSNumber(value: Double(start)), NSNumber(value: Double(end))]
-			layer.mask = fade
-			CATransaction.commit()
-		} else { layer.mask = nil }
+			clipTop = max(0, min(bounds.height, metrics.top - gap))
+			let scrimFrame = CGRect(x: 0, y: clipTop, width: bounds.width, height: gap)
+			if topScrimLayer.frame != scrimFrame {
+				CATransaction.begin()
+				CATransaction.setDisableActions(true)
+				topScrimLayer.frame = scrimFrame
+				CATransaction.commit()
+			}
+		} else {
+			clipTop = 0
+		}
+		scrollClipView.frame = CGRect(x: 0, y: clipTop, width: bounds.width, height: max(0, bounds.height - clipTop))
+		scroll.frame = CGRect(x: 0, y: -clipTop, width: bounds.width, height: bounds.height)
+		updateTopScrimVisibility(force: true)
 
 		let width = max(1, bounds.width - 2 * metrics.inset)
 		let size = CGSize(width: width, height: .greatestFiniteMagnitude)
@@ -614,7 +626,29 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 		}
 	}
 
+	private func updateTopScrimColors() {
+		let bg = UIColor.systemBackground.resolvedColor(with: traitCollection)
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		topScrimLayer.colors = [bg.cgColor, bg.withAlphaComponent(0).cgColor]
+		CATransaction.commit()
+	}
+
+	private func updateTopScrimVisibility(force: Bool) {
+		let scrolled = scroll.contentOffset.y > -scroll.contentInset.top + 0.5
+		guard force || scrolled != isScrolledPastTop else { return }
+		isScrolledPastTop = scrolled
+		let shouldShow = state?.presentation != nil && !hasTranslucentBackdrop && scrolled
+		if topScrimLayer.isHidden == shouldShow {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			topScrimLayer.isHidden = !shouldShow
+			CATransaction.commit()
+		}
+	}
+
 	func scrollViewDidScroll(_ scrollView: UIScrollView) {
+		updateTopScrimVisibility(force: false)
 		guard !applyingLayout, state?.presentation != nil else { return }
 		actions?.onOffset(scrollView.contentOffset.y + scrollView.contentInset.top)
 	}

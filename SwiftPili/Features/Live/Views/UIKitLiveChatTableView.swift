@@ -48,7 +48,6 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 	private let tableContainer = UIView()
 	private let tableView = LiveChatScrollFriendlyTableView(frame: .zero, style: .plain)
 	private let emptyStateView = LiveChatEmptyStateView()
-	private var topFadeMaskLayer: CAGradientLayer?
 
 	private var mode: LiveChatMode
 	private weak var source: LiveRoomViewModel?
@@ -57,6 +56,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 	/// Minimum spacing between message-driven table updates. Internal (not private) so tests can read it.
 	static let messageFlushInterval: Duration = .milliseconds(100)
 	private var pendingFlush: Task<Void, Never>?
+	private var pendingDeferredRender = false
 	private var lastFlush: ContinuousClock.Instant?
 	private var messages: [ChatMessage] = []
 	private var rowHeights: [UUID: CGFloat] = [:]
@@ -83,6 +83,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 		view.backgroundColor = .clear
 
 		tableContainer.backgroundColor = .clear
+		tableContainer.clipsToBounds = true
 		tableContainer.translatesAutoresizingMaskIntoConstraints = false
 		view.addSubview(tableContainer)
 
@@ -134,7 +135,6 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
-		updateTopFadeMaskLayout()
 
 		let currentWidth = tableView.bounds.width
 		let currentHeight = tableView.bounds.height
@@ -236,9 +236,22 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 	}
 
 	private func render(_ messages: [ChatMessage], mode: LiveChatMode, incoming: Bool = true) {
+		if incoming, self.mode == mode, tableView.isDragging || tableView.isDecelerating {
+			pendingDeferredRender = true
+			return
+		}
+		pendingDeferredRender = false
 		let visible = mode == .immersive ? LiveChatRenderPolicy.immersiveVisibleMessages(from: messages)
 			: LiveChatRenderPolicy.standardVisibleMessages(from: messages)
 		update(messages: Array(visible), mode: mode, incoming: incoming)
+	}
+
+	private func flushDeferredRenderIfNeeded() {
+		guard pendingDeferredRender, !tableView.isDragging, !tableView.isDecelerating,
+			  renderingActive, let source else { return }
+		pendingDeferredRender = false
+		lastFlush = .now
+		render(source.chatMessages, mode: mode, incoming: true)
 	}
 
 	private func update(messages: [ChatMessage], mode: LiveChatMode, incoming: Bool) {
@@ -378,41 +391,18 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 		tableView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
 	}
 
-	private func updateTopFadeMaskLayout() {
-		guard let maskLayer = topFadeMaskLayer else { return }
-		let bounds = tableContainer.bounds
-		let fadeFraction = bounds.height > 1 ? min(0.35, 24.0 / bounds.height) : 0
-		CATransaction.begin()
-		CATransaction.setDisableActions(true)
-		maskLayer.frame = bounds
-		maskLayer.locations = [0, NSNumber(value: Double(fadeFraction)), 1]
-		CATransaction.commit()
-	}
-
 	private func applyModeStyling() {
 		switch mode {
 		case .standard(let isWide):
 			let vInset: CGFloat = isWide ? 8 : 6
 			tableView.contentInset = UIEdgeInsets(top: vInset, left: 0, bottom: vInset, right: 0)
 			tableView.showsVerticalScrollIndicator = true
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			tableContainer.layer.mask = nil
-			CATransaction.commit()
-			topFadeMaskLayer = nil
 		case .immersive:
 			tableView.contentInset = UIEdgeInsets(top: 12, left: 0, bottom: 6, right: 0)
 			tableView.showsVerticalScrollIndicator = false
-			let mask = topFadeMaskLayer ?? CAGradientLayer()
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			mask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor]
-			mask.startPoint = CGPoint(x: 0.5, y: 0)
-			mask.endPoint = CGPoint(x: 0.5, y: 1)
-			tableContainer.layer.mask = mask
-			CATransaction.commit()
-			topFadeMaskLayer = mask
-			updateTopFadeMaskLayout()
+		}
+		if tableContainer.layer.mask != nil {
+			tableContainer.layer.mask = nil
 		}
 		updateEmptyState()
 	}
@@ -469,8 +459,19 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 		}
 	}
 
+	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+		if !decelerate {
+			flushDeferredRenderIfNeeded()
+		}
+	}
+
+	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		flushDeferredRenderIfNeeded()
+	}
+
 	func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
 		isPinnedToBottom = false
+		flushDeferredRenderIfNeeded()
 	}
 
 	// MARK: - UITableViewDataSource
@@ -636,7 +637,23 @@ private enum LiveChatTypography {
 		}
 	}
 
+	private static let paragraphStyleStandard: NSParagraphStyle = {
+		let p = NSMutableParagraphStyle()
+		p.lineSpacing = 2.5
+		p.lineBreakMode = .byWordWrapping
+		return p
+	}()
+
+	private static let paragraphStyleImmersive: NSParagraphStyle = {
+		let p = NSMutableParagraphStyle()
+		p.lineSpacing = 2.0
+		p.lineBreakMode = .byWordWrapping
+		return p
+	}()
+
 	static func paragraphStyle(lineSpacing: CGFloat = 2.5) -> NSParagraphStyle {
+		if abs(lineSpacing - 2.5) < 0.01 { return paragraphStyleStandard }
+		if abs(lineSpacing - 2.0) < 0.01 { return paragraphStyleImmersive }
 		let p = NSMutableParagraphStyle()
 		p.lineSpacing = lineSpacing
 		p.lineBreakMode = .byWordWrapping
@@ -1014,7 +1031,38 @@ private final class LiveChatMessageCell: UITableViewCell {
 		let accessibilityLabel: String
 	}
 
-	private static var renderCache: [RenderCacheKey: CachedRender] = [:]
+	private static var renderCacheCurrent: [RenderCacheKey: CachedRender] = [:]
+	private static var renderCachePrevious: [RenderCacheKey: CachedRender] = [:]
+	private static let memoryObserverInstalled: Void = {
+		NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { _ in
+			MainActor.assumeIsolated {
+				renderCacheCurrent.removeAll(keepingCapacity: false)
+				renderCachePrevious.removeAll(keepingCapacity: false)
+			}
+		}
+	}()
+
+	private static func cachedRender(for key: RenderCacheKey) -> CachedRender? {
+		if let hit = renderCacheCurrent[key] { return hit }
+		if let hit = renderCachePrevious[key] {
+			renderCacheCurrent[key] = hit
+			return hit
+		}
+		return nil
+	}
+
+	private static func storeRender(_ entry: CachedRender, for key: RenderCacheKey) {
+		_ = memoryObserverInstalled
+		if renderCacheCurrent.count >= 256 {
+			renderCachePrevious = renderCacheCurrent
+			renderCacheCurrent.removeAll(keepingCapacity: true)
+		}
+		renderCacheCurrent[key] = entry
+	}
 
 	func configure(
 		message: ChatMessage,
@@ -1042,7 +1090,7 @@ private final class LiveChatMessageCell: UITableViewCell {
 			if bottomConstraint.constant != -3 { bottomConstraint.constant = -3 }
 		}
 
-		let scale = max(1, traitCollection.displayScale)
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		if !message.isSystem {
 			contentLabel.numberOfLines = isImmersive ? 3 : 0
 			let key = RenderCacheKey(
@@ -1051,7 +1099,7 @@ private final class LiveChatMessageCell: UITableViewCell {
 				scaleTenths: Int((scale * 10).rounded()),
 				categoryRaw: traitCollection.preferredContentSizeCategory.rawValue
 			)
-			if let cached = Self.renderCache[key] {
+			if let cached = Self.cachedRender(for: key) {
 				tappableSenderRange = cached.tappableSenderRange
 				contentLabel.attributedText = cached.attributed
 				contentLabel.accessibilityLabel = cached.accessibilityLabel
@@ -1100,10 +1148,7 @@ private final class LiveChatMessageCell: UITableViewCell {
 
 			let a11y = message.uname.isEmpty ? message.text : "\(message.uname): \(message.text)"
 			let entry = CachedRender(attributed: result, tappableSenderRange: senderRange, accessibilityLabel: a11y)
-			if Self.renderCache.count >= 256 {
-				Self.renderCache.removeAll(keepingCapacity: true)
-			}
-			Self.renderCache[key] = entry
+			Self.storeRender(entry, for: key)
 			tappableSenderRange = senderRange
 			contentLabel.attributedText = result
 			contentLabel.accessibilityLabel = a11y

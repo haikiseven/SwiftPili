@@ -81,6 +81,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 	private var pendingScrollToTopAfterRefresh = false
 	private var refreshCollapsePending = false
 	private var pendingBottomSafeAreaSync = false
+	private var pendingDeferredLayoutInvalidation = false
 	private var refreshScrollGeneration: UInt64 = 0
 	private var refreshScrollTask: Task<Void, Never>?
 	private var lastPaginationKey: AnyHashable?
@@ -115,6 +116,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 		syncRefreshControlAttachment()
 		registerTraitObservers()
 		view.trackDivisionLayout()
+		_ = UIKitCoverPipeline.resolvedDisplayScale(for: view)
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
@@ -216,8 +218,30 @@ class UIKitBaseCollectionViewController: UIViewController,
 		activeRefreshToken = nil
 		refreshTask?.cancel()
 		refreshTask = nil
+		pendingDeferredLayoutInvalidation = false
 		cancelPendingRefreshScrollToTop()
 		prefetchCoordinator.isActive = false
+	}
+
+	func invalidateLayoutIfIdle() {
+		guard isViewLoaded else { return }
+		if collectionView.isDragging || collectionView.isDecelerating {
+			pendingDeferredLayoutInvalidation = true
+			return
+		}
+		pendingDeferredLayoutInvalidation = false
+		UIView.performWithoutAnimation {
+			collectionView.collectionViewLayout.invalidateLayout()
+		}
+	}
+
+	private func flushDeferredLayoutInvalidationIfIdle() {
+		guard pendingDeferredLayoutInvalidation, isViewLoaded,
+			  !collectionView.isDragging, !collectionView.isDecelerating else { return }
+		pendingDeferredLayoutInvalidation = false
+		UIView.performWithoutAnimation {
+			collectionView.collectionViewLayout.invalidateLayout()
+		}
 	}
 
 	/// Resting top content offset excluding any temporary `UIRefreshControl` inset expansion.
@@ -361,32 +385,43 @@ class UIKitBaseCollectionViewController: UIViewController,
 		cancelPendingRefreshScrollToTop()
 	}
 
+	func didEndScrolling() {}
+
 	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
 		if !decelerate {
 			prefetchCoordinator.endScrolling()
+			didEndScrolling()
 			flushPendingBottomSafeAreaSyncIfIdle()
+			flushDeferredLayoutInvalidationIfIdle()
 		}
 	}
 
 	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
 		prefetchCoordinator.endScrolling()
+		didEndScrolling()
 		flushPendingBottomSafeAreaSyncIfIdle()
+		flushDeferredLayoutInvalidationIfIdle()
 	}
 
 	func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
 		prefetchCoordinator.endScrolling()
+		didEndScrolling()
 		flushPendingBottomSafeAreaSyncIfIdle()
+		flushDeferredLayoutInvalidationIfIdle()
 	}
 
 	func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
 		prefetchCoordinator.endScrolling()
+		didEndScrolling()
 		// UIRefreshControl reports the end of its inset collapse through this callback.
 		guard refreshCollapsePending else {
 			flushPendingBottomSafeAreaSyncIfIdle()
+			flushDeferredLayoutInvalidationIfIdle()
 			return
 		}
 		refreshCollapsePending = false
 		scrollToRestingTopIfIdle()
+		flushDeferredLayoutInvalidationIfIdle()
 	}
 
 	// MARK: - Private Helpers

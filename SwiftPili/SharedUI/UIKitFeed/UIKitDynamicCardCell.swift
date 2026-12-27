@@ -178,7 +178,7 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
 		quoteContainer.layer.cornerRadius = AppRadius.card
 		quoteContainer.layer.cornerCurve = .continuous
 		quoteContainer.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
-		quoteContainer.clipsToBounds = true
+		quoteContainer.clipsToBounds = false
 		quoteAccentBar.translatesAutoresizingMaskIntoConstraints = false
 		quoteAccentBar.layer.cornerRadius = 1.5
 		quoteAccentBar.isHidden = false

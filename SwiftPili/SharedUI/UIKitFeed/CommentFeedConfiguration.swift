@@ -6,7 +6,22 @@ struct UIKitCommentFeedConfiguration {
 		let series: UUID
 		let comments: [CommentResult.CommentItem]
 		let extra: AnyHashableSendable
+		let prefetchAvatarPointSize: CGFloat
 		let makeRow: @MainActor (CommentResult.CommentItem) -> CommentRowView
+
+		init(
+			series: UUID,
+			comments: [CommentResult.CommentItem],
+			extra: AnyHashableSendable,
+			prefetchAvatarPointSize: CGFloat = 36,
+			makeRow: @escaping @MainActor (CommentResult.CommentItem) -> CommentRowView
+		) {
+			self.series = series
+			self.comments = comments
+			self.extra = extra
+			self.prefetchAvatarPointSize = prefetchAvatarPointSize
+			self.makeRow = makeRow
+		}
 	}
 
 	var headerItems: [UIKitCommentFeedItem] = []

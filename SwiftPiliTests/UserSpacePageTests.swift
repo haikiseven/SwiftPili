@@ -484,4 +484,36 @@ struct UserSpacePageTests {
 		let footerItems = sections.first(where: { $0.0 == .footer })?.1
 		#expect(footerItems == [.feedback(.videosSearchEmpty)])
 	}
+
+	@Test func scrollSettlementResubmitsSkippedVisibleFavoriteFolderPreviews() async throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let model = page.viewModel
+		let folder = try JSONDecoder().decode(FavoriteFolderResult.FavoriteFolder.self, from: Data("""
+		{"id":9001,"fid":9001,"mid":12345,"title":"Watchlist","media_count":3}
+		""".utf8))
+		model.selectedTab = .favorite
+		model.userFavorites = [folder]
+		let feed = UserSpaceFeedCollectionViewController(mid: page.mid, viewModel: model)
+		window.rootViewController = feed
+		window.isHidden = false
+		defer { feed.tearDown(); window.isHidden = true }
+
+		// Simulate rapid scrolling when the folder cell first binds.
+		let scroll = feed.collectionView
+		feed.prefetchCoordinator.beginDragging(scroll)
+		var target = CGPoint(x: 0, y: 1200)
+		feed.prefetchCoordinator.willEndDragging(scroll, velocity: CGPoint(x: 0, y: 4.5), target: target)
+		#expect(feed.prefetchCoordinator.fastScroll)
+
+		feed.update(mid: page.mid, viewModel: model, trigger: try feedTrigger(), actions: makeActions())
+		window.layoutIfNeeded()
+		scroll.layoutIfNeeded()
+		#expect(feed.previewTasks[folder.id] == nil)
+
+		// Settling scroll clears fastScroll and kicks off preview loading for visible folders.
+		feed.scrollViewDidEndDecelerating(scroll)
+		#expect(!feed.prefetchCoordinator.fastScroll)
+		#expect(feed.previewTasks[folder.id] != nil)
+	}
 }

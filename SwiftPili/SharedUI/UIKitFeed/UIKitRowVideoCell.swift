@@ -101,7 +101,7 @@ final class UIKitVideoRowLayout {
 	}
 
 	var contextMenuPreviewView: UIView { coverBox }
-	var contextMenuPreviewCornerRadius: CGFloat { coverBox.layer.cornerRadius }
+	var contextMenuPreviewCornerRadius: CGFloat { coverBox.cornerRadius }
 
 	private let coverBox = UIKitCoverBoxView()
 	private let rankBadge = UIKitRankBadgeView()
@@ -273,6 +273,8 @@ final class UIKitVideoRowLayout {
 		applyLayoutMode(desiredMode)
 
 		let isRegular = traits.horizontalSizeClass == .regular
+			|| (traits.horizontalSizeClass == .unspecified
+				&& (contentView.window?.traitCollection.horizontalSizeClass == .regular || model.columnWidth >= 600))
 		let coverWidth = model.style == .feed
 			? RowCardMetrics.coverWidth(columnWidth: model.columnWidth, isRegularWidth: isRegular)
 			: LibraryRowMetrics.coverWidth(columnWidth: model.columnWidth, isRegularWidth: isRegular)
@@ -290,7 +292,7 @@ final class UIKitVideoRowLayout {
 			sources: model.sources,
 			drawnBox: coverSize,
 			presentation: model.coverPresentation,
-			scale: traits.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: contentView)
 		)
 		coverBox.setCover(request: request)
 

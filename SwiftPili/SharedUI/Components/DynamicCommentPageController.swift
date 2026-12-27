@@ -19,7 +19,7 @@ final class DynamicCommentPageController: CommentFeedPageController {
 
 	private struct Snapshot {
 		let presentation: Presentation
-		let items: [UIKitCommentFeedItem]
+		let rows: UIKitCommentFeedConfiguration.Rows?
 		let visible: Bool
 	}
 
@@ -95,14 +95,14 @@ final class DynamicCommentPageController: CommentFeedPageController {
 			guard let self, self.isCurrent else { return nil }
 			return Snapshot(
 				presentation: Presentation(self.session),
-				items: self.state.feedItems(upMid: self.currentUpMid, page: self),
+				rows: self.state.feedRows(upMid: self.currentUpMid, page: self),
 				visible: self.state.canCompose
 			)
 		}, apply: { [weak self] snapshot, _ in
 			guard let self, let snapshot, self.isCurrent else { return }
 			let env = self.currentEnvironment
 			let composer = self.state.observeComposer(self, snapshot: env.snapshot, animated: self.currentAnimated)
-			self.apply(snapshot.presentation, items: snapshot.items, composerVisible: snapshot.visible,
+			self.apply(snapshot.presentation, rows: snapshot.rows, composerVisible: snapshot.visible,
 					   environment: env, anchors: self.state.replies.presentation.anchors, composer: composer) { [weak self] in
 				guard let self, self.isCurrent, self.state.replies.target == nil else { return }
 				self.actions?.close()
@@ -110,7 +110,7 @@ final class DynamicCommentPageController: CommentFeedPageController {
 		})
 	}
 
-	func apply(_ state: Presentation, items: [UIKitCommentFeedItem], composerVisible: Bool, environment: CommentFeedEnvironment,
+	func apply(_ state: Presentation, rows: UIKitCommentFeedConfiguration.Rows?, composerVisible: Bool, environment: CommentFeedEnvironment,
 			   anchors: CommentZoomAnchors, composer: Composer? = nil, onClose: @escaping () -> Void) {
 		let lineage = state.footer.lineage
 		let active = { [weak self] in
@@ -126,7 +126,7 @@ final class DynamicCommentPageController: CommentFeedPageController {
 			if active() { session.retry(lineage: lineage) }
 		}
 		let config = UIKitCommentFeedConfiguration(
-			items: items, nativeFooter: footer.makeView, footerFingerprint: footer.fingerprint,
+			rows: rows, nativeFooter: footer.makeView, footerFingerprint: footer.fingerprint,
 			skeletonCount: state.footer.showsInitialSkeletons ? 6 : 0, showsItemDividers: true, dividerLeadingInset: 48,
 			bottomClearance: composerVisible ? 96 : AppSpacing.l, ignoresBottomSafeArea: true,
 			keyboardDismissMode: .interactive,

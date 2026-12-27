@@ -93,6 +93,17 @@ final class MomentDetailCollectionViewController: UIViewController,
 	private var geometryTask: Task<Void, Never>?
 	private var sectionScrollTask: Task<Void, Never>?
 	private var lastPaginationKey: PaginationKey?
+	private var aiFilterDeferred = false
+
+	private func setAIFilterDeferred(_ deferred: Bool) {
+		guard deferred != aiFilterDeferred else { return }
+		aiFilterDeferred = deferred
+		if deferred {
+			CommentAIFilterEngine.shared.beginInteractionDeferral()
+		} else {
+			CommentAIFilterEngine.shared.endInteractionDeferral()
+		}
+	}
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
@@ -187,6 +198,8 @@ final class MomentDetailCollectionViewController: UIViewController,
 		geometryTask = nil
 		sectionScrollTask?.cancel()
 		sectionScrollTask = nil
+		setAIFilterDeferred(false)
+		prefetchCoordinator.endScrolling()
 		prefetchCoordinator.cancelAll()
 		rowInteractionState.reset()
 	}
@@ -294,13 +307,32 @@ final class MomentDetailCollectionViewController: UIViewController,
 		return (oldEdges, oldCommentIDs)
 	}
 
+	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		prefetchCoordinator.beginDragging(scrollView)
+		setAIFilterDeferred(true)
+	}
+
+	func scrollViewWillEndDragging(
+		_ scrollView: UIScrollView,
+		withVelocity velocity: CGPoint,
+		targetContentOffset: UnsafeMutablePointer<CGPoint>
+	) {
+		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
+	}
+
 	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-		if !decelerate, pendingBottomSafeAreaSync {
-			syncBottomSafeAreaIfNeeded()
+		if !decelerate {
+			prefetchCoordinator.endScrolling()
+			setAIFilterDeferred(false)
+			CommentRowRelayout.flushIfNeeded(collectionView)
+			if pendingBottomSafeAreaSync { syncBottomSafeAreaIfNeeded() }
 		}
 	}
 
 	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+		setAIFilterDeferred(false)
+		CommentRowRelayout.flushIfNeeded(collectionView)
 		if pendingBottomSafeAreaSync {
 			syncBottomSafeAreaIfNeeded()
 		}
@@ -354,7 +386,7 @@ final class MomentDetailCollectionViewController: UIViewController,
 	}
 
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] in self?.mediaRequests(for: $0) ?? [] }
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] in self?.mediaRequests(for: $0) ?? [] }
 	}
 
 	func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
@@ -546,33 +578,74 @@ private extension MomentDetailCollectionViewController {
 	func configureInteractionCell(_ cell: UICollectionViewCell, for key: MomentDetailCellKey) {
 		cell.backgroundColor = .clear
 		cell.contentView.backgroundColor = .clear
-		// A disappearing row can lose its cache entry before reuse.
-		cell.contentConfiguration = nil
-		guard let currentInput, let actions else { return }
-		let makeView: () -> UIView
-		switch key {
-		case .state:
-			guard let state = currentInput.stateFingerprint.feedback else { return }
-			makeView = { MomentInteractionFeedback.state(state, retry: actions.onRetryMoment) }
-		case .forward(let id):
-			guard let row = forwardCache.byID[id] else { return }
-			let first = id == forwardCache.orderedIDs.first
-			let last = id == forwardCache.orderedIDs.last
-			makeView = { Self.singleColumnRow(row.makeView(actions: actions), first: first, last: last) }
-		case .reaction(let id):
-			guard let row = reactionCache.byID[id] else { return }
-			let first = id == reactionCache.orderedIDs.first
-			let last = id == reactionCache.orderedIDs.last
-			makeView = { Self.singleColumnRow(row.makeView(actions: actions), first: first, last: last) }
-		case .reactionBanner:
-			makeView = { MomentInteractionFeedback.banner() }
-		case .footer:
-			guard let footer = currentInput.footerFingerprint else { return }
-			makeView = { actions.makeFooterView(footer) }
-		case .card, .comment, .commentSkeleton:
+		guard let currentInput, let actions else {
+			cell.contentConfiguration = nil
 			return
 		}
-		cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: makeView)
+		switch key {
+		case .forward(let id):
+			guard let row = forwardCache.byID[id] else {
+				cell.contentConfiguration = nil
+				return
+			}
+			let first = id == forwardCache.orderedIDs.first
+			let last = id == forwardCache.orderedIDs.last
+			cell.contentConfiguration = NativeCommentChromeConfiguration(
+				updateView: { existing in
+					guard let view = existing as? MomentForwardRowView else { return false }
+					view.configure(row, actions: actions, first: first, last: last)
+					return true
+				},
+				makeView: {
+					let view = MomentForwardRowView()
+					view.configure(row, actions: actions, first: first, last: last)
+					return view
+				}
+			)
+			return
+		case .reaction(let id):
+			guard let row = reactionCache.byID[id] else {
+				cell.contentConfiguration = nil
+				return
+			}
+			let first = id == reactionCache.orderedIDs.first
+			let last = id == reactionCache.orderedIDs.last
+			cell.contentConfiguration = NativeCommentChromeConfiguration(
+				updateView: { existing in
+					guard let view = existing as? MomentReactionRowView else { return false }
+					view.configure(row, actions: actions, first: first, last: last)
+					return true
+				},
+				makeView: {
+					let view = MomentReactionRowView()
+					view.configure(row, actions: actions, first: first, last: last)
+					return view
+				}
+			)
+			return
+		case .state:
+			guard let state = currentInput.stateFingerprint.feedback else {
+				cell.contentConfiguration = nil
+				return
+			}
+			cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: {
+				MomentInteractionFeedback.state(state, retry: actions.onRetryMoment)
+			})
+		case .reactionBanner:
+			cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: {
+				MomentInteractionFeedback.banner()
+			})
+		case .footer:
+			guard let footer = currentInput.footerFingerprint else {
+				cell.contentConfiguration = nil
+				return
+			}
+			cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: {
+				actions.makeFooterView(footer)
+			})
+		case .card, .comment, .commentSkeleton:
+			cell.contentConfiguration = nil
+		}
 	}
 
 	private static func singleColumnRow(_ row: UIView, first: Bool, last: Bool) -> UIView {
@@ -1040,7 +1113,7 @@ private extension MomentDetailCollectionViewController {
 
 	func mediaRequests(for indexPath: IndexPath) -> [UIKitCoverPipeline.CoverRequest] {
 		guard let key = dataSource?.itemIdentifier(for: indexPath) else { return [] }
-		let scale = max(1, traitCollection.displayScale)
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: view)
 		switch key {
 		case .card:
 			guard let item else { return [] }
@@ -1053,7 +1126,12 @@ private extension MomentDetailCollectionViewController {
 			)
 		case .comment(let rpid):
 			guard let comment = commentCache.byID[rpid] else { return [] }
-			return UIKitCommentPrefetchExtractor.coverRequests(for: comment, scale: scale)
+			return UIKitCommentPrefetchExtractor.coverRequests(
+				for: comment,
+				avatarPointSize: CommentRowView.defaultAvatarSize,
+				contentWidth: max(1, readableCardWidth - 48),
+				scale: scale
+			)
 		case .forward(let id):
 			guard let face = forwardCache.byID[id]?.user.face else { return [] }
 			let req = UIKitCoverPipeline.avatarRequest(urlString: face, pointSize: 36, scale: scale)
@@ -1081,6 +1159,22 @@ extension MomentDetailCollectionViewController: CommentRowRelayoutHost {
 			snapshot.reconfigureItems(keys)
 			dataSource.apply(snapshot, animatingDifferences: false)
 			collectionView.layoutIfNeeded()
+		}
+		CATransaction.commit()
+	}
+
+	func invalidateCommentHeights(at indexPaths: [IndexPath]) {
+		let valid = Array(Set(indexPaths.filter {
+			$0.section >= 0 && $0.section < collectionView.numberOfSections
+				&& $0.item >= 0 && $0.item < collectionView.numberOfItems(inSection: $0.section)
+		}))
+		guard !valid.isEmpty else { return }
+		let context = UICollectionViewLayoutInvalidationContext()
+		context.invalidateItems(at: valid)
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		UIView.performWithoutAnimation {
+			collectionView.collectionViewLayout.invalidateLayout(with: context)
 		}
 		CATransaction.commit()
 	}

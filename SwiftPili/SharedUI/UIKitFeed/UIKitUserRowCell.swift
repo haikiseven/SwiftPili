@@ -179,7 +179,7 @@ final class UIKitUserRowCell: UICollectionViewCell {
 		let request = UIKitCoverPipeline.avatarRequest(
 			urlString: model.avatarURL,
 			pointSize: model.avatarSize,
-			scale: traits.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		UIKitCoverPipeline.apply(
 			to: avatarView,

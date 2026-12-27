@@ -203,6 +203,23 @@ private extension ArticleReaderPageController {
 		))
 		let typography = ArticleReaderPreferences.shared.snapshot
 		for item in model.indexedBlocks {
+			let openURL: @MainActor (URL) -> Void = { url in
+				guard sourceIsCurrent(capture) else { return }
+				capture.presentation.page?.openURL(url)
+			}
+			let openImage: @MainActor () -> Void = {
+				guard sourceIsCurrent(capture), let index = item.imageIndex,
+					  model.imageURLs.indices.contains(index) else { return }
+				capture.presentation.page?.showPreview(ImagePreviewItem(urls: model.imageURLs, index: index))
+			}
+			let imagePrefetch: (@MainActor (CGFloat, CGFloat) -> [UIKitCoverPipeline.CoverRequest])?
+			if case .image(let picture) = item.block {
+				imagePrefetch = { width, scale in
+					NativeArticleImage.prefetchRequest(for: picture, width: width, scale: scale).map { [$0] } ?? []
+				}
+			} else {
+				imagePrefetch = nil
+			}
 			headerItems.append(UIKitCommentFeedItem(
 				id: "article-block-\(item.id)",
 				fingerprint: ArticleBlockFingerprint(
@@ -212,15 +229,18 @@ private extension ArticleReaderPageController {
 				estimatedHeight: { [block = item.block] width in
 					ArticleBlockView.estimatedHeight(block, typography: typography, width: width)
 				},
+				prefetchRequests: imagePrefetch,
+				updateNativeView: { existing in
+					ArticleBlockView.updateNativeView(
+						existing, block: item.block, typography: typography,
+						openURL: openURL, openImage: openImage
+					)
+				},
 				nativeView: {
-					ArticleBlockView.makeNativeView(block: item.block, typography: typography, openURL: { url in
-						guard sourceIsCurrent(capture) else { return }
-						capture.presentation.page?.openURL(url)
-					}) {
-						guard sourceIsCurrent(capture), let index = item.imageIndex,
-							  model.imageURLs.indices.contains(index) else { return }
-						capture.presentation.page?.showPreview(ImagePreviewItem(urls: model.imageURLs, index: index))
-					}
+					ArticleBlockView.makeNativeView(
+						block: item.block, typography: typography,
+						openURL: openURL, openImage: openImage
+					)
 				}
 			))
 		}
@@ -587,6 +607,7 @@ private struct ArticleBlockFingerprint: Hashable, Sendable {
 private struct ArticleCommentRowFingerprint: Hashable, Sendable {
 	let source: ArticleReaderViewModel.SourceReceipt?
 	let upMid: Int?
+	let filterRevision: UInt64
 }
 
 private struct ArticleFooterFingerprint: Hashable, Sendable {
@@ -660,16 +681,17 @@ private extension ArticleReaderPageController {
 			from: model.comments,
 			upMid: model.info?.mid
 		)
-		let rowFingerprint = AnyHashableSendable(ArticleCommentRowFingerprint(source: source, upMid: model.info?.mid))
-		let commentItems: [UIKitCommentFeedItem] = showsComments
-			? visibleComments.map { comment in
-				UIKitCommentFeedItem(
-					comment: comment,
-					extraFingerprint: rowFingerprint,
-					nativeRow: { commentRow(comment, capture: capture) }
-				)
-			}
-			: []
+		let rowFingerprint = AnyHashableSendable(ArticleCommentRowFingerprint(
+			source: source, upMid: model.info?.mid, filterRevision: LocalContentFilterStore.shared.revision
+		))
+		let commentRows: UIKitCommentFeedConfiguration.Rows? = showsComments
+			? UIKitCommentFeedConfiguration.Rows(
+				series: receipt?.lineage ?? UUID(),
+				comments: visibleComments,
+				extra: rowFingerprint,
+				makeRow: { comment in commentRow(comment, capture: capture) }
+			)
+			: nil
 		let footerState = articleFooterState(model: model, source: source, showsInitialSkeletons: showsInitialSkeletons)
 		let footerView: (@MainActor () -> UIView)?
 		if let state = footerState {
@@ -678,7 +700,7 @@ private extension ArticleReaderPageController {
 			footerView = nil
 		}
 		return UIKitCommentFeedConfiguration(
-			items: commentItems,
+			rows: commentRows,
 			nativeFooter: footerView,
 			footerFingerprint: footerState.map(AnyHashableSendable.init),
 			skeletonCount: showsInitialSkeletons ? 6 : 0,

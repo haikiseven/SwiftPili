@@ -1,4 +1,5 @@
 import Kingfisher
+import os
 import UIKit
 
 enum UIKitCoverPipeline {
@@ -44,37 +45,52 @@ enum UIKitCoverPipeline {
 		}
 	}
 
+	private static let defaultScaleLock = OSAllocatedUnfairLock<CGFloat>(initialState: 3)
+
+	static func recordDefaultDisplayScale(_ scale: CGFloat) {
+		guard scale.isFinite, scale > 0, Int(exactly: (scale * 10).rounded()) != nil else { return }
+		defaultScaleLock.withLock { $0 = scale }
+	}
+
 	static func validScale(_ scale: CGFloat) -> CGFloat {
-		scale > 0 && Int(exactly: (scale * 10).rounded()) != nil ? scale : 1
+		if scale == 0 {
+			return defaultScaleLock.withLock { $0 }
+		}
+		return scale > 0 && Int(exactly: (scale * 10).rounded()) != nil ? scale : 1
 	}
 
 	@MainActor
 	static func resolvedDisplayScale(for view: UIView? = nil, explicit: CGFloat? = nil) -> CGFloat {
 		if let explicit, explicit.isFinite, explicit > 0 {
+			recordDefaultDisplayScale(explicit)
 			return explicit
 		}
 		if let view {
 			let traitScale = view.traitCollection.displayScale
 			if traitScale.isFinite, traitScale > 0 {
+				recordDefaultDisplayScale(traitScale)
 				return traitScale
 			}
 			if let screenScale = view.window?.windowScene?.screen.scale, screenScale.isFinite, screenScale > 0 {
+				recordDefaultDisplayScale(screenScale)
 				return screenScale
 			}
 		}
 		let currentScale = UITraitCollection.current.displayScale
 		if currentScale.isFinite, currentScale > 0 {
+			recordDefaultDisplayScale(currentScale)
 			return currentScale
 		}
 		for scene in UIApplication.shared.connectedScenes {
 			if let windowScene = scene as? UIWindowScene {
 				let scale = windowScene.screen.scale
 				if scale.isFinite, scale > 0 {
+					recordDefaultDisplayScale(scale)
 					return scale
 				}
 			}
 		}
-		return 3
+		return defaultScaleLock.withLock { $0 }
 	}
 
 	private struct RequestSpec {
@@ -526,7 +542,7 @@ final class UIKitPrefetchCoordinator {
 		}
 	}
 	private(set) var lookaheadMultiplier = 2
-	private(set) var targetLandingY: CGFloat?
+	var targetLandingY: CGFloat? { targetLandingOffset?.y }
 	private var rampTask: Task<Void, Never>?
 	private var registeredFling = false
 	private var updateLink: UIUpdateLink?
@@ -566,13 +582,23 @@ final class UIKitPrefetchCoordinator {
 		}
 	}
 
+	private var targetLandingOffset: CGPoint?
+	private var isHorizontalLanding = false
+
 	func willEndDragging(_ scroll: UIScrollView, velocity: CGPoint, target: CGPoint) {
 		rampTask?.cancel()
 		rampTask = nil
-		let speed = abs(velocity.y)
-		let distance = abs(target.y - scroll.contentOffset.y)
-		targetLandingY = target.y
-		if speed > 1 && distance > max(1, scroll.bounds.height) {
+		let horizontal = abs(velocity.x) > abs(velocity.y)
+			|| (scroll.contentSize.width > scroll.bounds.width + 1
+				&& scroll.contentSize.height <= scroll.bounds.height + 1)
+		isHorizontalLanding = horizontal
+		targetLandingOffset = target
+		let speed = horizontal ? abs(velocity.x) : abs(velocity.y)
+		let distance = horizontal
+			? abs(target.x - scroll.contentOffset.x)
+			: abs(target.y - scroll.contentOffset.y)
+		let pageSpan = max(1, horizontal ? scroll.bounds.width : scroll.bounds.height)
+		if speed > 1 && distance > pageSpan {
 			lookaheadMultiplier = 0
 			fastScroll = true
 			setFlingActive(true)
@@ -591,7 +617,8 @@ final class UIKitPrefetchCoordinator {
 		updateLink?.isEnabled = false
 		updateLink = nil
 		let wasFlinging = fastScroll || registeredFling
-		targetLandingY = nil
+		targetLandingOffset = nil
+		isHorizontalLanding = false
 		fastScroll = false
 		setFlingActive(false)
 		rampTask?.cancel()
@@ -611,10 +638,33 @@ final class UIKitPrefetchCoordinator {
 
 	func prioritized(_ indexPaths: [IndexPath], in collectionView: UICollectionView) -> [IndexPath] {
 		guard isActive, !fastScroll, lookaheadMultiplier > 0,
-			  let landingY = targetLandingY, indexPaths.count > 1 else { return indexPaths }
-		let viewportMid = landingY + collectionView.bounds.height * 0.5
+			  let landing = targetLandingOffset, indexPaths.count > 1 else { return indexPaths }
+		if isHorizontalLanding {
+			let viewportMid = landing.x + collectionView.bounds.width * 0.5
+			let scored: [(IndexPath, CGFloat)] = indexPaths.map { path in
+				let midX = collectionView.layoutAttributesForItem(at: path)?.frame.midX ?? .greatestFiniteMagnitude
+				return (path, abs(midX - viewportMid))
+			}
+			return scored.sorted { $0.1 < $1.1 }.map(\.0)
+		}
+		let viewportMid = landing.y + collectionView.bounds.height * 0.5
 		let scored: [(IndexPath, CGFloat)] = indexPaths.map { path in
 			let midY = collectionView.layoutAttributesForItem(at: path)?.frame.midY ?? .greatestFiniteMagnitude
+			return (path, abs(midY - viewportMid))
+		}
+		return scored.sorted { $0.1 < $1.1 }.map(\.0)
+	}
+
+	func prioritized(_ indexPaths: [IndexPath], in tableView: UITableView) -> [IndexPath] {
+		guard isActive, !fastScroll, lookaheadMultiplier > 0,
+			  let landing = targetLandingOffset, indexPaths.count > 1 else { return indexPaths }
+		let viewportMid = landing.y + tableView.bounds.height * 0.5
+		let scored: [(IndexPath, CGFloat)] = indexPaths.map { path in
+			guard path.section < tableView.numberOfSections,
+				  path.row < tableView.numberOfRows(inSection: path.section) else {
+				return (path, .greatestFiniteMagnitude)
+			}
+			let midY = tableView.rectForRow(at: path).midY
 			return (path, abs(midY - viewportMid))
 		}
 		return scored.sorted { $0.1 < $1.1 }.map(\.0)
@@ -656,7 +706,7 @@ final class UIKitPrefetchCoordinator {
 	) {
 		guard isActive, !fastScroll, lookaheadMultiplier > 0 else { return }
 		let ordered = prioritized(indexPaths, in: collectionView)
-		prefetch(at: ordered, requestForIndexPath: requestForIndexPath)
+		enqueuePrefetch(at: ordered) { requestForIndexPath($0).map { [$0] } ?? [] }
 	}
 
 	func prefetch(
@@ -666,17 +716,30 @@ final class UIKitPrefetchCoordinator {
 	) {
 		guard isActive, !fastScroll, lookaheadMultiplier > 0 else { return }
 		let ordered = prioritized(indexPaths, in: collectionView)
-		prefetch(at: ordered, requestsForIndexPath: requestsForIndexPath)
+		enqueuePrefetch(at: ordered, requestsForIndexPath: requestsForIndexPath)
 	}
 
 	func prefetch(
 		at indexPaths: [IndexPath],
+		in tableView: UITableView,
 		requestForIndexPath: (IndexPath) -> UIKitCoverPipeline.CoverRequest?
 	) {
-		prefetch(at: indexPaths) { requestForIndexPath($0).map { [$0] } ?? [] }
+		guard isActive, !fastScroll, lookaheadMultiplier > 0 else { return }
+		let ordered = prioritized(indexPaths, in: tableView)
+		enqueuePrefetch(at: ordered) { requestForIndexPath($0).map { [$0] } ?? [] }
 	}
 
 	func prefetch(
+		at indexPaths: [IndexPath],
+		in tableView: UITableView,
+		requestsForIndexPath: (IndexPath) -> [UIKitCoverPipeline.CoverRequest]
+	) {
+		guard isActive, !fastScroll, lookaheadMultiplier > 0 else { return }
+		let ordered = prioritized(indexPaths, in: tableView)
+		enqueuePrefetch(at: ordered, requestsForIndexPath: requestsForIndexPath)
+	}
+
+	private func enqueuePrefetch(
 		at indexPaths: [IndexPath],
 		requestsForIndexPath: (IndexPath) -> [UIKitCoverPipeline.CoverRequest]
 	) {

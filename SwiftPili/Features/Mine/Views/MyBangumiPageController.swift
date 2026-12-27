@@ -1,7 +1,7 @@
 import UIKit
 
 @MainActor
-final class MyBangumiPageController: UIViewController, UIKitCollectionControllable, UICollectionViewDataSource, UICollectionViewDelegate, ZoomTransitionSourceProviding {
+final class MyBangumiPageController: UIViewController, UIKitCollectionControllable, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, ZoomTransitionSourceProviding {
 	private let zoomRegistry = ZoomSourceRegistry<Int>()
 
 	func zoomTransitionSourceView(for token: UUID) -> UIView? {
@@ -22,6 +22,8 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 	private let refresh = UIRefreshControl()
 	private let feedback = UIContentUnavailableView(configuration: UIContentUnavailableConfiguration.loading())
 	private var displayedFooter: MineFeedFooterState = .none
+	private var pendingFooterInvalidation = false
+	private let prefetchCoordinator = UIKitPrefetchCoordinator()
 	private var rows: [MyBangumiViewModel.Item] = []
 	private(set) var loadTask: Task<Void, Never>?
 	private var closed = false
@@ -51,6 +53,7 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 					   withReuseIdentifier: "footer")
 		grid.dataSource = self
 		grid.delegate = self
+		grid.prefetchDataSource = self
 		refresh.addAction(UIAction { [weak self] _ in self?.reload(force: true) }, for: .valueChanged)
 		grid.refreshControl = refresh
 		for child in [categories, filters, grid, feedback] {
@@ -128,16 +131,21 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
 		bottomInset = environment.bottomSafeAreaInset
+		prefetchCoordinator.sceneID = environment.sceneID
+		prefetchCoordinator.isActive = environment.isActive && environment.isTabSelected
 		grid.scrollsToTop = environment.isActive && environment.isTabSelected
 		viewIfLoaded?.setNeedsLayout()
 	}
 
 	func tearDown() {
 		closed = true
+		pendingFooterInvalidation = false
+		prefetchCoordinator.isActive = false
 		loadTask?.cancel()
 		loadTask = nil
 		model.onChange = nil
 		refresh.endRefreshing()
+		grid.prefetchDataSource = nil
 		grid.delegate = nil
 		grid.dataSource = nil
 	}
@@ -205,7 +213,12 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 		let state = next.isEmpty ? MineFeedFooterState.none : footerState
 		if displayedFooter != state {
 			displayedFooter = state
-			grid.collectionViewLayout.invalidateLayout()
+			if grid.isDragging || grid.isDecelerating {
+				pendingFooterInvalidation = true
+			} else {
+				pendingFooterInvalidation = false
+				UIView.performWithoutAnimation { grid.collectionViewLayout.invalidateLayout() }
+			}
 			for footer in grid.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionFooter) {
 				(footer as? MineFeedFooterView)?.configure(state: state) { [weak self] in self?.retry() }
 			}
@@ -239,6 +252,63 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 		if let error = model.error { return .error(message: error, retryTitle: String(localized: "Retry")) }
 		if model.hasMore && !model.isLoading { return .more(title: String(localized: "Load More")) }
 		return .none
+	}
+
+	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		prefetchCoordinator.beginDragging(scrollView)
+	}
+
+	func scrollViewWillEndDragging(
+		_ scrollView: UIScrollView,
+		withVelocity velocity: CGPoint,
+		targetContentOffset: UnsafeMutablePointer<CGPoint>
+	) {
+		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
+	}
+
+	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+		if !decelerate {
+			prefetchCoordinator.endScrolling()
+			flushPendingFooterInvalidation()
+		}
+	}
+
+	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+		flushPendingFooterInvalidation()
+	}
+
+	private func flushPendingFooterInvalidation() {
+		guard pendingFooterInvalidation, !grid.isDragging, !grid.isDecelerating else { return }
+		pendingFooterInvalidation = false
+		UIView.performWithoutAnimation { grid.collectionViewLayout.invalidateLayout() }
+	}
+
+	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: view)
+		let contentWidth = max(1, grid.bounds.width - AppSpacing.inset * 2)
+		let cols = FeedColumnPolicy.posterColumns(
+			width: contentWidth,
+			divided: view.activeVerticalDivision != nil,
+			accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+		)
+		let colWidth = max(1, (contentWidth - AppSpacing.column * CGFloat(max(0, cols - 1))) / CGFloat(max(1, cols)))
+		let box = CGSize(width: colWidth, height: max(1, (colWidth * 4 / 3).rounded()))
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
+			guard let self, rows.indices.contains(indexPath.item),
+				  let cover = rows[indexPath.item].cover?.httpsURL, !cover.isEmpty else { return nil }
+			return UIKitCoverPipeline.request(
+				urlString: cover,
+				drawnBox: box,
+				displayMode: .fill,
+				requestsServerCrop: true,
+				scale: scale
+			)
+		}
+	}
+
+	func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+		prefetchCoordinator.cancelPrefetching(at: indexPaths)
 	}
 
 	func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String,

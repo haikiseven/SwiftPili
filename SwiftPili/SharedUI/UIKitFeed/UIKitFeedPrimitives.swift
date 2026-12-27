@@ -138,6 +138,10 @@ final class UIKitCoverBoxView: UIView {
 	private var hasConfiguredStyle = false
 	private var appliedCornerRadius: CGFloat = -1
 	private var activeRequest: UIKitCoverPipeline.CoverRequest?
+	private var appliedMaskedCorners: CACornerMask = [
+		.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner,
+	]
+	var cornerRadius: CGFloat { appliedCornerRadius }
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -149,12 +153,12 @@ final class UIKitCoverBoxView: UIView {
 	}
 
 	private func setup() {
-		layer.cornerCurve = .continuous
-		clipsToBounds = true
-		backgroundColor = .secondarySystemBackground
+		clipsToBounds = false
+		backgroundColor = .clear
 
 		imageView.translatesAutoresizingMaskIntoConstraints = false
 		imageView.backgroundColor = .secondarySystemBackground
+		imageView.layer.cornerCurve = .continuous
 		imageView.clipsToBounds = true
 		addSubview(imageView)
 		NSLayoutConstraint.activate([
@@ -175,6 +179,8 @@ final class UIKitCoverBoxView: UIView {
 		let gradient = CAGradientLayer()
 		gradient.startPoint = CGPoint(x: 0.5, y: 0.0)
 		gradient.endPoint = CGPoint(x: 0.5, y: 1.0)
+		gradient.cornerCurve = .continuous
+		gradient.masksToBounds = true
 		layer.insertSublayer(gradient, above: imageView.layer)
 		scrimLayer = gradient
 		return gradient
@@ -182,18 +188,24 @@ final class UIKitCoverBoxView: UIView {
 
 	func configureStyle(
 		cornerRadius: CGFloat,
+		maskedCorners: CACornerMask = [
+			.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner,
+		],
 		scrim: ScrimStyle,
 		showsBorder: Bool
 	) {
 		if hasConfiguredStyle,
 		   abs(appliedCornerRadius - cornerRadius) < 0.01,
+		   appliedMaskedCorners == maskedCorners,
 		   scrimStyle == scrim,
 		   showsHairlineBorder == showsBorder {
 			return
 		}
 		hasConfiguredStyle = true
 		appliedCornerRadius = cornerRadius
-		layer.cornerRadius = cornerRadius
+		appliedMaskedCorners = maskedCorners
+		imageView.layer.cornerRadius = cornerRadius
+		imageView.layer.maskedCorners = maskedCorners
 		scrimStyle = scrim
 		showsHairlineBorder = showsBorder
 		applyHairlineBorder()
@@ -204,6 +216,8 @@ final class UIKitCoverBoxView: UIView {
 		case .cardBottom:
 			let gradient = ensureScrimLayer()
 			gradient.isHidden = false
+			gradient.cornerRadius = cornerRadius
+			gradient.maskedCorners = maskedCorners.intersection([.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
 			gradient.colors = [
 				UIColor.clear.cgColor,
 				UIColor.black.withAlphaComponent(0.14).cgColor,
@@ -213,6 +227,8 @@ final class UIKitCoverBoxView: UIView {
 		case .heroOverlay:
 			let gradient = ensureScrimLayer()
 			gradient.isHidden = false
+			gradient.cornerRadius = cornerRadius
+			gradient.maskedCorners = maskedCorners
 			gradient.colors = [
 				UIColor.clear.cgColor,
 				UIColor.black.withAlphaComponent(0.08).cgColor,
@@ -262,14 +278,14 @@ final class UIKitCoverBoxView: UIView {
 
 	private func applyHairlineBorder() {
 		if showsHairlineBorder && traitCollection.accessibilityContrast == .high {
-			layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
-			layer.borderColor = UIColor.label
+			imageView.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
+			imageView.layer.borderColor = UIColor.label
 				.withAlphaComponent(0.35)
 				.resolvedColor(with: traitCollection)
 				.cgColor
 		} else {
-			layer.borderWidth = 0
-			layer.borderColor = nil
+			imageView.layer.borderWidth = 0
+			imageView.layer.borderColor = nil
 		}
 	}
 }

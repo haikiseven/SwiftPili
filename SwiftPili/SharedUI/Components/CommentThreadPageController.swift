@@ -387,18 +387,17 @@ struct CommentThreadContent {
 		let listID = editor.listIdentity(for: listReceipt)
 		let fingerprint = AnyHashableSendable(ThreadRowFingerprint(
 			composer: composer.context, upMid: upMid, canReply: AuthManager.shared.isLoggedIn && !thread.commentsClosed,
-			listID: listID
+			listID: listID, filterRevision: LocalContentFilterStore.shared.revision
 		))
 		let headerItems = threadHeaderItems(composer: composer, fingerprint: fingerprint)
 		let visibleReplies = CommentDisplayPipeline.visibleComments(from: thread.replies, upMid: upMid)
-		let replyItems = visibleReplies.map { reply in
-			UIKitCommentFeedItem(
-				comment: reply,
-				extraFingerprint: fingerprint,
-				prefetchAvatarPointSize: 30,
-				nativeRow: { replyRow(reply, composer: composer, receipt: listReceipt) }
-			)
-		}
+		let replyRows = UIKitCommentFeedConfiguration.Rows(
+			series: listID,
+			comments: visibleReplies,
+			extra: fingerprint,
+			prefetchAvatarPointSize: 30,
+			makeRow: { reply in replyRow(reply, composer: composer, receipt: listReceipt) }
+		)
 		let showsInitialSkeletons = !thread.commentsClosed
 			&& thread.replies.isEmpty
 			&& (thread.isLoading || (!thread.loadFeedback.hasLoaded && thread.loadFeedback.failure == nil))
@@ -411,7 +410,7 @@ struct CommentThreadContent {
 
 		return UIKitCommentFeedConfiguration(
 			headerItems: headerItems,
-			items: replyItems,
+			rows: replyRows,
 			nativeFooter: nativeFooter,
 			footerFingerprint: showsFooter ? AnyHashableSendable(ThreadFooterFingerprint(
 				listID: listID,
@@ -607,6 +606,7 @@ private struct ThreadRowFingerprint: Hashable, Sendable {
 	let upMid: Int?
 	let canReply: Bool
 	let listID: UUID
+	let filterRevision: UInt64
 }
 
 private struct ThreadSubheaderFingerprint: Hashable, Sendable {

@@ -432,8 +432,8 @@ final class MessageSidebarTableViewController: MessageTablePageController,
 	// MARK: - UITableViewDataSourcePrefetching
 
 	func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
-		let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: view)
+		prefetchCoordinator.prefetch(at: indexPaths, in: tableView) { [weak self] indexPath in
 			guard let self, indexPath.section == 1, indexPath.row >= 1 else { return nil }
 			let sessionIndex = indexPath.row - 1
 			guard sessionIndex < self.sessions.count,
@@ -719,20 +719,34 @@ final class MessageNotificationTableViewController: MessageTablePageController,
 		let changed = feedback != nextFeedback
 		feedback = nextFeedback
 		if items != next {
-			let wasEmpty = items.isEmpty
-			if items.count != next.count || items.last?.id != next.last?.id {
+			let old = items
+			let wasEmpty = old.isEmpty
+			if old.count != next.count || old.last?.id != next.last?.id {
 				lastPaginatedKey = nil
 			}
-			items = next
-			prefetchCoordinator.cancelAll()
-			if wasEmpty && !items.isEmpty && tableView.window != nil && !UIAccessibility.isReduceMotionEnabled {
-				let transition = CATransition()
-				transition.type = .fade
-				transition.duration = 0.2
-				transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
-				tableView.layer.add(transition, forKey: "messageNotifFade")
+			let isTailAppend = !wasEmpty
+				&& next.count > old.count
+				&& next.prefix(old.count).elementsEqual(old)
+			if isTailAppend, tableView.window != nil, tableView.numberOfRows(inSection: 0) == old.count {
+				let inserted = (old.count..<next.count).map { IndexPath(row: $0, section: 0) }
+				UIView.performWithoutAnimation {
+					tableView.performBatchUpdates {
+						self.items = next
+						self.tableView.insertRows(at: inserted, with: .none)
+					}
+				}
+			} else {
+				items = next
+				prefetchCoordinator.cancelAll()
+				if wasEmpty && !items.isEmpty && tableView.window != nil && !UIAccessibility.isReduceMotionEnabled {
+					let transition = CATransition()
+					transition.type = .fade
+					transition.duration = 0.2
+					transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+					tableView.layer.add(transition, forKey: "messageNotifFade")
+				}
+				UIView.performWithoutAnimation { tableView.reloadData() }
 			}
-			UIView.performWithoutAnimation { tableView.reloadData() }
 			if pendingReadingAnchor != nil { view.setNeedsLayout() }
 		}
 		if changed {
@@ -774,8 +788,8 @@ final class MessageNotificationTableViewController: MessageTablePageController,
 	// MARK: - UITableViewDataSourcePrefetching
 
 	func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
-		let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: view)
+		prefetchCoordinator.prefetch(at: indexPaths, in: tableView) { [weak self] indexPath in
 			guard let self, indexPath.row >= 0, indexPath.row < self.items.count else { return nil }
 			let item = self.items[indexPath.row]
 			guard item.hasAvatarSlot, let avatarURL = item.avatarURL, !avatarURL.isEmpty else { return nil }

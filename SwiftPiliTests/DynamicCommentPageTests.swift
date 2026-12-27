@@ -61,7 +61,7 @@ struct DynamicCommentPageTests {
 		await session.start()?.value
 		render()
 		#expect(session.closed && nav.topViewController === page)
-		#expect(page.dock == nil && page.feed.config.items.isEmpty)
+		#expect(page.dock == nil && page.feed.orderedItemIDs.isEmpty)
 	}
 
 	@Test func nativeRowOpensHighlightedReplyAndRejectsEventsAfterRefresh() async throws {
@@ -78,8 +78,7 @@ struct DynamicCommentPageTests {
 		let page = try #require(root.make() as? DynamicCommentPageController)
 		defer { page.tearDown() }
 		root.update(page, .init())
-		let item = try #require(page.feed.config.items.first)
-		guard case .row(let make) = item.content else { Issue.record("Expected native row"); return }
+		let (_, make) = try reviewedRow(page.feed)
 		let row = make()
 		#expect(row.upMid == 8888)
 		row.onAvatarTap?(8888)
@@ -137,9 +136,8 @@ struct DynamicCommentPageTests {
 		render("old")
 		let page = try #require(nav.topViewController as? DynamicCommentPageController)
 		await session.start()?.value
-		for _ in 0..<100 where page.feed.config.items.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-		let item = try #require(page.feed.config.items.first)
-		guard case .row(let make) = item.content else { Issue.record("Expected native row"); return }
+		for _ in 0..<100 where page.feed.orderedItemIDs.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+		let (_, make) = try reviewedRow(page.feed)
 		let row = make()
 		render("current")
 		row.onAvatarTap?(8888)

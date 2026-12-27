@@ -145,7 +145,6 @@ final class UIKitDynamicAuthorRowView: UIView {
 		isDetail: Bool = false,
 		followState: FollowState? = nil
 	) {
-		let traits = traitCollection
 		if isDetailPresentation != isDetail {
 			isDetailPresentation = isDetail
 			lastStyledTraitKey = nil
@@ -166,7 +165,7 @@ final class UIKitDynamicAuthorRowView: UIView {
 		avatarView.isHidden = author.face == nil
 		if let face = author.face {
 			let request = UIKitCoverPipeline.avatarRequest(
-				urlString: face, pointSize: avatarSize, scale: traits.displayScale
+				urlString: face, pointSize: avatarSize, scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 			)
 			UIKitCoverPipeline.apply(
 				to: avatarView,

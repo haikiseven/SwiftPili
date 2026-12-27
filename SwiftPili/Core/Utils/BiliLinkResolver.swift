@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum BiliLinkTarget: Equatable, Sendable {
 	case video(VideoID)
@@ -112,22 +113,27 @@ enum BiliLinkScanner {
 
 	private static func scanHints(in text: String) -> ScanHints {
 		var hints = ScanHints()
-		let bytes = Array(text.utf8)
-		let count = bytes.count
-		var i = 0
-		while i < count {
-			let b = bytes[i]
-			if b == 0x3A, i + 2 < count, bytes[i + 1] == 0x2F, bytes[i + 2] == 0x2F { // "://"
-				hints.hasURL = true
-			} else if (b == 0x42 || b == 0x62), i + 1 < count, (bytes[i + 1] == 0x56 || bytes[i + 1] == 0x76) { // BV/bv
+		let utf8 = text.utf8
+		var idx = utf8.startIndex
+		let end = utf8.endIndex
+		while idx < end {
+			let b = utf8[idx]
+			let next = utf8.index(after: idx)
+			if b == 0x3A, next < end {
+				let next2 = utf8.index(after: next)
+				if next2 < end, utf8[next] == 0x2F, utf8[next2] == 0x2F { // "://"
+					hints.hasURL = true
+				}
+			} else if (b == 0x42 || b == 0x62), next < end, (utf8[next] == 0x56 || utf8[next] == 0x76) { // BV/bv
 				hints.hasBV = true
-			} else if (b == 0x41 || b == 0x61), i + 2 < count,
-					  (bytes[i + 1] == 0x56 || bytes[i + 1] == 0x76),
-					  bytes[i + 2] >= 0x30, bytes[i + 2] <= 0x39 { // av + digit
-				hints.hasAV = true
+			} else if (b == 0x41 || b == 0x61), next < end, (utf8[next] == 0x56 || utf8[next] == 0x76) {
+				let next2 = utf8.index(after: next)
+				if next2 < end, utf8[next2] >= 0x30, utf8[next2] <= 0x39 { // av + digit
+					hints.hasAV = true
+				}
 			}
 			if hints.hasURL && hints.hasBV && hints.hasAV { break }
-			i += 1
+			idx = next
 		}
 		return hints
 	}
@@ -191,16 +197,47 @@ enum BiliLinkScanner {
 }
 
 enum BiliLinkResolver {
+	private struct ResolutionCache: Sendable {
+		var current: [String: BiliLinkResolution] = [:]
+		var previous: [String: BiliLinkResolution] = [:]
+	}
+
+	private static let resolutionCache = OSAllocatedUnfairLock(initialState: ResolutionCache())
+
 	static func resolve(text: String) -> BiliLinkResolution {
-		guard let match = BiliLinkScanner.firstMatch(in: text) else { return .none }
-		switch match {
-		case .bvid(let value):
-			return .resolved(.video(.bvid(value)), sanitized: nil)
-		case .aid(let value):
-			return .resolved(.video(.aid(value)), sanitized: nil)
-		case .url(let url):
-			return resolve(url: url)
+		if text.count <= 512, let cached = resolutionCache.withLock({ state -> BiliLinkResolution? in
+			if let hit = state.current[text] { return hit }
+			if let hit = state.previous[text] {
+				state.current[text] = hit
+				return hit
+			}
+			return nil
+		}) {
+			return cached
 		}
+		let result: BiliLinkResolution
+		if let match = BiliLinkScanner.firstMatch(in: text) {
+			switch match {
+			case .bvid(let value):
+				result = .resolved(.video(.bvid(value)), sanitized: nil)
+			case .aid(let value):
+				result = .resolved(.video(.aid(value)), sanitized: nil)
+			case .url(let url):
+				result = resolve(url: url)
+			}
+		} else {
+			result = .none
+		}
+		if text.count <= 512 {
+			resolutionCache.withLock { state in
+				if state.current.count >= 512 {
+					state.previous = state.current
+					state.current.removeAll(keepingCapacity: true)
+				}
+				state.current[text] = result
+			}
+		}
+		return result
 	}
 
 	static func resolve(url: URL) -> BiliLinkResolution {

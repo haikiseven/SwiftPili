@@ -745,7 +745,7 @@ final class DynamicsFollowingRailView: UIView,
 		guard indexPath.item >= 0, indexPath.item < items.count,
 			  case .person(_, _, let face, _, _) = items[indexPath.item],
 			  !face.isEmpty else { return nil }
-		let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		return UIKitCoverPipeline.avatarRequest(
 			urlString: face.httpsURL,
 			pointSize: 44,
@@ -753,8 +753,28 @@ final class DynamicsFollowingRailView: UIView,
 		)
 	}
 
+	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		prefetchCoordinator.beginDragging(scrollView)
+	}
+
+	func scrollViewWillEndDragging(
+		_ scrollView: UIScrollView,
+		withVelocity velocity: CGPoint,
+		targetContentOffset: UnsafeMutablePointer<CGPoint>
+	) {
+		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
+	}
+
+	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+		if !decelerate { prefetchCoordinator.endScrolling() }
+	}
+
+	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+	}
+
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			self?.avatarRequest(for: indexPath)
 		}
 	}
@@ -1038,7 +1058,7 @@ private final class DynamicsFollowingPersonCell: UICollectionViewCell {
 		nameLabel.textColor = isSelected ? accent : .secondaryLabel
 		nameLabel.text = name
 
-		let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		let request = UIKitCoverPipeline.avatarRequest(
 			urlString: face.isEmpty ? nil : face.httpsURL,
 			pointSize: 44,

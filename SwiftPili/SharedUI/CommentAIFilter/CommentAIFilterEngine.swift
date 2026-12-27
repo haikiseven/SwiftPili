@@ -6,8 +6,8 @@ import Observation
 final class CommentAIFilterEngine {
 	static let shared = CommentAIFilterEngine()
 
-	private static let maxCacheEntries = 400
-	private static let maxAvatarCacheEntries = 500
+	private static let maxCacheEntries = 2000
+	private static let maxAvatarCacheEntries = 600
 
 	private(set) var refinementVersion: Int = 0
 	private var scoreCacheRevision: Int = 0
@@ -33,8 +33,24 @@ final class CommentAIFilterEngine {
 		return revision
 	}
 
+	@ObservationIgnored private var pendingPublishedRpids: Set<Int> = []
+
 	private func publishRefinement(for rpid: Int) {
+		if interactionDeferCount > 0 {
+			pendingPublishedRpids.insert(rpid)
+			return
+		}
 		replyRevisions[rpid]?.revision?.value &+= 1
+		refinementVersion &+= 1
+	}
+
+	private func flushPendingRefinements() {
+		guard !pendingPublishedRpids.isEmpty else { return }
+		let batch = pendingPublishedRpids
+		pendingPublishedRpids.removeAll(keepingCapacity: true)
+		for rpid in batch {
+			replyRevisions[rpid]?.revision?.value &+= 1
+		}
 		refinementVersion &+= 1
 	}
 
@@ -196,7 +212,9 @@ final class CommentAIFilterEngine {
 	func endInteractionDeferral() {
 		guard interactionDeferCount > 0 else { return }
 		interactionDeferCount -= 1
-		guard interactionDeferCount == 0, !deferredRefinements.isEmpty else { return }
+		guard interactionDeferCount == 0 else { return }
+		flushPendingRefinements()
+		guard !deferredRefinements.isEmpty else { return }
 		drainTask = Task { @MainActor [weak self] in
 			guard let self else { return }
 			while !Task.isCancelled, interactionDeferCount == 0, !deferredRefinements.isEmpty {
@@ -248,6 +266,7 @@ final class CommentAIFilterEngine {
 		drainTask?.cancel()
 		drainTask = nil
 		deferredRefinements.removeAll()
+		pendingPublishedRpids.removeAll()
 		cancelModelRefinements()
 		for task in inFlightAvatarTasks.values {
 			task.cancel()

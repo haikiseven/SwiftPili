@@ -102,7 +102,7 @@ final class UIKitLiveGridCell: UICollectionViewCell, ZoomCoverCellProviding {
 			sources: .singleUnclassified(model.coverURL),
 			drawnBox: coverSize,
 			presentation: model.coverPresentation,
-			scale: traitCollection.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		coverBox.setCover(request: request)
 		coverBox.imageView.alpha = LiveRoomStatusPolicy.shouldDimListCard(liveStatus: model.liveStatus) ? 0.55 : 1.0
@@ -258,7 +258,7 @@ class UIKitPosterCardCell: UICollectionViewCell, ZoomCoverCellProviding {
 			drawnBox: CGSize(width: safeWidth, height: coverHeight),
 			displayMode: model.displayMode,
 			requestsServerCrop: model.requestsServerCrop,
-			scale: traitCollection.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		coverBox.setCover(request: request)
 

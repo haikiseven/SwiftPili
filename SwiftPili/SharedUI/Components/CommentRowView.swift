@@ -2214,8 +2214,16 @@ private final class NativeCommentMessage: UIView {
 	private var measuredWidth: CGFloat = 0
 	private var renderedAccent: UIColor?
 	private var renderedAttributed: NSAttributedString?
+	private var lastCacheKey: AttributedCacheKey?
 	private var hasLinks = false
-	private var emoteAttachments: [String: NSTextAttachment] = [:]
+	private struct EmoteSpec {
+		var image: UIImage?
+		let bounds: CGRect
+		let accessibilityLabel: String
+	}
+
+	private var emoteSpecs: [String: EmoteSpec] = [:]
+	private var emoteAttachments: [String: [NSTextAttachment]] = [:]
 	private var hasPendingEmotes = false
 	private var load: Task<Void, Never>?
 	private var open: ((URL) -> Void)?
@@ -2300,6 +2308,7 @@ private final class NativeCommentMessage: UIView {
 		guard comment != nil || load != nil || open != nil || tap != nil else { return }
 		load?.cancel()
 		load = nil
+		emoteSpecs.removeAll(keepingCapacity: true)
 		emoteAttachments.removeAll(keepingCapacity: true)
 		hasPendingEmotes = false
 		comment = nil
@@ -2308,6 +2317,7 @@ private final class NativeCommentMessage: UIView {
 		bodyOverride = nil
 		expanded = false
 		renderedAttributed = nil
+		lastCacheKey = nil
 		hasLinks = false
 		open = nil
 		tap = nil
@@ -2403,6 +2413,7 @@ private final class NativeCommentMessage: UIView {
 			accentRGB: accentKey(accent),
 			isDark: traitCollection.userInterfaceStyle == .dark
 		)
+		lastCacheKey = cacheKey
 
 		if !hasPendingEmotes, let entry = Self.messageCache[cacheKey] {
 			Self.touch(entry)
@@ -2449,8 +2460,9 @@ private final class NativeCommentMessage: UIView {
 			links.merge(timestamps) { explicit, _ in explicit }
 		}
 		var foundLink = false
+		emoteAttachments.removeAll(keepingCapacity: true)
 		if links.isEmpty {
-			if emoteAttachments.isEmpty {
+			if emoteSpecs.isEmpty {
 				result.append(NSAttributedString(string: body, attributes: base))
 			} else {
 				appendEmotes(in: body, attrs: base, to: result)
@@ -2466,7 +2478,7 @@ private final class NativeCommentMessage: UIView {
 						attrs[.font] = UIFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .medium)
 					}
 					result.append(NSAttributedString(string: run.text, attributes: attrs))
-				} else if emoteAttachments.isEmpty {
+				} else if emoteSpecs.isEmpty {
 					result.append(NSAttributedString(string: run.text, attributes: attrs))
 				} else {
 					appendEmotes(in: run.text, attrs: attrs, to: result)
@@ -2480,7 +2492,7 @@ private final class NativeCommentMessage: UIView {
 		hasLinks = foundLink
 		if !hasPendingEmotes {
 			Self.store(
-				CachedMessage(layoutID: layoutID, attributed: result, hasLinks: foundLink, emoteCount: emoteAttachments.count),
+				CachedMessage(layoutID: layoutID, attributed: result, hasLinks: foundLink, emoteCount: emoteSpecs.count),
 				for: cacheKey
 			)
 		}
@@ -2492,8 +2504,14 @@ private final class NativeCommentMessage: UIView {
 		var fragments: [Substring] = []
 		var tail = text[...]
 		while let start = tail.firstIndex(of: "["), let end = tail[start...].firstIndex(of: "]") {
-			if start > tail.startIndex { fragments.append(tail[..<start]) }
-			fragments.append(tail[start...end])
+			let afterStart = tail.index(after: start)
+			if let nested = tail[afterStart..<end].lastIndex(of: "[") {
+				fragments.append(tail[..<nested])
+				fragments.append(tail[nested...end])
+			} else {
+				if start > tail.startIndex { fragments.append(tail[..<start]) }
+				fragments.append(tail[start...end])
+			}
 			tail = tail[tail.index(after: end)...]
 		}
 		if !tail.isEmpty { fragments.append(tail) }
@@ -2503,7 +2521,14 @@ private final class NativeCommentMessage: UIView {
 	private func appendEmotes(in text: String, attrs: [NSAttributedString.Key: Any], to result: NSMutableAttributedString) {
 		for fragment in fragments(in: text) {
 			let token = String(fragment)
-			if let attachment = emoteAttachments[token] {
+			if let spec = emoteSpecs[token] {
+				// Each adjacent U+FFFC needs its own NSTextAttachment instance, or NSAttributedString
+				// merges equal references into one run and UILabel collapses repeated emotes into one.
+				let attachment = NSTextAttachment()
+				attachment.bounds = spec.bounds
+				attachment.accessibilityLabel = spec.accessibilityLabel
+				attachment.image = spec.image
+				emoteAttachments[token, default: []].append(attachment)
 				let string = NSMutableAttributedString(attachment: attachment)
 				string.addAttributes(attrs, range: NSRange(location: 0, length: string.length))
 				result.append(string)
@@ -2513,9 +2538,25 @@ private final class NativeCommentMessage: UIView {
 		}
 	}
 
+	private static var placeholderEmoteImage: UIImage?
+	private static var placeholderEmoteHeight: CGFloat = 0
+
+	private static func placeholderEmote(height: CGFloat) -> UIImage? {
+		let key = (height * 10).rounded()
+		if let cached = placeholderEmoteImage, abs(placeholderEmoteHeight - key) < 0.5 {
+			return cached
+		}
+		let img = CommentSymbolCache.image("face.smiling", pointSize: height * 0.78, weight: .regular)?
+			.withRenderingMode(.alwaysTemplate)
+		placeholderEmoteImage = img
+		placeholderEmoteHeight = key
+		return img
+	}
+
 	private func prepareEmotes() {
 		load?.cancel()
 		load = nil
+		emoteSpecs.removeAll(keepingCapacity: true)
 		emoteAttachments.removeAll(keepingCapacity: true)
 		hasPendingEmotes = false
 		guard let content = comment?.content, !content.emoteURLs.isEmpty else { return }
@@ -2524,18 +2565,19 @@ private final class NativeCommentMessage: UIView {
 		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		var missing: [String: String] = [:]
 		let body = body
+		let bounds = CGRect(x: 0, y: font.emoteBaselineOffset, width: height, height: height)
 		for (token, url) in content.emoteURLs where body.contains(token) {
-			let attachment = NSTextAttachment()
-			attachment.bounds = CGRect(x: 0, y: font.emoteBaselineOffset, width: height, height: height)
-			attachment.accessibilityLabel = content.emote?[token]?.meta?.alias ?? token
-			if let image = EmoteImageLoader.shared.residentImage(for: url, height: height, source: .original) {
-				attachment.image = image.fittedInCommentEmoteBox(side: height)
+			let label = content.emote?[token]?.meta?.alias ?? token
+			let image: UIImage?
+			if let cached = EmoteImageLoader.shared.residentImage(
+				for: url, height: height, source: .original, squareBox: true
+			) {
+				image = cached
 			} else {
-				attachment.image = CommentSymbolCache.image("face.smiling", pointSize: height * 0.78, weight: .regular)?
-					.withTintColor(.tertiaryLabel, renderingMode: .alwaysOriginal)
+				image = Self.placeholderEmote(height: height)
 				missing[token] = url
 			}
-			emoteAttachments[token] = attachment
+			emoteSpecs[token] = EmoteSpec(image: image, bounds: bounds, accessibilityLabel: label)
 		}
 		guard !missing.isEmpty else { return }
 		hasPendingEmotes = true
@@ -2543,7 +2585,12 @@ private final class NativeCommentMessage: UIView {
 			let loaded = await withTaskGroup(of: (String, UIImage?).self, returning: [String: UIImage].self) { group in
 				for (token, url) in missing {
 					group.addTask {
-						(token, await EmoteImageLoader.shared.image(for: url, height: height, scale: scale, source: .original))
+						(
+							token,
+							await EmoteImageLoader.shared.image(
+								for: url, height: height, scale: scale, source: .original, squareBox: true
+							)
+						)
 					}
 				}
 				var loaded: [String: UIImage] = [:]
@@ -2553,12 +2600,26 @@ private final class NativeCommentMessage: UIView {
 			guard !Task.isCancelled, let self else { return }
 			var changed = false
 			for (token, image) in loaded {
-				guard let attachment = self.emoteAttachments[token] else { continue }
-				attachment.image = image.fittedInCommentEmoteBox(side: height)
+				self.emoteSpecs[token]?.image = image
+				guard let attachments = self.emoteAttachments[token], !attachments.isEmpty else { continue }
+				for attachment in attachments {
+					attachment.image = image
+				}
 				changed = true
 			}
 			self.hasPendingEmotes = false
 			if changed, let current = self.renderedAttributed {
+				if let cacheKey = self.lastCacheKey {
+					Self.store(
+						CachedMessage(
+							layoutID: self.layoutID,
+							attributed: current,
+							hasLinks: self.hasLinks,
+							emoteCount: self.emoteSpecs.count
+						),
+						for: cacheKey
+					)
+				}
 				self.label.attributedText = current
 				self.label.setNeedsDisplay()
 			}
@@ -2735,13 +2796,22 @@ private final class CommentJumpCardButton: UIControl {
 @MainActor
 protocol CommentRowRelayoutHost: AnyObject {
 	func reconfigureCommentCells(at indexPaths: [IndexPath])
+	func invalidateCommentHeights(at indexPaths: [IndexPath])
+}
+
+extension CommentRowRelayoutHost {
+	func invalidateCommentHeights(at indexPaths: [IndexPath]) {
+		reconfigureCommentCells(at: indexPaths)
+	}
 }
 
 // Link titles, polls and moderation results can change several rows in one run loop.
-// The collection layout only needs to reconcile their fitted heights once.
+// The collection layout only needs to reconcile their fitted heights once, and never
+// interrupts active dragging or deceleration.
 @MainActor
 enum CommentRowRelayout {
 	private static let pending = NSHashTable<UICollectionView>.weakObjects()
+	private static let deferred = NSHashTable<UICollectionView>.weakObjects()
 	private static let pendingCells = NSMapTable<UICollectionView, NSHashTable<UICollectionViewCell>>.weakToStrongObjects()
 
 	static func schedule(_ list: UICollectionView, cell: UICollectionViewCell? = nil) {
@@ -2753,22 +2823,40 @@ enum CommentRowRelayout {
 			}()
 			set.add(cell)
 		}
+		if list.isDragging || list.isDecelerating {
+			deferred.add(list)
+			return
+		}
 		guard !pending.contains(list) else { return }
 		pending.add(list)
 		scheduleMainRunloopTurn { [weak list] in
 			guard let list else { return }
 			pending.remove(list)
-			let cells = pendingCells.object(forKey: list)?.allObjects ?? []
-			pendingCells.removeObject(forKey: list)
-			guard list.window != nil, list.dataSource != nil else { return }
-			let indexPaths = cells.compactMap { list.indexPath(for: $0) }
-			if !indexPaths.isEmpty, let host = list.delegate as? CommentRowRelayoutHost {
-				host.reconfigureCommentCells(at: indexPaths)
-			} else {
-				UIView.performWithoutAnimation {
-					list.performBatchUpdates(nil)
-					list.layoutIfNeeded()
-				}
+			if list.isDragging || list.isDecelerating {
+				deferred.add(list)
+				return
+			}
+			performFlush(list)
+		}
+	}
+
+	static func flushIfNeeded(_ list: UICollectionView) {
+		guard deferred.contains(list), !list.isDragging, !list.isDecelerating else { return }
+		deferred.remove(list)
+		performFlush(list)
+	}
+
+	private static func performFlush(_ list: UICollectionView) {
+		let cells = pendingCells.object(forKey: list)?.allObjects ?? []
+		pendingCells.removeObject(forKey: list)
+		guard list.window != nil, list.dataSource != nil else { return }
+		let indexPaths = cells.compactMap { list.indexPath(for: $0) }
+		if !indexPaths.isEmpty, let host = list.delegate as? CommentRowRelayoutHost {
+			host.invalidateCommentHeights(at: indexPaths)
+		} else {
+			UIView.performWithoutAnimation {
+				list.performBatchUpdates(nil)
+				list.layoutIfNeeded()
 			}
 		}
 	}

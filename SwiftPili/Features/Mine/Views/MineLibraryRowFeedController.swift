@@ -111,7 +111,7 @@ extension MineLibraryCardItem {
 	func configureSelection(on cell: UIKitRowVideoCell) {
 		cell.accessibilityTraits = .button
 		guard let selectionMark else {
-			cell.accessories = []
+			if !cell.accessories.isEmpty { cell.accessories = [] }
 			return
 		}
 		let icon = UIImageView(image: UIImage(systemName: selectionMark ? "checkmark.circle.fill" : "circle"))

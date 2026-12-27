@@ -21,7 +21,9 @@ struct SharedNativeComponentTests {
 		try await cache.storeToDisk(bytes, forKey: url.cacheKey, processorIdentifier: processor)
 		defer { cache.removeImage(forKey: url.cacheKey, processorIdentifier: processor, completionHandler: nil) }
 		let path = IndexPath(item: 0, section: 0)
-		owner.prefetch(at: [path], requestForIndexPath: { _ in request })
+		let list = UICollectionView(frame: CGRect(x: 0, y: 0, width: 320, height: 480),
+									collectionViewLayout: UICollectionViewFlowLayout())
+		owner.prefetch(at: [path], in: list, requestForIndexPath: { _ in request })
 		let visible = UIImageView()
 		let reused = UIImageView()
 		var a: UIKitCoverPipeline.CoverRequest?
@@ -514,5 +516,75 @@ struct SharedNativeComponentTests {
 		]))
 		#expect(controller.collectionView.numberOfItems(inSection: 0) == 2)
 		controller.tearDown()
+	}
+
+	@MainActor @Test func coverBoxAndDrawGridAvoidParentOffscreenClipping() {
+		let cover = UIKitCoverBoxView(frame: CGRect(x: 0, y: 0, width: 160, height: 90))
+		cover.configureStyle(cornerRadius: 10, scrim: .cardBottom, showsBorder: true)
+		cover.layoutIfNeeded()
+		#expect(!cover.clipsToBounds)
+		#expect(cover.layer.cornerRadius == 0)
+		#expect(cover.imageView.clipsToBounds)
+		#expect(cover.imageView.layer.cornerRadius == 10)
+		#expect(cover.cornerRadius == 10)
+
+		let grid = UIKitDynamicDrawGridView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+		let url = URL(string: "https://i0.hdslb.com/bfs/archive/test.jpg")!
+		grid.configure(
+			items: [
+				.init(url: url, pixelSize: CGSize(width: 400, height: 400)),
+				.init(url: url, pixelSize: CGSize(width: 400, height: 400)),
+			],
+			availableWidth: 320
+		)
+		let visibleTiles = grid.subviews.filter { !$0.isHidden }
+		#expect(visibleTiles.count == 2)
+		for tile in visibleTiles {
+			#expect(!tile.clipsToBounds)
+			let imageView = tile.subviews.compactMap { $0 as? UIImageView }.first { $0.clipsToBounds }
+			#expect(imageView != nil)
+			#expect((imageView?.layer.cornerRadius ?? 0) > 0)
+		}
+	}
+
+	@MainActor @Test func coverPipelineNeverDowngradesZeroDisplayScaleTo1x() {
+		UIKitCoverPipeline.recordDefaultDisplayScale(3)
+		#expect(UIKitCoverPipeline.validScale(0) == 3)
+		let req = UIKitCoverPipeline.avatarRequest(
+			urlString: "https://i0.hdslb.com/bfs/face/test.jpg",
+			pointSize: 36,
+			scale: 0
+		)
+		#expect(req.scale == 3)
+		#expect(req.url?.absoluteString.contains("108w_108h") == true)
+	}
+
+	@MainActor @Test func articleBlocksReuseExistingViewsInPlace() throws {
+		let style = ArticleReaderPreferences.shared.snapshot
+		let p1 = ArticleBlock.paragraph(AttributedString("First paragraph"))
+		let p2 = ArticleBlock.paragraph(AttributedString("Second paragraph"))
+		let view = ArticleBlockView.makeNativeView(block: p1, typography: style, openURL: { _ in }, openImage: {})
+		#expect(view is ArticleTextView)
+		#expect(ArticleBlockView.updateNativeView(view, block: p2, typography: style, openURL: { _ in }, openImage: {}))
+		#expect((view as? ArticleTextView)?.attributedText.string == "Second paragraph")
+
+		let pic1 = try #require(ArticlePicture(source: "https://i0.hdslb.com/bfs/article/a.jpg", width: 800, height: 400))
+		let pic2 = try #require(ArticlePicture(source: "https://i0.hdslb.com/bfs/article/b.jpg", width: 400, height: 400))
+		let imgView = ArticleBlockView.makeNativeView(block: .image(pic1), typography: style, openURL: { _ in }, openImage: {})
+		#expect(imgView is NativeArticleImage)
+		#expect(!imgView.clipsToBounds)
+		#expect(ArticleBlockView.updateNativeView(imgView, block: .image(pic2), typography: style, openURL: { _ in }, openImage: {}))
+		let prefetch = try #require(NativeArticleImage.prefetchRequest(for: pic2, width: 320, scale: 3))
+		#expect(prefetch.url != nil && prefetch.scale == 3)
+	}
+
+	@MainActor @Test func liveChatImmersiveAvoidsFullTableLayerMask() {
+		let vc = LiveChatTableViewController(mode: .immersive)
+		vc.view.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+		vc.view.layoutIfNeeded()
+		#expect(vc.view.layer.mask == nil)
+		for sub in vc.view.subviews {
+			#expect(sub.layer.mask == nil)
+		}
 	}
 }

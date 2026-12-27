@@ -292,7 +292,7 @@ struct CommentComposerRegressionTests {
 		let anchors = CommentZoomAnchors()
 		func render(_ width: CGFloat, visible: Bool = true) {
 			page.view.frame = CGRect(x: 0, y: 0, width: width, height: 800)
-			page.apply(.init(session), items: [], composerVisible: visible, environment: .init(), anchors: anchors,
+			page.apply(.init(session), rows: nil, composerVisible: visible, environment: .init(), anchors: anchors,
 					   composer: visible ? configuration(draft) : nil, onClose: {})
 			page.view.layoutIfNeeded()
 		}
@@ -542,17 +542,17 @@ struct CommentComposerRegressionTests {
 		page.update(content, environment: .init())
 		#expect(page.feed.config.headerItems.count == 2 && page.feed.config.skeletonCount == 4)
 		_ = await store.loadMore(in: context)
-		for _ in 0..<100 where page.feed.config.items.count != 4 { try await Task.sleep(for: .milliseconds(5)) }
-		#expect(page.feed.config.items.compactMap { $0.comment?.rpid } == [1, 2, 3, 4])
+		for _ in 0..<100 where (page.feed.config.rows?.comments.count ?? 0) != 4 { try await Task.sleep(for: .milliseconds(5)) }
+		#expect(page.feed.config.rows?.comments.map(\.rpid) == [1, 2, 3, 4])
 		let oldRefresh = try #require(page.feed.config.onRefresh)
 		store.removeReply(rpid: 2)
-		for _ in 0..<100 where page.feed.config.items.count != 3 { try await Task.sleep(for: .milliseconds(5)) }
-		#expect(page.feed.config.items.compactMap { $0.comment?.rpid } == [1, 3, 4])
+		for _ in 0..<100 where (page.feed.config.rows?.comments.count ?? 0) != 3 { try await Task.sleep(for: .milliseconds(5)) }
+		#expect(page.feed.config.rows?.comments.map(\.rpid) == [1, 3, 4])
 		let next = CommentThreadContent(thread: CommentThreadStore(), threadContext: context)
 		page.update(next, environment: .init())
 		_ = await oldRefresh()
 		#expect(fetches == 1 && content.editor.isRetired && !next.editor.isRetired)
-		#expect(page.feed.config.items.isEmpty && page.feed.config.skeletonCount == 4)
+		#expect((page.feed.config.rows?.comments ?? []).isEmpty && page.feed.config.skeletonCount == 4)
 		page.tearDown()
 		#expect(next.editor.isRetired && !next.navigationAllowsInteraction)
 	}
@@ -723,7 +723,7 @@ struct CommentComposerRegressionTests {
 		let anchors = CommentZoomAnchors()
 		let missing = DynamicCommentSession(source: nil)
 		let unavailable = DynamicCommentPageController(session: missing)
-		unavailable.apply(.init(missing), items: [], composerVisible: false, environment: .init(), anchors: anchors, onClose: {})
+		unavailable.apply(.init(missing), rows: nil, composerVisible: false, environment: .init(), anchors: anchors, onClose: {})
 		#expect(unavailable.children.isEmpty && missing.start() == nil)
 		#expect(unavailable.view.subviews.contains { $0 is UIContentUnavailableView })
 		unavailable.tearDown()
@@ -735,7 +735,7 @@ struct CommentComposerRegressionTests {
 		let page = DynamicCommentPageController(session: session)
 		old.tearDown()
 		func render() {
-			page.apply(.init(session), items: [], composerVisible: true, environment: .init(), anchors: anchors, onClose: {})
+			page.apply(.init(session), rows: nil, composerVisible: true, environment: .init(), anchors: anchors, onClose: {})
 		}
 		render()
 		#expect(page.feed.parent === page && page.header?.superview === page.view)

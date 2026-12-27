@@ -1263,7 +1263,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 	}
 
 	private func configureCoverAndBadges(summary: DynamicsWaterfallSummary, coverSize: CGSize) {
-		let scale = max(1, traitCollection.displayScale)
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		if let coverURL = summary.coverURL, coverSize.width > 1, coverSize.height > 1 {
 			coverImageView.isHidden = false
 			let req = UIKitCoverPipeline.request(

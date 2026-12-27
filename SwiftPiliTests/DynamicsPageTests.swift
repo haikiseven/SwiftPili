@@ -532,7 +532,7 @@ struct DynamicsPageTests {
 		feed.prefetchCoordinator.capacityForScene = { _ in 1 }
 		var prepared = 0
 		func request() {
-			feed.prefetchCoordinator.prefetch(at: [IndexPath(item: 0, section: 0)]) { _ in
+			feed.prefetchCoordinator.prefetch(at: [IndexPath(item: 0, section: 0)], in: feed.collectionView) { _ in
 				prepared += 1
 				return []
 			}

@@ -40,7 +40,7 @@ final class UIKitDynamicDrawGridView: UIView {
 
 		override init(frame: CGRect) {
 			super.init(frame: frame)
-			clipsToBounds = true
+			clipsToBounds = false
 			layer.cornerCurve = .continuous
 			backgroundColor = .secondarySystemFill
 
@@ -56,6 +56,7 @@ final class UIKitDynamicDrawGridView: UIView {
 			addSubview(loadingSpinner)
 
 			imageView.translatesAutoresizingMaskIntoConstraints = false
+			imageView.layer.cornerCurve = .continuous
 			imageView.clipsToBounds = true
 			imageView.backgroundColor = .clear
 			imageView.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -72,6 +73,8 @@ final class UIKitDynamicDrawGridView: UIView {
 			overflowLabel.backgroundColor = UIColor.black.withAlphaComponent(0.45)
 			overflowLabel.textColor = .white
 			overflowLabel.textAlignment = .center
+			overflowLabel.layer.cornerCurve = .continuous
+			overflowLabel.clipsToBounds = true
 			overflowLabel.isHidden = true
 			addSubview(overflowLabel)
 
@@ -143,7 +146,11 @@ final class UIKitDynamicDrawGridView: UIView {
 				loadingSpinner.stopAnimating()
 				placeholderIcon.isHidden = true
 				imageView.layer.removeAllAnimations()
-				if fromMemory || UIAccessibility.isReduceMotionEnabled || window == nil {
+				if fromMemory
+					|| UIAccessibility.isReduceMotionEnabled
+					|| window == nil
+					|| ImagePipelinePolicy.usesInstantTransition
+					|| UIKitCoverPipeline.isFlinging {
 					imageView.alpha = 1
 				} else {
 					imageView.alpha = 0
@@ -205,7 +212,7 @@ final class UIKitDynamicDrawGridView: UIView {
 		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitDynamicDrawGridView, _) in
 			let borderColor = UIColor.quaternaryLabel.resolvedColor(with: self.traitCollection).cgColor
 			for tile in self.tiles where !tile.isHidden {
-				tile.layer.borderColor = borderColor
+				tile.imageView.layer.borderColor = self.commentLayout ? nil : borderColor
 			}
 		}
 	}
@@ -366,8 +373,10 @@ final class UIKitDynamicDrawGridView: UIView {
 			tile.isHidden = false
 			tile.frame = layout.frames[index]
 			tile.layer.cornerRadius = cornerRadius
-			tile.layer.borderWidth = commentLayout ? 0 : UIKitFeedLayoutMetrics.hairlineWidth
-			tile.layer.borderColor = tileBorderColor
+			tile.imageView.layer.cornerRadius = cornerRadius
+			tile.imageView.layer.borderWidth = commentLayout ? 0 : UIKitFeedLayoutMetrics.hairlineWidth
+			tile.imageView.layer.borderColor = tileBorderColor
+			tile.overflowLabel.layer.cornerRadius = cornerRadius
 			tile.onSelect = { [weak self] tapped in
 				guard let self else { return }
 				let origin = ImagePreviewOrigin(

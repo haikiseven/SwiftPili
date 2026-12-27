@@ -640,4 +640,17 @@ extension UIKitCommentFeedViewController: CommentRowRelayoutHost {
 			collectionView.layoutIfNeeded()
 		}
 	}
+
+	func invalidateCommentHeights(at indexPaths: [IndexPath]) {
+		let valid = Array(Set(indexPaths.filter {
+			$0.section >= 0 && $0.section < collectionView.numberOfSections
+				&& $0.item >= 0 && $0.item < collectionView.numberOfItems(inSection: $0.section)
+		}))
+		guard !valid.isEmpty else { return }
+		let context = UICollectionViewLayoutInvalidationContext()
+		context.invalidateItems(at: valid)
+		performWithoutLayoutAnimations {
+			collectionView.collectionViewLayout.invalidateLayout(with: context)
+		}
+	}
 }

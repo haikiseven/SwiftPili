@@ -248,6 +248,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 		let count = newConfig.rows?.comments.count ?? newConfig.items.count
 		let retainsRows = newConfig.rows != nil && newConfig.rows?.series == config.rows?.series
 			&& newConfig.rows?.extra == config.rows?.extra && count >= oldCount
+			&& (newConfig.rows?.comments.prefix(oldCount).elementsEqual(config.rows?.comments ?? [], by: { $0.rpid == $1.rpid }) == true)
 		let previousAnchor = readingAnchor == nil && newConfig.scrollToItemID == nil && count < orderedItemIDs.count
 			? captureReadingAnchor() : nil
 		let diffInput = CommentFeedSnapshotDiffInput(
@@ -355,24 +356,26 @@ final class UIKitCommentFeedViewController: UIViewController,
 	func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
 								   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
 		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
-		setAIFilterDeferred(prefetchCoordinator.fastScroll)
+		setAIFilterDeferred(true)
 	}
 
 	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
 		if !decelerate {
 			prefetchCoordinator.endScrolling()
 			setAIFilterDeferred(false)
+			CommentRowRelayout.flushIfNeeded(collectionView)
 		}
 	}
 
 	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
 		prefetchCoordinator.endScrolling()
 		setAIFilterDeferred(false)
+		CommentRowRelayout.flushIfNeeded(collectionView)
 	}
 
 	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
 		prefetchCoordinator.beginDragging(scrollView)
-		setAIFilterDeferred(false)
+		setAIFilterDeferred(true)
 		readingAnchor = nil
 		scrollSettleTask?.cancel()
 		scrollSettleTask = nil
@@ -389,11 +392,13 @@ final class UIKitCommentFeedViewController: UIViewController,
 	func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
 		prefetchCoordinator.endScrolling()
 		setAIFilterDeferred(false)
+		CommentRowRelayout.flushIfNeeded(collectionView)
 	}
 
 	func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
 		prefetchCoordinator.endScrolling()
 		setAIFilterDeferred(false)
+		CommentRowRelayout.flushIfNeeded(collectionView)
 	}
 
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
@@ -440,7 +445,11 @@ private extension UIKitCommentFeedViewController {
 				guard itemIndexByID[id] == nil else { continue }
 				itemIndexByID[id] = orderedItemIDs.count
 				orderedItemIDs.append(id)
-				itemByID[id] = UIKitCommentFeedItem(comment: comment, extraFingerprint: rows.extra)
+				itemByID[id] = UIKitCommentFeedItem(
+					comment: comment,
+					extraFingerprint: rows.extra,
+					prefetchAvatarPointSize: rows.prefetchAvatarPointSize
+				)
 			}
 			return
 		}
@@ -682,18 +691,26 @@ private extension UIKitCommentFeedViewController {
 	}
 
 	func prefetchRequests(for indexPath: IndexPath) -> [UIKitCoverPipeline.CoverRequest] {
-		guard let key = dataSource?.itemIdentifier(for: indexPath),
-			  case .item(let id) = key,
-			  let item = itemByID[id],
-			  let comment = item.comment else { return [] }
-		return UIKitCommentPrefetchExtractor.coverRequests(
-			for: comment,
-			avatarPointSize: item.prefetchAvatarPointSize,
-			contentWidth: currentColumnWidth > 1
-				? max(1, currentColumnWidth - item.prefetchAvatarPointSize - (item.prefetchAvatarPointSize == 30 ? 10 : 12))
-				: CommentMediaMetrics.maxWidth,
-			scale: UIKitCoverPipeline.resolvedDisplayScale(for: view)
-		)
+		guard let key = dataSource?.itemIdentifier(for: indexPath) else { return [] }
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: view)
+		switch key {
+		case .header(let id):
+			guard let item = headerByID[id], let provider = item.prefetchRequests else { return [] }
+			let width = currentColumnWidth > 1 ? currentColumnWidth : FeedWidth.seed
+			return provider(width, scale)
+		case .item(let id):
+			guard let item = itemByID[id], let comment = item.comment else { return [] }
+			return UIKitCommentPrefetchExtractor.coverRequests(
+				for: comment,
+				avatarPointSize: item.prefetchAvatarPointSize,
+				contentWidth: currentColumnWidth > 1
+					? max(1, currentColumnWidth - item.prefetchAvatarPointSize - (item.prefetchAvatarPointSize == 30 ? 10 : 12))
+					: CommentMediaMetrics.maxWidth,
+				scale: scale
+			)
+		default:
+			return []
+		}
 	}
 }
 
@@ -703,7 +720,7 @@ extension UIKitCommentFeedViewController {
 			  !orderedItemIDs.isEmpty else { return }
 		let limit = min(12, orderedItemIDs.count)
 		let indexPaths = (0 ..< limit).map { IndexPath(item: $0, section: itemsSection) }
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			self?.prefetchRequests(for: indexPath) ?? []
 		}
 	}

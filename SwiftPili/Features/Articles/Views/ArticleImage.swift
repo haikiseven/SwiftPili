@@ -8,35 +8,88 @@ extension ArticlePicture {
 }
 
 final class NativeArticleImage: UIControl {
-	private let picture: ArticlePicture
+	private var picture: ArticlePicture
+	private var fallbackAspect: CGFloat
+	private var openImage: (() -> Void)?
 	private let imageView = UIImageView()
+	private var ratioConstraint: NSLayoutConstraint?
+	private var appliedAspect: CGFloat = 0
 	private var requestBox: CGSize = .zero
 	private var requestScale: CGFloat = 0
+	private var appliedURL: URL?
 
 	init(picture: ArticlePicture, fallbackAspect: CGFloat = 4 / 3, openImage: (() -> Void)? = nil) {
 		self.picture = picture
+		self.fallbackAspect = fallbackAspect
+		self.openImage = openImage
 		super.init(frame: .zero)
-		backgroundColor = .secondarySystemFill
-		layer.cornerRadius = AppRadius.control
-		clipsToBounds = true
+		backgroundColor = .clear
+		clipsToBounds = false
+		imageView.backgroundColor = .secondarySystemFill
+		imageView.layer.cornerRadius = AppRadius.control
+		imageView.layer.cornerCurve = .continuous
+		imageView.clipsToBounds = true
 		imageView.contentMode = .scaleAspectFit
 		addSubview(imageView)
-		// The downloaded bitmap must never change the collection cell's fitted height.
-		let aspect = picture.readerAspect(fallback: fallbackAspect)
-		let ratio = heightAnchor.constraint(equalTo: widthAnchor, multiplier: 1 / aspect)
-		ratio.priority = UILayoutPriority(999)
-		NSLayoutConstraint.activate([ratio, heightAnchor.constraint(greaterThanOrEqualToConstant: 1)])
-		isUserInteractionEnabled = openImage != nil
-		if let openImage {
-			isAccessibilityElement = true
-			accessibilityTraits = [.button, .image]
-			accessibilityLabel = String(localized: "Image preview")
-			addAction(UIAction { _ in openImage() }, for: .touchUpInside)
-		}
+		NSLayoutConstraint.activate([heightAnchor.constraint(greaterThanOrEqualToConstant: 1)])
+		addAction(UIAction { [weak self] _ in self?.openImage?() }, for: .touchUpInside)
+		configure(picture: picture, fallbackAspect: fallbackAspect, openImage: openImage)
 	}
 
 	@available(*, unavailable)
-	required init?(coder: NSCoder) { fatalError() }
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+	func configure(picture: ArticlePicture, fallbackAspect: CGFloat = 4 / 3, openImage: (() -> Void)? = nil) {
+		let urlChanged = appliedURL != picture.url
+		self.picture = picture
+		self.fallbackAspect = fallbackAspect
+		self.openImage = openImage
+		appliedURL = picture.url
+
+		let aspect = picture.readerAspect(fallback: fallbackAspect)
+		if abs(appliedAspect - aspect) > 0.001 {
+			appliedAspect = aspect
+			ratioConstraint?.isActive = false
+			let ratio = heightAnchor.constraint(equalTo: widthAnchor, multiplier: 1 / aspect)
+			ratio.priority = UILayoutPriority(999)
+			ratio.isActive = true
+			ratioConstraint = ratio
+		}
+
+		let interactive = openImage != nil
+		isUserInteractionEnabled = interactive
+		isAccessibilityElement = interactive
+		accessibilityTraits = interactive ? [.button, .image] : [.image]
+		accessibilityLabel = interactive ? String(localized: "Image preview") : nil
+
+		if urlChanged {
+			imageView.kf.cancelDownloadTask()
+			imageView.image = nil
+			requestBox = .zero
+			requestScale = 0
+			setNeedsLayout()
+		}
+	}
+
+	static func prefetchRequest(
+		for picture: ArticlePicture,
+		width: CGFloat,
+		scale: CGFloat,
+		fallbackAspect: CGFloat = 4 / 3
+	) -> UIKitCoverPipeline.CoverRequest? {
+		guard width > 1 else { return nil }
+		let safeScale = UIKitCoverPipeline.resolvedDisplayScale(explicit: scale)
+		let height = max(1, (width / picture.readerAspect(fallback: fallbackAspect)).rounded())
+		let box = ImagePipelinePolicy.quantizedRequestBox(CGSize(width: width.rounded(), height: height))
+		let url = picture.displayURL(pixelSize: CGSize(width: box.width * safeScale, height: box.height * safeScale))
+		return UIKitCoverPipeline.CoverRequest(
+			url: url,
+			requestBox: box,
+			scale: safeScale,
+			displayMode: .entire,
+			sourceURL: picture.url.absoluteString
+		)
+	}
 
 	override func didMoveToWindow() {
 		super.didMoveToWindow()

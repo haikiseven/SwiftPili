@@ -820,7 +820,7 @@ struct BangumiDetailColumnTests {
 		#expect(statuses.children.compactMap { $0 as? UIAction }.filter { $0.state == .on }.map(\.title) == [BangumiFollowStatus.watching.label])
 		let comments = try #require(find(UIButton.self, in: column, id: "bangumi.comments"))
 		let scroll = try #require(find(UIScrollView.self, in: column))
-		#expect(column.layer.mask != nil && scroll.contentOffset.y == -410)
+		#expect(column.layer.mask == nil && scroll.contentOffset.y == -410)
 		comments.sendActions(for: .touchUpInside)
 		scroll.contentOffset.y = -350
 		column.scrollViewDidScroll(scroll)

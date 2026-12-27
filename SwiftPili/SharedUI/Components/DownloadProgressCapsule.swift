@@ -57,13 +57,21 @@ extension DownloadManager.ActiveDownload {
 		title.trimmingCharacters(in: .whitespacesAndNewlines)
 	}
 
+	@MainActor
+	private static let speedFormatter: ByteCountFormatter = {
+		let formatter = ByteCountFormatter()
+		formatter.countStyle = .file
+		return formatter
+	}()
+
+	@MainActor
 	var capsuleSpeedText: String? {
 		switch phase {
 		case .downloadingVideo, .downloadingAudio:
 			guard let value = speedBytesPerSecond, value.isFinite, value > 0 else { return nil }
 			let rounded = value.rounded()
 			let readableBytes = rounded >= Double(Int64.max) ? Int64.max : Int64(rounded)
-			return "\(ByteCountFormatter.string(fromByteCount: readableBytes, countStyle: .file))/s"
+			return "\(Self.speedFormatter.string(fromByteCount: readableBytes))/s"
 		default:
 			return nil
 		}
@@ -188,6 +196,17 @@ final class DownloadProgressCapsule: RootBottomSurface {
 		}
 	}
 
+	private struct LayoutStyleKey: Equatable {
+		let showsSurface: Bool
+		let compact: Bool
+		let hasTitle: Bool
+		let hasSpeed: Bool
+		let hasOthers: Bool
+		let category: UIContentSizeCategory
+	}
+
+	private var lastLayoutKey: LayoutStyleKey?
+
 	func configure(_ selection: DownloadCapsuleSelection, accent: UIColor, inline: Bool,
 				   accessibilitySize: Bool, animated: Bool, open: @escaping () -> Void,
 				   collapse: @escaping () -> Void) {
@@ -195,25 +214,52 @@ final class DownloadProgressCapsule: RootBottomSurface {
 		let compact = !showsSurface && inline
 		let text = item.capsuleTrimmedTitle
 		let hasTitle = !compact && !text.isEmpty
-		title.text = text
-		title.isHidden = !hasTitle
-		leadingSpace.isHidden = !hasTitle
-		trailingSpace.isHidden = hasTitle
-		headline.text = item.capsuleHeadline
-		headline.textColor = hasTitle ? .secondaryLabel : .label
-		headline.font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: hasTitle || compact ? .semibold : .medium,
-												 monospacedDigit: true, traitCollection: traitCollection)
 		let speedText = compact || accessibilitySize ? nil : item.capsuleSpeedText
-		speed.text = speedText
-		speed.isHidden = speedText == nil
-		divider.isHidden = speed.isHidden
-		count.isHidden = selection.othersInFlight == 0
-		count.text = "+\(selection.othersInFlight)"
-		count.badged = !showsSurface && !compact
-		row.spacing = showsSurface ? 6 : (compact ? 8 : 10)
-		for view in [headline, divider, speed, count] {
-			row.setCustomSpacing(hasTitle ? 5 : row.spacing, after: view)
+		let hasSpeed = speedText != nil
+		let hasOthers = selection.othersInFlight > 0
+
+		if title.text != text { title.text = text }
+		let nextHeadline = item.capsuleHeadline
+		if headline.text != nextHeadline { headline.text = nextHeadline }
+		if speed.text != speedText { speed.text = speedText }
+		let nextCount = "+\(selection.othersInFlight)"
+		if count.text != nextCount { count.text = nextCount }
+
+		let layoutKey = LayoutStyleKey(
+			showsSurface: showsSurface,
+			compact: compact,
+			hasTitle: hasTitle,
+			hasSpeed: hasSpeed,
+			hasOthers: hasOthers,
+			category: traitCollection.preferredContentSizeCategory
+		)
+		if lastLayoutKey != layoutKey {
+			lastLayoutKey = layoutKey
+			title.isHidden = !hasTitle
+			leadingSpace.isHidden = !hasTitle
+			trailingSpace.isHidden = hasTitle
+			headline.textColor = hasTitle ? .secondaryLabel : .label
+			headline.font = UIKitFeedFont.systemFont(
+				textStyle: .footnote,
+				weight: hasTitle || compact ? .semibold : .medium,
+				monospacedDigit: true,
+				traitCollection: traitCollection
+			)
+			speed.isHidden = !hasSpeed
+			divider.isHidden = !hasSpeed
+			count.isHidden = !hasOthers
+			count.badged = !showsSurface && !compact
+			row.spacing = showsSurface ? 6 : (compact ? 8 : 10)
+			for view in [headline, divider, speed, count] {
+				row.setCustomSpacing(hasTitle ? 5 : row.spacing, after: view)
+			}
+			if !showsSurface {
+				let inset: CGFloat = compact ? 10 : 14
+				row.directionalLayoutMargins = .init(top: 8, leading: inset, bottom: 8, trailing: inset)
+				minimumHeight?.constant = compact ? 36 : 40
+			}
 		}
+
 		openButton.accessibilityLabel = selection.accessibilityLabel
 		if showsSurface {
 			spinner.color = accent
@@ -230,9 +276,6 @@ final class DownloadProgressCapsule: RootBottomSurface {
 			openButton.action = open
 			collapseButton.action = collapse
 		} else {
-			let inset: CGFloat = compact ? 10 : 14
-			row.directionalLayoutMargins = .init(top: 8, leading: inset, bottom: 8, trailing: inset)
-			minimumHeight?.constant = compact ? 36 : 40
 			ring.configure(item: item, accent: accent, animated: animated)
 			openButton.action = open
 		}

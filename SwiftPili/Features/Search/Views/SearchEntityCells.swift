@@ -176,7 +176,7 @@ final class SearchBangumiCell: UICollectionViewCell {
 
 	func configure(_ model: Model) {
 		let traits = traitCollection
-		let request = Self.coverRequest(coverURL: model.coverURL, scale: traits.displayScale)
+		let request = Self.coverRequest(coverURL: model.coverURL, scale: UIKitCoverPipeline.resolvedDisplayScale(for: self))
 		coverBox.setCover(request: request)
 
 		badgeView.configurePill(
@@ -421,7 +421,7 @@ final class SearchArticleCell: UICollectionViewCell {
 		let traits = traitCollection
 		if let coverURL = model.coverURL, !coverURL.isEmpty {
 			coverBox.isHidden = false
-			coverBox.setCover(request: Self.coverRequest(coverURL: coverURL, scale: traits.displayScale))
+			coverBox.setCover(request: Self.coverRequest(coverURL: coverURL, scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)))
 		} else {
 			coverBox.isHidden = true
 			coverBox.resetCover()

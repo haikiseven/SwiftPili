@@ -96,7 +96,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 			sources: VideoCoverSources(widescreen: item.cover ?? ""),
 			drawnBox: CGSize(width: cardWidth, height: cardHeight),
 			presentation: coverPresentation,
-			scale: traits.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		coverBox.setCover(request: request)
 		durationBadge.configure(duration: item.duration ?? 0, traits: traits)

@@ -274,26 +274,38 @@ final class UIKitWatchProgressBar: UIView {
 		return String(format: String(localized: "Watched %@"), "\(percent)%")
 	}
 
+	private let trackLayer = CALayer()
 	private let fillLayer = CALayer()
 	private var progress: Double = 0
+	private var lastFillColor: CGColor?
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
 		isUserInteractionEnabled = false
-		clipsToBounds = true
-		backgroundColor = UIColor.white.withAlphaComponent(0.30)
+		clipsToBounds = false
+		backgroundColor = .clear
+		trackLayer.backgroundColor = UIColor.white.withAlphaComponent(0.30).cgColor
+		trackLayer.cornerRadius = Self.height * 0.5
+		fillLayer.cornerRadius = Self.height * 0.5
+		layer.addSublayer(trackLayer)
 		layer.addSublayer(fillLayer)
 		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			self.fillLayer.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
-				.resolvedColor(with: self.traitCollection).cgColor
-			CATransaction.commit()
+			self.updateFillColor()
 		}
 	}
 
 	required init?(coder: NSCoder) {
 		fatalError("init(coder:) has not been implemented")
+	}
+
+	private func updateFillColor() {
+		let cgColor = UIColor.biliAccent.resolvedColor(with: traitCollection).cgColor
+		guard lastFillColor != cgColor else { return }
+		lastFillColor = cgColor
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		fillLayer.backgroundColor = cgColor
+		CATransaction.commit()
 	}
 
 	func configure(progress: Double?) {
@@ -303,27 +315,23 @@ final class UIKitWatchProgressBar: UIView {
 			return
 		}
 		isHidden = false
+		updateFillColor()
+		guard abs(self.progress - progress) > 0.0005 else { return }
 		self.progress = progress
-		CATransaction.begin()
-		CATransaction.setDisableActions(true)
-		fillLayer.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
-			.resolvedColor(with: traitCollection).cgColor
-		CATransaction.commit()
 		setNeedsLayout()
 	}
 
 	override func layoutSubviews() {
 		super.layoutSubviews()
-		let nextFrame = CGRect(
-			x: 0,
-			y: 0,
-			width: bounds.width * progress,
-			height: bounds.height
-		)
-		guard fillLayer.frame != nextFrame else { return }
+		let inset = min(3, bounds.width * 0.04)
+		let trackWidth = max(0, bounds.width - inset * 2)
+		let trackFrame = CGRect(x: inset, y: 0, width: trackWidth, height: bounds.height)
+		let fillFrame = CGRect(x: inset, y: 0, width: trackWidth * progress, height: bounds.height)
+		guard trackLayer.frame != trackFrame || fillLayer.frame != fillFrame else { return }
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		fillLayer.frame = nextFrame
+		trackLayer.frame = trackFrame
+		fillLayer.frame = fillFrame
 		CATransaction.commit()
 	}
 }

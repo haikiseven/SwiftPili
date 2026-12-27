@@ -206,7 +206,7 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 			}
 			applySnapshot(reconfigureKeys: reconfigure)
 			if hadFooter != hasFooter {
-				collectionView.collectionViewLayout.invalidateLayout()
+				invalidateLayoutIfIdle()
 			}
 			if footerChanged, hasFooter {
 				updateVisibleFooter()
@@ -217,14 +217,14 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 	// MARK: - UICollectionViewDataSourcePrefetching
 
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			guard let self,
 				  let mid = userID(at: indexPath),
 				  let row = rowByID[mid] else { return nil }
 			return UIKitCoverPipeline.avatarRequest(
 				urlString: row.face,
 				pointSize: 52,
-				scale: traitCollection.displayScale
+				scale: UIKitCoverPipeline.resolvedDisplayScale(for: view)
 			)
 		}
 	}
@@ -338,7 +338,7 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 			footer.configure(state: footerState, onAction: { [weak self] in
 				self?.onFooterAction()
 			})
-			collectionView.collectionViewLayout.invalidateLayout()
+			invalidateLayoutIfIdle()
 		}
 	}
 

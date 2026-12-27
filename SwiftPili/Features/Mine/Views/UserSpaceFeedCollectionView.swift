@@ -36,7 +36,7 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
 	private var activeIndexByID: [String: Int] = [:]
 	private var bangumiByID: [Int: BangumiFollowResult.FollowedBangumi] = [:]
 	private var favoriteByID: [Int: FavoriteFolderResult.FavoriteFolder] = [:]
-	private var previewTasks: [Int: Task<Void, Never>] = [:]
+	private(set) var previewTasks: [Int: Task<Void, Never>] = [:]
 	private var failedPreviews = Set<Int>()
 	private var stalePreviews = Set<Int>()
 	private var dynamicByID: [String: DynamicFeedResult.DynamicItem] = [:]
@@ -128,6 +128,11 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
 		waterfallFramesCache.removeAll(keepingCapacity: true)
 		scheduleGeometryReconfigure()
 	}
+
+	override func didEndScrolling() {
+		super.didEndScrolling()
+		loadVisiblePendingFavoritePreviews()
+	}
 	override func tearDown() {
 		if let token = likeObserverToken {
 			observedInteractionStore?.removeLikeObserver(token)
@@ -197,7 +202,7 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
 			previous: oldTrigger,
 			dynamicsChanged: dynamicsChanged,
 			reconfigureAll: identityChanged || themeChanged,
-			invalidateLayout: presentationChanged || (!tabChanged && dynamicsChanged)
+			invalidateLayout: presentationChanged
 		)
 	}
 
@@ -328,7 +333,7 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
 	}
 
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] in self?.coverRequests(for: $0) ?? [] }
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] in self?.coverRequests(for: $0) ?? [] }
 	}
 
 	func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
@@ -415,6 +420,14 @@ private extension UserSpaceFeedCollectionViewController {
 		failedPreviews.removeAll()
 	}
 
+	func loadVisiblePendingFavoritePreviews() {
+		guard !prefetchCoordinator.fastScroll, let dataSource else { return }
+		for indexPath in collectionView.indexPathsForVisibleItems {
+			guard case .favoriteFolder(let id, _) = dataSource.itemIdentifier(for: indexPath) else { continue }
+			startFavoritePreviewIfNeeded(id: id)
+		}
+	}
+
 	func configureFolder(_ cell: FavoriteFolderShelfCell, id: Int, divider: Bool) {
 		guard let folder = favoriteByID[id], let actions else { return }
 		let cached = stalePreviews.contains(id) ? nil : viewModel.favoriteFolderPreviews[id]
@@ -432,7 +445,18 @@ private extension UserSpaceFeedCollectionViewController {
 				self?.refreshFolder(id)
 			}
 		)
-		guard row.needsPreview, previewTasks[id] == nil, let identity = trigger?.identity else { return }
+		startFavoritePreviewIfNeeded(id: id)
+	}
+
+	private func startFavoritePreviewIfNeeded(id: Int) {
+		guard let folder = favoriteByID[id], let actions else { return }
+		let cached = stalePreviews.contains(id) ? nil : viewModel.favoriteFolderPreviews[id]
+		let row = FavoriteFolderRowData(
+			folder: folder, previews: cached ?? [], isPreviewLoaded: cached != nil,
+			isPreviewFailed: failedPreviews.contains(id), isOwned: actions.isOwnProfile
+		)
+		guard row.needsPreview, !prefetchCoordinator.fastScroll,
+			  previewTasks[id] == nil, let identity = trigger?.identity else { return }
 		let generation = viewModel.loadGeneration
 		previewTasks[id] = Task { @MainActor [weak self] in
 			guard !Task.isCancelled else { return }
@@ -874,16 +898,22 @@ private extension UserSpaceFeedCollectionViewController {
 		case .shelfHeader: return layoutSection(est: 44, insetH: hInset, top: AppSpacing.xs, bottom: AppSpacing.xs)
 		case .shelfVideos, .videoGrid:
 			let count = max(1, adaptiveColumns(.videoGrid, width: contentWidth))
-			let est = activePresentation.height(forWidth: max(1, videoColWidth)) + 68
+			let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+			let gridTextHeight = UIKitGridVideoCell.captionHeight(traits: traitCollection)
+			let height = max(80, ceil(activePresentation.height(forWidth: max(1, videoColWidth)) + gridTextHeight))
 			return layoutSection(
-				count: count, est: max(80, est), insetH: hInset,
+				count: count, est: height, exactHeight: !isA11y, insetH: hInset,
 				bottom: key == .shelfVideos ? AppSpacing.section : bottom, spacing: UIKitFeedLayoutMetrics.gridRowSpacing
 			)
 		case .posterGrid:
 			let count = max(1, adaptivePosters(width: contentWidth))
-			let est = max(80, (max(1, posterColWidth) * 4 / 3).rounded() + 58)
+			let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+			let coverHeight = (max(1, posterColWidth) * 4 / 3).rounded()
+			let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .semibold, traitCollection: traitCollection)
+			let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traitCollection)
+			let height = max(80, coverHeight + 7 + ceil(titleFont.lineHeight * 2) + 3 + ceil(metaFont.lineHeight) + 2)
 			return layoutSection(
-				count: count, est: est, insetH: hInset, bottom: bottom, spacing: UIKitFeedLayoutMetrics.gridRowSpacing
+				count: count, est: height, exactHeight: !isA11y, insetH: hInset, bottom: bottom, spacing: UIKitFeedLayoutMetrics.gridRowSpacing
 			)
 		case .shelfMoments:
 			return makeDynamicWaterfallSection(
@@ -925,6 +955,7 @@ private extension UserSpaceFeedCollectionViewController {
 		)
 		let cols = columns.origins.count
 		let colWidth = columns.width
+		DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: colWidth, traits: traitCollection)
 		let keys = currentSectionItems[sectionKey] ?? []
 		let skeletonHeights: [CGFloat] = [212, 258, 236, 198, 250, 224]
 
@@ -975,20 +1006,21 @@ private extension UserSpaceFeedCollectionViewController {
 		return section
 	}
 	func layoutSection(
-		count: Int = 1, est: CGFloat, insetH: CGFloat, trailingH: CGFloat? = nil,
+		count: Int = 1, est: CGFloat, exactHeight: Bool = false, insetH: CGFloat, trailingH: CGFloat? = nil,
 		top: CGFloat = 0, bottom: CGFloat = 0, spacing: CGFloat = 0
 	) -> NSCollectionLayoutSection {
 		let contentW = max(1, collectionView.safeAreaLayoutGuide.layoutFrame.width - insetH * 2)
 		let margins = HomeFeedMargins(width: contentW, division: divisionSpan?.offsetBy(dx: -insetH, dy: 0))
 		let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
 		let splitRow = margins.divided && count >= 2 && count.isMultiple(of: 2)
+		let heightDim: NSCollectionLayoutDimension = exactHeight ? .absolute(est) : .estimated(est)
 
-		let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(est))
+		let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: heightDim)
 		let group: NSCollectionLayoutGroup
 		if splitRow {
 			let items = (0..<count).map { index in
 				let colW = margins.homeColumn(width: margins.homeWidth(contentW), count: count, item: index, rtl: rtl)
-				let size = NSCollectionLayoutSize(widthDimension: .absolute(max(1, colW)), heightDimension: .estimated(est))
+				let size = NSCollectionLayoutSize(widthDimension: .absolute(max(1, colW)), heightDimension: heightDim)
 				let item = NSCollectionLayoutItem(layoutSize: size)
 				if index < count - 1 {
 					let gap = index == count / 2 - 1 ? margins.spacing : UIKitFeedLayoutMetrics.gridColumnSpacing
@@ -999,7 +1031,7 @@ private extension UserSpaceFeedCollectionViewController {
 			group = .horizontal(layoutSize: groupSize, subitems: items)
 		} else {
 			let itemSize = NSCollectionLayoutSize(
-				widthDimension: .fractionalWidth(1.0 / CGFloat(count)), heightDimension: .estimated(est)
+				widthDimension: .fractionalWidth(1.0 / CGFloat(count)), heightDimension: heightDim
 			)
 			let item = NSCollectionLayoutItem(layoutSize: itemSize)
 			group = count == 1
@@ -1815,7 +1847,7 @@ private final class UserSpacePaginationSpinnerCell: UICollectionViewCell {
 
 	override func prepareForReuse() {
 		super.prepareForReuse()
-		spinner.startAnimating()
+		spinner.stopAnimating()
 	}
 
 	func startAnimating() {

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import Testing
 import UIKit
 @testable import SwiftPili
@@ -13,6 +14,220 @@ fileprivate final class CommentArchCounterBox {
 @MainActor
 @Suite("Comment Architecture & Lifecycle", .serialized)
 struct CommentArchitectureTests {
+	@Test func repeatedAdjacentEmotesInCommentRowRenderAsDistinctAttachments() throws {
+		let json = """
+		{
+			"rpid": 999111,
+			"oid": 500,
+			"mid": 1001,
+			"rcount": 0,
+			"like": 0,
+			"ctime": 1700000000,
+			"member": {"mid": "1001", "uname": "Tester", "avatar": ""},
+			"content": {
+				"message": "[doge][doge][doge]",
+				"emote": {
+					"[doge]": {
+						"text": "[doge]",
+						"url": "https://i0.hdslb.com/bfs/emote/test_doge.png",
+						"meta": {"size": 1, "alias": "doge"}
+					}
+				}
+			}
+		}
+		"""
+		let item = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data(json.utf8))
+		let row = NativeCommentRow(configuration: NativeCommentCellConfiguration(
+			row: CommentRowView(comment: item, bypassContentFilter: true),
+			openURL: { _ in },
+			openProfile: { _ in }
+		))
+		row.frame = CGRect(x: 0, y: 0, width: 360, height: 120)
+		row.layoutIfNeeded()
+
+		func findEmoteLabel(in view: UIView) -> UILabel? {
+			if let label = view as? UILabel,
+			   let attr = label.attributedText,
+			   attr.string.contains("\u{FFFC}") {
+				return label
+			}
+			for sub in view.subviews {
+				if let found = findEmoteLabel(in: sub) { return found }
+			}
+			return nil
+		}
+
+		let label = try #require(findEmoteLabel(in: row))
+		let attributed = try #require(label.attributedText)
+		#expect(attributed.length == 3)
+		var attachments: [NSTextAttachment] = []
+		attributed.enumerateAttribute(.attachment, in: NSRange(location: 0, length: attributed.length)) { value, range, _ in
+			#expect(range.length == 1)
+			if let att = value as? NSTextAttachment {
+				attachments.append(att)
+			}
+		}
+		#expect(attachments.count == 3)
+		#expect(attachments[0] !== attachments[1] && attachments[1] !== attachments[2])
+		let width = label.sizeThatFits(CGSize(width: 360, height: 100)).width
+		let singleWidth = attachments[0].bounds.width
+		#expect(width >= singleWidth * 2.5)
+	}
+
+	@Test func unclosedBracketBeforeEmoteDoesNotSwallowFollowingEmotes() throws {
+		let json = """
+		{
+			"rpid": 999112,
+			"oid": 500,
+			"mid": 1001,
+			"rcount": 0,
+			"like": 0,
+			"ctime": 1700000001,
+			"member": {"mid": "1001", "uname": "Tester", "avatar": ""},
+			"content": {
+				"message": "[测试 [doge][doge]",
+				"emote": {
+					"[doge]": {
+						"text": "[doge]",
+						"url": "https://i0.hdslb.com/bfs/emote/test_doge.png",
+						"meta": {"size": 1, "alias": "doge"}
+					}
+				}
+			}
+		}
+		"""
+		let item = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data(json.utf8))
+		let row = NativeCommentRow(configuration: NativeCommentCellConfiguration(
+			row: CommentRowView(comment: item, bypassContentFilter: true),
+			openURL: { _ in },
+			openProfile: { _ in }
+		))
+		row.frame = CGRect(x: 0, y: 0, width: 360, height: 120)
+		row.layoutIfNeeded()
+
+		func findEmoteLabel(in view: UIView) -> UILabel? {
+			if let label = view as? UILabel,
+			   let attr = label.attributedText,
+			   attr.string.contains("\u{FFFC}") {
+				return label
+			}
+			for sub in view.subviews {
+				if let found = findEmoteLabel(in: sub) { return found }
+			}
+			return nil
+		}
+
+		let label = try #require(findEmoteLabel(in: row))
+		let attributed = try #require(label.attributedText)
+		#expect(attributed.string == "[测试 \u{FFFC}\u{FFFC}")
+		var attachments: [NSTextAttachment] = []
+		attributed.enumerateAttribute(.attachment, in: NSRange(location: 0, length: attributed.length)) { value, range, _ in
+			if let att = value as? NSTextAttachment {
+				#expect(range.length == 1)
+				attachments.append(att)
+			}
+		}
+		#expect(attachments.count == 2)
+		#expect(attachments[0] !== attachments[1])
+	}
+
+	@Test func publicReplyCheckFindsServerIDWithoutDecodingProfileOrText() async throws {
+		let response = Data(#"{"code":0,"data":{"rpid_str":"9007199254740993"}}"#.utf8)
+		let sent = try JSONDecoder().decode(BiliResponse<PostCommentResult>.self, from: response)
+		let id = try #require(sent.data?.rpid)
+		#expect(id == 9_007_199_254_740_993)
+		let visibility = await CommentAPI.lookupVisibility(rpid: id, root: 123) { page, size, _ in
+			switch (page, size) {
+			case (1, 49):
+				return Data(#"{"code":0,"data":{"page":{"count":42,"size":20,"num":1},"replies":[{"rpid":200}]}}"#.utf8)
+			case (3, 20):
+				return Data(#"{"code":0,"data":{"page":{"num":3},"replies":[{"rpid":201}]}}"#.utf8)
+			case (2, 20):
+				return Data(#"{"code":0,"data":{"page":{"num":2},"replies":[{"rpid":"9007199254740993","member":null}]}}"#.utf8)
+			default:
+				Issue.record("Unexpected reply page or page size")
+				return nil
+			}
+		}
+		#expect(visibility == .visible)
+	}
+
+	@Test func publicReplyCheckDoesNotInferModerationFromMissingPagesOrEmptyReplies() async {
+		let partial = await CommentAPI.lookupVisibility(rpid: 888, root: 123) { page, _, _ in
+			#expect([1, 10, 9].contains(page))
+			return Data(#"{"code":0,"data":{"page":{"count":200,"size":20},"replies":[{"rpid":100}]}}"#.utf8)
+		}
+		#expect(partial == .unknown)
+		let missing = await CommentAPI.lookupVisibility(rpid: 888, root: 123) { _, _, _ in
+			Data(#"{"code":0,"data":{"page":{"count":0},"replies":null}}"#.utf8)
+		}
+		#expect(missing == .notFound)
+		let failed = await CommentAPI.lookupVisibility(rpid: 888, root: 123) { _, _, _ in
+			Data(#"{"code":-412,"data":{"replies":[{"rpid":888}]}}"#.utf8)
+		}
+		#expect(failed == .unknown)
+		for result in [partial, missing, failed] {
+			let outcome = await CommentVisibilityChecker.probe(delays: [0, 0, 0], isCurrent: { true }) { result }
+			var message: String?
+			CommentVisibilityChecker.report(outcome, afterPosting: true) { text, _ in message = text }
+			#expect(message == String(localized: "Comment posted. Public visibility is not yet confirmed."))
+		}
+	}
+
+	@Test func olderIDsDoNotEndCursorSearchAndPinnedRepliesAreRecognized() async {
+		let visibility = await CommentAPI.lookupVisibility(rpid: 888, root: nil) { page, _, offset in
+			if page == 1 {
+				return Data(#"{"code":0,"data":{"replies":[{"rpid":1}],"cursor":{"pagination_reply":{"next_offset":"next"}}}}"#.utf8)
+			}
+			#expect(page == 2 && offset == "next")
+			return Data(#"{"code":0,"data":{"top_replies":[{"rpid":50,"replies":[{"rpid_str":"888"}]}]}}"#.utf8)
+		}
+		#expect(visibility == .visible)
+	}
+
+	@Test func topLevelVisibilityFallsBackToDirectRootLookupWhenAnonymousMainTruncates() async {
+		let truncatedMain: @Sendable (Int, Int, String?) async -> Data? = { _, _, _ in
+			Data(#"{"code":0,"data":{"replies":[{"rpid":1},{"rpid":2},{"rpid":3}],"cursor":{"is_end":true}}}"#.utf8)
+		}
+		let visible = await CommentAPI.lookupVisibility(rpid: 888, root: nil, fetch: truncatedMain) {
+			Data(#"{"code":0,"data":{"root":{"rpid_str":"888"}}}"#.utf8)
+		}
+		#expect(visible == .visible)
+
+		let missing = await CommentAPI.lookupVisibility(rpid: 888, root: nil, fetch: truncatedMain) {
+			Data(#"{"code":12006,"message":"没有该评论"}"#.utf8)
+		}
+		#expect(missing == .notFound)
+
+		let shadowed = await CommentAPI.lookupVisibility(rpid: 888, root: nil, fetch: truncatedMain) {
+			Data(#"{"code":12022,"message":"已经被删除了"}"#.utf8)
+		}
+		#expect(shadowed == .notFound)
+
+		let blocked = await CommentAPI.lookupVisibility(rpid: 888, root: nil, fetch: truncatedMain) {
+			Data(#"{"code":-412,"message":"blocked"}"#.utf8)
+		}
+		#expect(blocked == .unknown)
+	}
+
+	@Test func visibilityRetriesOnlyTheLookupAndStopsAtProofOrRevocation() async {
+		var checks = 0
+		let outcome = await CommentVisibilityChecker.probe(delays: [0, 0, 0], isCurrent: { true }) {
+			checks += 1
+			return checks == 1 ? .notFound : .visible
+		}
+		#expect(outcome == .visible && checks == 2)
+		var current = true
+		let retired = await CommentVisibilityChecker.probe(delays: [0, 0], isCurrent: { current }) {
+			current = false
+			return .visible
+		}
+		CommentVisibilityChecker.report(retired, afterPosting: true) { _, _ in
+			Issue.record("A check that no longer belongs to the active account must not show a notice")
+		}
+		#expect(retired == .unavailable)
+	}
+
 	private func makeComment(rpid: Int, mid: Int = 1001, message: String = "hello") throws -> CommentResult.CommentItem {
 		try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
 		{"rpid":\(rpid),"oid":500,"mid":\(mid),"rcount":0,"like":0,"ctime":1700000000,
@@ -373,4 +588,98 @@ struct CommentArchitectureTests {
 		#expect(drawer.host != nil)
 		drawer.teardown()
 	}
+
+	@Test func delayedPostCommentAbortsWithoutWritingWhenSessionSwitches() async throws {
+		let switched = OSAllocatedUnfairLock(initialState: false)
+		let dispatches = OSAllocatedUnfairLock(initialState: 0)
+		let capturedAuth = UserAPI.RelationMutationAuthentication.makeForTesting(
+			csrf: "csrf_account_a",
+			cookie: "SESSDATA=sess_a; bili_jct=csrf_account_a; DedeUserID=1001"
+		)
+		let stub901 = try JSONDecoder().decode(PostCommentResult.self, from: Data(#"{"rpid":901}"#.utf8))
+		let stub902 = try JSONDecoder().decode(PostCommentResult.self, from: Data(#"{"rpid":902}"#.utf8))
+
+		var caughtError: BiliError?
+		do {
+			_ = try await CommentAPI.postComment(
+				oid: 100,
+				message: "hello from A",
+				authentication: capturedAuth,
+				isSessionCurrent: { !switched.withLock { $0 } },
+				prepare: {
+					try? await Task.sleep(for: .milliseconds(20))
+					switched.withLock { $0 = true }
+					return ("wet_token", "gaia_bin")
+				},
+				dispatch: { (_, _) async throws(BiliError) in
+					dispatches.withLock { $0 += 1 }
+					return stub901
+				}
+			)
+		} catch let error as BiliError {
+			caughtError = error
+		}
+
+		#expect(dispatches.withLock { $0 } == 0)
+		#expect(caughtError?.isCancellation == true)
+
+		let sent = OSAllocatedUnfairLock<(BiliEndpoint?, BiliAPIClient.CookiePolicy?)>(initialState: (nil, nil))
+		let ok = try await CommentAPI.postComment(
+			oid: 100,
+			message: "still A",
+			authentication: capturedAuth,
+			isSessionCurrent: { true },
+			prepare: { ("wet_token", "gaia_bin") },
+			dispatch: { (endpoint, policy) async throws(BiliError) in
+				sent.withLock { $0 = (endpoint, policy) }
+				return stub902
+			}
+		)
+		let (sentEndpoint, sentPolicy) = sent.withLock { $0 }
+		#expect(ok.rpid == 902)
+		#expect(sentPolicy == .isolated)
+		#expect(sentEndpoint?.params["csrf"] == "csrf_account_a")
+		#expect(sentEndpoint?.headers["Cookie"] == "SESSDATA=sess_a; bili_jct=csrf_account_a; DedeUserID=1001")
+	}
+
+	@Test func reviewFilterRestoresPreviouslyHiddenFirstReply() async throws {
+		let filter = LocalContentFilterStore.shared
+		let enabled = filter.isEnabled
+		let collapse = filter.collapseFilteredComments
+		let word = "reviewfilter-unique-swiftpili-27"
+		let added = filter.addCommentKeyword(word)
+		defer {
+			if let added { filter.removeCommentKeyword(id: added.id) }
+			filter.collapseFilteredComments = collapse
+			filter.isEnabled = enabled
+		}
+		filter.isEnabled = true
+		filter.collapseFilteredComments = false
+		let first = try makeComment(rpid: 815, message: word)
+		let second = try makeComment(rpid: 816, message: "other reply")
+		let root = try makeComment(rpid: 811, message: "root")
+		let context = CommentThreadStore.Context(oid: 500, root: root, type: 1)
+		let result = CommentResult(replies: [first, second], page: .init(count: 2, num: 1, size: 20))
+		let store = CommentThreadStore(requests: .init(getReplies: { _, _ in result }))
+		await store.loadMore(in: context)
+		let page = CommentThreadPageController()
+		defer { page.tearDown() }
+		let content = CommentThreadContent(thread: store, threadContext: context)
+		page.update(content, environment: .init())
+		try #require(page.feed.orderedItemIDs == [.init(816)])
+		filter.collapseFilteredComments = true
+		page.update(content, environment: .init())
+		for _ in 0..<20 where page.feed.config.rows?.comments.count != 2 { await Task.yield() }
+		try #require(page.feed.config.rows?.comments.map(\.rpid) == [815, 816])
+		#expect(page.feed.orderedItemIDs == [.init(815), .init(816)])
+	}
+}
+
+@MainActor
+func reviewedRow(_ feed: UIKitCommentFeedViewController) throws -> (UIKitCommentFeedItem, @MainActor () -> CommentRowView) {
+	let id = try #require(feed.orderedItemIDs.first)
+	let item = try #require(feed.itemByID[id])
+	let comment = try #require(item.comment)
+	let rows = try #require(feed.config.rows)
+	return (item, { rows.makeRow(comment) })
 }

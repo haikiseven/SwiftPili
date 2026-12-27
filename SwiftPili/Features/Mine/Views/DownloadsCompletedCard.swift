@@ -441,18 +441,19 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 			primary.frame = frame(0, 0, width, body + 2 * inset)
 			let centered = !vertical && image.height > 0 ? (body - textHeight) / 2 : 0
 			details.frame = frame(start + offset, inset + top + centered, textWidth, textHeight)
+			let displayScale = UIKitCoverPipeline.resolvedDisplayScale(for: self)
 			if let url = row.cover {
 				cover.frame = imageFrame
 				progress.frame = CGRect(x: 0, y: image.height - UIKitWatchProgressBar.height, width: image.width, height: UIKitWatchProgressBar.height)
 				cover.setCover(request: UIKitCoverPipeline.request(sources: VideoCoverSources(widescreen: url),
-					drawnBox: image, presentation: presentation, scale: traitCollection.displayScale))
+					drawnBox: image, presentation: presentation, scale: displayScale))
 			} else if !avatar.isHidden {
 				avatar.frame = imageFrame
 				avatarButton.frame = imageFrame
 				initial.frame = imageFrame
 				if let url = row.avatar {
 					UIKitCoverPipeline.apply(to: avatar, request: UIKitCoverPipeline.avatarRequest(
-						urlString: url, pointSize: 42, scale: traitCollection.displayScale
+						urlString: url, pointSize: 42, scale: displayScale
 					), activeRequest: &avatarRequest, placeholderImage: UIImage(systemName: "person.crop.circle.fill"))
 				}
 			}

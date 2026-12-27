@@ -121,8 +121,30 @@ enum UIKitDynamicRichTextBuilder {
 		let attachmentSignature: Int
 	}
 
-	private static let truncationCache = OSAllocatedUnfairLock(initialState: [TruncationCacheKey: Bool]())
-	private static let inlineLinkCache = OSAllocatedUnfairLock(initialState: [String: [String: URL]]())
+	private struct TwoGenCache<Key: Hashable & Sendable, Value: Sendable>: Sendable {
+		var current: [Key: Value] = [:]
+		var previous: [Key: Value] = [:]
+
+		mutating func get(_ key: Key) -> Value? {
+			if let hit = current[key] { return hit }
+			if let hit = previous[key] {
+				current[key] = hit
+				return hit
+			}
+			return nil
+		}
+
+		mutating func store(_ value: Value, for key: Key, limit: Int) {
+			if current.count >= limit {
+				previous = current
+				current.removeAll(keepingCapacity: true)
+			}
+			current[key] = value
+		}
+	}
+
+	private static let truncationCache = OSAllocatedUnfairLock(initialState: TwoGenCache<TruncationCacheKey, Bool>())
+	private static let inlineLinkCache = OSAllocatedUnfairLock(initialState: TwoGenCache<String, [String: URL]>())
 
 	static func isAttributedText(
 		_ attributed: NSAttributedString,
@@ -180,15 +202,12 @@ enum UIKitDynamicRichTextBuilder {
 			lineSpacingTenths: Int(((firstParagraph?.lineSpacing ?? 0) * 10).rounded()),
 			attachmentSignature: attachmentSignature
 		)
-		if let cached = truncationCache.withLock({ $0[cacheKey] }) {
+		if let cached = truncationCache.withLock({ $0.get(cacheKey) }) {
 			return cached
 		}
 
 		let truncated = measureTruncation(of: attributed, width: width, lineLimit: lineLimit)
-		truncationCache.withLock { cache in
-			if cache.count >= 512 { cache.removeAll(keepingCapacity: true) }
-			cache[cacheKey] = truncated
-		}
+		truncationCache.withLock { $0.store(truncated, for: cacheKey, limit: 512) }
 		return truncated
 	}
 
@@ -279,7 +298,7 @@ enum UIKitDynamicRichTextBuilder {
 		guard text.utf8.count >= 3 else { return [:] }
 		let hints = scanInlineLinkHints(in: text)
 		guard hints.hasURL || hints.hasBV || hints.hasAV else { return [:] }
-		if let cached = inlineLinkCache.withLock({ $0[text] }) { return cached }
+		if let cached = inlineLinkCache.withLock({ $0.get(text) }) { return cached }
 
 		var found: [String: URL] = [:]
 		let nsText = text as NSString
@@ -311,10 +330,7 @@ enum UIKitDynamicRichTextBuilder {
 			}
 		}
 		let result = found
-		inlineLinkCache.withLock { cache in
-			if cache.count >= 512 { cache.removeAll(keepingCapacity: true) }
-			cache[text] = result
-		}
+		inlineLinkCache.withLock { $0.store(result, for: text, limit: 512) }
 		return result
 	}
 

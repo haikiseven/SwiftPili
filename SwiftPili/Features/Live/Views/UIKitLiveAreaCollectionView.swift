@@ -758,6 +758,8 @@ private final class LiveAreaGridTileCell: UICollectionViewCell {
 		}
 	}
 
+	private var activeIconMode: Bool?
+
 	func configure(
 		item: UIKitLiveAreaGridItem,
 		isRegularWidth: Bool,
@@ -777,13 +779,21 @@ private final class LiveAreaGridTileCell: UICollectionViewCell {
 		pillModeStack.isHidden = hasIcon
 		pillModeCheckmark.isHidden = !item.isSelected
 
+		if activeIconMode != hasIcon {
+			activeIconMode = hasIcon
+			if hasIcon {
+				NSLayoutConstraint.deactivate(pillModeConstraints)
+				NSLayoutConstraint.activate(iconModeConstraints)
+			} else {
+				NSLayoutConstraint.deactivate(iconModeConstraints)
+				NSLayoutConstraint.activate(pillModeConstraints)
+			}
+		}
 		if hasIcon {
-			NSLayoutConstraint.deactivate(pillModeConstraints)
-			iconModeMinHeightConstraint.constant = isRegularWidth ? 96 : 86
-			NSLayoutConstraint.activate(iconModeConstraints)
-		} else {
-			NSLayoutConstraint.deactivate(iconModeConstraints)
-			NSLayoutConstraint.activate(pillModeConstraints)
+			let targetMinHeight: CGFloat = isRegularWidth ? 96 : 86
+			if iconModeMinHeightConstraint.constant != targetMinHeight {
+				iconModeMinHeightConstraint.constant = targetMinHeight
+			}
 		}
 
 		if hasIcon {

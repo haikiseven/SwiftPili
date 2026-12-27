@@ -179,6 +179,7 @@ struct CommentListRowFingerprint: Hashable, Sendable {
 	let sort: CommentSort
 	let lineage: UUID?
 	var composer: CommentComposerUploadOwner.Context? = nil
+	var filterRevision: UInt64 = 0
 }
 
 @MainActor

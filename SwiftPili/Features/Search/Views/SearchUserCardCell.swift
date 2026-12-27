@@ -220,7 +220,7 @@ final class SearchUserCardCell: UICollectionViewCell {
 		let avatarReq = UIKitCoverPipeline.avatarRequest(
 			urlString: model.avatarURL,
 			pointSize: Self.avatarSize,
-			scale: traits.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		UIKitCoverPipeline.apply(
 			to: avatarView,
@@ -441,7 +441,7 @@ private final class SearchRepresentativeVideoTile: UIButton {
 			sources: item.sources,
 			drawnBox: CGSize(width: 140, height: 79),
 			presentation: CoverPresentationStore.shared.presentation,
-			scale: traits.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		coverBox.setCover(request: request)
 

@@ -222,7 +222,7 @@ final class HomeHeroFeedCell: UICollectionViewCell, ZoomCoverCellProviding {
 			sources: item.sources,
 			drawnBox: coverBoxSize,
 			presentation: heroPresentation,
-			scale: traitCollection.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		coverBox.setCover(request: request)
 

@@ -365,9 +365,29 @@ final class BangumiScheduleCollectionController: UIViewController,
 		}
 	}
 
+	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		prefetchCoordinator.beginDragging(scrollView)
+	}
+
+	func scrollViewWillEndDragging(
+		_ scrollView: UIScrollView,
+		withVelocity velocity: CGPoint,
+		targetContentOffset: UnsafeMutablePointer<CGPoint>
+	) {
+		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
+	}
+
+	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+		if !decelerate { prefetchCoordinator.endScrolling() }
+	}
+
+	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+	}
+
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-		let scale = traitCollection.displayScale
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: view)
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			guard let self,
 				  indexPath.section < groups.count,
 				  indexPath.item < groups[indexPath.section].episodes.count else {
@@ -670,7 +690,7 @@ private final class BangumiScheduleEpisodeCell: UICollectionViewCell, ZoomCoverC
 		}
 		accessibilityLabel = accessibilityParts.joined(separator: ", ")
 
-		if let request = Self.coverRequest(for: episode, scale: traitCollection.displayScale),
+		if let request = Self.coverRequest(for: episode, scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)),
 		   request.url != nil {
 			if !fallbackIcon.isHidden { fallbackIcon.isHidden = true }
 			UIKitCoverPipeline.apply(

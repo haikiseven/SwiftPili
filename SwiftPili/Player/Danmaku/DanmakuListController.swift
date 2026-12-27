@@ -148,12 +148,16 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 
 	// MARK: - Rendering
 
+	private var pendingRowsReload = false
+
 	private func apply(_ snapshot: RowsSnapshot, previous: RowsSnapshot?) {
 		if previous == nil || snapshot.rowsRevision != previous?.rowsRevision {
-			rows = model.rows
-			activeIndex = nil
-			tableView.reloadData()
-			follow(player.displayTime, animated: false)
+			if previous != nil, tableView.isDragging || tableView.isDecelerating {
+				pendingRowsReload = true
+			} else {
+				pendingRowsReload = false
+				reloadRowsPreservingAnchorIfScrolled()
+			}
 		}
 		if snapshot.historyDate != previous?.historyDate || snapshot.loadingHistory != previous?.loadingHistory
 			|| snapshot.showsBlocked != previous?.showsBlocked {
@@ -301,11 +305,43 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 	}
 
 	override func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-		if !decelerate { resumeFollowingLater() }
+		if !decelerate {
+			flushPendingRowsReloadIfNeeded()
+			resumeFollowingLater()
+		}
 	}
 
 	override func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		flushPendingRowsReloadIfNeeded()
 		resumeFollowingLater()
+	}
+
+	private func flushPendingRowsReloadIfNeeded() {
+		guard pendingRowsReload, !tableView.isDragging, !tableView.isDecelerating else { return }
+		pendingRowsReload = false
+		reloadRowsPreservingAnchorIfScrolled()
+	}
+
+	private func reloadRowsPreservingAnchorIfScrolled() {
+		let anchor: (id: Int64, offsetY: CGFloat)? = {
+			guard userScrolling, !rows.isEmpty,
+				  let topPath = tableView.indexPathsForVisibleRows?.first,
+				  rows.indices.contains(topPath.row) else { return nil }
+			let rect = tableView.rectForRow(at: topPath)
+			return (rows[topPath.row].id, rect.minY - tableView.contentOffset.y)
+		}()
+		rows = model.rows
+		activeIndex = nil
+		UIView.performWithoutAnimation {
+			tableView.reloadData()
+			if let anchor, let newRow = rows.firstIndex(where: { $0.id == anchor.id }) {
+				tableView.layoutIfNeeded()
+				let rect = tableView.rectForRow(at: IndexPath(row: newRow, section: 0))
+				let y = max(-tableView.adjustedContentInset.top, rect.minY - anchor.offsetY)
+				tableView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+			}
+		}
+		follow(player.displayTime, animated: false)
 	}
 
 	private func resumeFollowingLater() {

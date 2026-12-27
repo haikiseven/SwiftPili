@@ -92,8 +92,7 @@ struct CommentThreadPageTests {
 			page.update(content, environment: .init())
 		}
 		update("old")
-		let first = try #require(page.feed.config.items.first)
-		guard case .row(let make) = first.content else { Issue.record("Expected reply row"); return }
+		let (first, make) = try reviewedRow(page.feed)
 		let row = make()
 		update("new")
 		row.onAvatarTap?(8888)
@@ -102,9 +101,8 @@ struct CommentThreadPageTests {
 		row.onDelete?()
 		row.onAvatarTap?(8888)
 		update("latest")
-		let latest = try #require(page.feed.config.items.first)
+		let (latest, makeLatest) = try reviewedRow(page.feed)
 		#expect(latest.needsUpdate(from: first))
-		guard case .row(let makeLatest) = latest.content else { Issue.record("Expected reply row"); return }
 		let replacement = makeLatest()
 		replacement.onAvatarTap?(8888)
 		page.tearDown()
@@ -138,8 +136,7 @@ struct CommentThreadPageTests {
 		)
 		page.update(content, environment: .init(coordinator: app))
 
-		let first = try #require(page.feed.config.items.first)
-		guard case .row(let make) = first.content else { Issue.record("Expected reply row"); return }
+		let (first, make) = try reviewedRow(page.feed)
 		let row = make()
 		row.onAvatarTap?(replyMid)
 
@@ -188,8 +185,7 @@ struct CommentThreadPageTests {
 						parentLink: nil, defersLinks: false, threadLinks: links))
 
 		let threadPage = try #require(nav.topViewController as? CommentThreadPageController)
-		let first = try #require(threadPage.feed.config.items.first)
-		guard case .row(let make) = first.content else { Issue.record("Expected reply row"); return }
+		let (_, make) = try reviewedRow(threadPage.feed)
 		make().onAvatarTap?(replyMid)
 
 		#expect(intent.isPresented)

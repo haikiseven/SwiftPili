@@ -597,15 +597,35 @@ extension FavoriteFolderShelfCell: UICollectionViewDataSource,
 		}
 	}
 
+	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		prefetchCoordinator.beginDragging(scrollView)
+	}
+
+	func scrollViewWillEndDragging(
+		_ scrollView: UIScrollView,
+		withVelocity velocity: CGPoint,
+		targetContentOffset: UnsafeMutablePointer<CGPoint>
+	) {
+		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
+	}
+
+	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+		if !decelerate { prefetchCoordinator.endScrolling() }
+	}
+
+	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+	}
+
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			guard let self, indexPath.item < shelfItems.count,
 				  case .media(let media) = shelfItems[indexPath.item] else { return nil }
 			return UIKitCoverPipeline.request(
 				sources: VideoCoverSources(widescreen: media.cover ?? ""),
 				drawnBox: CGSize(width: cardWidth, height: cardHeight),
 				presentation: coverPresentation,
-				scale: traitCollection.displayScale
+				scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 			)
 		}
 	}

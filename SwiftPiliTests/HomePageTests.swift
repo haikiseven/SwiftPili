@@ -55,8 +55,8 @@ struct HomePageTests {
 		skeleton.configurePoster(columnWidth: 120, accessibilityLabel: nil)
 		let poster = UIKitPosterCardCell(frame: .zero)
 		let cover = try #require(poster.contentView.subviews.compactMap { $0 as? UIKitCoverBoxView }.first)
-		#expect(cover.layer.cornerRadius == VideoCardMetrics.posterRadius)
-		#expect(skeleton.contentView.subviews.contains { $0.layer.cornerRadius == cover.layer.cornerRadius })
+		#expect(cover.imageView.layer.cornerRadius == VideoCardMetrics.posterRadius)
+		#expect(skeleton.contentView.subviews.contains { $0.layer.cornerRadius == cover.imageView.layer.cornerRadius })
 		for style: UIKitRowVideoCell.RowStyle in [.feed, .library] {
 			let row = UIKitRowSkeletonCell(frame: .zero)
 			row.configure(style: style, columnWidth: 350, coverPresentation: .init(aspect: .current, display: .current),

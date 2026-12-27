@@ -304,7 +304,7 @@ final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
 
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
 		guard isHostActive, isHostTabSelected else { return }
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			self?.coverRequest(for: indexPath)
 		}
 	}

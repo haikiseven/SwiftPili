@@ -103,10 +103,12 @@ actor EmoteImageLoader {
 		let heightTenths: Int
 		let baselineHundredths: Int
 		let source: Source
+		let squareBox: Bool
 
-		init(_ urlString: String, height: CGFloat, baselineFromBottom: CGFloat, source: Source) {
+		init(_ urlString: String, height: CGFloat, baselineFromBottom: CGFloat, source: Source, squareBox: Bool) {
 			url = urlString.httpsURL
 			self.source = source
+			self.squareBox = squareBox
 			heightTenths = Int((height * 10).rounded())
 			baselineHundredths = Int((baselineFromBottom * 100).rounded())
 		}
@@ -145,10 +147,13 @@ actor EmoteImageLoader {
 
 	func image(
 		for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0, scale: CGFloat = 3.0,
-		source: Source = .resized
+		source: Source = .resized, squareBox: Bool = false
 	) async -> UIImage? {
 		guard !Task.isCancelled else { return nil }
-		let key = CacheKey(urlString, height: height, baselineFromBottom: baselineFromBottom, source: source)
+		let key = CacheKey(
+			urlString, height: height, baselineFromBottom: baselineFromBottom,
+			source: source, squareBox: squareBox
+		)
 		if let hit = resident.withLock({ $0.get(key) }) { return hit }
 		let id = UUID()
 		let task: Task<UIImage?, Never>
@@ -158,7 +163,8 @@ actor EmoteImageLoader {
 		} else {
 			task = Task.detached(priority: .utility) {
 				await Self.loadAndDecode(
-					urlString: key.url, height: height, baselineFromBottom: baselineFromBottom, scale: scale, source: source
+					urlString: key.url, height: height, baselineFromBottom: baselineFromBottom,
+					scale: scale, source: source, squareBox: squareBox
 				)
 			}
 			inflight[key] = Load(task: task, consumers: [id])
@@ -181,14 +187,19 @@ actor EmoteImageLoader {
 	}
 
 	nonisolated func residentImage(
-		for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0, source: Source = .resized
+		for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0,
+		source: Source = .resized, squareBox: Bool = false
 	) -> UIImage? {
-		let key = CacheKey(urlString, height: height, baselineFromBottom: baselineFromBottom, source: source)
+		let key = CacheKey(
+			urlString, height: height, baselineFromBottom: baselineFromBottom,
+			source: source, squareBox: squareBox
+		)
 		return resident.withLock { $0.get(key) }
 	}
 
 	private nonisolated static func loadAndDecode(
-		urlString: String, height: CGFloat, baselineFromBottom: CGFloat, scale: CGFloat, source: Source
+		urlString: String, height: CGFloat, baselineFromBottom: CGFloat, scale: CGFloat,
+		source: Source, squareBox: Bool
 	) async -> UIImage? {
 		guard !Task.isCancelled, height > 0 else { return nil }
 		let safeScale = scale.isFinite && scale > 0 ? scale : 3.0
@@ -202,7 +213,8 @@ actor EmoteImageLoader {
 
 		if let data = try? cache.diskStorage.value(forKey: cacheKey),
 		   let cached = decodeEmote(
-			   data: data, height: height, baselineFromBottom: baselineFromBottom, scale: safeScale
+			   data: data, height: height, baselineFromBottom: baselineFromBottom,
+			   scale: safeScale, squareBox: squareBox
 		   ) {
 			return cached
 		}
@@ -215,7 +227,8 @@ actor EmoteImageLoader {
 		}
 		guard !Task.isCancelled,
 			  let decoded = decodeEmote(
-				  data: data, height: height, baselineFromBottom: baselineFromBottom, scale: safeScale
+				  data: data, height: height, baselineFromBottom: baselineFromBottom,
+				  scale: safeScale, squareBox: squareBox
 			  ) else { return nil }
 		guard !Task.isCancelled else { return nil }
 		cache.storeToDisk(data, forKey: cacheKey, completionHandler: nil)
@@ -226,7 +239,8 @@ actor EmoteImageLoader {
 		data: Data,
 		height: CGFloat,
 		baselineFromBottom: CGFloat,
-		scale: CGFloat
+		scale: CGFloat,
+		squareBox: Bool
 	) -> UIImage? {
 		guard height > 0, scale > 0 else { return nil }
 		let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
@@ -238,7 +252,7 @@ actor EmoteImageLoader {
 			let orientation = (props?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
 			let (pixelW, pixelH) = (5 ... 8).contains(orientation) ? (rawH, rawW) : (rawW, rawH)
 			let aspect: CGFloat = (pixelW > 0 && pixelH > 0) ? CGFloat(pixelW / pixelH) : 1
-			let pointWidth = max(1, height * aspect)
+			let pointWidth = squareBox ? height : max(1, height * aspect)
 			let maxPixel = max(1, Int(ceil(max(pointWidth, height) * scale)))
 			let thumbOptions: [CFString: Any] = [
 				kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -247,7 +261,18 @@ actor EmoteImageLoader {
 				kCGImageSourceThumbnailMaxPixelSize: maxPixel
 			]
 			if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary),
-			   cgImage.height > 0 {
+			   cgImage.height > 0, cgImage.width > 0 {
+				if squareBox {
+					let maxSide = max(cgImage.width, cgImage.height)
+					let effectiveScale = CGFloat(maxSide) / height
+					if abs(cgImage.width - cgImage.height) <= 1, effectiveScale > 0, effectiveScale.isFinite {
+						let image = UIImage(cgImage: cgImage, scale: effectiveScale, orientation: .up)
+						return baselineFromBottom > 0 ? image.withBaselineOffset(fromBottom: baselineFromBottom) : image
+					}
+					let base = UIImage(cgImage: cgImage, scale: scale, orientation: .up)
+					let fitted = renderSquareFitted(base, side: height, scale: scale)
+					return baselineFromBottom > 0 ? fitted.withBaselineOffset(fromBottom: baselineFromBottom) : fitted
+				}
 				let effectiveScale = CGFloat(cgImage.height) / height
 				if effectiveScale > 0, effectiveScale.isFinite {
 					let image = UIImage(cgImage: cgImage, scale: effectiveScale, orientation: .up)
@@ -256,7 +281,11 @@ actor EmoteImageLoader {
 			}
 		}
 
-		guard let raw = UIImage(data: data), raw.size.height > 0 else { return nil }
+		guard let raw = UIImage(data: data), raw.size.height > 0, raw.size.width > 0 else { return nil }
+		if squareBox {
+			let fitted = renderSquareFitted(raw, side: height, scale: scale)
+			return baselineFromBottom > 0 ? fitted.withBaselineOffset(fromBottom: baselineFromBottom) : fitted
+		}
 		let size = CGSize(width: max(1, height * raw.size.width / raw.size.height), height: height)
 		let format = UIGraphicsImageRendererFormat()
 		format.scale = scale
@@ -265,6 +294,18 @@ actor EmoteImageLoader {
 			raw.draw(in: CGRect(origin: .zero, size: size))
 		}
 		return baselineFromBottom > 0 ? rendered.withBaselineOffset(fromBottom: baselineFromBottom) : rendered
+	}
+
+	private nonisolated static func renderSquareFitted(_ image: UIImage, side: CGFloat, scale: CGFloat) -> UIImage {
+		let ratio = side / max(image.size.width, image.size.height)
+		let width = image.size.width * ratio
+		let height = image.size.height * ratio
+		let format = UIGraphicsImageRendererFormat()
+		format.opaque = false
+		format.scale = scale
+		return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+			image.draw(in: CGRect(x: (side - width) / 2, y: (side - height) / 2, width: width, height: height))
+		}
 	}
 }
 

@@ -108,6 +108,16 @@ struct UserSpaceFeedTrigger: Equatable {
 	let loadingMask: Int
 	let coverPresentation: CoverPresentation
 
+	private struct DynamicFingerprintCacheKey: Equatable {
+		let owner: ObjectIdentifier
+		let tab: UserSpaceTab
+		let revision: UInt64
+		let count: Int
+	}
+
+	@MainActor private static var cachedDynamicsKey: DynamicFingerprintCacheKey?
+	@MainActor private static var cachedDynamicsFingerprints: [UserSpaceDynamicFingerprint] = []
+
 	@MainActor
 	init(
 		identity: UserSpaceViewModel.LoadIdentity,
@@ -130,7 +140,20 @@ struct UserSpaceFeedTrigger: Equatable {
 		dynamicFilter = viewModel.dynamicFilter
 		// Only the Moments tab needs the full list. Home renders the first four posts.
 		let limit = selectedTab == .dynamic ? viewModel.userDynamics.count : (selectedTab == .home ? 4 : 0)
-		dynamicFingerprints = viewModel.userDynamics.prefix(limit).map(UserSpaceDynamicFingerprint.init)
+		let cacheKey = DynamicFingerprintCacheKey(
+			owner: ObjectIdentifier(viewModel),
+			tab: selectedTab,
+			revision: viewModel.dynamicRevision,
+			count: min(limit, viewModel.userDynamics.count)
+		)
+		if Self.cachedDynamicsKey == cacheKey {
+			dynamicFingerprints = Self.cachedDynamicsFingerprints
+		} else {
+			let built = viewModel.userDynamics.prefix(limit).map(UserSpaceDynamicFingerprint.init)
+			Self.cachedDynamicsKey = cacheKey
+			Self.cachedDynamicsFingerprints = built
+			dynamicFingerprints = built
+		}
 		videoRevision = viewModel.videoRevision
 		articleRevision = viewModel.articleRevision
 		coinRevision = viewModel.coinRevision
@@ -175,9 +198,19 @@ struct UserSpaceFeedTrigger: Equatable {
 				|| generation != old.generation
 		case .dynamicFilter: return dynamicFilter != old.dynamicFilter
 		case .shelfHeader: return submissionCount != old.submissionCount || favoriteCount != old.favoriteCount
-		case .video: return hasVideoEntriesDifference(from: old)
+		case .video:
+			// Pagination appends new items (configured fresh by diffable data source);
+			// only refresh existing items when layout presentation or query/sort/generation changed.
+			return coverPresentation != old.coverPresentation
+				|| videoOrder != old.videoOrder
+				|| submittedQuery != old.submittedQuery
+				|| showsArticles != old.showsArticles
+				|| generation != old.generation
+				|| coinRevision != old.coinRevision
+				|| likeRevision != old.likeRevision
 		case .dynamic: return dynamicsChanged
-		case .bangumi: return bangumiRevision != old.bangumiRevision
+		case .bangumi:
+			return generation != old.generation || coverPresentation != old.coverPresentation
 		case .favoriteFolder:
 			return favoriteRevision != old.favoriteRevision || generation != old.generation
 				|| coverPresentation != old.coverPresentation

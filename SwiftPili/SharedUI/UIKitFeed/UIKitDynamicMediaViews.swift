@@ -150,7 +150,7 @@ private extension UIKitDynamicMediaCardView {
 		mainUnitView.layer.cornerRadius = AppRadius.card
 		mainUnitView.layer.cornerCurve = .continuous
 		mainUnitView.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
-		mainUnitView.clipsToBounds = true
+		mainUnitView.clipsToBounds = false
 		addSubview(mainUnitView)
 
 		let mainStack = UIStackView()
@@ -163,7 +163,12 @@ private extension UIKitDynamicMediaCardView {
 		let coverContainer = UIView()
 		coverContainer.translatesAutoresizingMaskIntoConstraints = false
 		mainCoverBox.translatesAutoresizingMaskIntoConstraints = false
-		mainCoverBox.configureStyle(cornerRadius: .zero, scrim: .none, showsBorder: false)
+		mainCoverBox.configureStyle(
+			cornerRadius: AppRadius.card,
+			maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner],
+			scrim: .none,
+			showsBorder: false
+		)
 		coverContainer.addSubview(mainCoverBox)
 
 		mainTopBadge.translatesAutoresizingMaskIntoConstraints = false
@@ -239,7 +244,7 @@ private extension UIKitDynamicMediaCardView {
 		quotedRowView.backgroundColor = .tertiarySystemFill
 		quotedRowView.layer.cornerRadius = AppRadius.control
 		quotedRowView.layer.cornerCurve = .continuous
-		quotedRowView.clipsToBounds = true
+		quotedRowView.clipsToBounds = false
 		addSubview(quotedRowView)
 
 		quotedStack.translatesAutoresizingMaskIntoConstraints = false
@@ -249,9 +254,7 @@ private extension UIKitDynamicMediaCardView {
 		quotedRowView.addSubview(quotedStack)
 
 		quotedCoverContainer.translatesAutoresizingMaskIntoConstraints = false
-		quotedCoverContainer.layer.cornerRadius = AppRadius.thumbnail
-		quotedCoverContainer.layer.cornerCurve = .continuous
-		quotedCoverContainer.clipsToBounds = true
+		quotedCoverContainer.clipsToBounds = false
 		quotedCoverContainer.setContentHuggingPriority(.required, for: .horizontal)
 		quotedCoverContainer.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -354,7 +357,7 @@ private extension UIKitDynamicMediaCardView {
 			urlString: cover,
 			drawnBox: CGSize(width: cardWidth, height: cardHeight),
 			displayMode: .fill,
-			scale: traitCollection.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		mainCoverBox.setCover(request: request)
 		configureBadges(kind: model.kind, topBadge: mainTopBadge, bottomBadge: mainBottomBadge)
@@ -381,7 +384,7 @@ private extension UIKitDynamicMediaCardView {
 			drawnBox: CGSize(width: thumbWidth, height: thumbHeight),
 			displayMode: .fill,
 			requestsServerCrop: true,
-			scale: traitCollection.displayScale
+			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
 		quotedCoverBox.setCover(request: request)
 		configureBadges(kind: model.kind, topBadge: quotedTopBadge, bottomBadge: quotedBottomBadge)
