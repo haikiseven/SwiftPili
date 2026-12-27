@@ -206,6 +206,9 @@ private enum AppProcessBootstrap {
 
 		Task.detached(priority: .utility) {
 			await BuvidManager.bootstrapNetworkIdentity()
+			guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+			try? await Task.sleep(for: .seconds(2))
+			await BuvidManager.warmShumengTokenIfLoggedIn()
 		}
 
 		let allowDecoderPrewarm = ExperimentalSettingsPolicy.isAllowed(.decoderPrewarm)

@@ -104,7 +104,7 @@ enum VideoAPI {
 				path: "/x/web-interface/archive/like",
 				method: .post,
 				params: ["aid": String(aid), "like": like ? "1" : "2", "csrf": csrf],
-
+				headers: ["Referer": CommentAPI.commentReferer(oid: aid, type: 1)]
 			),
 			type: LikeResult.self
 		)
@@ -117,7 +117,7 @@ enum VideoAPI {
 				path: "/x/web-interface/archive/like/triple",
 				method: .post,
 				params: ["aid": String(aid), "csrf": csrf],
-				headers: ["Referer": "https://www.bilibili.com/video/av\(aid)/"]
+				headers: ["Referer": CommentAPI.commentReferer(oid: aid, type: 1)]
 			),
 			type: TripleLikeResult.self
 		)
@@ -133,7 +133,7 @@ enum VideoAPI {
 					"aid": String(aid), "multiply": String(multiply),
 					"select_like": "0", "csrf": csrf,
 				],
-				headers: ["Referer": "https://www.bilibili.com/video/av\(aid)/"]
+				headers: ["Referer": CommentAPI.commentReferer(oid: aid, type: 1)]
 			),
 			type: CoinResult.self
 		)

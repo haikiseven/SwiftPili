@@ -103,13 +103,18 @@ final class CommentFeedStore {
 		_ parent: Int?,
 		_ pictures: [ComposedPicture]
 	) async throws(BiliError) -> PostCommentResult {
-		try await CommentAPI.postComment(
+		guard let authentication = UserAPI.RelationMutationAuthentication.captureCurrent() else {
+			throw .authRequired
+		}
+		return try await CommentAPI.postComment(
 			oid: source.oid,
 			message: message,
 			type: source.type,
 			root: root,
 			parent: parent,
-			pictures: pictures
+			pictures: pictures,
+			authentication: authentication,
+			expectedSessionGeneration: authentication.sessionGeneration
 		)
 	}
 

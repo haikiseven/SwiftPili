@@ -6,9 +6,9 @@ import Foundation
 enum CommentVisibilityChecker {
 	enum Outcome: Equatable {
 		case visible
-		case hidden
+		case notFound
 		case unavailable
-		case failed
+		case indeterminate
 	}
 
 	@discardableResult
@@ -23,7 +23,11 @@ enum CommentVisibilityChecker {
 			return .unavailable
 		}
 		AppNoticeCenter.shared.show(String(localized: "Checking comment visibility…"), style: .progress)
-		let outcome = await probe(oid: oid, type: type, rpid: rpid, root: root, access: access, delays: [0, 4])
+		let outcome = await probe(delays: [0, 4], isCurrent: { access.isValid }) {
+			await CommentAPI.checkCommentVisibleAnonymously(
+				oid: oid, rpid: rpid, root: root, type: type, access: access
+			)
+		}
 		report(outcome)
 		return outcome
 	}
@@ -41,59 +45,60 @@ enum CommentVisibilityChecker {
 			AppNoticeCenter.shared.show(text, style: style)
 		}
 		show(String(localized: "Comment posted. Checking visibility…"), .progress)
+		let session = AuthManager.shared.sessionGeneration
 		Task { @MainActor in
 			let isCurrent: @MainActor () -> Bool = {
-				ExperimentalSettingsStore.shared.isCurrentAutoVerification(verification)
+				AuthManager.shared.sessionGeneration == session
+					&& ExperimentalSettingsStore.shared.isCurrentAutoVerification(verification)
 					&& (isStillRelevant?() ?? true)
 			}
-			let outcome = await probe(
-				oid: oid, type: type, rpid: rpid, root: root,
-				access: verification.access, permit: verification.permit,
-				delays: [3, 12, 30],
-				isCurrent: isCurrent
-			)
+			let outcome = await probe(delays: [3, 12, 30], isCurrent: isCurrent) {
+				await CommentAPI.checkCommentVisibleAnonymously(
+					oid: oid, rpid: rpid, root: root, type: type,
+					access: verification.access, operation: verification.permit
+				)
+			}
 			guard isCurrent() else { return }
-			report(outcome, present: show)
+			report(outcome, afterPosting: true, present: show)
 		}
 	}
 
-	private static func report(
-		_ outcome: Outcome,
+	static func report(
+		_ outcome: Outcome, afterPosting: Bool = false,
 		present: @MainActor (String, ToastMessage.Style) -> Void = { AppNoticeCenter.shared.show($0, style: $1) }
 	) {
 		switch outcome {
 		case .visible:
 			present(String(localized: "Comment is publicly visible"), .success)
-		case .hidden:
-			present(String(localized: "Comment is hidden for others (shadow ban)"), .warning)
-		case .failed:
-			present(String(localized: "Visibility check failed"), .warning)
+		case .notFound, .indeterminate:
+			if afterPosting {
+				present(String(localized: "Comment posted. Public visibility is not yet confirmed."), .warning)
+			} else {
+				present(outcome == .notFound ? String(localized: "Comment not found in public results yet.")
+					: String(localized: "Unable to determine visibility"), .warning)
+			}
 		case .unavailable:
 			break
 		}
 	}
 
-	private static func probe(
-		oid: Int, type: Int, rpid: Int, root: Int?,
-		access: ExperimentalAccessReceipt,
-		permit: ExperimentalAccessPermit? = nil,
+	static func probe(
 		delays: [Double],
-		isCurrent: @MainActor () -> Bool = { true }
+		isCurrent: @MainActor () -> Bool,
+		check: @MainActor () async -> CommentAPI.CommentVisibility
 	) async -> Outcome {
 		var sawUnknown = false
 		for delay in delays {
 			if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-			guard !Task.isCancelled, isCurrent() else { return .failed }
-			let visibility = await CommentAPI.checkCommentVisibleAnonymously(
-				oid: oid, rpid: rpid, root: root, type: type, access: access, operation: permit
-			)
-			guard isCurrent() else { return .failed }
+			guard !Task.isCancelled, isCurrent() else { return .unavailable }
+			let visibility = await check()
+			guard !Task.isCancelled, isCurrent() else { return .unavailable }
 			switch visibility {
 			case .visible: return .visible
-			case .hidden: break
+			case .notFound: break
 			case .unknown: sawUnknown = true
 			}
 		}
-		return sawUnknown ? .failed : .hidden
+		return sawUnknown || delays.isEmpty ? .indeterminate : .notFound
 	}
 }

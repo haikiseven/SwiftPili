@@ -730,6 +730,11 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
 
 	func requestFocus(restoring selection: NSRange? = nil) {
 		guard canInteract, config?.autoFocusOnAppear == true else { return }
+		if BuvidManager.cachedShumengToken() == nil {
+			Task.detached(priority: .utility) {
+				await BuvidManager.warmShumengTokenIfLoggedIn()
+			}
+		}
 		if let selection {
 			savedSelection = selection
 		}

@@ -340,6 +340,10 @@ extension VideoDetailViewModel {
 		onFailure: @MainActor (CommentSendFailure, BiliError?) -> Void = { _, _ in }
 	) async -> Int? {
 		guard !Task.isCancelled, let source = currentCommentSource else { return nil }
+		guard let authentication = UserAPI.RelationMutationAuthentication.captureCurrent() else {
+			onFailure(CommentSendFailure(.authRequired), .authRequired)
+			return nil
+		}
 		let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
 		let aid = source.aid
 		let generation = source.generation
@@ -350,7 +354,9 @@ extension VideoDetailViewModel {
 				message: message,
 				root: root,
 				parent: parent,
-				pictures: pictures
+				pictures: pictures,
+				authentication: authentication,
+				expectedSessionGeneration: authentication.sessionGeneration
 			)
 		} catch {
 			guard isCurrentCommentSource(aid: aid, generation: generation),

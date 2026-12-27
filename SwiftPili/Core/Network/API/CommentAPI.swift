@@ -163,24 +163,66 @@ enum CommentAPI {
 		)
 	}
 
-	static func postComment(
+	static func aidToBvid(_ aid: Int) -> String? {
+		guard aid > 0 else { return nil }
+		let table = Array("FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf")
+		let xorCode: UInt64 = 23_442_827_791_579
+		let maxAid: UInt64 = 1 << 51
+		let base: UInt64 = 58
+		var chars: [Character] = Array("BV1000000000")
+		var tmp = (maxAid | UInt64(aid)) ^ xorCode
+		var idx = chars.count - 1
+		while tmp > 0 && idx >= 3 {
+			chars[idx] = table[Int(tmp % base)]
+			tmp /= base
+			idx -= 1
+		}
+		chars.swapAt(3, 9)
+		chars.swapAt(4, 7)
+		return String(chars)
+	}
+
+	static func commentReferer(oid: Int, type: Int) -> String {
+		switch type {
+		case 1:
+			if let bvid = aidToBvid(oid) {
+				return "https://www.bilibili.com/video/\(bvid)/"
+			}
+			return "https://www.bilibili.com/video/av\(oid)/"
+		case 12:
+			return "https://www.bilibili.com/read/cv\(oid)"
+		case 17:
+			return "https://t.bilibili.com/\(oid)"
+		case 11:
+			return "https://t.bilibili.com/"
+		default:
+			return BiliAPIClient.defaultReferer
+		}
+	}
+
+	static let webLocaleJSON = #"{"always_translate":false,"c_locale":{"language":"zh","script":"Hans"}}"#
+
+	static func postCommentEndpoint(
 		oid: Int,
 		message: String,
 		type: Int = 1,
 		root: Int? = nil,
 		parent: Int? = nil,
 		pictures: [ComposedPicture] = [],
+		csrf: String? = nil,
+		webEnvToken: String? = nil,
+		gaiaMetadataBin: String? = nil,
+		interactionLog: String? = nil,
 		authentication: UserAPI.RelationMutationAuthentication? = nil
-	) async throws(BiliError) -> PostCommentResult {
+	) throws(BiliError) -> BiliEndpoint {
 		var params: [String: String] = [
 			"oid": String(oid),
 			"type": String(type),
 			"message": message,
+			"plat": "1",
+			"gaia_source": "main_web",
+			"statistics": #"{"appId":100,"platform":5}"#,
 		]
-		if authentication == nil {
-			guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
-			params["csrf"] = csrf
-		}
 		if let root { params["root"] = String(root) }
 		if let parent { params["parent"] = String(parent) }
 		if !pictures.isEmpty {
@@ -192,17 +234,126 @@ enum CommentAPI {
 		}
 
 		let path = "/x/v2/reply/add"
+		let referer = commentReferer(oid: oid, type: type)
+		var signedQuery: [String: String] = ["x-bili-locale-json": webLocaleJSON]
+		if let interactionLog, !interactionLog.isEmpty {
+			signedQuery["dm_img_list"] = interactionLog
+		}
+		let unsignedQuery: [String: String] = webEnvToken.flatMap { $0.isEmpty ? nil : ["b_wet": $0] } ?? [:]
+		var extraHeaders: [String: String] = [:]
+		if let gaiaMetadataBin, !gaiaMetadataBin.isEmpty {
+			extraHeaders["x-bili-metadata-gaia-bin"] = gaiaMetadataBin
+		}
 		if let authentication {
-			return try await BiliAPIClient.shared.request(
-				authentication.post(path: path, params: params),
-				type: PostCommentResult.self,
-				cookiePolicy: .isolated
+			return authentication.post(
+				path: path,
+				params: params,
+				referer: referer,
+				queryParams: signedQuery,
+				signType: .wbi,
+				unsignedQueryParams: unsignedQuery,
+				extraHeaders: extraHeaders
 			)
 		}
-		return try await BiliAPIClient.shared.request(
-			BiliEndpoint(path: path, method: .post, params: params),
-			type: PostCommentResult.self
+		guard let token = csrf ?? AuthManager.shared.biliJct else { throw .authRequired }
+		params["csrf"] = token
+		extraHeaders["Referer"] = referer
+		return BiliEndpoint(
+			path: path,
+			method: .post,
+			params: params,
+			queryParams: signedQuery,
+			unsignedQueryParams: unsignedQuery,
+			signType: .wbi,
+			headers: extraHeaders
 		)
+	}
+
+	static func postComment(
+		oid: Int,
+		message: String,
+		type: Int = 1,
+		root: Int? = nil,
+		parent: Int? = nil,
+		pictures: [ComposedPicture] = [],
+		authentication: UserAPI.RelationMutationAuthentication? = nil,
+		expectedSessionGeneration: UUID? = nil
+	) async throws(BiliError) -> PostCommentResult {
+		let resolvedAuth: UserAPI.RelationMutationAuthentication
+		if let authentication {
+			resolvedAuth = authentication
+		} else {
+			guard let captured = await MainActor.run(body: { UserAPI.RelationMutationAuthentication.captureCurrent() }) else {
+				throw .authRequired
+			}
+			resolvedAuth = captured
+		}
+		let capturedSession = expectedSessionGeneration ?? resolvedAuth.sessionGeneration
+		return try await postComment(
+			oid: oid,
+			message: message,
+			type: type,
+			root: root,
+			parent: parent,
+			pictures: pictures,
+			authentication: resolvedAuth,
+			isSessionCurrent: {
+				await MainActor.run {
+					AuthManager.shared.isLoggedIn && AuthManager.shared.sessionGeneration == capturedSession
+				}
+			},
+			prepare: {
+				await BuvidManager.bootstrapNetworkIdentity()
+				async let bWet = BuvidManager.generateWebEnvToken()
+				async let gaiaBin = BuvidManager.gaiaMetadataHeaderValue(maxWaitSeconds: 4.0)
+				return await (bWet, gaiaBin)
+			},
+			dispatch: { (endpoint, cookiePolicy) async throws(BiliError) in
+				try await BiliAPIClient.shared.request(
+					endpoint,
+					type: PostCommentResult.self,
+					cookiePolicy: cookiePolicy
+				)
+			}
+		)
+	}
+
+	static func postComment(
+		oid: Int,
+		message: String,
+		type: Int = 1,
+		root: Int? = nil,
+		parent: Int? = nil,
+		pictures: [ComposedPicture] = [],
+		authentication: UserAPI.RelationMutationAuthentication,
+		isSessionCurrent: @Sendable () async -> Bool,
+		prepare: @Sendable () async -> (String?, String?),
+		dispatch: @Sendable (BiliEndpoint, BiliAPIClient.CookiePolicy) async throws(BiliError) -> PostCommentResult
+	) async throws(BiliError) -> PostCommentResult {
+		let (envToken, gaiaHeader) = await prepare()
+		let sessionStillCurrent = await isSessionCurrent()
+		guard sessionStillCurrent, !Task.isCancelled else {
+			throw .network(URLError(.cancelled))
+		}
+		let endpoint = try postCommentEndpoint(
+			oid: oid,
+			message: message,
+			type: type,
+			root: root,
+			parent: parent,
+			pictures: pictures,
+			webEnvToken: envToken,
+			gaiaMetadataBin: gaiaHeader,
+			interactionLog: BuvidManager.makeCommentInteractionLog(),
+			authentication: authentication
+		)
+		let result = try await dispatch(endpoint, .isolated)
+		if let action = result.successAction, action != 0 {
+			PlayerLog.log(
+				"[CommentAPI] reply/add rpid=\(result.rpid ?? 0) success_action=\(action) toast=\(result.successToast ?? "")"
+			)
+		}
+		return result
 	}
 
 	static func likeComment(
@@ -219,8 +370,10 @@ enum CommentAPI {
 				params: [
 					"oid": String(oid), "type": String(type),
 					"rpid": String(rpid), "action": like ? "1" : "0",
+					"statistics": #"{"appId":100,"platform":5}"#,
 					"csrf": csrf,
-				]
+				],
+				headers: ["Referer": commentReferer(oid: oid, type: type)]
 			),
 			type: EmptyResult.self
 		)
@@ -240,8 +393,10 @@ enum CommentAPI {
 				params: [
 					"oid": String(oid), "type": String(type),
 					"rpid": String(rpid), "action": hate ? "1" : "0",
+					"statistics": #"{"appId":100,"platform":5}"#,
 					"csrf": csrf,
-				]
+				],
+				headers: ["Referer": commentReferer(oid: oid, type: type)]
 			),
 			type: EmptyResult.self
 		)
@@ -265,10 +420,15 @@ enum CommentAPI {
 	) async throws(BiliError) -> EmptyResult {
 		guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
 		return try await BiliAPIClient.shared.request(
-			BiliEndpoint(path: "/x/v2/reply/del", method: .post, params: [
-				"oid": String(oid), "type": String(type),
-				"rpid": String(rpid), "csrf": csrf,
-			]),
+			BiliEndpoint(
+				path: "/x/v2/reply/del",
+				method: .post,
+				params: [
+					"oid": String(oid), "type": String(type),
+					"rpid": String(rpid), "csrf": csrf,
+				],
+				headers: ["Referer": commentReferer(oid: oid, type: type)]
+			),
 			type: EmptyResult.self
 		)
 	}
@@ -312,9 +472,9 @@ enum CommentAPI {
 		)
 	}
 
-	enum CommentVisibility {
+	enum CommentVisibility: Equatable, Sendable {
 		case visible
-		case hidden
+		case notFound
 		case unknown
 	}
 
@@ -328,75 +488,128 @@ enum CommentAPI {
 	) async -> CommentVisibility {
 		let permission = VerificationPermission(access: access, operation: operation)
 		guard permission.isValid else { return .unknown }
-		let ps = 49
-		if let root {
-			guard let first = await fetchListAnonymously(
-				oid: oid, type: type, root: root, pn: 1, ps: ps, offset: nil, permission: permission
-			) else {
-				return .unknown
+		var rootFetcher: (@Sendable () async -> Data?)?
+		if root == nil {
+			rootFetcher = {
+				await fetchListAnonymously(
+					oid: oid, type: type, root: rpid, pn: 1, ps: 5, offset: nil, permission: permission
+				)
 			}
-			if contains(first, rpid: rpid) { return .visible }
-			let firstReplies = first.replies ?? []
-			let total = first.page?.count ?? firstReplies.count
-			// Use the server's effective page size (may be clamped below 49) to avoid landing on the wrong page.
-			let effectivePageSize = max(1, first.page?.size ?? (firstReplies.isEmpty ? ps : firstReplies.count))
-			if total > effectivePageSize {
-				let lastPage = max(2, (total + effectivePageSize - 1) / effectivePageSize)
-				guard let last = await fetchListAnonymously(
-					oid: oid, type: type, root: root, pn: lastPage, ps: effectivePageSize, offset: nil, permission: permission
-				) else {
-					return .unknown
-				}
-				if contains(last, rpid: rpid) { return .visible }
+		}
+		return await lookupVisibility(
+			rpid: rpid,
+			root: root,
+			fetch: { page, size, offset in
+				await fetchListAnonymously(
+					oid: oid, type: type, root: root, pn: page, ps: size, offset: offset, permission: permission
+				)
+			},
+			fetchRoot: rootFetcher
+		)
+	}
 
-				var earliestCheckedTailRpid = (last.replies ?? []).map(\.rpid).min()
-				if lastPage > 2 {
-					guard let prev = await fetchListAnonymously(
-						oid: oid, type: type, root: root, pn: lastPage - 1, ps: effectivePageSize, offset: nil, permission: permission
-					) else {
-						return .unknown
-					}
-					if contains(prev, rpid: rpid) { return .visible }
-					if let prevMin = (prev.replies ?? []).map(\.rpid).min() {
-						earliestCheckedTailRpid = earliestCheckedTailRpid.map { min($0, prevMin) } ?? prevMin
-					}
-				}
+	// A public lookup needs only reply IDs. Missing profile or content fields must not drop a match.
+	private struct VisibilityPage: Decodable {
+		struct Reply: Decodable {
+			let id: Int?
+			let replies: [CommentReplyID]?
 
-				// If unscanned middle pages exist and target sits chronologically between page 1 and the checked tail,
-				// report inconclusive (.unknown) instead of a false shadow-ban warning.
-				let page1Max = firstReplies.map(\.rpid).max() ?? 0
-				if lastPage > 3, let tailMin = earliestCheckedTailRpid, rpid > page1Max, rpid < tailMin {
-					return .unknown
-				}
+			enum CodingKeys: CodingKey { case replies }
+
+			init(from decoder: any Decoder) throws {
+				id = try CommentReplyID(from: decoder).value
+				let container = try decoder.container(keyedBy: CodingKeys.self)
+				replies = try? container.decode([CommentReplyID].self, forKey: .replies)
 			}
-			return .hidden
 		}
 
-		// Top-level comments: scan up to 3 latest-first pages (mode=2) using cursor pagination.
-		var nextOffset: String?
-		let maxPages = 3
-		for pageIndex in 0 ..< maxPages {
-			guard let page = await fetchListAnonymously(
-				oid: oid, type: type, root: nil, pn: pageIndex + 1, ps: 30, offset: nextOffset, permission: permission
-			) else {
-				return .unknown
-			}
-			if contains(page, rpid: rpid) { return .visible }
-			let pageReplies = page.replies ?? []
-			if pageReplies.isEmpty || page.cursorIsEnd == true {
-				return .hidden
-			}
-			// In latest-first (mode=2) ordering, seeing any regular reply older than target rpid
-			// confirms we already scanned past its chronological slot.
-			if pageReplies.contains(where: { $0.rpid < rpid }) {
-				return .hidden
-			}
-			guard let offset = page.cursorNextOffset, !offset.isEmpty else {
-				return .unknown
-			}
-			nextOffset = offset
+		let replies: [Reply]?
+		let topReplies: [Reply]?
+		let page: CommentResult.CommentPage?
+		let cursor: CommentResult.CursorInfo?
+
+		enum CodingKeys: String, CodingKey {
+			case replies, page, cursor
+			case topReplies = "top_replies"
 		}
-		return .unknown
+
+		func contains(_ rpid: Int) -> Bool {
+			func matches(_ reply: Reply) -> Bool {
+				reply.id == rpid || reply.replies?.contains(where: { $0.value == rpid }) == true
+			}
+			return replies?.contains(where: matches) == true || topReplies?.contains(where: matches) == true
+		}
+	}
+
+	private struct VisibilityRootPage: Decodable {
+		let root: CommentReplyID?
+	}
+
+	static func lookupVisibility(
+		rpid: Int, root: Int?,
+		fetch: @Sendable (Int, Int, String?) async -> Data?,
+		fetchRoot: (@Sendable () async -> Data?)? = nil
+	) async -> CommentVisibility {
+		guard rpid > 0, root.map({ $0 > 0 }) ?? true else { return .unknown }
+		func read(_ page: Int, _ size: Int, offset: String? = nil) async -> VisibilityPage? {
+			guard !Task.isCancelled, let data = await fetch(page, size, offset), !Task.isCancelled,
+				  let result = try? JSONDecoder().decode(BiliResponse<VisibilityPage>.self, from: data),
+				  result.code == 0 else { return nil }
+			return result.data
+		}
+
+		if root != nil {
+			guard let first = await read(1, 49) else { return .unknown }
+			if first.contains(rpid) { return .visible }
+			guard let count = first.page?.count, count >= 0 else { return .unknown }
+			guard count > 0 else { return .notFound }
+			let size = first.page?.size ?? first.replies?.count ?? 0
+			guard size > 0 else { return .unknown }
+			let last = 1 + (count - 1) / size
+			// Check the tail for recent replies. A miss never proves a moderation decision.
+			for page in stride(from: last, through: max(2, last - 1), by: -1) {
+				guard let result = await read(page, size), result.page?.num.map({ $0 == page }) != false else {
+					return .unknown
+				}
+				if result.contains(rpid) { return .visible }
+			}
+			return last <= 3 ? .notFound : .unknown
+		}
+
+		func probeTopLevelRoot() async -> CommentVisibility? {
+			guard let fetchRoot, !Task.isCancelled, let data = await fetchRoot(), !Task.isCancelled,
+				  let result = try? JSONDecoder().decode(BiliResponse<VisibilityRootPage>.self, from: data) else {
+				return nil
+			}
+			if result.code == 0 {
+				return result.data?.root?.value == rpid ? .visible : .notFound
+			}
+			if result.code == 12006 || result.code == 12022 {
+				return .notFound
+			}
+			return .unknown
+		}
+
+		var offset: String?
+		var reachedEnd = false
+		for page in 1...3 {
+			guard let result = await read(page, 30, offset: offset) else {
+				return await probeTopLevelRoot() ?? .unknown
+			}
+			if result.contains(rpid) { return .visible }
+			if result.cursor?.isEnd == true {
+				reachedEnd = true
+				break
+			}
+			guard let next = result.cursor?.paginationReply?.nextOffset, !next.isEmpty, next != offset else {
+				break
+			}
+			offset = next
+		}
+		if let direct = await probeTopLevelRoot() {
+			return direct
+		}
+		return reachedEnd ? .notFound : .unknown
 	}
 
 	private struct VerificationPermission: Sendable {
@@ -408,12 +621,6 @@ enum CommentAPI {
 		}
 	}
 
-	private static func contains(_ result: CommentResult, rpid: Int) -> Bool {
-		let items = (result.topReplies ?? []) + (result.replies ?? [])
-		return items.contains { $0.rpid == rpid }
-			|| items.contains { ($0.replies ?? []).contains { $0.rpid == rpid } }
-	}
-
 	private static func fetchListAnonymously(
 		oid: Int,
 		type: Int,
@@ -422,7 +629,7 @@ enum CommentAPI {
 		ps: Int,
 		offset: String?,
 		permission: VerificationPermission
-	) async -> CommentResult? {
+	) async -> Data? {
 		guard permission.isValid else { return nil }
 		var comps: URLComponents
 		if let root {
@@ -459,6 +666,7 @@ enum CommentAPI {
 		for (key, value) in BiliAPIClient.defaultWebHeaders {
 			request.setValue(value, forHTTPHeaderField: key)
 		}
+		request.setValue(commentReferer(oid: oid, type: type), forHTTPHeaderField: "Referer")
 		let deviceCookies = BuvidManager.deviceCookies(for: url)
 		if let cookieHeader = HTTPCookie.requestHeaderFields(with: deviceCookies)["Cookie"],
 		   !cookieHeader.isEmpty {
@@ -477,12 +685,7 @@ enum CommentAPI {
 			guard permission.isValid, let http = response as? HTTPURLResponse, http.statusCode == 200 else {
 				return nil
 			}
-			struct Wrapper: Decodable {
-				let code: Int
-				let data: CommentResult?
-			}
-			let wrapper = try JSONDecoder().decode(Wrapper.self, from: data)
-			return wrapper.code == 0 ? wrapper.data : nil
+			return data
 		} catch {
 			guard permission.isValid else { return nil }
 			PlayerLog.log("[CommentAPI] anonymous visibility fetch failed: \(error)")

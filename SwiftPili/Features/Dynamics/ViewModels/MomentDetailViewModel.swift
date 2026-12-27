@@ -676,7 +676,8 @@ extension MomentDetailViewModel {
 			  readyCommentSource == expectedSource,
 			  let source = adoptedCommentSource, let oid = source.oid,
 			  let generation = readyCommentGeneration,
-			  isCurrentCommentSource(source, generation: generation) else { return false }
+			  isCurrentCommentSource(source, generation: generation),
+			  let authentication = UserAPI.RelationMutationAuthentication.captureCurrent() else { return false }
 		commentSendError = nil
 		let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
 		do {
@@ -686,7 +687,9 @@ extension MomentDetailViewModel {
 				type: source.type,
 				root: root,
 				parent: parent,
-				pictures: pictures
+				pictures: pictures,
+				authentication: authentication,
+				expectedSessionGeneration: authentication.sessionGeneration
 			)
 			guard isCurrentCommentSource(source, generation: generation), !Task.isCancelled else { return false }
 			let token = commentAdmission.supersedeAndAdmit(kind: .refresh, cursor: "page:1")

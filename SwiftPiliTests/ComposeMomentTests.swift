@@ -239,4 +239,28 @@ struct ComposeMomentTests {
 		#expect(controller.editor.text == "##")
 		#expect(controller.editor.selectedRange == NSRange(location: 1, length: 0))
 	}
+
+	@Test("Reopening a draft restores valid mention IDs, prunes removed mentions, and isolates accounts")
+	func mentionDraftPersistence() {
+		defer { defaults.removePersistentDomain(forName: suite) }
+		let session = makeSession()
+		session.registerMention(name: "Alice", mid: 101)
+		session.edit("Hi @Alice ")
+		session.registerMention(name: "Bob", mid: 202)
+		session.edit("Hi @Alice and @Bob ")
+
+		let reopened = makeSession()
+		#expect(reopened.text == "Hi @Alice and @Bob ")
+		#expect(reopened.mentions == ["Alice": 101, "Bob": 202])
+
+		let otherAccount = ComposeMomentSession(scope: "B", defaults: defaults, identityIsCurrent: { true }, upload: { _, _ in try uploaded("x.jpg") })
+		#expect(otherAccount.mentions.isEmpty)
+
+		reopened.edit("Hi @Alice only")
+		#expect(reopened.mentions == ["Alice": 101])
+		#expect(makeSession().mentions == ["Alice": 101])
+
+		reopened.clear()
+		#expect(makeSession().mentions.isEmpty)
+	}
 }

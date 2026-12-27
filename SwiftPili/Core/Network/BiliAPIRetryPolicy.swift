@@ -120,6 +120,9 @@ actor BiliRiskControlCircuitBreaker {
 	private static let internalRecoveryPaths: Set<String> = [
 		"/x/frontend/finger/spi",
 		"/x/internal/gaia-gateway/ExClimbWuzhi",
+		"/x/internal/gaia-gateway/ExGetAxe",
+		"/x/internal/gaia-gateway/ExClimbCongLing",
+		"/x/kv-frontend/namespace/data",
 		"/x/web-interface/nav",
 		"/x/gaia-vgate/v1/register",
 		"/x/gaia-vgate/v1/validate",

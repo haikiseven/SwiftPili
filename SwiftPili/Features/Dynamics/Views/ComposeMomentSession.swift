@@ -61,19 +61,24 @@ final class ComposeMomentSession {
 		self.defaults = defaults
 		self.identityIsCurrent = identityIsCurrent
 		self.upload = upload
-		text = MomentDraftStore.load(accountScope: scope, defaults: defaults)
+		let loaded = MomentDraftStore.load(accountScope: scope, defaults: defaults)
+		text = loaded
+		mentions = MomentDraftStore.loadMentions(for: loaded, accountScope: scope, defaults: defaults)
 	}
 
 	func edit(_ value: String) {
 		guard text != value else { return }
 		text = value
+		mentions = MomentDraftStore.validatedMentions(mentions, in: value)
 		MomentDraftStore.save(value, accountScope: scope, defaults: defaults)
+		MomentDraftStore.saveMentions(mentions, for: value, accountScope: scope, defaults: defaults)
 		onChange?()
 	}
 
 	func registerMention(name: String, mid: Int) {
 		guard !name.isEmpty, mid > 0 else { return }
 		mentions[name] = mid
+		MomentDraftStore.saveMentions(mentions, for: text, accountScope: scope, defaults: defaults)
 	}
 
 	func clear() {

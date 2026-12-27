@@ -131,10 +131,12 @@ final class CommentCheckOperation {
 
 	private func submit(_ operation: Operation) async {
 		defer { finish(operation) }
-		guard isCurrent(operation) else { return }
+		guard isCurrent(operation),
+			  let authentication = UserAPI.RelationMutationAuthentication.capture(mid: operation.input.accountID) else { return }
 		do {
 			let posted = try await CommentAPI.postComment(
-				oid: operation.input.oid, message: operation.input.message
+				oid: operation.input.oid, message: operation.input.message,
+				authentication: authentication, expectedSessionGeneration: authentication.sessionGeneration
 			)
 			guard isCurrent(operation) else { return }
 			guard let replyID = posted.rpid, replyID > 0 else {
@@ -171,7 +173,7 @@ final class CommentCheckOperation {
 			case .visible:
 				result = Result(outcome: .visible, replyID: reply.replyID)
 				return
-			case .hidden:
+			case .notFound:
 				break
 			case .unknown:
 				sawUnknown = true

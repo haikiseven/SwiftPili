@@ -115,6 +115,11 @@ final class AuthManager: @unchecked Sendable {
 		AccountManager.shared.upsert(mid: dedeUserID, sessData: sessData, biliJct: biliJct, ckMd5: ckMd5)
 		Task.detached(priority: .utility) {
 			await BuvidManager.ensureWebTicket(force: true)
+			await BuvidManager.activateBuvid(force: true)
+			await BuvidManager.reportSecureCollect(force: true)
+			if !ProcessInfo.processInfo.isLowPowerModeEnabled {
+				await BuvidManager.warmShumengTokenIfLoggedIn()
+			}
 		}
 	}
 

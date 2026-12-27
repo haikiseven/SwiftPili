@@ -228,6 +228,11 @@ enum DynamicAPI {
 		mentions: [String: Int] = [:]
 	) async throws(BiliError) -> CreateDynamicResult {
 		guard let csrf = AuthManager.shared.biliJct else { throw .authRequired }
+		await BuvidManager.bootstrapNetworkIdentity()
+		var headers: [String: String] = ["Referer": "https://t.bilibili.com/"]
+		if let gaiaBin = await BuvidManager.gaiaMetadataHeaderValue(maxWaitSeconds: 4.0) {
+			headers["x-bili-metadata-gaia-bin"] = gaiaBin
+		}
 		return try await BiliAPIClient.shared.request(
 			BiliEndpoint(
 				path: "/x/dynamic/feed/create/dyn",
@@ -235,7 +240,8 @@ enum DynamicAPI {
 				params: [
 					"dyn_req": buildCreateMomentDynReq(text: text, pictures: pictures, mentions: mentions),
 					"csrf": csrf,
-				]
+				],
+				headers: headers
 			),
 			type: CreateDynamicResult.self
 		)
@@ -261,6 +267,7 @@ enum DynamicAPI {
 
 enum MomentDraftStore {
 	private static let keyPrefix = "swiftpili_moment_draft_"
+	private static let mentionsKeyPrefix = "swiftpili_moment_draft_mentions_"
 
 	static func accountScope() -> String {
 		AuthManager.shared.dedeUserID ?? "guest"
@@ -273,6 +280,41 @@ enum MomentDraftStore {
 		defaults.string(forKey: keyPrefix + accountScope) ?? ""
 	}
 
+	static func validatedMentions(_ mentions: [String: Int], in text: String) -> [String: Int] {
+		guard !mentions.isEmpty, !text.isEmpty else { return [:] }
+		return mentions.filter { name, mid in
+			!name.isEmpty && mid > 0 && text.contains("@\(name)")
+		}
+	}
+
+	static func loadMentions(
+		for text: String,
+		accountScope: String = accountScope(),
+		defaults: UserDefaults = .standard
+	) -> [String: Int] {
+		guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+			  let data = defaults.data(forKey: mentionsKeyPrefix + accountScope),
+			  let decoded = try? JSONDecoder().decode([String: Int].self, from: data) else {
+			return [:]
+		}
+		return validatedMentions(decoded, in: text)
+	}
+
+	static func saveMentions(
+		_ mentions: [String: Int],
+		for text: String,
+		accountScope: String = accountScope(),
+		defaults: UserDefaults = .standard
+	) {
+		let key = mentionsKeyPrefix + accountScope
+		let valid = validatedMentions(mentions, in: text)
+		if valid.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+			defaults.removeObject(forKey: key)
+		} else if let data = try? JSONEncoder().encode(valid) {
+			defaults.set(data, forKey: key)
+		}
+	}
+
 	static func save(
 		_ text: String,
 		accountScope: String = accountScope(),
@@ -281,6 +323,7 @@ enum MomentDraftStore {
 		let key = keyPrefix + accountScope
 		if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 			defaults.removeObject(forKey: key)
+			defaults.removeObject(forKey: mentionsKeyPrefix + accountScope)
 		} else {
 			defaults.set(text, forKey: key)
 		}
@@ -291,6 +334,7 @@ enum MomentDraftStore {
 		defaults: UserDefaults = .standard
 	) {
 		defaults.removeObject(forKey: keyPrefix + accountScope)
+		defaults.removeObject(forKey: mentionsKeyPrefix + accountScope)
 	}
 }
 

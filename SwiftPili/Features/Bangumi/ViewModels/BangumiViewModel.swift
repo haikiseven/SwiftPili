@@ -1445,12 +1445,17 @@ final class BangumiViewModel {
 		onFailure: @MainActor (CommentSendFailure, BiliError?) -> Void = { _, _ in }
 	) async -> Int? {
 		guard !Task.isCancelled, let aid = currentEpisodeAid else { return nil }
-		let account = AuthManager.shared.sessionGeneration
+		guard let authentication = UserAPI.RelationMutationAuthentication.captureCurrent() else {
+			onFailure(CommentSendFailure(.authRequired), .authRequired)
+			return nil
+		}
+		let account = authentication.sessionGeneration
 		let revision = commentSourceRevision
 		let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
 		do {
 			let result = try await CommentAPI.postComment(
-				oid: aid, message: message, root: root, parent: parent, pictures: pictures
+				oid: aid, message: message, root: root, parent: parent, pictures: pictures,
+				authentication: authentication, expectedSessionGeneration: account
 			)
 			guard account == AuthManager.shared.sessionGeneration,
 				  isCurrentCommentSource(aid: aid, revision: revision) else { return nil }

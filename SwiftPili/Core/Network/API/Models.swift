@@ -3470,7 +3470,7 @@ struct CommentResult: Decodable, Sendable {
 		case topReplies = "top_replies"
 	}
 
-	private struct CursorInfo: Decodable {
+	struct CursorInfo: Decodable {
 		let allCount: Int?
 		let isEnd: Bool?
 		let paginationReply: PaginationReply?
@@ -3917,22 +3917,45 @@ struct CommentMemberOfficialVerify: Decodable, Sendable {
 	let desc: String?
 }
 
-struct PostCommentResult: Decodable, Sendable {
-	let rpid: Int?
-	let rpidStr: String?
-	let reply: CommentResult.CommentItem?
+struct CommentReplyID: Decodable, Sendable {
+	let value: Int?
 
-	enum CodingKeys: String, CodingKey {
+	private enum CodingKeys: String, CodingKey {
 		case rpid
 		case rpidStr = "rpid_str"
-		case reply
 	}
 
 	init(from decoder: any Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
-		rpid = try container.decodeIfPresent(Int.self, forKey: .rpid)
-		rpidStr = try container.decodeIfPresent(String.self, forKey: .rpidStr)
+		let number = (try? container.decode(Int.self, forKey: .rpid))
+			?? (try? container.decode(String.self, forKey: .rpid)).flatMap(Int.init)
+		let text = (try? container.decode(String.self, forKey: .rpidStr)).flatMap(Int.init)
+		if let number, number > 0 {
+			value = number
+		} else {
+			value = text.flatMap { $0 > 0 ? $0 : nil }
+		}
+	}
+}
+
+struct PostCommentResult: Decodable, Sendable {
+	let rpid: Int?
+	let reply: CommentResult.CommentItem?
+	let successAction: Int?
+	let successToast: String?
+
+	enum CodingKeys: String, CodingKey {
+		case reply
+		case successAction = "success_action"
+		case successToast = "success_toast"
+	}
+
+	init(from decoder: any Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		rpid = try CommentReplyID(from: decoder).value
 		reply = try? container.decode(CommentResult.CommentItem.self, forKey: .reply)
+		successAction = try? container.decode(Int.self, forKey: .successAction)
+		successToast = try? container.decode(String.self, forKey: .successToast)
 	}
 }
 

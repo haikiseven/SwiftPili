@@ -37,6 +37,24 @@ final class CommentThreadStore {
 		let message: String
 		let parent: Int
 		let pictures: [ComposedPicture]
+		let authentication: UserAPI.RelationMutationAuthentication?
+		let sessionGeneration: UUID
+
+		init(
+			context: Context,
+			message: String,
+			parent: Int,
+			pictures: [ComposedPicture],
+			authentication: UserAPI.RelationMutationAuthentication? = nil,
+			sessionGeneration: UUID = UUID()
+		) {
+			self.context = context
+			self.message = message
+			self.parent = parent
+			self.pictures = pictures
+			self.authentication = authentication
+			self.sessionGeneration = sessionGeneration
+		}
 	}
 
 	typealias GetReplies = @MainActor (Context, Int) async throws(BiliError) -> CommentResult
@@ -53,13 +71,16 @@ final class CommentThreadStore {
 				)
 			},
 			post: @escaping Post = { (request) async throws(BiliError) in
-				try await CommentAPI.postComment(
+				guard let authentication = request.authentication else { throw .authRequired }
+				return try await CommentAPI.postComment(
 					oid: request.context.oid,
 					message: request.message,
 					type: request.context.type,
 					root: request.context.root.rpid,
 					parent: request.parent,
-					pictures: request.pictures
+					pictures: request.pictures,
+					authentication: authentication,
+					expectedSessionGeneration: request.sessionGeneration
 				)
 			}
 		) {
@@ -374,11 +395,14 @@ extension CommentThreadStore {
 			  let attempt = draft.beginSubmission(cooldown: drafts.sendCooldown) else { return }
 		let draftID = draft.id
 		let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
+		let authentication = UserAPI.RelationMutationAuthentication.captureCurrent()
 		let request = ReplyRequest(
 			context: context,
 			message: draft.text.trimmingCharacters(in: .whitespacesAndNewlines),
 			parent: replyTarget?.rpid ?? context.root.rpid,
-			pictures: draft.pictures
+			pictures: draft.pictures,
+			authentication: authentication,
+			sessionGeneration: drafts.sessionGeneration
 		)
 		draft.sendTask = Task {
 			defer { draft.finishSubmission(attempt) }

@@ -12,7 +12,7 @@ final class ArticleReaderViewModel {
 
 	struct CommentListReceipt: Hashable, Sendable {
 		fileprivate let source: SourceReceipt
-		fileprivate let lineage: UUID
+		let lineage: UUID
 	}
 
 	fileprivate enum CommentRequestMode: Sendable {
