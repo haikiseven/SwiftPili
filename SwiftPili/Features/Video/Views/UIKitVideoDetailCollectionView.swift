@@ -94,14 +94,17 @@ final class VideoDetailCollectionViewController: UIViewController,
 	private static let videoCellReuseID = "UIKitVideoRelatedGridCell"
 	private static let skeletonCellReuseID = "UIKitVideoRelatedSkeletonCell"
 
+	private let scrollClipView = UIView()
 	private(set) var collectionView: UICollectionView!
-	private var collectionViewTopConstraint: NSLayoutConstraint!
 	private var appliedClipTop: CGFloat = 0
 	private let prefetchCoordinator = UIKitPrefetchCoordinator()
 	private var presentation: DetailStagePresentation?
 	private var onHeroHeight: ((CGFloat) -> Void)?
 	private var reportedHeight: CGFloat = 0
-	private let fade = CAGradientLayer()
+	private let topScrimLayer = CAGradientLayer()
+	private var hasTranslucentBackdrop = false
+	private var isScrolledPastTop = false
+	var onScrollSettled: (() -> Void)?
 
 	private var topInset: CGFloat = 0
 	private var fadeTopInset: CGFloat = 0
@@ -149,7 +152,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 		collectionView.dataSource = self
 		collectionView.delegate = self
 		collectionView.prefetchDataSource = self
-		collectionView.translatesAutoresizingMaskIntoConstraints = false
+		collectionView.translatesAutoresizingMaskIntoConstraints = true
 
 		collectionView.register(
 			UIKitVideoTitleStatsCell.self,
@@ -197,21 +200,24 @@ final class VideoDetailCollectionViewController: UIViewController,
 			withReuseIdentifier: UIKitVideoRelatedHeaderView.reuseIdentifier
 		)
 
-		view.addSubview(collectionView)
-		collectionViewTopConstraint = collectionView.topAnchor.constraint(equalTo: view.topAnchor, constant: 0)
-		NSLayoutConstraint.activate([
-			collectionViewTopConstraint,
-			collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-			collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-			collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-		])
+		scrollClipView.backgroundColor = .clear
+		scrollClipView.clipsToBounds = true
+		view.addSubview(scrollClipView)
+		scrollClipView.addSubview(collectionView)
+		topScrimLayer.startPoint = CGPoint(x: 0.5, y: 0)
+		topScrimLayer.endPoint = CGPoint(x: 0.5, y: 1)
+		topScrimLayer.isHidden = true
+		view.layer.addSublayer(topScrimLayer)
+		updateTopScrimColors()
 
 		registerForTraitChanges([
 			UITraitPreferredContentSizeCategory.self,
 			UITraitHorizontalSizeClass.self,
 			UITraitVerticalSizeClass.self,
 			UITraitLegibilityWeight.self,
+			UITraitUserInterfaceStyle.self,
 		]) { (self: VideoDetailCollectionViewController, _) in
+			self.updateTopScrimColors()
 			self.reconfigureVisibleCellsForTraitChange()
 		}
 	}
@@ -223,16 +229,43 @@ final class VideoDetailCollectionViewController: UIViewController,
 
 	func detach() {
 		readingPosition = nil
+		prefetchCoordinator.endScrolling()
 		prefetchCoordinator.cancelAll()
 		onScrollOffset = nil
+		onScrollSettled = nil
 		onHeroHeight = nil
 		onSelectVideo = nil
 		actions = nil
 		headerPayload.offline = nil
 	}
 
+	func setHasTranslucentBackdrop(_ translucent: Bool) {
+		guard hasTranslucentBackdrop != translucent else { return }
+		hasTranslucentBackdrop = translucent
+		updateTopScrimVisibility(force: true)
+	}
+
+	private func layoutCollectionFrame() {
+		let clip = max(0, min(appliedClipTop, view.bounds.height))
+		let clipFrame = CGRect(x: 0, y: clip, width: view.bounds.width, height: max(0, view.bounds.height - clip))
+		if scrollClipView.frame != clipFrame {
+			scrollClipView.frame = clipFrame
+		}
+		if scrollClipView.bounds.origin.y != clip {
+			scrollClipView.bounds.origin.y = clip
+		}
+		// Keep collectionView's frame completely fixed while scrollClipView shifts its
+		// clip window, so condensing a portrait video never calls UIScrollView.setFrame
+		// or invalidates CompositionalLayout.
+		let target = CGRect(origin: .zero, size: view.bounds.size)
+		if collectionView.frame != target {
+			collectionView.frame = target
+		}
+	}
+
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		layoutCollectionFrame()
 
 		if let layout = collectionView.collectionViewLayout as? UICollectionViewCompositionalLayout {
 			let reference: UIContentInsetsReference = view.usesFoldingDetailLayout ? .none : .safeArea
@@ -245,7 +278,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 		let width = collectionView.bounds.width
 		guard width > 1 else { return }
 		if !suspended, readingPosition != nil { resumeReading() }
-		updateTopFadeMask()
+		updateTopScrimGeometry()
 		let hadInitialWidth = lastLayoutWidth > 1
 		let widthChanged = abs(width - lastLayoutWidth) > 1
 		let newColumns = Self.columnCount(for: width)
@@ -362,7 +395,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 			if let card = position.card, case .content(let videos) = relatedState,
 			   let index = videos.firstIndex(where: { $0.aid == card.id }),
 			   let frame = collectionView.layoutAttributesForItem(at: IndexPath(item: index, section: Section.related.rawValue))?.frame {
-				y = frame.minY - card.top
+				y = frame.minY - card.top - appliedClipTop
 			}
 			let limit = collectionView.contentSize.height + inset.bottom - collectionView.bounds.height
 			y = max(-inset.top, min(y, limit))
@@ -515,10 +548,8 @@ final class VideoDetailCollectionViewController: UIViewController,
 		guard topInsetChanged || fadeChanged || presentationChanged || !hasAppliedInitialTopInset else { return }
 		let gap = presentation.map { DetailStageLayout.contentGap(for: $0) } ?? DetailPlayerGeometry.contentTopGap
 		let nextClipTop = max(0, self.fadeTopInset - gap)
-		let previousClipTop = appliedClipTop
-		let nextContentTopInset = max(0, self.topInset - nextClipTop)
+		let nextContentTopInset = max(0, self.topInset)
 		let previousContentTopInset = collectionView.contentInset.top
-		let deltaClip = nextClipTop - previousClipTop
 
 		let isActivelyScrolling = !animated
 			|| collectionView.isTracking
@@ -539,20 +570,19 @@ final class VideoDetailCollectionViewController: UIViewController,
 		appliedClipTop = nextClipTop
 
 		let apply = {
-			if abs(self.collectionViewTopConstraint.constant - nextClipTop) > 0.5 {
-				self.collectionViewTopConstraint.constant = nextClipTop
-			}
+			self.layoutCollectionFrame()
+			self.updateTopScrimGeometry()
 			if abs(self.collectionView.contentInset.top - nextContentTopInset) > 0.5 {
 				self.collectionView.contentInset.top = nextContentTopInset
-				self.collectionView.verticalScrollIndicatorInsets.top = nextContentTopInset
+			}
+			let indicatorTop = max(nextClipTop, 0)
+			if abs(self.collectionView.verticalScrollIndicatorInsets.top - indicatorTop) > 0.5 {
+				self.collectionView.verticalScrollIndicatorInsets.top = indicatorTop
 			}
 			if wasAtRestingTop || presentationChanged {
 				self.collectionView.contentOffset = CGPoint(x: 0, y: -nextContentTopInset)
-			} else if presentation == nil && abs(deltaClip) > 0.5 {
-				// Preserve exact visual position and scroll offset invariant while player condenses/expands.
-				self.collectionView.contentOffset.y += deltaClip
 			}
-			if animated { self.view.layoutIfNeeded() }
+			self.updateTopScrimVisibility(force: true)
 		}
 
 		if shouldAnimateTopChange {
@@ -773,7 +803,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 
 	/// The first item whose top edge is on screen, with that edge's distance below the top of the list.
 	private func topVisibleAnchor() -> (path: IndexPath, top: CGFloat)? {
-		let visibleTop = collectionView.contentOffset.y
+		let visibleTop = collectionView.contentOffset.y + appliedClipTop
 		var entered: (path: IndexPath, top: CGFloat)?
 		var clipped: (path: IndexPath, top: CGFloat)?
 		for path in collectionView.indexPathsForVisibleItems {
@@ -798,7 +828,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 			collectionView.performBatchUpdates(nil)
 			collectionView.layoutIfNeeded()
 			if let anchor, let frame = collectionView.layoutAttributesForItem(at: anchor.path)?.frame {
-				let shift = frame.minY - collectionView.contentOffset.y - anchor.top
+				let shift = frame.minY - (collectionView.contentOffset.y + appliedClipTop) - anchor.top
 				if abs(shift) > 0.5 {
 					collectionView.contentOffset.y += shift
 					shifted = true
@@ -1061,30 +1091,86 @@ final class VideoDetailCollectionViewController: UIViewController,
 
 	// MARK: - UIScrollViewDelegate
 
+	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		prefetchCoordinator.beginDragging(scrollView)
+	}
+
+	func scrollViewWillEndDragging(
+		_ scrollView: UIScrollView,
+		withVelocity velocity: CGPoint,
+		targetContentOffset: UnsafeMutablePointer<CGPoint>
+	) {
+		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
+	}
+
+	func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+		if !decelerate {
+			prefetchCoordinator.endScrolling()
+			onScrollSettled?()
+		}
+	}
+
+	func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+		onScrollSettled?()
+	}
+
+	func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+		onScrollSettled?()
+	}
+
+	func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+		prefetchCoordinator.endScrolling()
+		onScrollSettled?()
+	}
+
 	func scrollViewDidScroll(_ scrollView: UIScrollView) {
-		updateTopFadeMask()
+		updateTopScrimVisibility(force: false)
 		guard !isApplyingBatchUpdate else { return }
 		reportScrollOffsetIfNeeded()
 	}
 
-	private func updateTopFadeMask() {
-		guard let presentation,
-			  view.bounds.height > 1,
-			  collectionView.contentOffset.y > -collectionView.contentInset.top + 0.5 else {
-			if view.layer.mask != nil { view.layer.mask = nil }
-			return
-		}
-		let height = view.bounds.height
-		let start = appliedClipTop / height
-		let end = (appliedClipTop + DetailStageLayout.contentGap(for: presentation)) / height
+	private func updateTopScrimColors() {
+		let bg = UIColor.systemBackground.resolvedColor(with: traitCollection)
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		if fade.frame != view.bounds { fade.frame = view.bounds }
-		if fade.colors == nil { fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor] }
-		fade.startPoint = CGPoint(x: 0.5, y: start)
-		fade.endPoint = CGPoint(x: 0.5, y: end)
-		if view.layer.mask !== fade { view.layer.mask = fade }
+		topScrimLayer.colors = [bg.cgColor, bg.withAlphaComponent(0).cgColor]
 		CATransaction.commit()
+	}
+
+	private func updateTopScrimGeometry() {
+		guard let presentation, view.bounds.width > 1, view.bounds.height > 1 else {
+			if !topScrimLayer.isHidden {
+				CATransaction.begin()
+				CATransaction.setDisableActions(true)
+				topScrimLayer.isHidden = true
+				CATransaction.commit()
+			}
+			return
+		}
+		let gap = DetailStageLayout.contentGap(for: presentation)
+		let frame = CGRect(x: 0, y: appliedClipTop, width: view.bounds.width, height: gap)
+		if topScrimLayer.frame != frame {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			topScrimLayer.frame = frame
+			CATransaction.commit()
+		}
+		updateTopScrimVisibility(force: true)
+	}
+
+	private func updateTopScrimVisibility(force: Bool) {
+		let scrolled = collectionView.contentOffset.y > -collectionView.contentInset.top + 0.5
+		guard force || scrolled != isScrolledPastTop else { return }
+		isScrolledPastTop = scrolled
+		let shouldShow = presentation != nil && !hasTranslucentBackdrop && scrolled
+		if topScrimLayer.isHidden == shouldShow {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			topScrimLayer.isHidden = !shouldShow
+			CATransaction.commit()
+		}
 	}
 
 	// MARK: - UICollectionViewDataSource
@@ -1217,7 +1303,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 
 	func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
 		guard !suspended else { return }
-		prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+		prefetchCoordinator.prefetch(at: indexPaths, in: collectionView) { [weak self] indexPath in
 			self?.relatedCoverRequests(for: indexPath) ?? []
 		}
 	}
@@ -1238,7 +1324,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 				sources: VideoCoverSources(widescreen: video.pic, fourByThree: video.mobileCoverURL),
 				drawnBox: box,
 				presentation: coverPresentation,
-				scale: max(1, traitCollection.displayScale)
+				scale: UIKitCoverPipeline.resolvedDisplayScale(for: view)
 			)
 		]
 	}

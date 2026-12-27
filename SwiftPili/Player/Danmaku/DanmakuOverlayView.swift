@@ -55,6 +55,11 @@ final class DanmakuViewportView: UIView {
 	private var portraitHint: Bool?
 	private var topSafeInset: CGFloat = 0
 
+	var isInlineScrollCondensing: Bool {
+		get { host.isInlineScrollCondensing }
+		set { host.isInlineScrollCondensing = newValue }
+	}
+
 	override init(frame: CGRect) {
 		super.init(frame: frame)
 		isUserInteractionEnabled = false
@@ -153,6 +158,14 @@ final class DanmakuHostView: UIView {
 	private var appliedPreferences = DanmakuRenderPreferences.load()
 	private var appliedSmartMask = DanmakuRenderPreferences.smartMaskEnabled()
 	private var lastSync: SyncSnapshot?
+	private var needsDeferredSync = false
+	var isInlineScrollCondensing = false {
+		didSet {
+			guard oldValue != isInlineScrollCondensing, !isInlineScrollCondensing, needsDeferredSync else { return }
+			needsDeferredSync = false
+			syncBounds()
+		}
+	}
 	var scaleMode: VideoScaleMode = .fit
 	var picture: CGRect?
 	nonisolated(unsafe) private var preferenceObserver: DanmakuPreferenceObserver?
@@ -202,8 +215,21 @@ final class DanmakuHostView: UIView {
 	}
 
 	func syncBounds() {
-		let presentation = Self.presentation(forViewportHeight: bounds.height)
-		let preferences = DanmakuRenderPreferences.load()
+		if isInlineScrollCondensing {
+			needsDeferredSync = true
+			if controller.container.frame != bounds {
+				CATransaction.begin()
+				CATransaction.setDisableActions(true)
+				controller.container.frame = bounds
+				CATransaction.commit()
+			}
+			return
+		}
+		let presentation = Self.presentation(
+			forViewportHeight: bounds.height,
+			viewportWidth: bounds.width
+		)
+		let preferences = appliedPreferences
 		let snapshot = SyncSnapshot(
 			bounds: bounds,
 			picture: picture,
@@ -213,7 +239,6 @@ final class DanmakuHostView: UIView {
 		)
 		guard snapshot != lastSync else { return }
 		lastSync = snapshot
-		appliedPreferences = preferences
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		if controller.container.frame != bounds {
@@ -235,9 +260,14 @@ final class DanmakuHostView: UIView {
 
 	static func presentation(
 		forViewportHeight height: CGFloat,
+		viewportWidth width: CGFloat? = nil,
 		isFullscreen: Bool = PlayerViewModel.shared.isFullscreen
 	) -> DanmakuPresentation {
-		if isFullscreen || (height.isFinite && height >= DanmakuRenderPreferences.largeStageHeightThreshold) {
+		if isFullscreen { return .fullscreen }
+		if let width, width.isFinite, width < 500 {
+			return .inline
+		}
+		if height.isFinite && height >= DanmakuRenderPreferences.largeStageHeightThreshold {
 			return .fullscreen
 		}
 		return .inline

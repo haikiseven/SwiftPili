@@ -30,16 +30,26 @@ final class PlayerRouteOwnershipCoordinator {
 		let id: UUID
 		let owner: PlayerOwnerLease
 		let role: PlayerSurfaceRole
+		weak var target: PlayerViewportTarget?
 	}
 	private var mounts: [Mount] = []
 
 	@discardableResult
-	func mount(_ id: UUID, owner: PlayerOwnerLease, role: PlayerSurfaceRole) -> PlayerSurfaceLease? {
+	func mount(_ id: UUID, owner: PlayerOwnerLease, role: PlayerSurfaceRole,
+			   target: PlayerViewportTarget? = nil) -> PlayerSurfaceLease? {
 		if let existing = mounts.first(where: { $0.id == id }),
 		   existing.owner == owner, existing.role == role { return nil }
 		let retiring = unmount(id)
-		mounts.append(.init(id: id, owner: owner, role: role))
+		mounts.append(.init(id: id, owner: owner, role: role, target: target))
 		return retiring
+	}
+
+	func mountedStage(owner: PlayerOwnerLease, role: PlayerSurfaceRole) -> PlayerMediaStageView? {
+		guard let mount = mounts.last(where: { $0.owner == owner && $0.role == role }),
+			  let viewport = mount.target?.controller, viewport.isViewLoaded,
+			  viewport.view.window != nil, !viewport.view.isHidden, viewport.view.alpha > 0.01,
+			  viewport.stage.media.ownsPresentation(mount.id, owner: owner, role: role) else { return nil }
+		return viewport.stage.media
 	}
 
 	func ownsMount(_ id: UUID, owner: PlayerOwnerLease, role: PlayerSurfaceRole) -> Bool {
@@ -61,7 +71,7 @@ final class PlayerRouteOwnershipCoordinator {
 	}
 	var deferredPiPOwnerExit = DeferredPiPOwnerExit()
 	var playerGeneration = 0
-	var inlineReturnTarget: PlayerInlineReturnTarget?
+	@ObservationIgnored var inlineReturnTarget: PlayerInlineReturnTarget?
 
 	var outgoingRouteStills: [String: UIImage] = [:]
 	@ObservationIgnored

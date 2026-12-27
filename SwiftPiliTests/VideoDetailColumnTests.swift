@@ -993,7 +993,7 @@ struct VideoDetailColumnTests {
 													  bottomInset: 34, hasPlaylist: true)
 		render(page, layout: phone)
 		let child = try #require(page.children.first as? VideoDetailCollectionViewController)
-		let list = try #require(child.view.subviews.compactMap { $0 as? UICollectionView }.first)
+		let list = try #require(child.collectionView)
 		#expect(child.view.frame == CGRect(x: 0, y: 47, width: 390, height: 797))
 		#expect(list.contentInset.bottom == 134)
 		#expect(page.view.hitTest(CGPoint(x: 50, y: 10), with: nil) == nil)
@@ -1071,7 +1071,7 @@ struct VideoDetailColumnTests {
 	@Test func stageAndPhoneReportOppositeScrollDirections() throws {
 		let page = VideoDetailCollectionViewController()
 		page.view.frame = CGRect(x: 0, y: 0, width: 768, height: 800)
-		let list = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+		let list = try #require(page.collectionView)
 		var offsets: [CGFloat] = []
 		let modes: [DetailStagePresentation?] = [.hero, .stage, nil]
 		for mode in modes {
@@ -1088,7 +1088,9 @@ struct VideoDetailColumnTests {
 			#expect(page.view.layer.mask == nil)
 			list.contentOffset.y = 60 - list.contentInset.top
 			page.scrollViewDidScroll(list)
-			#expect((page.view.layer.mask != nil) == (mode != nil))
+			#expect(page.view.layer.mask == nil)
+			let scrim = page.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first
+			#expect((scrim?.isHidden == false) == (mode != nil))
 			#expect(offsets.last == (mode == nil ? -60 : 60))
 		}
 		page.detach()
@@ -1101,7 +1103,8 @@ struct VideoDetailColumnTests {
 	@Test func scrollGeometryMovesTheClipWithoutReportingOrShiftingContent() throws {
 		let page = VideoDetailCollectionViewController()
 		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
-		let list = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+		let list = try #require(page.collectionView)
+		let clip = try #require(list.superview)
 		var offsets: [CGFloat] = []
 		page.update(presentation: nil, onHeroHeight: { _ in }, topInset: 300, fadeTopInset: 300,
 					bottomSpacer: 500, horizontalInset: 16, scrollToTopTrigger: 0,
@@ -1110,16 +1113,21 @@ struct VideoDetailColumnTests {
 					onScrollOffset: { offsets.append($0) }, onSelectVideo: { _ in }, actions: actions)
 		page.view.layoutIfNeeded()
 		list.layoutIfNeeded()
-		#expect(abs(list.contentInset.top - 14) < 0.01)
+		#expect(abs(list.contentInset.top - 300) < 0.01)
+		#expect(abs(clip.frame.minY - 286) < 0.01)
+		let initialSize = list.bounds.size
 		list.contentOffset.y = 60 - list.contentInset.top
 		page.scrollViewDidScroll(list)
 		#expect(offsets.last == -60)
 		let count = offsets.count
 		let animations = list.layer.animationKeys()
 
-		// The player condensed by 60 points: the clip follows and the scrolled distance is kept.
+		// The player condensed by 60 points: only the clip container moves while collectionView's
+		// bounds size, contentInset.top, and contentOffset.y remain untouched (zero layout thrash).
 		page.applyGeometry(topInset: 300, fadeTopInset: 240, animated: false)
-		#expect(abs(list.contentInset.top - 74) < 0.01)
+		#expect(abs(clip.frame.minY - 226) < 0.01)
+		#expect(list.bounds.size == initialSize)
+		#expect(abs(list.contentInset.top - 300) < 0.01)
 		#expect(abs(list.contentOffset.y + list.contentInset.top - 60) < 0.01)
 		#expect(list.layer.animationKeys() == animations)
 		page.scrollViewDidScroll(list)
@@ -1139,14 +1147,17 @@ struct VideoDetailColumnTests {
 		page.applyGeometry(phone(120))
 		render(page, layout: phone(240))
 		let child = try #require(page.children.first as? VideoDetailCollectionViewController)
-		let list = try #require(child.view.subviews.compactMap { $0 as? UICollectionView }.first)
-		#expect(abs(list.contentInset.top - 14) < 0.01)
+		let list = try #require(child.collectionView)
+		let clip = try #require(list.superview)
+		#expect(abs(list.contentInset.top - 240) < 0.01)
+		#expect(abs(clip.frame.minY - 226) < 0.01)
 		page.applyGeometry(phone(180))
-		#expect(abs(list.contentInset.top - 74) < 0.01)
+		#expect(abs(list.contentInset.top - 240) < 0.01)
+		#expect(abs(clip.frame.minY - 166) < 0.01)
 		#expect(child.view.frame == CGRect(x: 0, y: 47, width: 390, height: 797))
 		page.detach()
 		page.applyGeometry(phone(120))
-		#expect(abs(list.contentInset.top - 74) < 0.01)
+		#expect(abs(clip.frame.minY - 166) < 0.01)
 	}
 
 	@Test func scrollTrackingSkipsPageObservationWhileOtherOffsetWritesRequestIt() {
@@ -1233,7 +1244,7 @@ struct VideoDetailColumnTests {
 			page.detach()
 			window.isHidden = true
 		}
-		let list = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+		let list = try #require(page.collectionView)
 		var offsets: [CGFloat] = []
 		func apply(summary: Int?) {
 			page.update(presentation: nil, onHeroHeight: { _ in }, topInset: 300, fadeTopInset: 300,
@@ -1365,7 +1376,7 @@ struct VideoDetailColumnTests {
 	@Test func smallScrollNearTopDoesNotSnapBackDuringLiveTracking() throws {
 		let page = VideoDetailCollectionViewController()
 		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
-		let list = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+		let list = try #require(page.collectionView)
 		page.update(presentation: nil, onHeroHeight: { _ in }, topInset: 300, fadeTopInset: 300,
 					bottomSpacer: 500, horizontalInset: 16, scrollToTopTrigger: 0,
 					headerRows: [.creatorActions(creator(nil))], headerPayload: payload,
@@ -1374,10 +1385,14 @@ struct VideoDetailColumnTests {
 		page.view.layoutIfNeeded()
 		list.layoutIfNeeded()
 
-		list.contentOffset.y = 1.5 - list.contentInset.top
-		page.applyGeometry(topInset: 300, fadeTopInset: 298.5, animated: false)
+		let initialFrame = list.frame
+		list.contentOffset.y = 1.0 - list.contentInset.top
+		page.applyGeometry(topInset: 300, fadeTopInset: 299.0, animated: false)
 		let distance = list.contentOffset.y + list.contentInset.top
-		#expect(abs(distance - 1.5) < 0.01)
+		#expect(abs(distance - 1.0) < 0.01)
+		#expect(list.frame == initialFrame)
+		#expect(DanmakuHostView.presentation(forViewportHeight: 450, viewportWidth: 390, isFullscreen: false) == .inline)
+		#expect(DanmakuHostView.presentation(forViewportHeight: 450, viewportWidth: 760, isFullscreen: false) == .fullscreen)
 		page.detach()
 	}
 

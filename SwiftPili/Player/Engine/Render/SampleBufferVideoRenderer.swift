@@ -3160,6 +3160,13 @@ final class SampleBufferHostView: UIView {
 	@available(*, unavailable)
 	required init?(coder: NSCoder) { fatalError() }
 
+	func restoreDisplayIfDetached() {
+		guard let displayView, displayView.superview == nil else { return }
+		insertSubview(displayView, at: 0)
+		setNeedsLayout()
+		layoutIfNeeded()
+	}
+
 	func updateVideoNaturalSize(_ size: CGSize) {
 		guard size.width > 0, size.height > 0 else { return }
 		if let current = videoNaturalSize,

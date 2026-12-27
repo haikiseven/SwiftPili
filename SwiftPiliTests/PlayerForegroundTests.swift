@@ -133,31 +133,163 @@ struct PlayerForegroundTests {
 	}
 
 	#if targetEnvironment(simulator)
-	@Test(arguments: [false, true])
-	func inlineRestoreResumesSuspendedVideoAndAudio(outputStopped: Bool) async throws {
-		let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
-		let audio = EngineAudioRenderer()
-		audio.preferHardwareGraph = false
-		// The simulator's default renderer has no native presentation proof callback.
-		let session = MediaEngineSession(
+	// Use the device renderer to check fresh frame delivery on a real UIKit surface.
+	private func playbackSession(audio: EngineAudioRenderer) -> MediaEngineSession {
+		MediaEngineSession(
 			demux: PathAAdaptiveDemuxer(), videoDecoder: VideoToolboxDecoder(),
 			videoDecoderFactory: { VideoToolboxDecoder() }, audioDecoder: AudioToolboxAudioDecoder(),
 			videoRender: SampleBufferVideoRenderer(), audioRender: audio,
 			seekFastPreroll: true, videoPrerollClassifierFactory: { VideoSampleDependencyClassifier(codec: $0, config: $1) },
 			diagnostics: PlayerLogMediaEngineDiagnostics(), tracing: StartupTraceMediaEngineTracing()
 		)
-		let backend = DemandPacedPlayerBackend(session: session, byteStore: nil)
-		defer { backend.stop() }
-		let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
-		window.rootViewController = backend.renderViewController
-		window.isHidden = false
-		defer { window.isHidden = true }
+	}
+
+	private func loadFixture(_ backend: DemandPacedPlayerBackend) async throws {
+		let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
 		backend.onStateChanged = { event in if case .error(let error) = event { Issue.record("backend error \(error)") } }
 		backend.load(url: dir.appendingPathComponent("reverse-video.mp4"), audioURL: dir.appendingPathComponent("reverse-audio.mp4"),
 					 headers: [:], startPosition: 0, playbackRate: 1, hardwareDecode: true,
 					 networkCaching: 0, maxBuffer: 5, preferNativeVideoToolbox: true)
 		for _ in 0..<400 where !backend.isReadyToPlay { try await Task.sleep(for: .milliseconds(25)) }
 		try #require(backend.isReadyToPlay)
+	}
+
+	@Test func unlockRepairsLostContainerAndLeaseOnTheCurrentStageOnly() async throws {
+		let player = PlayerViewModel.shared
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let viewport = PlayerViewportController()
+		let target = PlayerViewportTarget()
+		target.controller = viewport
+		window.rootViewController = viewport
+		window.isHidden = false
+		let audio = EngineAudioRenderer()
+		audio.preferHardwareGraph = false
+		let session = playbackSession(audio: audio)
+		let backend = DemandPacedPlayerBackend(session: session, byteStore: nil)
+		let original = (player.activeBackend, player.activeBackendKind, player.currentURL, player.routeOwnership.ownerKey)
+		let state = (player.playerGeneration, player.lifecycleRecovery, player.demandPresentationLiveness, player.showControls)
+		let route = player.routeOwnership
+		let ownership = (route.ownerLeaseGeneration, route.activeSceneID, route.surfaceAuthority, route.activeSurfaceLease)
+		let transport = (player.playbackTerminalState, player.error, player.terminalOpenFailure, player.playbackIntent, player.isFullscreen)
+		let attachment = (player.renderAttachment, player.renderAttachmentSurfaceLease)
+		defer {
+			viewport.detach()
+			window.isHidden = true
+			backend.stop()
+			(player.activeBackend, player.activeBackendKind, player.currentURL, route.ownerKey) = original
+			(player.playerGeneration, player.lifecycleRecovery, player.demandPresentationLiveness, player.showControls) = state
+			(route.ownerLeaseGeneration, route.activeSceneID, route.surfaceAuthority, route.activeSurfaceLease) = ownership
+			(player.playbackTerminalState, player.error, player.terminalOpenFailure, player.playbackIntent, player.isFullscreen) = transport
+			(player.renderAttachment, player.renderAttachmentSurfaceLease) = attachment
+		}
+		player.activeBackend = backend
+		player.activeBackendKind = .demandPaced
+		player.currentURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/reverse-video.mp4")
+		player.playbackTerminalState = .active
+		player.playbackIntent = .pausedByUser
+		player.error = nil
+		player.terminalOpenFailure = false
+		player.isFullscreen = false
+		player.renderAttachment = nil
+		player.renderAttachmentSurfaceLease = nil
+		route.surfaceAuthority = PlayerSurfaceAuthority()
+		route.activeSurfaceLease = nil
+		let owner = route.claimOwnership(owner: "unlock-stage", sceneID: nil).lease
+		let input = PlayerStageInput(
+			owner: owner.owner, surfaceRole: .inline, viewportTarget: target, verticalPagingGestureSink: nil,
+			liveQualityControl: nil, container: .inlineSafeArea, pageNavigationActions: nil, showsAnimeOptions: false,
+			fullscreenViewportAspect: nil, inlineViewportSize: CGSize(width: 390, height: 260), inlineCornerRadius: 0,
+			isInlinePortraitImmersive: false, fullscreenSafeAreaInsets: nil, screenLease: owner, presentationReceipt: nil,
+			fullscreenHostIdentity: nil, placeholderCoverURL: nil, showsLoadingIndicator: false, endedRecommendations: [],
+			onSelectEndedRecommendation: nil, appSceneID: nil, playerColorScheme: .dark, stageContrast: .standard,
+			verticalSizeClass: .regular, reduceMotion: true, reduceTransparency: false, motion: .current,
+			session: PlayerStageSession(display: PlayerGestureDisplay())
+		)
+		func apply() {
+			viewport.apply(input.makeConfiguration(), environment: .init(), animated: false, disablesAnimations: true)
+			viewport.view.layoutIfNeeded()
+		}
+		apply()
+		for _ in 0..<50 where player.activeSurfaceLease == nil { await Task.yield() }
+		apply()
+		await Task.yield()
+		let container = try #require(player.renderAttachment as? PlayerContainerView)
+		let renderer = try #require(backend.renderViewController)
+		try #require(container.presentationSnapshot.isVisible)
+		let generation = player.playerGeneration
+		player.synchronizeForegroundEnvironment()
+		#expect(player.playerGeneration == generation)
+		let display = try #require(renderer.view.subviews.compactMap { $0 as? SampleBufferDisplayView }.first)
+		display.removeFromSuperview()
+		player.synchronizeForegroundEnvironment()
+		#expect(display.window === window && display.superview === renderer.view)
+		renderer.view.removeFromSuperview()
+		player.synchronizeForegroundEnvironment()
+		#expect(renderer.view.superview === container)
+		container.removeFromSuperview()
+		player.synchronizeForegroundEnvironment()
+		#expect(container.superview === viewport.stage.media && renderer.view.window === window)
+		container.removeFromSuperview()
+		apply()
+		#expect(container.superview === viewport.stage.media)
+		container.unbind()
+		player.synchronizeForegroundEnvironment()
+		#expect(player.renderAttachment === container && renderer.view.superview === container)
+		player.invalidateSurfaceSlot(reason: "lost while locked")
+		apply()
+		player.synchronizeForegroundEnvironment()
+		apply()
+		#expect(viewport.view.isUserInteractionEnabled)
+		#expect(player.hasUsableRenderAttachment(forRole: .inline, ownerLease: owner))
+		#expect(!backend.isPlaying && player.playbackIntent == .pausedByUser)
+		try await loadFixture(backend)
+		apply()
+		player.playbackIntent = .playing
+		backend.play()
+		for _ in 0..<120 where session.stats.presentedVideoFrames < 2 { try await Task.sleep(for: .milliseconds(25)) }
+		try #require(session.stats.presentedVideoFrames >= 2)
+		let current = try #require(player.renderAttachment as? PlayerContainerView)
+		guard case .suspended = backend.warmSuspendDemandVideoLane() else {
+			Issue.record("Video did not suspend on lock")
+			return
+		}
+		current.removeFromSuperview()
+		try await Task.sleep(for: .milliseconds(250))
+		let unlockedAt = backend.currentTime
+		player.synchronizeForegroundEnvironment()
+		let restoredGeneration = player.playerGeneration
+		var resumedFrame: DemandPresentationSample?
+		backend.setDemandPresentationProofHandler { sample in
+			if sample.renderGeneration == restoredGeneration && sample.rendererReady { resumedFrame = sample }
+		}
+		let restored = await backend.restoreDemandInlinePresentation(renderGeneration: restoredGeneration)
+		try #require(restored)
+		for _ in 0..<120 where resumedFrame == nil { try await Task.sleep(for: .milliseconds(25)) }
+		#expect(try #require(resumedFrame).mediaTime >= unlockedAt - 0.05)
+		#expect(renderer.view.window === window && viewport.view.isUserInteractionEnabled)
+		backend.pause()
+		_ = player.handoffSurfaceSlot(ownerLease: owner, to: .fullscreen)
+		player.synchronizeForegroundEnvironment()
+		#expect(player.activeSurfaceLease?.role == .fullscreen && player.renderAttachment == nil)
+		player.invalidateSurfaceSlot(reason: "owner left")
+		_ = route.claimOwnership(owner: "different-video", sceneID: nil)
+		player.synchronizeForegroundEnvironment()
+		#expect(player.activeSurfaceLease == nil && player.renderAttachment == nil)
+	}
+
+	@Test(arguments: [false, true])
+	func inlineRestoreResumesSuspendedVideoAndAudio(outputStopped: Bool) async throws {
+		let audio = EngineAudioRenderer()
+		audio.preferHardwareGraph = false
+		let session = playbackSession(audio: audio)
+		let backend = DemandPacedPlayerBackend(session: session, byteStore: nil)
+		defer { backend.stop() }
+		let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+		window.rootViewController = backend.renderViewController
+		window.isHidden = false
+		defer { window.isHidden = true }
+		try await loadFixture(backend)
 		backend.noteDemandInlineAttachment(renderGeneration: 1, isVisible: true, boundsUsable: true)
 		backend.play()
 		for _ in 0..<120 where session.stats.presentedVideoFrames < 2 { try await Task.sleep(for: .milliseconds(25)) }

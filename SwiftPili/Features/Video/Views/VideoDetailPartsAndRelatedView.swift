@@ -407,6 +407,16 @@ final class VideoDetailColumnController: UIViewController {
 		column.applyGeometry(topInset: layout.topInset, fadeTopInset: layout.fadeTopInset, animated: false)
 	}
 
+	func setHasTranslucentBackdrop(_ translucent: Bool) {
+		guard !detached, isViewLoaded else { return }
+		column.setHasTranslucentBackdrop(translucent)
+	}
+
+	func setOnScrollSettled(_ handler: (() -> Void)?) {
+		guard !detached, isViewLoaded else { return }
+		column.onScrollSettled = handler
+	}
+
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		visible = true

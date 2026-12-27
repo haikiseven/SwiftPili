@@ -48,8 +48,11 @@ final class PlayerViewportController: UIViewController {
 	}
 
 	func canTrackInlineGeometry(collapsed: Bool, viewportHeight: CGFloat) -> Bool {
-		let isCompact = Self.isCompactInlineHeight(viewportHeight)
-		return needsDetach && lastAppliedCollapsed == collapsed && lastAppliedCompactInline == isCompact
+		needsDetach && lastAppliedCollapsed == collapsed
+	}
+
+	func needsCompactInlineSync(for viewportHeight: CGFloat) -> Bool {
+		lastAppliedCompactInline != Self.isCompactInlineHeight(viewportHeight)
 	}
 
 	private static func isCompactInlineHeight(_ height: CGFloat?) -> Bool {
@@ -57,7 +60,12 @@ final class PlayerViewportController: UIViewController {
 		return height < 250
 	}
 
+	func setInlineScrollCondensing(_ active: Bool) {
+		stage.isInlineScrollCondensing = active
+	}
+
 	func applyInlineGeometry(_ nextLayout: Layout) {
+		stage.isInlineScrollCondensing = true
 		updateLayout(nextLayout, animated: false)
 	}
 

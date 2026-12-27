@@ -179,6 +179,21 @@ final class PlayerStageController: UIViewController {
 	let media = PlayerMediaStageView()
 	private let keyboardBus = PlayerKeyboardBusView()
 	private var activeForStatus = false
+	var isInlineScrollCondensing = false {
+		didSet {
+			guard oldValue != isInlineScrollCondensing else { return }
+			media.isInlineScrollCondensing = isInlineScrollCondensing
+			if !isInlineScrollCondensing {
+				if let standard {
+					let next = frame(for: standard)
+					if standard.frame != next { standard.frame = next }
+				}
+				if activeForStatus {
+					DuoAdaptiveStatusBarController.shared.update(stage: self, active: true, animated: false)
+				}
+			}
+		}
+	}
 	private(set) var standard: PlayerControlsContainer?
 	private(set) var portrait: PlayerPortraitChromeController?
 	private(set) var cast: CastStageController?
@@ -204,11 +219,13 @@ final class PlayerStageController: UIViewController {
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
-		if activeForStatus {
+		if activeForStatus && !isInlineScrollCondensing {
 			DuoAdaptiveStatusBarController.shared.update(stage: self, active: true, animated: false)
 		}
 		for layer in view.subviews where layer !== keyboardBus {
-			layer.frame = frame(for: layer)
+			if isInlineScrollCondensing, layer === standard, layer.isHidden { continue }
+			let next = frame(for: layer)
+			if layer.frame != next { layer.frame = next }
 		}
 	}
 
@@ -271,7 +288,11 @@ final class PlayerStageController: UIViewController {
 			removeCast()
 			let controls = standard ?? PlayerControlsContainer(frame: view.bounds)
 			let fresh = standard == nil
-			if fresh { standard = controls; install(controls) }
+			if fresh {
+				standard = controls
+				install(controls)
+				controls.autoresizingMask = []
+			}
 			controls.setControlsVisible(visible)
 			controls.bind(configuration, display: .init(environment, motion: motion), panels: panels,
 						  preferences: preferences)
@@ -368,7 +389,11 @@ final class PlayerStageController: UIViewController {
 		controls.isUserInteractionEnabled = enabled && visible
 		controls.accessibilityElementsHidden = !visible
 		let target: CGFloat = visible ? 1 : 0
-		if visible { controls.isHidden = false }
+		if visible {
+			let next = frame(for: controls)
+			if controls.frame != next { controls.frame = next }
+			controls.isHidden = false
+		}
 		guard animated else {
 			controls.layer.removeAnimation(forKey: "opacity")
 			controls.alpha = target
@@ -1044,10 +1069,14 @@ struct PlayerStageInput {
 			releaseScreenSurface()
 			return
 		}
-		if let retiring = vm.routeOwnership.mount(mountID, owner: screenLease, role: surfaceRole) {
+		if let retiring = vm.routeOwnership.mount(mountID, owner: screenLease, role: surfaceRole, target: viewportTarget) {
 			vm.releaseSurfaceSlot(lease: retiring)
 		}
+		let returning = surfaceLease != nil
 		claimScreenSurfaceIfCurrent()
+		if returning, UIApplication.shared.applicationState == .active {
+			vm.restoreForegroundSurfaceIfNeeded()
+		}
 		syncInlineEndedRecommendationsIfNeeded()
 	}
 

@@ -96,6 +96,13 @@ final class PlayerStageLifecycle {
 		schedule()
 	}
 
+	func ownsPresentation(_ id: UUID, owner: PlayerOwnerLease, role: PlayerSurfaceRole) -> Bool {
+		guard visible, let state = input?.state, state.mountID == id, state.owner == owner, state.role == role else {
+			return false
+		}
+		return applied?.mountID == id && applied?.owner == owner && applied?.role == role
+	}
+
 	private func schedule() {
 		guard pending == nil else { return }
 		// A stage can move between containers in a single layout pass.
@@ -203,6 +210,16 @@ final class PlayerMediaStageView: UIView {
 	private var onSize: ((CGSize) -> Bool)?
 	private var lastSize: CGSize?
 	private var pendingSize: Task<Void, Never>?
+	var isInlineScrollCondensing = false {
+		didSet {
+			guard oldValue != isInlineScrollCondensing else { return }
+			render?.isInlineScrollCondensing = isInlineScrollCondensing
+			danmaku?.isInlineScrollCondensing = isInlineScrollCondensing
+			if !isInlineScrollCondensing {
+				scheduleSize()
+			}
+		}
+	}
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -235,7 +252,7 @@ final class PlayerMediaStageView: UIView {
 	}
 
 	private func scheduleSize() {
-		guard onSize != nil, lastSize != bounds.size, pendingSize == nil else { return }
+		guard !isInlineScrollCondensing, onSize != nil, lastSize != bounds.size, pendingSize == nil else { return }
 		pendingSize = Task { @MainActor [weak self] in
 			guard !Task.isCancelled, let self else { return }
 			pendingSize = nil
@@ -250,6 +267,35 @@ final class PlayerMediaStageView: UIView {
 		return hit === self ? nil : hit
 	}
 
+	func ownsPresentation(_ id: UUID, owner: PlayerOwnerLease, role: PlayerSurfaceRole) -> Bool {
+		window != nil && lifecycle.ownsPresentation(id, owner: owner, role: role)
+	}
+
+	private func renderContainer() -> PlayerContainerView {
+		let container = render ?? PlayerContainerView(frame: bounds)
+		if container.superview !== self {
+			container.frame = bounds
+			insertSubview(container, aboveSubview: backdrop)
+			render = container
+		}
+		return container
+	}
+
+	func restoreRenderSurface(player: PlayerViewModel, lease: PlayerSurfaceLease) {
+		let container = renderContainer()
+		container.frame = bounds
+		container.alpha = 1
+		container.isUserInteractionEnabled = true
+		if player.renderAttachment === container, player.renderAttachmentSurfaceLease == lease {
+			container.attach(hostedVC: player.backend.renderViewController, generation: player.playerGeneration)
+			container.syncHostedSurfaceLayoutIfNeeded()
+			player.renderAttachmentDidChange(container)
+			return
+		}
+		container.bind(generation: player.playerGeneration, surfaceLease: lease,
+					   cornerRadius: player.syncDemandPresentationCornerRadius())
+	}
+
 	func bind(_ input: Input, scale: CGFloat, showNetworkSpeed: Bool) {
 		paging.bind(input.paging, to: self)
 		lifecycle.bind(input.lifecycle)
@@ -257,11 +303,8 @@ final class PlayerMediaStageView: UIView {
 		scheduleSize()
 		backdrop.bindBackdrop(player: input.player, configuration: input.backdrop)
 		if let lease = input.renderLease {
-			let container = render ?? PlayerContainerView(frame: bounds)
-			if render == nil {
-				insertSubview(container, aboveSubview: backdrop)
-				render = container
-			}
+			let container = renderContainer()
+			container.isInlineScrollCondensing = isInlineScrollCondensing
 			container.alpha = input.casting ? 0 : 1
 			container.isUserInteractionEnabled = !input.casting
 			container.bind(generation: input.generation, surfaceLease: lease, cornerRadius: input.cornerRadius)
@@ -287,6 +330,7 @@ final class PlayerMediaStageView: UIView {
 				insertSubview(viewport, belowSubview: foreground)
 				danmaku = viewport
 			}
+			viewport.isInlineScrollCondensing = isInlineScrollCondensing
 			viewport.bind(player: input.player, topSafeInset: inset)
 		} else {
 			removeDanmaku()

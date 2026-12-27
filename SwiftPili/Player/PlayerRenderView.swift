@@ -69,6 +69,14 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
 	private var recoveryCoverView: UIImageView?
 	private var recoveryCoverIdentity: UInt64?
 	private var surfaceStillView: UIImageView?
+	var isInlineScrollCondensing = false {
+		didSet {
+			guard oldValue != isInlineScrollCondensing, !isInlineScrollCondensing else { return }
+			layoutSurface(layoutContainer: false)
+			PlayerViewModel.shared.noteInlineVideoRect(from: self)
+			PlayerViewModel.shared.renderAttachmentDidChange(self)
+		}
+	}
 
 	func installSurfaceStill(_ image: UIImage, contentMode: UIView.ContentMode) {
 		let still = surfaceStillView ?? UIImageView()
@@ -292,13 +300,15 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
 		embedIfNeeded()
 		guard let hostedView = hostedVC?.view, hostedView.superview === self else { return }
 		guard hostedView.bounds.size != bounds.size else {
-			hostedView.layoutIfNeeded()
+			if !isInlineScrollCondensing { hostedView.layoutIfNeeded() }
 			return
 		}
 		func resize() {
 			hostedView.frame = bounds
-			if layoutContainer { layoutIfNeeded() }
-			hostedView.layoutIfNeeded()
+			if !isInlineScrollCondensing {
+				if layoutContainer { layoutIfNeeded() }
+				hostedView.layoutIfNeeded()
+			}
 		}
 		if UIView.inheritedAnimationDuration == 0 {
 			UIView.performWithoutAnimation {
@@ -315,6 +325,7 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
 	override func layoutSubviews() {
 		super.layoutSubviews()
 		layoutSurface(layoutContainer: false)
+		guard !isInlineScrollCondensing else { return }
 		PlayerViewModel.shared.noteInlineVideoRect(from: self)
 		PlayerViewModel.shared.renderAttachmentDidChange(self)
 		logSurfaceIfMoved()
@@ -394,6 +405,12 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
 
 final class InlineSlotProbeView: UIView {
 	var cornerRadius: CGFloat
+	var isInlineScrollCondensing = false {
+		didSet {
+			guard oldValue != isInlineScrollCondensing, !isInlineScrollCondensing else { return }
+			reportGeometry()
+		}
+	}
 
 	init(cornerRadius: CGFloat) {
 		self.cornerRadius = cornerRadius
@@ -409,11 +426,13 @@ final class InlineSlotProbeView: UIView {
 
 	override func didMoveToWindow() {
 		super.didMoveToWindow()
+		guard !isInlineScrollCondensing else { return }
 		reportGeometry()
 	}
 
 	override func layoutSubviews() {
 		super.layoutSubviews()
+		guard !isInlineScrollCondensing else { return }
 		reportGeometry()
 	}
 

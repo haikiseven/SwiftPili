@@ -125,6 +125,7 @@ extension PlayerViewModel {
 		}
 		synchronizeTerminalAdmissionFromBackend()
 		_ = standDownLifecycleForTerminalPlayback()
+		if isActive { restoreForegroundSurfaceIfNeeded() }
 		noteDanmakuApplicationActivityChanged(isActive: isActive)
 	}
 
@@ -218,7 +219,11 @@ extension PlayerViewModel {
 		guard playbackIntent == .playing, canAutoRevive, hasRenderedFirstFrame else { return }
 		lifecycleRecoveryTask = Task { @MainActor [weak self] in
 			try? await Task.sleep(for: .seconds(DemandPresentationProgressPolicy.freshnessWindowSeconds))
-			guard !Task.isCancelled, let self, self.awaitingRestoredVideo(after: fence) else { return }
+			guard !Task.isCancelled, let self, UIApplication.shared.applicationState == .active,
+				  self.lifecycleRecovery.epoch == fence.lifecycleEpoch,
+				  self.acceptsCurrentDemandPresentationFence(fence) else { return }
+			self.restoreForegroundSurfaceIfNeeded()
+			guard self.awaitingRestoredVideo(after: fence) else { return }
 			self.hideControlsTask?.cancel()
 			self.showControls = true
 			// Allow both the warm preparation and its direct decode rescue to finish.

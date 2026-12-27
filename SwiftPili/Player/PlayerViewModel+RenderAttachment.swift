@@ -384,6 +384,25 @@ extension PlayerViewModel {
 		backendKind == .demandPaced && isPlaying ? .seconds(1) : .milliseconds(300)
 	}
 
+	func restoreForegroundSurfaceIfNeeded() {
+		guard usesDemandPresentationContinuity, currentURL != nil, let owner = currentOwnerLease,
+			  !currentPlaybackTerminalState.isTerminal, !isMiniPlayerActive,
+			  !PlayerCastingController.shared.isActiveCasting,
+			  !PlayerFullscreenTransitionState.shared.isGeometryTransitioning else { return }
+		let role: PlayerSurfaceRole = isFullscreenPresentationActive ? .fullscreen : .inline
+		guard let stage = routeOwnership.mountedStage(owner: owner, role: role) else { return }
+		guard let lease = activeSurfaceLease ?? claimSurfaceSlot(ownerLease: owner, role: role),
+			  lease.role == role, lease.ownerLease == owner else { return }
+		if !backend.hasObservedPiPLease, !backend.isPiPActive,
+		   let host = backend.renderViewController?.viewIfLoaded as? SampleBufferHostView {
+			host.restoreDisplayIfDetached()
+		}
+		if hasUsableRenderAttachment(forRole: role, ownerLease: owner),
+		   renderAttachment?.presentationSnapshot.renderGeneration == playerGeneration { return }
+		stage.restoreRenderSurface(player: self, lease: lease)
+		PlayerLog.log("[Surface] foreground rebind role=\(role.rawValue) render=\(playerGeneration)")
+	}
+
 	func hasUsableRenderAttachment(
 		forRole role: PlayerSurfaceRole,
 		ownerLease: PlayerOwnerLease

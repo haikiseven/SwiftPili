@@ -245,6 +245,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
 		appeared = false
+		layout?.endInlineScrollCondensing()
 		DuoAdaptiveStatusBarController.shared.unregister(host: self)
 		handoff.detach()
 		routeBinder.suspend()
@@ -316,6 +317,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		if layout == nil {
 			// Detachment retires the column, its slot probe and ambient artwork.
 			let child = VideoDetailLayoutController()
+			child.onScrollSettled = { [weak self] in self?.syncCompactInlineIfNeeded() }
 			layout = child
 			addChild(child)
 			child.view.frame = view.bounds
@@ -523,6 +525,21 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		detail.cacheCompactHeight()
 	}
 
+	private func syncCompactInlineIfNeeded() {
+		guard let layout else { return }
+		layout.endInlineScrollCondensing()
+		guard let detail = resolved, layout.consumeCompactInlineSync(),
+			  !refreshing, detail.isActiveVideoRoute, !detail.isWideLayout else { return }
+		let immersive = detail.rendersFullBleedImmersiveStage
+		let radius = detail.showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
+		let stage = detail.stageConfiguration(immersive: immersive, cornerRadius: radius)
+		let context = VideoStageUpdate(environment: detail.environment, disablesAnimations: true,
+									   animated: false) { changes in changes() }
+		layout.track(stage, column: detail.columnLayout,
+					 drawerTop: detail.compactCommentsOverlayConfiguration.topInset + detail.lifecycle.canvas.top,
+					 context: context)
+	}
+
 	func tearDown() {
 		guard let layout else { return }
 		self.layout = nil
@@ -640,6 +657,37 @@ private final class VideoDetailLayoutController: UIViewController {
 		if stage.view.frame != frame { stage.view.frame = frame }
 	}
 
+	var onScrollSettled: (() -> Void)? {
+		didSet {
+			if isViewLoaded { column.setOnScrollSettled(onScrollSettled) }
+		}
+	}
+	private var pendingCompactInlineSync = false
+
+	func consumeCompactInlineSync() -> Bool {
+		let pending = pendingCompactInlineSync
+		pendingCompactInlineSync = false
+		return pending
+	}
+
+	func endInlineScrollCondensing() {
+		stage.setInlineScrollCondensing(false)
+	}
+
+	private func layoutTrackedInlineStage() {
+		let top = wide ? view.safeAreaInsets.top : 0
+		if drawer != nil {
+			let nextDrawer = CGRect(x: 0, y: drawerTop, width: view.bounds.width,
+									height: max(0, view.bounds.height - drawerTop))
+			if drawerArea.frame != nextDrawer { drawerArea.frame = nextDrawer }
+		}
+		let w = width ?? view.bounds.width
+		let rtl = wide && view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+		let x = rtl ? view.bounds.width - origin.x - w : origin.x
+		let frame = CGRect(x: x, y: top + origin.y, width: w, height: height)
+		if stage.view.frame != frame { stage.view.frame = frame }
+	}
+
 	func update(_ page: VideoDetailStageState, context: VideoStageUpdate) {
 		loadViewIfNeeded()
 		let detail = page.comments.detail
@@ -661,6 +709,9 @@ private final class VideoDetailLayoutController: UIViewController {
 		updateBackdrop(page, context: context)
 		column.overrideUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
 		page.configureColumn(column)
+		column.setHasTranslucentBackdrop(!backdrop.isHidden)
+		column.setOnScrollSettled(onScrollSettled)
+		pendingCompactInlineSync = false
 		if !wide { removeWideComments() }
 		updateDrawer(page, environment: context.environment)
 		if wide { updateWideComments(detail, context: context) }
@@ -677,6 +728,7 @@ private final class VideoDetailLayoutController: UIViewController {
 		} else {
 			context.animate { self.layoutStage() }
 		}
+		stage.setInlineScrollCondensing(false)
 		detail.lifecycle.pagingStage = stage
 		stage.update(page.stage, context: context)
 		updateTranslation(page)
@@ -695,16 +747,17 @@ private final class VideoDetailLayoutController: UIViewController {
 		drawerTop top: CGFloat
 	) -> Bool {
 		guard isViewLoaded else { return false }
-		guard stage.trackInlineGeometry(
+		guard let syncedCompact = stage.trackInlineGeometry(
 			target: target,
 			viewportSize: viewportSize,
 			radius: radius,
 			restoringInline: restoringInline
 		) else { return false }
+		if syncedCompact { pendingCompactInlineSync = true }
 		width = slotWidth
 		height = slotHeight
 		drawerTop = top
-		UIView.performWithoutAnimation { self.layoutStage() }
+		UIView.performWithoutAnimation { self.layoutTrackedInlineStage() }
 		column.applyGeometry(layout)
 		return true
 	}
@@ -826,6 +879,7 @@ private final class VideoDetailLayoutController: UIViewController {
 	}
 
 	func detach() {
+		stage.setInlineScrollCondensing(false)
 		measurement.detach()
 		removeTranslation()
 		removeWideComments()
@@ -848,21 +902,27 @@ final class VideoDetailStageController: UIViewController {
 		updatePresentation(stage, context: context)
 	}
 
+	fileprivate func setInlineScrollCondensing(_ active: Bool) {
+		probe.isInlineScrollCondensing = active
+		viewport?.setInlineScrollCondensing(active)
+	}
+
 	fileprivate func trackInlineGeometry(
 		target: PlayerViewportTarget,
 		viewportSize: CGSize,
 		radius: CGFloat,
 		restoringInline: Bool
-	) -> Bool {
+	) -> Bool? {
 		guard isViewLoaded,
 			  let viewport,
 			  self.target === target,
 			  target.controller === viewport,
 			  placeholder.mode == .live,
 			  viewportSize.width > 0,
-			  viewportSize.height > 0 else { return false }
+			  viewportSize.height > 0 else { return nil }
 		let collapsed = PlayerViewportController.Layout.isCollapsed(viewportSize)
-		guard viewport.canTrackInlineGeometry(collapsed: collapsed, viewportHeight: viewportSize.height) else { return false }
+		guard viewport.canTrackInlineGeometry(collapsed: collapsed, viewportHeight: viewportSize.height) else { return nil }
+		probe.isInlineScrollCondensing = true
 		probe.cornerRadius = radius
 		let nextLayout = PlayerViewportController.Layout.resolve(
 			immersive: false,
@@ -873,7 +933,7 @@ final class VideoDetailStageController: UIViewController {
 			restoringInline: restoringInline
 		)
 		viewport.applyInlineGeometry(nextLayout)
-		return true
+		return viewport.needsCompactInlineSync(for: viewportSize.height)
 	}
 
 	fileprivate func trackGeometry(_ stage: VideoDetailStageConfiguration, context: VideoStageUpdate) {
