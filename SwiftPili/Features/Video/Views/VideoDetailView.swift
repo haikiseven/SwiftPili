@@ -2980,6 +2980,7 @@ struct VideoDetailView {
 				comments: rawComments,
 				total: max(info.stat.reply, viewModel.commentTotal),
 				isLoading: showsLoadingSkeleton,
+				loadFailed: rawComments.isEmpty && viewModel.commentFeedback.failure != nil,
 				horizontalInset: horizontalInset
 			)))
 		}

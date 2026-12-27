@@ -14,7 +14,7 @@ struct VideoDetailCommentsHostTests {
 		"pubdate":1700000000,"owner":{"mid":1,"name":"UP","face":""},
 		"stat":{"view":10,"danmaku":0,"reply":2,"favorite":0,"coin":0,"share":0,"like":0}}
 		""".utf8))
-		model.commentsHaveMore = false
+		model.commentPage = nil
 		let target = VideoRouteTarget(videoID: .aid(123))
 		coordinator.navigate(to: .videoDetail(target))
 		let position = try #require(coordinator.activePlayerDestination?.position)

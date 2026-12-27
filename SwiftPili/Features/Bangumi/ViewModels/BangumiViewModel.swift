@@ -778,8 +778,7 @@ final class BangumiViewModel {
 		commentTotal = 0
 		commentListSource = nil
 		commentListReceipt = nil
-		commentPage = 1
-		commentsHaveMore = true
+		commentPage = .first
 		commentsClosed = false
 		commentFeedback = CommentLoadFeedback()
 	}
@@ -1336,14 +1335,13 @@ final class BangumiViewModel {
 		let comments: [CommentResult.CommentItem]
 		let feedback: CommentLoadFeedback
 		let receipt: CommentListReceipt?
-		let page: Int
-		let haveMore: Bool
+		let page: CommentListPage?
 	}
 
 	struct PreparedCommentRequest: Sendable {
 		fileprivate let source: CommentListSource
 		fileprivate let sort: CommentSort
-		fileprivate let page: Int
+		fileprivate let page: CommentListPage
 		fileprivate let mode: CommentRequestMode
 		fileprivate let token: FeedLoadToken
 		fileprivate let rollback: CommentSortSnapshot?
@@ -1382,11 +1380,11 @@ final class BangumiViewModel {
 	var isLoadingComments: Bool { commentLoadingToken != nil }
 	private var commentAdmission = FeedLoadAdmission()
 	private var commentLoadingToken: FeedLoadToken?
-	private(set) var commentsHaveMore = true
+	var commentsHaveMore: Bool { commentPage != nil }
 	var toast: ToastMessage?
 	private(set) var currentEpisodeAid: Int?
 	private(set) var commentSourceRevision: UInt64 = 0
-	private(set) var commentPage = 1
+	private(set) var commentPage: CommentListPage? = .first
 	private var toastDismissTask: Task<Void, Never>?
 
 	func configureLoadedSeason(
@@ -1512,7 +1510,7 @@ extension BangumiViewModel {
 		commentLoadingToken = token
 		commentFeedback.started()
 		return PreparedCommentRequest(
-			source: source, sort: commentSort, page: 1, mode: .replacement, token: token, rollback: rollback
+			source: source, sort: commentSort, page: .first, mode: .replacement, token: token, rollback: rollback
 		)
 	}
 
@@ -1524,24 +1522,21 @@ extension BangumiViewModel {
 			comments: comments,
 			feedback: commentFeedback,
 			receipt: commentListReceipt,
-			page: commentPage,
-			haveMore: commentsHaveMore
+			page: commentPage
 		)
 		commentSort = sort
 		comments = []
 		commentFeedback = CommentLoadFeedback()
 		commentListReceipt = nil
-		commentPage = 1
-		commentsHaveMore = true
+		commentPage = .first
 		return prepareCommentRefresh(from: source, rollback: snapshot)
 	}
 
 	func prepareMoreComments(from receipt: CommentListReceipt?) -> PreparedCommentRequest? {
 		guard !Task.isCancelled, let receipt, receipt == commentListReceipt,
 			  receipt.source == currentCommentSource, receipt.sort == commentSort,
-			  commentsHaveMore, commentLoadingToken == nil else { return nil }
-		let page = commentPage
-		guard let token = commentAdmission.admit(kind: .pagination, cursor: "page:\(page)") else { return nil }
+			  let page = commentPage, commentLoadingToken == nil else { return nil }
+		guard let token = commentAdmission.admit(kind: .pagination, cursor: page.admissionKey) else { return nil }
 		commentLoadingToken = token
 		commentFeedback.started()
 		return PreparedCommentRequest(source: receipt.source, sort: receipt.sort, page: page,
@@ -1581,17 +1576,16 @@ extension BangumiViewModel {
 					commentFeedback = rollback.feedback
 					commentListReceipt = rollback.receipt
 					commentPage = rollback.page
-					commentsHaveMore = rollback.haveMore
 				}
 			}
 		}
 		guard isCurrentCommentRequest(request), !Task.isCancelled else { return }
 		do {
 			let result = try await CommentAPI.getComments(
-				oid: request.source.aid, sort: request.sort.apiValue, pn: request.page
+				oid: request.source.aid, sort: request.sort.apiValue, page: request.page
 			)
 			guard isCurrentCommentRequest(request), !Task.isCancelled else { return }
-			var incoming = request.page == 1 ? result.repliesWithPinned : (result.replies ?? [])
+			var incoming = request.page == .first ? result.repliesWithPinned : (result.replies ?? [])
 			var rows = incoming
 			let deletionRevision = commentDeletionRevision
 			if case .append = request.mode {
@@ -1615,7 +1609,7 @@ extension BangumiViewModel {
 			succeeded = true
 		} catch {
 			guard isCurrentCommentRequest(request), !Task.isCancelled else { return }
-			commentFeedback.failed(page: request.page)
+			commentFeedback.failed(page: request.page.number)
 			if case .apiError(let code, _) = error, code == 12002 || code == 12061 {
 				commentsClosed = true
 				PlayerLog.log("[BangumiVM] comment area closed by UP (\(code))")
@@ -1649,8 +1643,7 @@ extension BangumiViewModel {
 			let nextTotal = FeedCollectionPolicy.totalAfterLocalRemovals(count, removals: localRemovals)
 			if commentTotal != nextTotal { commentTotal = nextTotal }
 		}
-		commentsHaveMore = result.cursorIsEnd != true && !(result.replies ?? []).isEmpty
-		commentPage = request.page + 1
+		commentPage = result.nextPage
 		if commentsClosed { commentsClosed = false }
 	}
 }

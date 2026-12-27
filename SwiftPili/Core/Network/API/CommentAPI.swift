@@ -1,22 +1,6 @@
 import Foundation
-import os
 
 enum CommentAPI {
-	private struct WbiFallbackKey: Hashable, Sendable {
-		let oid: Int
-		let type: Int
-		let sort: Int
-	}
-
-	private struct WbiFallbackState: Sendable {
-		let nextPage: Int
-		let nextOffset: String?
-		let isEnd: Bool
-		let totalCount: Int?
-	}
-
-	private static let wbiFallbackCache = OSAllocatedUnfairLock<[WbiFallbackKey: WbiFallbackState]>(initialState: [:])
-
 	private static func encodePaginationStr(offset: String?) -> String? {
 		guard let offset, !offset.isEmpty,
 			  let data = try? JSONSerialization.data(withJSONObject: ["offset": offset]),
@@ -25,6 +9,7 @@ enum CommentAPI {
 		}
 		return json
 	}
+
 	enum ListAuthentication: Sendable {
 		case shared
 		case anonymous
@@ -41,103 +26,82 @@ enum CommentAPI {
 		}
 	}
 
+	typealias ListRequest = @Sendable (BiliEndpoint, BiliAPIClient.CookiePolicy) async throws(BiliError) -> CommentResult
+
 	static func getComments(
 		oid: Int,
 		type: Int = 1,
 		sort: Int = 0,
-		pn: Int = 1,
+		page: CommentListPage = .first,
 		ps: Int = 20,
-		authentication: ListAuthentication = .shared
+		authentication: ListAuthentication = .shared,
+		request: ListRequest = { (endpoint, policy) async throws(BiliError) in
+			try await BiliAPIClient.shared.request(endpoint, type: CommentResult.self, cookiePolicy: policy)
+		}
 	) async throws(BiliError) -> CommentResult {
-		let fallbackKey = WbiFallbackKey(oid: oid, type: type, sort: sort)
-		if pn >= 2, let state = wbiFallbackCache.withLock({ $0[fallbackKey] }), state.nextPage == pn {
-			if state.isEnd || state.nextOffset == nil || state.nextOffset?.isEmpty == true {
-				return CommentResult(
-					replies: [],
-					page: state.totalCount.map { CommentResult.CommentPage(count: $0, num: pn, size: ps) },
-					cursorNextOffset: nil,
-					cursorIsEnd: true
-				)
-			}
-			return try await fetchWbiMainComments(
-				oid: oid, type: type, sort: sort, pn: pn, ps: ps,
-				offset: state.nextOffset, authentication: authentication, fallbackKey: fallbackKey
-			)
+		let common = ["oid": String(oid), "type": String(type), "ps": String(ps)]
+		let offset: String?
+		switch page {
+		case .first: offset = nil
+		case .wbi(_, let value): offset = value
+		case .legacy:
+			return try await legacyComments(common, sort: sort, number: page.number, authentication: authentication, request: request)
 		}
 
-		do {
-			let result = try await BiliAPIClient.shared.request(
-				BiliEndpoint(
-					path: "/x/v2/reply",
-					params: [
-						"oid": String(oid),
-						"type": String(type),
-						"sort": String(sort),
-						"pn": String(pn),
-						"ps": String(ps),
-					],
-					headers: authentication.headers
-				),
-				type: CommentResult.self,
-				cookiePolicy: authentication.cookiePolicy
-			)
-			if pn == 1 {
-				wbiFallbackCache.withLock { _ = $0.removeValue(forKey: fallbackKey) }
+		var params = common
+		params["mode"] = sort == 0 ? "2" : "3"
+		params["web_location"] = "1315875"
+		params["pagination_str"] = encodePaginationStr(offset: offset)
+		do throws(BiliError) {
+			let endpoint = BiliEndpoint(path: "/x/v2/reply/wbi/main", params: params, headers: authentication.headers)
+			var result = try await request(endpoint, authentication.cookiePolicy)
+			if page == .first { try validateFirstPage(result) }
+			let next = result.cursorNextOffset
+			if result.cursorIsEnd == false, next?.isEmpty != false {
+				throw invalidPage("Nonterminal WBI comment page has no next offset")
+			}
+			if result.cursorIsEnd != true, let next, !next.isEmpty, next != offset {
+				result.nextPage = .wbi(number: page.number + 1, offset: next)
+			} else {
+				result.nextPage = nil
 			}
 			return result
 		} catch {
-			guard pn == 1, !error.isCancellation, !Task.isCancelled else { throw error }
-			if case .apiError(let code, _) = error, code == 12002 || code == 12061 {
-				throw error
-			}
-			PlayerLog.log("[CommentAPI] /x/v2/reply failed (\(error)), falling back to /x/v2/reply/wbi/main")
-			return try await fetchWbiMainComments(
-				oid: oid, type: type, sort: sort, pn: 1, ps: ps,
-				offset: nil, authentication: authentication, fallbackKey: fallbackKey
-			)
+			// Page numbers cannot resume a WBI cursor. Only a new list can change endpoints.
+			guard page == .first, !Task.isCancelled, !error.isCancellation else { throw error }
+			if case .apiError(let code, _) = error, code == 12002 || code == 12061 { throw error }
+			PlayerLog.log("[CommentAPI] WBI first page failed (\(error)), trying /x/v2/reply")
+			return try await legacyComments(common, sort: sort, number: 1, authentication: authentication, request: request)
 		}
 	}
 
-	private static func fetchWbiMainComments(
-		oid: Int,
-		type: Int,
-		sort: Int,
-		pn: Int,
-		ps: Int,
-		offset: String?,
-		authentication: ListAuthentication,
-		fallbackKey: WbiFallbackKey
+	private static func legacyComments(
+		_ common: [String: String], sort: Int, number: Int,
+		authentication: ListAuthentication, request: ListRequest
 	) async throws(BiliError) -> CommentResult {
-		var params: [String: String] = [
-			"oid": String(oid),
-			"type": String(type),
-			"mode": sort == 0 ? "2" : "3",
-			"ps": String(ps),
-			"web_location": "1315875",
-		]
-		if let paginationStr = encodePaginationStr(offset: offset) {
-			params["pagination_str"] = paginationStr
-		}
-		let result = try await BiliAPIClient.shared.request(
-			BiliEndpoint(
-				path: "/x/v2/reply/wbi/main",
-				params: params,
-				headers: authentication.headers
-			),
-			type: CommentResult.self,
-			cookiePolicy: authentication.cookiePolicy
-		)
-		let nextState = WbiFallbackState(
-			nextPage: pn + 1,
-			nextOffset: result.cursorNextOffset,
-			isEnd: result.cursorIsEnd ?? ((result.replies ?? []).isEmpty),
-			totalCount: result.page?.count
-		)
-		wbiFallbackCache.withLock { cache in
-			if cache.count >= 64 { cache.removeAll(keepingCapacity: true) }
-			cache[fallbackKey] = nextState
+		var params = common
+		params["sort"] = String(sort)
+		params["pn"] = String(number)
+		let endpoint = BiliEndpoint(path: "/x/v2/reply", params: params, headers: authentication.headers)
+		var result = try await request(endpoint, authentication.cookiePolicy)
+		if number == 1 { try validateFirstPage(result) }
+		result.nextPage = result.replies?.isEmpty == false ? .legacy(number + 1) : nil
+		if let count = result.page?.count, count > 0, let size = result.page?.size, size > 0,
+		   (count - 1) / size < number {
+			result.nextPage = nil
 		}
 		return result
+	}
+
+	private static func validateFirstPage(_ result: CommentResult) throws(BiliError) {
+		if result.replies?.isEmpty == false || result.topReplies?.isEmpty == false { return }
+		if result.cursorIsEnd == true { return }
+		if let page = result.page, page.num == 1, (page.size ?? 0) > 0 { return }
+		throw invalidPage("Missing pagination for empty comments")
+	}
+
+	private static func invalidPage(_ reason: String) -> BiliError {
+		.decodingFailed(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: reason)))
 	}
 
 	static func getReplies(

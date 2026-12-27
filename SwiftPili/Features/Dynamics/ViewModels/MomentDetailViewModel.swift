@@ -22,6 +22,8 @@ enum MomentDetailSeedCache {
 		let commentTotal: Int
 		let commentsClosed: Bool
 		let commentSort: CommentSort
+		let commentLineage: UUID?
+		let nextCommentPage: CommentListPage?
 		let fetchedAt: ContinuousClock.Instant
 	}
 
@@ -94,6 +96,23 @@ enum MomentDetailSeedCache {
 
 	static func store(_ snapshot: Snapshot) {
 		prune()
+		// Reuse a complete page boundary. A cursor after a truncated page would skip replies.
+		let previous = snapshotEntries[snapshot.dynamicId]?.snapshot
+		let comments: [CommentResult.CommentItem]
+		let nextPage: CommentListPage?
+		if snapshot.comments.count <= maxCachedComments {
+			comments = snapshot.comments
+			nextPage = snapshot.nextCommentPage
+		} else if let previous, let lineage = snapshot.commentLineage, previous.commentLineage == lineage,
+				  previous.commentSort == snapshot.commentSort,
+				  previous.nextCommentPage != nil, !previous.comments.isEmpty,
+				  snapshot.comments.starts(with: previous.comments, by: { $0.rpid == $1.rpid }) {
+			comments = Array(snapshot.comments.prefix(previous.comments.count))
+			nextPage = previous.nextCommentPage
+		} else {
+			comments = []
+			nextPage = .first
+		}
 		let trimmed = Snapshot(
 			dynamicId: snapshot.dynamicId,
 			item: snapshot.item,
@@ -101,10 +120,12 @@ enum MomentDetailSeedCache {
 			likeCount: snapshot.likeCount,
 			localForwardDelta: snapshot.localForwardDelta,
 			isFollowingAuthor: snapshot.isFollowingAuthor,
-			comments: Array(snapshot.comments.prefix(maxCachedComments)),
+			comments: comments,
 			commentTotal: snapshot.commentTotal,
 			commentsClosed: snapshot.commentsClosed,
 			commentSort: snapshot.commentSort,
+			commentLineage: snapshot.commentLineage,
+			nextCommentPage: nextPage,
 			fetchedAt: snapshot.fetchedAt
 		)
 		let now = ContinuousClock.now
@@ -192,8 +213,7 @@ final class MomentDetailViewModel {
 	var isTogglingFollow = false
 	var commentSort: CommentSort = .top
 
-	@ObservationIgnored private var page = 1
-	@ObservationIgnored private var hasMore = true
+	@ObservationIgnored private var page: CommentListPage? = .first
 	private(set) var oid: Int?
 
 	fileprivate struct CommentSource: Equatable {
@@ -540,11 +560,10 @@ final class MomentDetailViewModel {
 			  let source = adoptedCommentSource,
 			  let generation = readyCommentGeneration,
 			  isCurrentCommentSource(source, generation: generation),
-			  hasMore, commentLoadingToken == nil else { return false }
+			  !commentsClosed, let requestedPage = page, commentLoadingToken == nil else { return false }
 		guard source.oid != nil else { return true }
-		let requestedPage = page
-		let kind: FeedLoadKind = requestedPage == 1 ? .initial : .pagination
-		guard let token = commentAdmission.admit(kind: kind, cursor: "page:\(requestedPage)") else { return false }
+		let kind: FeedLoadKind = requestedPage == .first ? .initial : .pagination
+		guard let token = commentAdmission.admit(kind: kind, cursor: requestedPage.admissionKey) else { return false }
 		commentLoadingToken = token
 		commentFeedback.started()
 		isLoadingComments = true
@@ -559,7 +578,7 @@ final class MomentDetailViewModel {
 		commentLoadingToken = token
 		commentFeedback.started()
 		isLoadingComments = true
-		_ = await loadComments(source, generation: generation, page: 1, token: token, replacing: true)
+		_ = await loadComments(source, generation: generation, page: .first, token: token, replacing: true)
 	}
 
 	func setCommentSort(_ sort: CommentSort) async {
@@ -572,7 +591,7 @@ final class MomentDetailViewModel {
 		commentFeedback.started()
 		isLoadingComments = true
 		_ = await loadComments(
-			source, generation: generation, page: 1, token: token, replacing: true, sort: sort
+			source, generation: generation, page: .first, token: token, replacing: true, sort: sort
 		)
 	}
 
@@ -696,7 +715,7 @@ extension MomentDetailViewModel {
 			commentLoadingToken = token
 			commentFeedback.started()
 			isLoadingComments = true
-			_ = await loadComments(source, generation: generation, page: 1, token: token, replacing: true)
+			_ = await loadComments(source, generation: generation, page: .first, token: token, replacing: true)
 			guard isCurrentCommentSource(source, generation: generation), !Task.isCancelled else { return false }
 			if !commentsClosed,
 			   let created = result.acceptedTopLevelReply(matching: result.rpid, root: root, parent: parent),
@@ -1009,8 +1028,7 @@ private extension MomentDetailViewModel {
 			comments = snapshot.comments
 			commentTotal = snapshot.commentTotal
 			commentsClosed = snapshot.commentsClosed
-			page = snapshot.comments.isEmpty ? 1 : 2
-			hasMore = !snapshot.comments.isEmpty
+			page = snapshot.nextCommentPage
 			commentListLineage = snapshot.comments.isEmpty ? nil : UUID()
 			commentRequestedID = dynamicId
 			adoptCommentSource(
@@ -1019,7 +1037,7 @@ private extension MomentDetailViewModel {
 				generation: detailGeneration,
 				preservingExistingComments: true
 			)
-			if !snapshot.comments.isEmpty || snapshot.commentsClosed || oid == nil {
+			if page != .first || snapshot.commentsClosed || oid == nil {
 				commentFeedback.succeeded()
 				isAwaitingInitialComments = false
 			} else {
@@ -1132,7 +1150,9 @@ private extension MomentDetailViewModel {
 			comments: comments,
 			commentTotal: commentTotal,
 			commentsClosed: commentsClosed,
-			commentSort: commentSort,
+			commentSort: commentListSort,
+			commentLineage: commentListLineage,
+			nextCommentPage: page,
 			fetchedAt: .now
 		))
 	}
@@ -1150,8 +1170,7 @@ private extension MomentDetailViewModel {
 		if !preservingExistingComments, source != adoptedCommentSource {
 			comments = []
 			commentTotal = item.modules?.moduleStat?.comment?.count ?? 0
-			page = 1
-			hasMore = true
+			page = .first
 			commentsClosed = false
 			commentFeedback = CommentLoadFeedback()
 			commentListLineage = nil
@@ -1166,7 +1185,7 @@ private extension MomentDetailViewModel {
 	struct CommentPageRequest {
 		let source: CommentSource
 		let generation: UInt64
-		let page: Int
+		let page: CommentListPage
 		let token: FeedLoadToken
 		let replacing: Bool
 		let sort: CommentSort
@@ -1184,7 +1203,7 @@ private extension MomentDetailViewModel {
 	func loadComments(
 		_ source: CommentSource,
 		generation: UInt64,
-		page requestedPage: Int,
+		page requestedPage: CommentListPage,
 		token: FeedLoadToken,
 		replacing: Bool,
 		sort: CommentSort? = nil
@@ -1193,7 +1212,7 @@ private extension MomentDetailViewModel {
 		defer {
 			commentAdmission.finish(token, succeeded: succeeded)
 			if isCurrentCommentRequest(token, source: source, generation: generation) {
-				if !succeeded, requestedPage == 1 { commentSort = commentListSort }
+				if !succeeded, requestedPage == .first { commentSort = commentListSort }
 				commentLoadingToken = nil
 				isLoadingComments = false
 			}
@@ -1204,7 +1223,7 @@ private extension MomentDetailViewModel {
 		let requestSort = sort ?? commentSort
 		do {
 			let result = try await CommentAPI.getComments(
-				oid: oid, type: source.type, sort: requestSort.apiValue, pn: requestedPage
+				oid: oid, type: source.type, sort: requestSort.apiValue, page: requestedPage
 			)
 			let outcome = await consumeCommentPage(result, for: CommentPageRequest(
 				source: source, generation: generation, page: requestedPage,
@@ -1215,7 +1234,7 @@ private extension MomentDetailViewModel {
 		} catch {
 			guard isCurrentCommentRequest(token, source: source, generation: generation) else { return .superseded }
 			guard !Task.isCancelled else { return .cancelled }
-			commentFeedback.failed(page: requestedPage)
+			commentFeedback.failed(page: requestedPage.number)
 			if case .apiError(let code, _) = error, code == 12002 || code == 12061 {
 				commentsClosed = true
 				PlayerLog.log("[MomentDetailVM] comment area closed by UP (\(code))")
@@ -1230,7 +1249,7 @@ private extension MomentDetailViewModel {
 		guard isCurrentCommentRequest(request.token, source: request.source, generation: request.generation)
 		else { return .superseded }
 		guard !Task.isCancelled else { return .cancelled }
-		var incoming = request.page == 1 ? result.repliesWithPinned : (result.replies ?? [])
+		var incoming = request.page == .first ? result.repliesWithPinned : (result.replies ?? [])
 		let rows: [CommentResult.CommentItem]
 		let deletions = commentDeletionRevision
 		if request.replacing {
@@ -1262,11 +1281,11 @@ private extension MomentDetailViewModel {
 	}
 
 	func publishComments(
-		_ result: CommentResult, rows: [CommentResult.CommentItem], page requestedPage: Int,
+		_ result: CommentResult, rows: [CommentResult.CommentItem], page requestedPage: CommentListPage,
 		sort: CommentSort, removals: UInt64
 	) {
 		comments = rows
-		if requestedPage == 1 {
+		if requestedPage == .first {
 			commentListLineage = UUID()
 			commentListSort = sort
 		}
@@ -1274,9 +1293,7 @@ private extension MomentDetailViewModel {
 			FeedCollectionPolicy.totalAfterLocalRemovals($0, removals: removals)
 		} ?? commentTotal
 		commentTotal = resolvedTotal
-		let receivedCount = result.replies?.count ?? 0
-		hasMore = result.cursorIsEnd != true && receivedCount > 0 && (resolvedTotal == 0 || rows.count < resolvedTotal)
-		page = requestedPage + 1
+		page = result.nextPage
 		commentsClosed = false
 	}
 }

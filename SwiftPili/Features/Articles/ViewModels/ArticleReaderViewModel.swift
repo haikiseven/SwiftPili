@@ -25,14 +25,13 @@ final class ArticleReaderViewModel {
 		let comments: [CommentResult.CommentItem]
 		let feedback: CommentLoadFeedback
 		let receipt: CommentListReceipt?
-		let page: Int
-		let hasMore: Bool
+		let page: CommentListPage?
 	}
 
 	struct PreparedCommentRequest: Sendable {
 		fileprivate let source: SourceReceipt
 		let sortValue: Int
-		fileprivate let page: Int
+		fileprivate let page: CommentListPage
 		fileprivate let mode: CommentRequestMode
 		fileprivate let token: FeedLoadToken
 		fileprivate let rollback: CommentSortSnapshot?
@@ -92,8 +91,7 @@ final class ArticleReaderViewModel {
 	var isLoadingComments: Bool { commentLoadingToken != nil }
 	private(set) var commentListReceipt: CommentListReceipt?
 
-	@ObservationIgnored private var page = 1
-	@ObservationIgnored private var hasMore = true
+	@ObservationIgnored private var page: CommentListPage? = .first
 	@ObservationIgnored private var commentAdmission = FeedLoadAdmission()
 	private var commentLoadingToken: FeedLoadToken?
 	private(set) var cvid = 0
@@ -157,8 +155,7 @@ final class ArticleReaderViewModel {
 			comments = []
 			commentTotal = 0
 			commentSort = .latest
-			page = 1
-			hasMore = true
+			page = .first
 			commentListReceipt = nil
 			commentFeedback = CommentLoadFeedback()
 			commentsClosed = false
@@ -389,10 +386,9 @@ final class ArticleReaderViewModel {
 
 	private func prepareCommentLoad(from source: SourceReceipt) -> PreparedCommentRequest? {
 		guard !Task.isCancelled, self.source(for: source.cvid) == source,
-			  hasMore, commentLoadingToken == nil else { return nil }
-		let requestedPage = page
-		let kind: FeedLoadKind = requestedPage == 1 ? .initial : .pagination
-		guard let token = commentAdmission.admit(kind: kind, cursor: "page:\(requestedPage)") else { return nil }
+			  let requestedPage = page, commentLoadingToken == nil else { return nil }
+		let kind: FeedLoadKind = requestedPage == .first ? .initial : .pagination
+		guard let token = commentAdmission.admit(kind: kind, cursor: requestedPage.admissionKey) else { return nil }
 		commentLoadingToken = token
 		commentFeedback.started()
 		return PreparedCommentRequest(source: source, sortValue: commentSort.apiValue, page: requestedPage,
@@ -407,15 +403,13 @@ final class ArticleReaderViewModel {
 			comments: comments,
 			feedback: commentFeedback,
 			receipt: commentListReceipt,
-			page: page,
-			hasMore: hasMore
+			page: page
 		)
 		// A page from the previous order must not be appended, even if the new first page fails.
 		commentSort = sort
 		commentListReceipt = nil
 		comments = []
-		page = 1
-		hasMore = true
+		page = .first
 		commentFeedback = CommentLoadFeedback()
 		return prepareCommentRefresh(from: source, rollback: snapshot)
 	}
@@ -432,7 +426,7 @@ final class ArticleReaderViewModel {
 		let token = commentAdmission.supersedeAndAdmit(kind: .refresh, cursor: "page:1")
 		commentLoadingToken = token
 		commentFeedback.started()
-		return PreparedCommentRequest(source: source, sortValue: commentSort.apiValue, page: 1,
+		return PreparedCommentRequest(source: source, sortValue: commentSort.apiValue, page: .first,
 									  mode: .replacement, token: token, rollback: rollback)
 	}
 
@@ -452,7 +446,6 @@ final class ArticleReaderViewModel {
 					commentFeedback = rollback.feedback
 					commentListReceipt = rollback.receipt
 					page = rollback.page
-					hasMore = rollback.hasMore
 				}
 			}
 		}
@@ -466,11 +459,11 @@ final class ArticleReaderViewModel {
 		}
 		do {
 			let result = try await CommentAPI.getComments(
-				oid: request.source.cvid, type: 12, sort: request.sortValue, pn: request.page,
+				oid: request.source.cvid, type: 12, sort: request.sortValue, page: request.page,
 				authentication: authentication
 			)
 			guard !Task.isCancelled, isCurrentCommentRequest(request) else { return false }
-			var incoming = request.page == 1 ? result.repliesWithPinned : (result.replies ?? [])
+			var incoming = request.page == .first ? result.repliesWithPinned : (result.replies ?? [])
 			var rows = incoming
 			if case .append = request.mode {
 				while true {
@@ -492,7 +485,7 @@ final class ArticleReaderViewModel {
 			return true
 		} catch {
 			guard !Task.isCancelled, isCurrentCommentRequest(request) else { return false }
-			commentFeedback.failed(page: request.page)
+			commentFeedback.failed(page: request.page.number)
 			if case .apiError(let code, _) = error, code == 12002 || code == 12061 {
 				commentsClosed = true
 				return true
@@ -517,12 +510,11 @@ final class ArticleReaderViewModel {
 		_ result: CommentResult, rows: [CommentResult.CommentItem], for request: PreparedCommentRequest
 	) {
 		comments = rows
-		if request.page == 1 {
+		if request.page == .first {
 			commentListReceipt = CommentListReceipt(source: request.source, lineage: UUID())
 		}
 		commentTotal = result.page?.count ?? commentTotal
-		hasMore = result.cursorIsEnd != true && !(result.replies ?? []).isEmpty
-		page = request.page + 1
+		page = result.nextPage
 	}
 
 	func postComment(

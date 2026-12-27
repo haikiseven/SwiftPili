@@ -131,6 +131,178 @@ struct CommentArchitectureTests {
 		#expect(attachments[0] !== attachments[1])
 	}
 
+	@Test(arguments: [CommentSort.top, .latest])
+	func uninitializedVideoCommentPageRetriesInTheSameOrder(sort: CommentSort) async throws {
+		let raw = Data(#"{"code":0,"data":{"page":{"num":0,"size":0,"count":0,"acount":0},"mode":0,"replies":null}}"#.utf8)
+		let invalid = try #require(JSONDecoder().decode(BiliResponse<CommentResult>.self, from: raw).data)
+		let recovered = try JSONDecoder().decode(CommentResult.self, from: Data("""
+		{"page":{"num":1,"size":20,"count":3},"replies":[
+			{"rpid":101,"mid":17,"rcount":2,"member":{"mid":"17","uname":"User","avatar":""},"content":{"message":"Root"}}
+		]}
+		""".utf8))
+		let calls = OSAllocatedUnfairLock(initialState: [String]())
+		let result = try await CommentAPI.getComments(oid: 98271, sort: sort.apiValue, authentication: .anonymous) { endpoint, policy in
+			calls.withLock { $0.append(endpoint.path) }
+			#expect(policy == .isolated)
+			#expect(endpoint.params["oid"] == "98271")
+			if endpoint.path == "/x/v2/reply" {
+				#expect(endpoint.params["sort"] == String(sort.apiValue))
+				return recovered
+			}
+			#expect(endpoint.params["mode"] == (sort == .top ? "3" : "2"))
+			return invalid
+		}
+		#expect(calls.withLock { $0 } == ["/x/v2/reply/wbi/main", "/x/v2/reply"])
+		#expect(result.repliesWithPinned.map(\.rpid) == [101])
+		#expect(result.page?.count == 3 && result.nextPage == nil)
+	}
+
+	@Test func missingVideoCommentPayloadOnBothEndpointsAllowsRetry() async throws {
+		let missing = try JSONDecoder().decode(CommentResult.self, from: Data("{}".utf8))
+		let calls = OSAllocatedUnfairLock(initialState: [String]())
+		do {
+			_ = try await CommentAPI.getComments(oid: 98272) { endpoint, _ in
+				calls.withLock { $0.append(endpoint.path) }
+				return missing
+			}
+			Issue.record("An invalid response was published as an empty comment list")
+		} catch {
+			guard case .decodingFailed = error else { throw error }
+		}
+		#expect(calls.withLock { $0 } == ["/x/v2/reply/wbi/main", "/x/v2/reply"])
+		let item = try makeComment(rpid: 102)
+		let retry = try await CommentAPI.getComments(oid: 98272) { endpoint, _ in
+			#expect(endpoint.path == "/x/v2/reply/wbi/main")
+			return CommentResult(replies: [item])
+		}
+		#expect(retry.replies?.first?.rpid == item.rpid)
+	}
+
+	@Test func validEmptyPinnedAndLaterPagesDoNotSwitchCommentEndpoints() async throws {
+		let pinned = try makeComment(rpid: 103)
+		let empty = CommentResult(replies: nil, page: .init(count: 0, num: 1, size: 20))
+		for result in [empty, CommentResult(topReplies: [pinned]), CommentResult(cursorIsEnd: true)] {
+			let response = try await CommentAPI.getComments(oid: 98273) { endpoint, _ in
+				#expect(endpoint.path == "/x/v2/reply/wbi/main")
+				return result
+			}
+			#expect(response.repliesWithPinned.map(\.rpid) == result.repliesWithPinned.map(\.rpid))
+		}
+		let terminal = try await CommentAPI.getComments(oid: 98274, page: .wbi(number: 2, offset: "opaque")) { endpoint, _ in
+			#expect(endpoint.path == "/x/v2/reply/wbi/main")
+			return CommentResult(replies: [pinned], cursorNextOffset: "opaque", cursorIsEnd: false)
+		}
+		#expect(terminal.nextPage == nil)
+	}
+
+	@Test(arguments: [12002, 12061])
+	func closedVideoCommentsDoNotTriggerFallback(code: Int) async throws {
+		do {
+			_ = try await CommentAPI.getComments(oid: 98275) { (endpoint, _) async throws(BiliError) in
+				#expect(endpoint.path == "/x/v2/reply/wbi/main")
+				throw .apiError(code: code, message: "Closed")
+			}
+			Issue.record("A closed comment section was treated as open")
+		} catch {
+			#expect(VideoDetailViewModel.isClosedCommentsError(error))
+		}
+	}
+
+	@Test func twoListsForSameVideoRetainSeparateOffsetsThroughFailedSortAndRetry() async throws {
+		let first = try makeComment(rpid: 101)
+		let second = try makeComment(rpid: 102)
+		func list(_ offset: String, failOnce: Bool) -> CommentFeedStore {
+			let attempts = OSAllocatedUnfairLock(initialState: 0)
+			let store = CommentFeedStore(defaultSort: .top) { source, sort, page async throws(BiliError) in
+				try await CommentAPI.getComments(oid: source.oid, sort: sort.apiValue, page: page) {
+					(endpoint, _) async throws(BiliError) in
+					if sort == .latest { throw .network(URLError(.timedOut)) }
+					#expect(endpoint.path == "/x/v2/reply/wbi/main")
+					guard let value = endpoint.params["pagination_str"] else {
+						return CommentResult(replies: [first], topReplies: [first], cursorNextOffset: offset, cursorIsEnd: false)
+					}
+					let decoded = try? JSONDecoder().decode([String: String].self, from: Data(value.utf8))
+					#expect(decoded?["offset"] == offset)
+					if failOnce, attempts.withLock({ $0 += 1; return $0 }) == 1 {
+						throw .network(URLError(.timedOut))
+					}
+					return CommentResult(replies: [first, second], cursorNextOffset: "unused", cursorIsEnd: true)
+				}
+			}
+			store.bind(source: .init(oid: 89123))
+			return store
+		}
+		let a = list(#"{"type":3,"direction":1}"#, failOnce: true)
+		let b = list("second+/=", failOnce: false)
+		await a.loadInitial()?.value
+		await b.loadInitial()?.value
+		#expect(a.comments.first?.isPinned == true && a.comments.count == 1)
+		await a.switchSort(to: .latest)?.value
+		#expect(a.sort == .top && a.feedback.failure == .refresh)
+		await a.loadMore()?.value
+		#expect(a.feedback.failure == .pagination && a.comments.count == 1)
+		await b.loadMore()?.value
+		await a.retry()?.value
+		for store in [a, b] {
+			#expect(store.comments.map(\.rpid) == [101, 102])
+			#expect(store.comments.first?.isPinned == true)
+			#expect(!store.hasMore && store.loadMore() == nil)
+		}
+	}
+
+	@Test func cursorEndOnAnEmptySecondPagePreservesTheFirstThread() async throws {
+		let first = try JSONDecoder().decode(CommentResult.self, from: Data("""
+		{"cursor":{"all_count":3,"is_end":false,"pagination_reply":{"next_offset":"after-root"}},
+		 "replies":[{"rpid":320,"mid":1,"rcount":2,"member":{"mid":"1","uname":"User","avatar":""},"content":{"message":"Root"}}]}
+		""".utf8))
+		let store = CommentFeedStore(defaultSort: .top) { source, sort, page async throws(BiliError) in
+			try await CommentAPI.getComments(oid: source.oid, sort: sort.apiValue, page: page) { endpoint, _ in
+				#expect(endpoint.path == "/x/v2/reply/wbi/main")
+				return page == .first ? first : CommentResult(replies: nil, cursorIsEnd: true)
+			}
+		}
+		store.bind(source: .init(oid: 320))
+		await store.loadInitial()?.value
+		#expect(store.page == .wbi(number: 2, offset: "after-root"))
+		await store.loadMore()?.value
+		#expect(store.comments.map(\.rpid) == [320] && store.total == 3)
+		#expect(store.feedback.failure == nil && !store.hasMore)
+	}
+
+	@Test func legacyPageNumbersStayOnFallbackUntilRefresh() async throws {
+		let row = try makeComment(rpid: 321)
+		let auth = UserAPI.RelationMutationAuthentication.makeForTesting(csrf: "fixture", cookie: "fixture=article")
+		let calls = OSAllocatedUnfairLock(initialState: [String]())
+		let request: CommentAPI.ListRequest = { (endpoint, policy) async throws(BiliError) in
+			#expect(endpoint.headers == auth.headers && policy == .isolated)
+			calls.withLock { $0.append(endpoint.params["pn"] ?? "wbi") }
+			guard let number = endpoint.params["pn"].flatMap(Int.init) else {
+				throw .network(URLError(.timedOut))
+			}
+			#expect(endpoint.path == "/x/v2/reply" && endpoint.params["type"] == "12")
+			#expect(endpoint.params["pagination_str"] == nil)
+			return CommentResult(replies: [row], page: .init(count: 23, num: number, size: 20))
+		}
+		let first = try await CommentAPI.getComments(oid: 82, type: 12, authentication: .account(auth), request: request)
+		let page = try #require(first.nextPage)
+		let last = try await CommentAPI.getComments(oid: 82, type: 12, page: page, authentication: .account(auth), request: request)
+		#expect(last.nextPage == nil)
+		_ = try await CommentAPI.getComments(oid: 82, type: 12, authentication: .account(auth), request: request)
+		#expect(calls.withLock { $0 } == ["wbi", "1", "2", "wbi", "1"])
+	}
+
+	@Test func cancelledFirstPageDoesNotStartLegacyRequest() async {
+		do {
+			_ = try await CommentAPI.getComments(oid: 9123) { (endpoint, _) async throws(BiliError) in
+				#expect(endpoint.path == "/x/v2/reply/wbi/main")
+				throw .network(URLError(.cancelled))
+			}
+			Issue.record("Cancellation must reach the original list")
+		} catch {
+			#expect(error.isCancellation)
+		}
+	}
+
 	@Test func publicReplyCheckFindsServerIDWithoutDecodingProfileOrText() async throws {
 		let response = Data(#"{"code":0,"data":{"rpid_str":"9007199254740993"}}"#.utf8)
 		let sent = try JSONDecoder().decode(BiliResponse<PostCommentResult>.self, from: response)

@@ -10,7 +10,7 @@ final class DynamicCommentSession {
 		let type: Int
 	}
 
-	typealias Loader = @MainActor (Source, CommentSort, Int) async throws(BiliError) -> CommentResult
+	typealias Loader = @MainActor (Source, CommentSort, CommentListPage) async throws(BiliError) -> CommentResult
 
 	let source: Source?
 	private let account = AuthManager.shared.sessionGeneration
@@ -36,8 +36,8 @@ final class DynamicCommentSession {
 		}
 	}
 
-	private static func fetch(_ source: Source, _ sort: CommentSort, _ page: Int) async throws(BiliError) -> CommentResult {
-		try await CommentAPI.getComments(oid: source.oid, type: source.type, sort: sort.apiValue, pn: page)
+	private static func fetch(_ source: Source, _ sort: CommentSort, _ page: CommentListPage) async throws(BiliError) -> CommentResult {
+		try await CommentAPI.getComments(oid: source.oid, type: source.type, sort: sort.apiValue, page: page)
 	}
 
 	var comments: [CommentResult.CommentItem] { store.comments }

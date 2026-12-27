@@ -886,6 +886,36 @@ struct VideoDetailColumnTests {
 		return model
 	}
 
+	@Test func lateVideoPageCannotOverwriteARefreshedCursor() throws {
+		let model = try readingVideo()
+		let info = try #require(model.videoInfo)
+		let source = VideoDetailViewModel.CommentSource(
+			videoID: .aid(info.aid), aid: info.aid, generation: model.commentSourceGeneration
+		)
+		model.commentMetadataSource = source
+		let rows = PerformanceFixture.makeCommentItems(count: 3)
+		func replace(_ page: CommentListPage) throws {
+			let request = try #require(model.prepareCommentRefresh(from: source))
+			var result = CommentResult(replies: rows)
+			result.nextPage = page
+			let succeeded = model.consumeCommentResponse(.success(result), for: request)
+			model.finishCommentRequest(request, succeeded: succeeded)
+			#expect(succeeded)
+		}
+		try replace(.wbi(number: 2, offset: "old"))
+		let old = try #require(model.prepareMoreComments(from: model.commentListReceipt))
+		#expect(old.page == .wbi(number: 2, offset: "old"))
+		try replace(.wbi(number: 2, offset: "fresh"))
+		#expect(!model.consumeCommentResponse(.success(CommentResult()), for: old, preparedAppend: []))
+		model.finishCommentRequest(old, succeeded: false)
+		let sort = try #require(model.prepareCommentSort(.latest, from: source))
+		model.finishCommentRequest(sort, succeeded: false)
+		#expect(model.commentSort == .top && model.comments.count == 3)
+		let next = try #require(model.prepareMoreComments(from: model.commentListReceipt))
+		#expect(next.page == .wbi(number: 2, offset: "fresh"))
+		model.finishCommentRequest(next, succeeded: false)
+	}
+
 	@Test func openDetailOutlivesItsSharedSnapshot() throws {
 		let model = try readingVideo()
 		let info = try #require(model.videoInfo)
@@ -896,7 +926,7 @@ struct VideoDetailColumnTests {
 		model.comments = PerformanceFixture.makeCommentItems(count: 30)
 		model.commentsLoadedAid = info.aid
 		model.commentListReceipt = .init(source: source, sort: .top, lineage: UUID())
-		model.commentPage = 3
+		model.commentPage = .wbi(number: 3, offset: "third")
 		let receipt = VideoDetailViewModel.CompletedScreenDataReceipt(
 			id: id, aid: info.aid, cid: info.cid, dataRequest: source.generation, accountSession: account,
 			fetchedAt: .now - .seconds(12 * 60)

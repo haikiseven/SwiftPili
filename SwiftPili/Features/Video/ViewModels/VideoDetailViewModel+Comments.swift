@@ -23,8 +23,7 @@ extension VideoDetailViewModel {
 		let sort: CommentSort
 		let rows: [CommentResult.CommentItem]
 		let total: Int
-		let page: Int
-		let haveMore: Bool
+		let page: CommentListPage?
 		let closed: Bool
 		let loadedAid: Int?
 		let receipt: CommentListReceipt?
@@ -37,7 +36,7 @@ extension VideoDetailViewModel {
 	struct PreparedCommentRequest: Sendable {
 		let source: CommentSource
 		let sort: CommentSort
-		let page: Int
+		let page: CommentListPage
 		let token: FeedLoadToken
 		let purpose: CommentRequestPurpose
 		let receipt: CommentListReceipt?
@@ -71,15 +70,14 @@ extension VideoDetailViewModel {
 		let snapshot = CommentSnapshot(
 			sort: commentSort,
 			rows: comments, total: commentTotal, page: commentPage,
-			haveMore: commentsHaveMore, closed: commentsClosed,
+			closed: commentsClosed,
 			loadedAid: commentsLoadedAid, receipt: commentListReceipt
 		)
 		commentSort = sort
 		comments = []
 		commentsLoadedAid = nil
 		commentListReceipt = nil
-		commentPage = 1
-		commentsHaveMore = true
+		commentPage = .first
 		return prepareCommentRequest(purpose: .sort, from: source, rollback: snapshot)
 	}
 
@@ -95,7 +93,7 @@ extension VideoDetailViewModel {
 		commentLoadingToken = token
 		commentFeedback.started()
 		return PreparedCommentRequest(
-			source: source, sort: commentSort, page: 1, token: token,
+			source: source, sort: commentSort, page: .first, token: token,
 			purpose: purpose, receipt: nil, rollback: rollback
 		)
 	}
@@ -107,11 +105,11 @@ extension VideoDetailViewModel {
 	) -> PreparedCommentRequest? {
 		guard !Task.isCancelled, let receipt, receipt == commentListReceipt,
 			  receipt.source == currentCommentSource, receipt.sort == commentSort,
-			  !commentsClosed, commentsHaveMore, !isLoadingComments,
+			  !commentsClosed, let commentPage, !isLoadingComments,
 			  appearingRpid.map({ rpid in
 				  comments.suffix(Self.commentPrefetchDistance).contains { $0.rpid == rpid }
 			  }) ?? true,
-			  let token = commentAdmission.admit(kind: .pagination, cursor: String(commentPage))
+			  let token = commentAdmission.admit(kind: .pagination, cursor: commentPage.admissionKey)
 		else { return nil }
 		commentLoadingToken = token
 		commentFeedback.started()
@@ -132,7 +130,7 @@ extension VideoDetailViewModel {
 		guard let request, ownsCommentRequest(request) else { return nil }
 		do {
 			return .success(try await CommentAPI.getComments(
-				oid: request.source.aid, sort: request.sort.apiValue, pn: request.page
+				oid: request.source.aid, sort: request.sort.apiValue, page: request.page
 			))
 		} catch {
 			return .failure(error)
@@ -193,7 +191,6 @@ extension VideoDetailViewModel {
 		comments = snapshot.rows
 		commentTotal = snapshot.total
 		commentPage = snapshot.page
-		commentsHaveMore = snapshot.haveMore
 		commentsClosed = snapshot.closed
 		commentsLoadedAid = snapshot.loadedAid
 		commentListReceipt = snapshot.receipt
@@ -212,10 +209,10 @@ extension VideoDetailViewModel {
 			)
 		case .failure(let error):
 			guard !Task.isCancelled else { return false }
-			commentFeedback.failed(page: request.page)
+			commentFeedback.failed(page: request.page.number)
 			if request.purpose == .acceptedPost { return false }
 			if request.purpose == .append {
-				PlayerLog.log("[VideoDetailVM] comments page \(request.page) failed: \(error)")
+				PlayerLog.log("[VideoDetailVM] comments page \(request.page.number) failed: \(error)")
 			} else if Self.isClosedCommentsError(error) {
 				settleUnavailableComments(error, for: request)
 			} else if request.purpose == .initial {
@@ -245,8 +242,7 @@ extension VideoDetailViewModel {
 		}
 		let nextTotal = preparedTotal ?? result.page?.count ?? (request.purpose == .initial ? 0 : commentTotal)
 		if commentTotal != nextTotal { commentTotal = nextTotal }
-		commentPage = request.page + 1
-		commentsHaveMore = result.cursorIsEnd != true && !(result.replies ?? []).isEmpty
+		commentPage = result.nextPage
 		if commentsClosed { commentsClosed = false }
 		commentsLoadedAid = request.source.aid
 		commentFeedback.succeeded()
@@ -257,8 +253,7 @@ extension VideoDetailViewModel {
 		commentsClosed = Self.isClosedCommentsError(error)
 		comments = []
 		commentTotal = 0
-		if request.purpose == .initial { commentPage = 1 }
-		commentsHaveMore = false
+		commentPage = nil
 		commentsLoadedAid = request.source.aid
 		commentListReceipt = CommentListReceipt(source: request.source, sort: request.sort, lineage: UUID())
 		if request.purpose == .initial {

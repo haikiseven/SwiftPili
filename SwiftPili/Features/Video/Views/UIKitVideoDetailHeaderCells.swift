@@ -3216,12 +3216,17 @@ final class HotCommentsCardView: UIView {
 	struct Model: Equatable {
 		let total: Int
 		let isLoading: Bool
+		let loadFailed: Bool
 		let previews: [CommentPreview]
 		let horizontalInset: CGFloat
 
-		init(comments: [CommentResult.CommentItem], total: Int, isLoading: Bool, horizontalInset: CGFloat = 0) {
+		init(
+			comments: [CommentResult.CommentItem], total: Int, isLoading: Bool,
+			loadFailed: Bool = false, horizontalInset: CGFloat = 0
+		) {
 			self.total = total
 			self.isLoading = isLoading
+			self.loadFailed = loadFailed
 			self.horizontalInset = horizontalInset
 			previews = comments.prefix(2).map {
 				CommentPreview(id: $0.rpid, authorName: $0.member.uname, avatarURL: $0.member.avatar,
@@ -3239,6 +3244,7 @@ final class HotCommentsCardView: UIView {
 
 	private struct BodySignature: Equatable {
 		let isLoading: Bool
+		let loadFailed: Bool
 		let skeletonCount: Int
 		let previews: [CommentPreview]
 		let fontSize: CGFloat
@@ -3388,11 +3394,15 @@ final class HotCommentsCardView: UIView {
 		countLabel.text = formattedTotal
 		chevronView.tintColor = .biliAccent
 		cardControl.accessibilityLabel = String(localized: "Top Comments")
-		let descriptions = model.previews.map { "\($0.authorName): \($0.messageText)" }
+		var descriptions = model.previews.map { "\($0.authorName): \($0.messageText)" }
+		if descriptions.isEmpty, model.loadFailed, !model.isLoading {
+			descriptions.append(String(localized: "Couldn't load comments."))
+		}
 		cardControl.accessibilityValue = ([formattedTotal] + descriptions).joined(separator: ", ")
 
 		let signature = BodySignature(
 			isLoading: model.isLoading,
+			loadFailed: model.loadFailed,
 			skeletonCount: model.isLoading && model.previews.isEmpty ? min(2, max(0, model.total)) : 0,
 			previews: model.previews, fontSize: metaFont.pointSize, scale: traits.displayScale
 		)
@@ -3425,9 +3435,13 @@ final class HotCommentsCardView: UIView {
 				let lbl = UILabel()
 				lbl.font = metaFont
 				lbl.textColor = .secondaryLabel
-				lbl.text = model.isLoading
-					? String(localized: "Loading comments…")
-					: String(localized: "No Comments Yet")
+				if model.isLoading {
+					lbl.text = String(localized: "Loading comments…")
+				} else if model.loadFailed {
+					lbl.text = String(localized: "Couldn't load comments.")
+				} else {
+					lbl.text = String(localized: "No Comments Yet")
+				}
 				row.addArrangedSubview(lbl)
 				bodyStack.addArrangedSubview(row)
 			}

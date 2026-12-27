@@ -200,7 +200,7 @@ struct BangumiMultiEpisodeSyncTests {
 		#expect(vm.commentTotal == 0)
 		#expect(vm.commentListSource == nil)
 		#expect(vm.commentListReceipt == nil)
-		#expect(vm.commentPage == 1)
+		#expect(vm.commentPage == .first)
 		#expect(vm.commentsHaveMore == true)
 		#expect(vm.commentsClosed == false)
 		#expect(vm.commentComposer.text.isEmpty)

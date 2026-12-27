@@ -103,7 +103,7 @@ enum PerformanceFixture {
 		model.commentMetadataSource = source
 		model.commentListReceipt = .init(source: source, sort: model.commentSort, lineage: UUID())
 		model.commentsLoadedAid = info.aid
-		model.commentsHaveMore = false
+		model.commentPage = nil
 		model.comments = makeCommentItems(count: info.stat.reply)
 		model.commentTotal = model.comments.count
 		return true

@@ -3458,12 +3458,32 @@ struct CreateDynamicResult: Decodable, Sendable {
 
 // MARK: - Comment
 
+enum CommentListPage: Equatable, Sendable {
+	case first
+	case wbi(number: Int, offset: String)
+	case legacy(Int)
+
+	var number: Int {
+		switch self {
+		case .first: 1
+		case .wbi(let number, _), .legacy(let number): number
+		}
+	}
+
+	var admissionKey: String {
+		if case .wbi(_, let offset) = self { return "wbi:\(offset)" }
+		return "page:\(number)"
+	}
+}
+
 struct CommentResult: Decodable, Sendable {
 	let replies: [CommentItem]?
 	let page: CommentPage?
 	let topReplies: [CommentItem]?
 	let cursorNextOffset: String?
 	let cursorIsEnd: Bool?
+	// Set by the list endpoint. Thread responses use their own pagination.
+	var nextPage: CommentListPage?
 
 	enum CodingKeys: String, CodingKey {
 		case replies, page, cursor

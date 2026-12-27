@@ -189,7 +189,9 @@ struct CommentComposerRegressionTests {
 			"member":{"mid":"8888","uname":"Author","avatar":""},"content":{"message":"Body"}}
 			""".utf8))
 		}
-		return CommentResult(replies: rows, page: .init(count: 4, num: nil, size: nil), cursorIsEnd: end)
+		var result = CommentResult(replies: rows, page: .init(count: 4, num: nil, size: nil), cursorIsEnd: end)
+		if !end { result.nextPage = .wbi(number: 2, offset: "next") }
+		return result
 	}
 
 	private func configuration(
@@ -694,9 +696,9 @@ struct CommentComposerRegressionTests {
 		let last = try dynamicPage([2, 3, 3, 4], end: true)
 		var pages: [Int] = []
 		let session = DynamicCommentSession(source: dynamicSource) { (_, sort, page) async throws(BiliError) -> CommentResult in
-			pages.append(page)
+			pages.append(page.number)
 			if sort == .latest || pages == [1, 2] { throw .apiError(code: -1, message: "fixture") }
-			return page == 1 ? first : last
+			return page == .first ? first : last
 		}
 		await session.start()?.value
 		let lineage = try #require(session.lineage)
@@ -954,8 +956,7 @@ struct CommentComposerRegressionTests {
 	}
 
 	@Test func openingFullCommentListSizesNativeRowsAndFooter() async throws {
-		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-			.first { $0.activationState == .foregroundActive })
+		let scene = try await activeMessageTestScene()
 		let previous = scene.keyWindow
 		let window = UIWindow(windowScene: scene)
 		defer { window.isHidden = true; previous?.makeKey() }
@@ -1004,6 +1005,20 @@ struct CommentComposerRegressionTests {
 		#expect(footer.bounds.height >= 44)
 		more.sendActions(for: .touchUpInside)
 		#expect(fixture.moreCount == 1)
+	}
+
+	@Test func hotCommentsCardDistinguishesAnUnavailablePageFromAnEmptyPage() throws {
+		let view = HotCommentsCardView()
+		let failed = String(localized: "Couldn't load comments.")
+		let empty = String(localized: "No Comments Yet")
+		view.configure(model: .init(comments: [], total: 3, isLoading: false, loadFailed: true)) {}
+		#expect(findSubview(in: view, ofType: UILabel.self) { $0.text == failed } != nil)
+		let button = try #require(findSubview(in: view, ofType: UIButton.self))
+		#expect(button.accessibilityValue?.contains(failed) == true)
+		view.configure(model: .init(comments: [], total: 3, isLoading: false)) {}
+		#expect(findSubview(in: view, ofType: UILabel.self) { $0.text == empty } != nil)
+		#expect(findSubview(in: view, ofType: UILabel.self) { $0.text == failed } == nil)
+		#expect(button.accessibilityValue?.contains(failed) == false)
 	}
 
 	@Test func hotCommentsCardResizesAndReplacesActions() throws {

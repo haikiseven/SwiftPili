@@ -29,8 +29,7 @@ final class CommentFeedStore {
 		let sort: CommentSort
 		let rows: [CommentResult.CommentItem]
 		let total: Int
-		let page: Int
-		let hasMore: Bool
+		let page: CommentListPage?
 		let closed: Bool
 		let feedback: CommentLoadFeedback
 		let receipt: Receipt?
@@ -43,14 +42,14 @@ final class CommentFeedStore {
 	struct PreparedRequest: Sendable {
 		let source: Source
 		let sort: CommentSort
-		let page: Int
+		let page: CommentListPage
 		let token: FeedLoadToken
 		let purpose: RequestPurpose
 		let receipt: Receipt?
 		fileprivate let rollback: Snapshot?
 	}
 
-	typealias Loader = @MainActor (Source, CommentSort, Int) async throws(BiliError) -> CommentResult
+	typealias Loader = @MainActor (Source, CommentSort, CommentListPage) async throws(BiliError) -> CommentResult
 	typealias Poster = @MainActor (Source, String, Int?, Int?, [ComposedPicture]) async throws(BiliError) -> PostCommentResult
 
 	private(set) var source: Source?
@@ -61,9 +60,9 @@ final class CommentFeedStore {
 	private(set) var sort: CommentSort
 	private(set) var feedback = CommentLoadFeedback()
 	private(set) var closed = false
-	private(set) var hasMore = true
+	var hasMore: Bool { page != nil }
 	private(set) var receipt: Receipt?
-	private(set) var page = 1
+	private(set) var page: CommentListPage? = .first
 
 	@ObservationIgnored private(set) var rowsRevision: UInt64 = 0
 	@ObservationIgnored private(set) var deletionRevision: UInt64 = 0
@@ -92,8 +91,8 @@ final class CommentFeedStore {
 		self.poster = poster
 	}
 
-	static func defaultLoad(_ source: Source, _ sort: CommentSort, _ page: Int) async throws(BiliError) -> CommentResult {
-		try await CommentAPI.getComments(oid: source.oid, type: source.type, sort: sort.apiValue, pn: page)
+	static func defaultLoad(_ source: Source, _ sort: CommentSort, _ page: CommentListPage) async throws(BiliError) -> CommentResult {
+		try await CommentAPI.getComments(oid: source.oid, type: source.type, sort: sort.apiValue, page: page)
 	}
 
 	static func defaultPost(
@@ -134,9 +133,8 @@ final class CommentFeedStore {
 		if let resetSort { sort = resetSort }
 		feedback = CommentLoadFeedback()
 		closed = false
-		hasMore = true
 		receipt = nil
-		page = 1
+		page = .first
 		threadStores.removeAll()
 		threadStoreSession = nil
 	}
@@ -216,7 +214,7 @@ final class CommentFeedStore {
 		return PreparedRequest(
 			source: targetSource,
 			sort: sort,
-			page: 1,
+			page: .first,
 			token: token,
 			purpose: purpose,
 			receipt: nil,
@@ -236,7 +234,6 @@ final class CommentFeedStore {
 			rows: comments,
 			total: total,
 			page: page,
-			hasMore: hasMore,
 			closed: closed,
 			feedback: feedback,
 			receipt: receipt
@@ -245,8 +242,7 @@ final class CommentFeedStore {
 		if clearsWhileLoading {
 			comments = []
 			receipt = nil
-			page = 1
-			hasMore = true
+			page = .first
 		}
 		return prepareRequest(purpose: .sort, from: targetSource, rollback: snapshot)
 	}
@@ -255,8 +251,8 @@ final class CommentFeedStore {
 		let currentReceipt = expectedReceipt ?? receipt
 		guard !Task.isCancelled, let source, let currentReceipt,
 			  currentReceipt == receipt, currentReceipt.source == source,
-			  currentReceipt.sort == sort, !closed, hasMore, !isLoading,
-			  let token = admission.admit(kind: .pagination, cursor: String(page)) else { return nil }
+			  currentReceipt.sort == sort, !closed, let page, !isLoading,
+			  let token = admission.admit(kind: .pagination, cursor: page.admissionKey) else { return nil }
 		loadingToken = token
 		activeRollback = nil
 		feedback.started()
@@ -326,8 +322,7 @@ final class CommentFeedStore {
 					total = 0
 				}
 			}
-			page = request.page + 1
-			hasMore = result.cursorIsEnd != true && !(result.replies ?? []).isEmpty
+			page = result.nextPage
 			if closed { closed = false }
 			feedback.succeeded()
 			succeeded = true
@@ -335,14 +330,13 @@ final class CommentFeedStore {
 
 		case .failure(let error):
 			guard !Task.isCancelled else { return false }
-			feedback.failed(page: request.page)
+			feedback.failed(page: request.page.number)
 			if request.purpose == .acceptedPost { return false }
 			if request.purpose != .append, Self.isClosedCommentsError(error) {
 				closed = true
 				comments = []
 				total = 0
-				if request.purpose == .initial { page = 1 }
-				hasMore = false
+				page = nil
 				receipt = Receipt(source: request.source, sort: request.sort, lineage: UUID())
 			}
 			return false
@@ -366,7 +360,6 @@ final class CommentFeedStore {
 		comments = snapshot.rows
 		total = snapshot.total
 		page = snapshot.page
-		hasMore = snapshot.hasMore
 		closed = snapshot.closed
 		if feedback.failure == nil {
 			feedback = snapshot.feedback

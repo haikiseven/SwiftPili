@@ -217,7 +217,7 @@ final class VideoDetailViewModel {
 		playerLease = lease
 	}
 
-	var commentPage = 1
+	var commentPage: CommentListPage? = .first
 	var commentsLoadedAid: Int?
 	private var toastDismissTask: Task<Void, Never>?
 
@@ -226,7 +226,7 @@ final class VideoDetailViewModel {
 	var commentsClosed = false
 
 	var isLoadingComments: Bool { commentLoadingToken != nil }
-	var commentsHaveMore = true
+	var commentsHaveMore: Bool { commentPage != nil }
 
 	var commentsReadyForNavigation: Bool {
 		guard let source = currentCommentSource else { return false }
@@ -632,8 +632,7 @@ final class VideoDetailViewModel {
 			self.currentCid = initialCid
 			let initialPartBaseline = partAdmission.currentRequest
 			comments = []
-			commentPage = 1
-			commentsHaveMore = true
+			commentPage = .first
 			commentsClosed = cachedData?.previewComments?.commentsClosed ?? false
 			commentsLoadedAid = nil
 			PlayerViewModel.shared.setAmbientCoverURL(info.pic, ownerLease: lease)

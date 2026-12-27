@@ -409,6 +409,31 @@ struct MomentDetailContainerTests {
 		#expect(shorter == model.comments.map { UIKitCommentItemFingerprint($0) })
 	}
 
+	@Test func cachedCommentsResumeOnlyAtTheLastCompletePageOfThatList() throws {
+		let id = "cursor-test-\(UUID())"
+		defer { MomentDetailSeedCache.remove(dynamicId: id) }
+		let post = try item()
+		let rows = try comments(1...61)
+		func store(_ count: Int, lineage: UUID, next: CommentListPage?) {
+			MomentDetailSeedCache.store(.init(
+				dynamicId: id, item: post, liked: false, likeCount: 0, localForwardDelta: 0,
+				isFollowingAuthor: nil, comments: Array(rows.prefix(count)), commentTotal: rows.count,
+				commentsClosed: false, commentSort: .top, commentLineage: lineage,
+				nextCommentPage: next, fetchedAt: .now
+			))
+		}
+		let first = UUID()
+		let second = CommentListPage.wbi(number: 2, offset: "after-pinned-page")
+		store(21, lineage: first, next: second)
+		store(41, lineage: first, next: .wbi(number: 3, offset: "past-cache-limit"))
+		let cached = try #require(MomentDetailSeedCache.snapshot(for: id))
+		#expect(cached.comments.count == 21)
+		#expect(cached.nextCommentPage == second)
+		store(61, lineage: UUID(), next: nil)
+		let other = try #require(MomentDetailSeedCache.snapshot(for: id))
+		#expect(other.comments.isEmpty && other.nextCommentPage == .first)
+	}
+
 	@Test func repeatedDeletionOfTheSameCommentPreservesRemainingTotal() throws {
 		let model = MomentDetailViewModel()
 		model.comments = try comments(1...3)
