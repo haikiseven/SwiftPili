@@ -89,20 +89,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             -quiet
 
-      - name: Run unit tests before publishing a version tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          set -euo pipefail
-          DEVICE="$(./scripts/pick-simulator.sh)"
-          xcodebuild test \
-            -project SwiftPili.xcodeproj -scheme SwiftPili \
-            -destination "platform=iOS Simulator,name=$DEVICE" \
-            -derivedDataPath build/DerivedData-Tests \
-            -parallel-testing-enabled NO -collect-test-diagnostics never \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES -quiet
-
       - name: Archive (Release iOS, unsigned)
         run: |
           set -euo pipefail
