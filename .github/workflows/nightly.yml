@@ -20,7 +20,7 @@ on:
         type: boolean
         default: true
       release_tag:
-        description: 'GitHub pre-release tag (must not start with v)'
+        description: 'GitHub pre-release tag (deps-v1 and tags starting with v are reserved)'
         required: false
         type: string
         default: nightly
@@ -59,7 +59,7 @@ jobs:
             PUBLISH="true"
           fi
 
-          if [[ -z "$RELEASE_TAG" || "$RELEASE_TAG" == v* || "$RELEASE_TAG" == *"/"* || "$RELEASE_TAG" =~ [[:space:]] ]]; then
+          if [[ -z "$RELEASE_TAG" || "$RELEASE_TAG" == v* || "$RELEASE_TAG" == deps-v1 || "$RELEASE_TAG" == *"/"* || "$RELEASE_TAG" =~ [[:space:]] ]]; then
             echo "::error::Invalid or reserved release_tag '${RELEASE_TAG}'. Use a rolling tag such as nightly."
             exit 1
           fi
