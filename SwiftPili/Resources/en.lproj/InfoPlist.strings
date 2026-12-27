@@ -1,1 +1,2 @@
 "NSLocalNetworkUsageDescription" = "Discover and cast videos to DLNA TVs, projectors, and AirPlay devices on your local Wi-Fi network.";
+"NSCameraUsageDescription" = "Scan QR codes shown on Apple TV to transfer settings or complete security verification.";

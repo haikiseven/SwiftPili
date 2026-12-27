@@ -993,6 +993,16 @@ private extension SettingsSearchCatalog {
 			symbol: "trash",
 			keywords: ["clear", "clean", "cache", "delete", "free", "清理", "清除缓存", "释放空间"]
 		),
+		SettingsSearchEntry(
+			id: "network.appleTVCompanion",
+			category: .networkStorage,
+			titleKey: "Apple TV Companion",
+			chineseTitle: "Apple TV 伴侣连接",
+			sectionTitleKey: "Apple TV",
+			sectionChineseTitle: "Apple TV",
+			symbol: "appletv",
+			keywords: ["apple tv", "tvos", "companion", "pair", "qr", "lan", "sync", "伴侣", "配对", "扫码", "电视", "局域网", "同步"]
+		),
 	]
 
 	static let diagnosticsAboutEntries: [SettingsSearchEntry] = [

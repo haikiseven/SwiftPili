@@ -4,7 +4,7 @@ import UIKit
 enum SettingsDetail: Hashable {
 	case quality(QualityPreference)
 	case gridLayout, duoCoverPlayer, colors, channels, equalizer, enhancement, danmaku, subtitles, sponsorBlock
-	case localFilter, aiFilter, commentCheck, blocked, cdn, reports, experiments, wizard, backup, about
+	case localFilter, aiFilter, commentCheck, blocked, cdn, reports, experiments, wizard, backup, about, tvCompanion
 }
 
 enum SettingsScreen: Equatable {
@@ -392,6 +392,15 @@ final class SettingsCategoryController: UITableViewController {
 				self.sheet.dismiss()
 			}
 			sheet.present(editor, from: self, detents: [.large()]) { [weak self] in self?.reload() }
+		case .link(.tvCompanion):
+			let companion = TVCompanionPairingSheet()
+			companion.onDismiss = { [weak self, weak companion] in
+				guard let self, let companion, self.sheet.root === companion else { return }
+				self.sheet.dismiss()
+			}
+			sheet.present(companion, from: self, detents: [.large()]) { [weak companion] in
+				companion?.tearDown()
+			}
 		case .link(let target): onOpen?(target)
 		case .destructive(let perform): perform()
 		case .choice(_, let select): select(); reload()

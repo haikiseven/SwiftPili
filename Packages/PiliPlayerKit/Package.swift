@@ -6,6 +6,7 @@ let package = Package(
 	name: "PiliPlayerKit",
 	platforms: [
 		.iOS(.v18),
+		.tvOS(.v18),
 		.macOS(.v13)
 	],
 	products: [

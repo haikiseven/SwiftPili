@@ -39,7 +39,8 @@
 "Coin this video" = "Coin this video";
 "Color" = "Color";
 "Comment Check" = "Comment Check";
-"Comment is hidden for others (shadow ban)" = "Comment is hidden for others (shadow ban)";
+"Comment posted. Public visibility is not yet confirmed." = "Comment posted. Public visibility is not yet confirmed.";
+"Comment not found in public results yet." = "Comment not found in public results yet.";
 "Comment is publicly visible" = "Comment is publicly visible";
 "Comment is unavailable" = "Comment is unavailable";
 "Comment deleted" = "Comment deleted";
@@ -2688,6 +2689,30 @@
 "%lld points" = "%lld points";
 "Avg %@ (%lld rated)" = "Avg %@ (%lld rated)";
 
+/* Apple TV Companion */
+"Apple TV" = "Apple TV";
+"Apple TV Companion" = "Apple TV Companion";
+"Scan QR Code" = "Scan QR Code";
+"Scan the QR code on your Apple TV to push settings or complete security verification over local Wi-Fi." = "Scan the QR code on your Apple TV to push settings or complete security verification over local Wi-Fi.";
+"Camera Unavailable" = "Camera Unavailable";
+"Use the pairing URL field below to paste or enter the code manually." = "Use the pairing URL field below to paste or enter the code manually.";
+"Camera Access Required" = "Camera Access Required";
+"Allow camera access in Settings to scan the Apple TV QR code, or paste the pairing URL below." = "Allow camera access in Settings to scan the Apple TV QR code, or paste the pairing URL below.";
+"Pairing URL" = "Pairing URL";
+"Paste & Connect" = "Paste & Connect";
+"Connect" = "Connect";
+"Ready to Pair" = "Ready to Pair";
+"Point the camera at Apple TV or paste a pairing URL." = "Point the camera at Apple TV or paste a pairing URL.";
+"Pushing settings to Apple TV..." = "Pushing settings to Apple TV...";
+"Waiting for security verification..." = "Waiting for security verification...";
+"Submitting verification to Apple TV..." = "Submitting verification to Apple TV...";
+"Sent %lld settings to Apple TV." = "Sent %lld settings to Apple TV.";
+"Security verification sent to Apple TV." = "Security verification sent to Apple TV.";
+"Security verification was cancelled." = "Security verification was cancelled.";
+"Clipboard does not contain a pairing URL." = "Clipboard does not contain a pairing URL.";
+"Enter a pairing URL first." = "Enter a pairing URL first.";
+"Remote input QR codes should be opened in Safari or your mobile browser." = "Remote input QR codes should be opened in Safari or your mobile browser.";
+"Pairing Failed" = "Pairing Failed";
 "Filter" = "Filter";
 "Following Group" = "Following Group";
 "Volume Boost" = "Volume Boost";
@@ -2699,3 +2724,13 @@
 "Viewing Experience" = "Viewing Experience";
 "Content & System" = "Content & System";
 "Navigation & Haptics" = "Navigation & Haptics";
+"Add photos" = "Add photos";
+"Emotes" = "Emotes";
+"Blocked pairing host %@ because it is outside the local network." = "Blocked pairing host %@ because it is outside the local network.";
+"Confirm Settings Push" = "Confirm Settings Push";
+"Send %lld app preferences and local content filter rules (%lld rules) over local HTTP to %@? Account credentials are never included." = "Send %lld app preferences and local content filter rules (%lld rules) over local HTTP to %@? Account credentials are never included.";
+"Send %lld app preferences over local HTTP to %@? Account credentials are never included." = "Send %lld app preferences over local HTTP to %@? Account credentials are never included.";
+"Send Settings" = "Send Settings";
+"Confirm Security Verification" = "Confirm Security Verification";
+"Complete security verification and send the verification result over local HTTP to %@?" = "Complete security verification and send the verification result over local HTTP to %@?";
+"Continue" = "Continue";

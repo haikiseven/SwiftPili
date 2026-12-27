@@ -38,7 +38,13 @@ extension SettingsCategoryController {
 			.init(String(localized: "Clear Cache"), "trash", enabled: !clearingCache,
 				  .destructive { [weak self] in self?.confirmCacheClear() }),
 		])
-		return [network, storage, autoCacheSection()]
+		return [network, storage, autoCacheSection(), tvCompanionSection()]
+	}
+
+	func tvCompanionSection() -> SettingsFormSection {
+		SettingsFormSection(String(localized: "Apple TV"), [
+			.init(String(localized: "Apple TV Companion"), "appletv", .link(.tvCompanion)),
+		])
 	}
 
 	static func cacheLabel(_ megabytes: Int) -> String {

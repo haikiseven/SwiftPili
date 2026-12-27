@@ -12,6 +12,7 @@ let package = Package(
 		.package(path: "../SwiftVLC"),
 		.package(path: "Packages/PiliPlayerKit"),
 		.package(path: "Packages/MediaExportNative"),
+		.package(path: "Packages/SwiftPiliCore"),
 	],
 	targets: [
 		.executableTarget(
@@ -22,6 +23,7 @@ let package = Package(
 				.product(name: "PiliPlayerEngine", package: "PiliPlayerKit"),
 				.product(name: "MediaExportNative", package: "MediaExportNative"),
 				.product(name: "LiveMediaDemux", package: "MediaExportNative"),
+				.product(name: "SwiftPiliCompanion", package: "SwiftPiliCore"),
 			],
 			path: "SwiftPili",
 			exclude: [

@@ -30,6 +30,8 @@ Package.resolved
 # Generated native export dependencies (see Packages/MediaExportNative/README.md)
 Packages/MediaExportNative/Vendor/*.xcframework/
 Packages/MediaExportNative/Vendor/.*.sha256
+Packages/LiveMediaDemuxTV/Vendor/*.xcframework/
+Packages/LiveMediaDemuxTV/Vendor/.*.sha256
 
 # Local design/render output
 output/
@@ -37,3 +39,7 @@ output/
 # Local docs (development guides for agents) stay out of git; README assets stay tracked
 /docs/*
 !/docs/images/
+
+# Python
+__pycache__/
+*.pyc

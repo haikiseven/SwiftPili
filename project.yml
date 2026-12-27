@@ -27,6 +27,8 @@ packages:
     path: Packages/PiliPlayerKit
   MediaExportNative:
     path: Packages/MediaExportNative
+  SwiftPiliCore:
+    path: Packages/SwiftPiliCore
 
 targets:
   SwiftPili:
@@ -66,6 +68,8 @@ targets:
         product: MediaExportNative
       - package: MediaExportNative
         product: LiveMediaDemux
+      - package: SwiftPiliCore
+        product: SwiftPiliCompanion
       - target: SwiftPiliWidgets
         embed: true
     entitlements:

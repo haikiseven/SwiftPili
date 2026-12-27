@@ -1,1 +1,2 @@
 "NSLocalNetworkUsageDescription" = "用于在同一 Wi-Fi 下发现电视、投影仪等投屏设备并推送视频播放。";
+"NSCameraUsageDescription" = "用于扫描 Apple TV 显示的二维码，通过局域网传输设置或完成安全验证。";

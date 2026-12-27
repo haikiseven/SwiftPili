@@ -81,6 +81,8 @@
 	<string>Recognize spoken dialogue on-device to generate live subtitles during video and live playback.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Discover and cast videos to DLNA TVs, projectors, and AirPlay devices on your local Wi-Fi network.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan QR codes shown on Apple TV to transfer settings or complete security verification.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_airplay._tcp</string>

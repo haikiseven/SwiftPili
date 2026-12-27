@@ -516,7 +516,7 @@ private extension SettingsHubPageController {
 		case .duoCoverPlayer:
 			page = SettingsStackPage(DuoCoverPlayerSettingsController(style: .insetGrouped),
 									 title: String(localized: "Cover Display Player Layout"))
-		case .channels, .wizard:
+		case .channels, .wizard, .tvCompanion:
 			// SettingsCategoryController owns these sheets and their dismissal.
 			return
 		}

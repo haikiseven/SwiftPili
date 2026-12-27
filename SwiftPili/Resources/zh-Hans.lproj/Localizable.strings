@@ -39,8 +39,9 @@
 "Coin this video" = "投币";
 "Color" = "颜色";
 "Comment Check" = "评论检测";
-"Comment is hidden for others (shadow ban)" = "评论已被隐藏（仅自己可见）";
-"Comment is publicly visible" = "评论对所有人可见";
+"Comment posted. Public visibility is not yet confirmed." = "评论已发布，暂未确认公开可见";
+"Comment not found in public results yet." = "公开列表暂未查到这条评论";
+"Comment is publicly visible" = "游客可见这条评论";
 "Comment is unavailable" = "评论不可用";
 "Comment deleted" = "评论已删除";
 "Comment posted" = "评论已发布";
@@ -2690,6 +2691,30 @@
 "%lld points" = "%lld 分";
 "Avg %@ (%lld rated)" = "均分 %@（%lld 人参与）";
 
+/* Apple TV Companion */
+"Apple TV" = "Apple TV";
+"Apple TV Companion" = "Apple TV 伴侣连接";
+"Scan QR Code" = "扫描二维码";
+"Scan the QR code on your Apple TV to push settings or complete security verification over local Wi-Fi." = "扫描 Apple TV 上显示的二维码，通过局域网同步配置或完成安全验证。";
+"Camera Unavailable" = "相机不可用";
+"Use the pairing URL field below to paste or enter the code manually." = "请使用下方的配对链接输入框粘贴或手动输入配对地址。";
+"Camera Access Required" = "需要相机权限";
+"Allow camera access in Settings to scan the Apple TV QR code, or paste the pairing URL below." = "请在系统设置中允许相机权限以扫描 Apple TV 二维码，或直接在下方粘贴配对链接。";
+"Pairing URL" = "配对链接";
+"Paste & Connect" = "粘贴并连接";
+"Connect" = "连接";
+"Ready to Pair" = "等待配对";
+"Point the camera at Apple TV or paste a pairing URL." = "将相机对准 Apple TV 上的二维码，或粘贴配对链接。";
+"Pushing settings to Apple TV..." = "正在向 Apple TV 发送配置…";
+"Waiting for security verification..." = "等待安全验证…";
+"Submitting verification to Apple TV..." = "正在向 Apple TV 提交验证结果…";
+"Sent %lld settings to Apple TV." = "已向 Apple TV 发送 %lld 项设置。";
+"Security verification sent to Apple TV." = "已将安全验证结果发送至 Apple TV。";
+"Security verification was cancelled." = "已取消安全验证。";
+"Clipboard does not contain a pairing URL." = "剪贴板中没有可用的配对链接。";
+"Enter a pairing URL first." = "请先输入配对链接。";
+"Remote input QR codes should be opened in Safari or your mobile browser." = "远程输入二维码请在 Safari 或手机浏览器中打开。";
+"Pairing Failed" = "配对失败";
 "Filter" = "筛选";
 "Following Group" = "关注分组";
 "Volume Boost" = "音量增强";
@@ -2701,3 +2726,13 @@
 "Viewing Experience" = "观看体验";
 "Content & System" = "内容与系统";
 "Navigation & Haptics" = "导航与触感";
+"Add photos" = "添加图片";
+"Emotes" = "表情";
+"Blocked pairing host %@ because it is outside the local network." = "已拦截局域网外的配对地址 %@。";
+"Confirm Settings Push" = "确认推送设置";
+"Send %lld app preferences and local content filter rules (%lld rules) over local HTTP to %@? Account credentials are never included." = "确定通过局域网 HTTP 向 %3$@ 发送 %1$lld 项应用偏好与本地内容过滤规则（共 %2$lld 条）吗？账号凭据不会被包含。";
+"Send %lld app preferences over local HTTP to %@? Account credentials are never included." = "确定通过局域网 HTTP 向 %2$@ 发送 %1$lld 项应用偏好吗？账号凭据不会被包含。";
+"Send Settings" = "发送设置";
+"Confirm Security Verification" = "确认安全验证";
+"Complete security verification and send the verification result over local HTTP to %@?" = "确定完成安全验证并通过局域网 HTTP 将结果发送至 %@ 吗？";
+"Continue" = "继续";
