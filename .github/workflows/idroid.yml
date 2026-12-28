@@ -45,6 +45,7 @@ jobs:
           timeout: '3600'
           command: |
             set -eu
+            export USER="${USER:-runner}"
             cd /work/workspace/SwiftPili
             xcodebuild -version
             ../xcodegen/bin/xcodegen generate -q
