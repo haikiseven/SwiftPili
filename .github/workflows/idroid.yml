@@ -1,0 +1,105 @@
+name: iDroid IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: SwiftPili
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: haikiseven/SwiftVLC
+          ref: 2bc7995c1fd0f22735f70e1b1584979f151b503a
+          path: SwiftVLC
+          persist-credentials: false
+
+      - name: Prepare native frameworks
+        working-directory: SwiftPili
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./patches/apply.sh ../SwiftVLC
+          ./scripts/fetch-prebuilt-deps.sh --swiftvlc ../SwiftVLC
+
+      - name: Download XcodeGen
+        run: |
+          curl -fsSL --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          echo '4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  xcodegen.zip' | sha256sum -c -
+          unzip -q xcodegen.zip
+
+      - name: Archive unsigned Release with iDroid
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
+        with:
+          enable-network: 'true'
+          timeout: '3600'
+          command: |
+            set -eu
+            cd /work/workspace/SwiftPili
+            xcodebuild -version
+            ../xcodegen/bin/xcodegen generate -q
+            xcodebuild archive \
+              -project SwiftPili.xcodeproj \
+              -scheme SwiftPili \
+              -configuration Release \
+              -derivedDataPath build/DerivedData-iDroid \
+              -archivePath build/SwiftPili.xcarchive \
+              -destination 'generic/platform=iOS' \
+              -skipPackagePluginValidation \
+              -skipMacroValidation \
+              COMPILER_INDEX_STORE_ENABLE=NO \
+              CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+              DEVELOPMENT_TEAM="" VALIDATE_PRODUCT=NO -quiet
+
+      - name: Unmount iDroid workspace
+        if: always() && steps.xcode.outputs.cleanup != ''
+        env:
+          CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+        run: bash "$CLEANUP"
+
+      - name: Package and verify IPA
+        run: |
+          mkdir Payload
+          cp -R SwiftPili/build/SwiftPili.xcarchive/Products/Applications/SwiftPili.app Payload/
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+
+          app = Path("Payload/SwiftPili.app")
+          for bundle in (app, app / "PlugIns/SwiftPiliWidgets.appex"):
+              info = plistlib.loads((bundle / "Info.plist").read_bytes())
+              binary = bundle / info["CFBundleExecutable"]
+              if not binary.is_file() or not binary.stat().st_size:
+                  raise SystemExit(f"Missing or empty executable: {binary}")
+
+          # Match the framework identifier fix in scripts/ci/package-ipa.sh.
+          for path in app.rglob("*.framework/Info.plist"):
+              info = plistlib.loads(path.read_bytes())
+              identifier = info.get("CFBundleIdentifier", "")
+              if "_" in identifier:
+                  info["CFBundleIdentifier"] = identifier.replace("_", "-")
+                  path.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+          PY
+          zip -qry SwiftPili.ipa Payload
+          unzip -tq SwiftPili.ipa
+          sha256sum SwiftPili.ipa > SwiftPili.ipa.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SwiftPili-iDroid
+          path: |
+            SwiftPili.ipa
+            SwiftPili.ipa.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
