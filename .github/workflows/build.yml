@@ -18,30 +18,18 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  build-and-release:
-    name: Build & Release IPA
+  debug-simulator:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_debug_build
     runs-on: xcode-27
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: SwiftPili
-        shell: bash
-    outputs:
-      artifact: ${{ steps.package.outputs.artifact }}
-      tag: ${{ steps.package.outputs.tag }}
-
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           path: SwiftPili
-          # Tag feeds use eight commits. Branch builds count the full history.
-          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/v') && 8 || 0 }}
           persist-credentials: false
-
       - uses: ./SwiftPili/.github/actions/prepare-ios
-
       - name: Build Debug simulator app
-        if: github.event_name == 'workflow_dispatch' && inputs.run_debug_build
+        working-directory: SwiftPili
         run: |
           DEVICE="$(./scripts/pick-simulator.sh)"
           xcodebuild build \
@@ -55,28 +43,30 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO -quiet
 
-      - name: Archive unsigned Release
-        run: |
-          args=(-quiet)
-          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
-            args+=("CURRENT_PROJECT_VERSION=$(git rev-list --count HEAD)")
-          fi
-          xcodebuild archive \
-            -project SwiftPili.xcodeproj \
-            -scheme SwiftPili \
-            -configuration Release \
-            -derivedDataPath build/DerivedData-Release \
-            -archivePath build/SwiftPili.xcarchive \
-            -destination 'generic/platform=iOS' \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM="" VALIDATE_PRODUCT=NO "${args[@]}"
+  build-and-release:
+    name: Build & Release IPA
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact }}
+      tag: ${{ steps.package.outputs.tag }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: SwiftPili
+          # Tag feeds use eight commits. Branch builds count the full history.
+          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/v') && 8 || 0 }}
+          persist-credentials: false
+
+      - uses: ./SwiftPili/.github/actions/archive-ios
+        with:
+          count-commits: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Package IPA and prepare release metadata
         id: package
-        run: ./scripts/ci/package-ipa.sh
+        working-directory: SwiftPili
+        run: ./scripts/ci/package-ipa.sh release
 
       - name: Upload IPA
         uses: actions/upload-artifact@v7

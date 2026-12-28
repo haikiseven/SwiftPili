@@ -1,0 +1,84 @@
+name: Archive iOS with iDroid
+description: Build an unsigned SwiftPili archive in the mounted workspace.
+inputs:
+  configuration:
+    description: Release or Debug
+    default: Release
+  count-commits:
+    description: Use the checkout commit count as the build number
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: settings
+      shell: bash
+      working-directory: SwiftPili
+      env:
+        CONFIG: ${{ inputs.configuration }}
+        COUNT: ${{ inputs.count-commits }}
+      run: |
+        [[ "$CONFIG" == Release || "$CONFIG" == Debug ]] || exit 1
+        echo "configuration=$CONFIG" >> "$GITHUB_OUTPUT"
+        if [[ "$COUNT" == true ]]; then
+          echo "version=CURRENT_PROJECT_VERSION=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+        fi
+
+    - uses: actions/checkout@v7
+      with:
+        repository: haikiseven/SwiftVLC
+        ref: 2bc7995c1fd0f22735f70e1b1584979f151b503a
+        path: SwiftVLC
+        persist-credentials: false
+
+    - name: Prepare native frameworks
+      working-directory: SwiftPili
+      env:
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        ./patches/apply.sh ../SwiftVLC
+        ./scripts/fetch-prebuilt-deps.sh --swiftvlc ../SwiftVLC
+
+    - name: Download XcodeGen
+      shell: bash
+      run: |
+        curl -fsSL --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+        echo '4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  xcodegen.zip' | sha256sum -c -
+        unzip -q xcodegen.zip
+
+    - name: Archive unsigned IPA with iDroid
+      id: xcode
+      uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
+      with:
+        enable-network: 'true'
+        timeout: '3600'
+        command: |
+          set -eu
+          export USER="${USER:-runner}"
+          cd /work/workspace/SwiftPili
+          mkdir -p build
+          xcodebuild -version > build/xcode-version
+          cat build/xcode-version
+          ../xcodegen/bin/xcodegen generate -q
+          xcodebuild archive \
+            -project SwiftPili.xcodeproj \
+            -scheme SwiftPili \
+            -configuration ${{ steps.settings.outputs.configuration }} \
+            -jobs 2 ${{ steps.settings.outputs.version }} \
+            -derivedDataPath build/DerivedData-iDroid \
+            -archivePath build/SwiftPili.xcarchive \
+            -destination 'generic/platform=iOS' \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            SWIFT_COMPILATION_MODE=singlefile \
+            'OTHER_SWIFT_FLAGS=$(inherited) -j2 -driver-batch-size-limit 32' \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" VALIDATE_PRODUCT=NO -quiet
+
+    - name: Unmount iDroid workspace
+      if: always() && steps.xcode.outputs.cleanup != ''
+      env:
+        CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+      shell: bash
+      run: bash "$CLEANUP"

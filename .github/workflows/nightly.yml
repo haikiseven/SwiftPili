@@ -26,22 +26,27 @@ on:
         default: nightly
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.repository }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  SWIFTVLC_REPO: https://github.com/haikiseven/SwiftVLC.git
-  SWIFTVLC_SHA: 2bc7995c1fd0f22735f70e1b1584979f151b503a
-
 jobs:
   nightly-ipa:
     name: Build Nightly IPA
-    runs-on: xcode-27
-    timeout-minutes: 60
-
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+      RELEASE_TAG: ${{ inputs.release_tag || 'nightly' }}
+      BRANCH_NAME: ${{ github.event_name == 'schedule' && 'develop' || github.ref_name }}
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact }}
+      sha: ${{ steps.package.outputs.sha }}
+      short: ${{ steps.package.outputs.short }}
+      ipa: ${{ steps.package.outputs.ipa }}
+      tag: ${{ steps.package.outputs.tag }}
     steps:
       - name: Resolve target ref
         id: target
@@ -49,230 +54,79 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            BUILD_CONFIG="${{ inputs.configuration }}"
-            RELEASE_TAG="${{ inputs.release_tag }}"
-            PUBLISH="${{ inputs.publish_release }}"
-          else
-            BUILD_CONFIG="Release"
-            RELEASE_TAG="nightly"
-            PUBLISH="true"
-          fi
-
-          if [[ -z "$RELEASE_TAG" || "$RELEASE_TAG" == v* || "$RELEASE_TAG" == deps-v1 || "$RELEASE_TAG" == *"/"* || "$RELEASE_TAG" =~ [[:space:]] ]]; then
-            echo "::error::Invalid or reserved release_tag '${RELEASE_TAG}'. Use a rolling tag such as nightly."
+          if [[ ! "$RELEASE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._+-]*$ || "$RELEASE_TAG" == v* || "$RELEASE_TAG" == deps-v1 ]] ||
+             ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
+            echo "::error::Invalid or reserved release tag."
             exit 1
           fi
 
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            TARGET_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/develop" --jq '.object.sha' 2>/dev/null || true)"
-            if [ -z "$TARGET_SHA" ]; then
-              echo "develop branch not found; skipping scheduled nightly build." >> "$GITHUB_STEP_SUMMARY"
-              echo "should_build=false" >> "$GITHUB_OUTPUT"
+          sha="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/develop" --jq '.object.sha')
+            current=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq '.sha' 2>/dev/null || true)
+            if [[ "$current" == "$sha" ]]; then
+              echo "No new commits on develop since $RELEASE_TAG. Skipping build." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            CURRENT_TAG_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_TAG}" --jq '.sha' 2>/dev/null || true)"
-            if [ -n "$CURRENT_TAG_SHA" ] && [ "$CURRENT_TAG_SHA" = "$TARGET_SHA" ]; then
-              echo "No new commits on develop since ${RELEASE_TAG} (${TARGET_SHA:0:7}); skipping scheduled build." >> "$GITHUB_STEP_SUMMARY"
-              echo "should_build=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "checkout_ref=develop" >> "$GITHUB_OUTPUT"
-            echo "branch_name=develop" >> "$GITHUB_OUTPUT"
-          else
-            echo "checkout_ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-            echo "branch_name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-          echo "should_build=true" >> "$GITHUB_OUTPUT"
-          echo "build_config=${BUILD_CONFIG}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "publish_release=${PUBLISH}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout SwiftPili
-        if: steps.target.outputs.should_build == 'true'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        if: steps.target.outputs.sha != ''
         with:
-          ref: ${{ steps.target.outputs.checkout_ref }}
+          ref: ${{ steps.target.outputs.sha }}
+          path: SwiftPili
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Print runner toolchain
-        if: steps.target.outputs.should_build == 'true'
-        run: |
-          sw_vers
-          xcodebuild -version
-          swift --version
-
-      - name: Checkout pinned sibling SwiftVLC and apply patches
-        if: steps.target.outputs.should_build == 'true'
-        run: |
-          set -euo pipefail
-          SWIFTVLC_DIR="${GITHUB_WORKSPACE}/../SwiftVLC"
-          rm -rf "$SWIFTVLC_DIR"
-          mkdir -p "$SWIFTVLC_DIR"
-          git -C "$SWIFTVLC_DIR" init -q
-          git -C "$SWIFTVLC_DIR" remote add origin "$SWIFTVLC_REPO"
-          git -C "$SWIFTVLC_DIR" fetch --depth 1 origin "$SWIFTVLC_SHA"
-          git -C "$SWIFTVLC_DIR" checkout -q FETCH_HEAD
-          ./patches/apply.sh "$SWIFTVLC_DIR"
-          echo "SWIFTVLC_DIR=$SWIFTVLC_DIR" >> "$GITHUB_ENV"
-
-      - name: Fetch and verify prebuilt native XCFrameworks
-        if: steps.target.outputs.should_build == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./scripts/fetch-prebuilt-deps.sh --swiftvlc "$SWIFTVLC_DIR"
-
-      - name: Install XcodeGen and generate project
-        if: steps.target.outputs.should_build == 'true'
-        run: |
-          set -euo pipefail
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          fi
-          xcodegen generate
-
-      - name: Archive (iOS, unsigned)
-        if: steps.target.outputs.should_build == 'true'
-        run: |
-          set -euo pipefail
-          BUILD_CONFIG="${{ steps.target.outputs.build_config }}"
-          xcodebuild archive \
-            -project SwiftPili.xcodeproj \
-            -scheme SwiftPili \
-            -configuration "$BUILD_CONFIG" \
-            -derivedDataPath "build/DerivedData-${BUILD_CONFIG}" \
-            -archivePath build/SwiftPili.xcarchive \
-            -destination 'generic/platform=iOS' \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
-            DEVELOPMENT_TEAM="" \
-            VALIDATE_PRODUCT=NO \
-            -quiet
-
-      - name: Fix embedded framework bundle IDs
-        if: steps.target.outputs.should_build == 'true'
-        run: |
-          set -euo pipefail
-          find build/SwiftPili.xcarchive -name "*.framework" -type d | while IFS= read -r fw; do
-            plist="${fw}/Info.plist"
-            [ -f "$plist" ] || continue
-            bid=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plist" 2>/dev/null || true)
-            [ -n "$bid" ] || continue
-            fixed=$(echo "$bid" | tr '_' '-')
-            if [ "$bid" != "$fixed" ]; then
-              /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $fixed" "$plist"
-              echo "Fixed: $bid -> $fixed"
-            fi
-          done
+      - uses: ./SwiftPili/.github/actions/archive-ios
+        if: steps.target.outputs.sha != ''
+        with:
+          configuration: ${{ env.BUILD_CONFIG }}
+          count-commits: 'true'
 
       - name: Package nightly IPA and prepare metadata
-        if: steps.target.outputs.should_build == 'true'
-        run: |
-          set -euo pipefail
-          APP_BUNDLE="build/SwiftPili.xcarchive/Products/Applications/SwiftPili.app"
-          if [ ! -d "$APP_BUNDLE" ]; then
-            echo "::error::Archive did not produce $APP_BUNDLE"
-            exit 1
-          fi
+        id: package
+        if: steps.target.outputs.sha != ''
+        working-directory: SwiftPili
+        run: ./scripts/ci/package-ipa.sh nightly
 
-          FULL_SHA="$(git rev-parse HEAD)"
-          SHORT_SHA="$(git rev-parse --short HEAD)"
-          BRANCH_NAME="${{ steps.target.outputs.branch_name }}"
-          BUILD_CONFIG="${{ steps.target.outputs.build_config }}"
-          RELEASE_TAG="${{ steps.target.outputs.release_tag }}"
-          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Info.plist")"
-          APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_BUNDLE/Info.plist")"
-          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          XCODE_VER="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-
-          if [ "$RELEASE_TAG" = "nightly" ] && [ "$BUILD_CONFIG" = "Release" ]; then
-            IPA_NAME="SwiftPili.ipa"
-          else
-            CONFIG_SUFFIX=""
-            if [ "$BUILD_CONFIG" = "Debug" ]; then
-              CONFIG_SUFFIX="-debug"
-            fi
-            IPA_NAME="SwiftPili-${RELEASE_TAG}${CONFIG_SUFFIX}.ipa"
-          fi
-
-          rm -rf build/Payload
-          mkdir -p build/Payload
-          cp -R "$APP_BUNDLE" build/Payload/
-          (cd build && zip -qr "$IPA_NAME" Payload && shasum -a 256 "$IPA_NAME" > "${IPA_NAME}.sha256")
-
-          IPA_SIZE="$(du -sh "build/${IPA_NAME}" | awk '{print $1}')"
-          IPA_BYTES="$(wc -c < "build/${IPA_NAME}" | tr -d ' ')"
-          IPA_SHA256="$(awk '{print $1}' "build/${IPA_NAME}.sha256")"
-          echo "Packaged build/${IPA_NAME} (${IPA_SIZE}, sha256=${IPA_SHA256})"
-
-          RECENT_LOG="$(git log -n 8 --pretty=format:'- %h %s')"
-          CHANNEL_NAME="SwiftPili Nightly"
-          if [ "$RELEASE_TAG" != "nightly" ]; then
-            CHANNEL_NAME="SwiftPili (${RELEASE_TAG})"
-          fi
-          python3 ./scripts/generate-altsource.py \
-            --output build/altsource.json \
-            --repo "${GITHUB_REPOSITORY}" \
-            --version "${APP_VERSION}" \
-            --build-version "${APP_BUILD}" \
-            --commit "${SHORT_SHA}" \
-            --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${IPA_NAME}" \
-            --size "${IPA_BYTES}" \
-            --sha256 "${IPA_SHA256}" \
-            --date "${BUILD_DATE}" \
-            --changelog "${RECENT_LOG}" \
-            --channel-name "${CHANNEL_NAME}" \
-            --source-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/altsource.json"
-
-          {
-            echo "### Nightly Build Info"
-            echo "- **Branch**: \`${BRANCH_NAME}\`"
-            echo "- **Configuration**: \`${BUILD_CONFIG}\`"
-            echo "- **Version**: \`${APP_VERSION}\` (Build \`${APP_BUILD}\`)"
-            echo "- **Commit**: \`${SHORT_SHA}\` (\`${FULL_SHA}\`)"
-            echo "- **Built at**: \`${BUILD_DATE}\`"
-            echo "- **Toolchain**: \`${XCODE_VER}\`"
-            echo "- **Size**: \`${IPA_SIZE}\`"
-            echo "- **SHA-256** (\`${IPA_NAME}\`): \`${IPA_SHA256}\`"
-            echo ""
-            echo "> Unsigned ${BUILD_CONFIG} nightly IPA for sideloading (TrollStore, AltStore, SideStore, Sideloadly, etc.)."
-            echo ""
-            echo "### Recent Commits"
-            git log -n 15 --pretty=format:'- `%h` %s'
-            echo ""
-          } > build/release-notes.md
-
-          cat build/release-notes.md >> "$GITHUB_STEP_SUMMARY"
-
-          {
-            echo "FULL_SHA=${FULL_SHA}"
-            echo "SHORT_SHA=${SHORT_SHA}"
-            echo "IPA_NAME=${IPA_NAME}"
-          } >> "$GITHUB_ENV"
-
-      - name: Upload nightly IPA workflow artifact
-        if: steps.target.outputs.should_build == 'true'
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
+        if: steps.target.outputs.sha != ''
         with:
-          name: SwiftPili-${{ steps.target.outputs.release_tag }}-${{ env.SHORT_SHA }}
-          path: |
-            build/${{ env.IPA_NAME }}
-            build/${{ env.IPA_NAME }}.sha256
+          name: ${{ steps.package.outputs.artifact }}
+          path: SwiftPili/build/artifacts/
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 14
 
+  publish:
+    needs: nightly-ipa
+    if: needs.nightly-ipa.outputs.sha != '' && (github.event_name == 'schedule' || inputs.publish_release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.nightly-ipa.outputs.artifact }}
+          path: build
+
       - name: Publish rolling nightly GitHub Release
-        if: steps.target.outputs.should_build == 'true' && steps.target.outputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.nightly-ipa.outputs.tag }}
+          FULL_SHA: ${{ needs.nightly-ipa.outputs.sha }}
+          SHORT_SHA: ${{ needs.nightly-ipa.outputs.short }}
+          IPA_NAME: ${{ needs.nightly-ipa.outputs.ipa }}
+          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
         run: |
           set -euo pipefail
-          RELEASE_TAG="${{ steps.target.outputs.release_tag }}"
-          BUILD_CONFIG="${{ steps.target.outputs.build_config }}"
+          (cd build && sha256sum -c "$IPA_NAME.sha256")
+          test -s build/altsource.json
+          test -s build/release-notes.md
           IPA_PATH="build/${IPA_NAME}"
           SHA_PATH="build/${IPA_NAME}.sha256"
 
