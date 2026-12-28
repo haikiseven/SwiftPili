@@ -4,13 +4,31 @@ import Testing
 
 @Suite("AI account signals")
 struct CommentAIAccountSignalTests {
-	private func comment(_ text: String) throws -> CommentResult.CommentItem {
+	private func comment(_ text: String, rpid: Int = 1, oid: Int = 10, type: Int = 1) throws -> CommentResult.CommentItem {
 		let data = try JSONSerialization.data(withJSONObject: [
-			"rpid": 1, "mid": 3632316305902216, "content": ["message": text], "ctime": 1700000000,
+			"rpid": rpid, "oid": oid, "type": type, "mid": 3632316305902216, "content": ["message": text], "ctime": 1700000000,
 			"like": 0, "rcount": 0,
 			"member": ["mid": "3632316305902216", "uname": "鱼不肥鱼要吃", "avatar": "https://example.com/a.jpg"]
 		])
 		return try JSONDecoder().decode(CommentResult.CommentItem.self, from: data)
+	}
+
+	@MainActor @Test func repeatedSignalsStayInsideOneCommentAreaAndRespectExemptions() throws {
+		let engine = CommentAIFilterEngine()
+		let oid = 12500
+		let signal = "回复 @虞下月华饭望舒 :我都犯过好多次了……这次就先不记下了，罚你两个token，下次注意一下。awa"
+		for i in 1...4 {
+			let sample = try comment(signal, rpid: oid + i, oid: oid)
+			_ = engine.assess(sample, upMid: nil, currentUser: nil)
+		}
+		let same = try comment("谢谢", rpid: oid + 5, oid: oid)
+		let other = try comment("谢谢", rpid: oid + 6, oid: oid + 1)
+		let article = try comment("谢谢", rpid: oid + 7, oid: oid, type: 12)
+		#expect(engine.assess(same, upMid: nil, currentUser: nil).matches(engine.config))
+		#expect(!engine.assess(other, upMid: nil, currentUser: nil).matches(engine.config))
+		#expect(!engine.assess(article, upMid: nil, currentUser: nil).matches(engine.config))
+		#expect(engine.assess(same, upMid: same.mid, currentUser: nil).score == 0)
+		#expect(engine.assess(same, upMid: nil, currentUser: String(same.mid)).score == 0)
 	}
 
 	@Test("LLM vocabulary and roleplay stage directions together reach the standard threshold")

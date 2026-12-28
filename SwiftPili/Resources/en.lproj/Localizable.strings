@@ -367,6 +367,7 @@
 "Comments Unavailable" = "Comments Unavailable";
 "Comments (%@)" = "Comments (%@)";
 "No Comments Yet" = "No Comments Yet";
+"No visible comments" = "All loaded comments were hidden by your filters.";
 "Couldn't Load Moment" = "Couldn't Load Moment";
 "This moment is unavailable." = "This moment is unavailable.";
 "Search following" = "Search following";

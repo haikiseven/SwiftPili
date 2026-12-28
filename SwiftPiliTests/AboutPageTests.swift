@@ -52,6 +52,46 @@ struct AboutPageTests {
 		#expect(opened.count == credits.count + 3)
 	}
 
+	@Test func aboutRowsOpenExternalPagesOnceFromTheLiveSettingsStack() async throws {
+		let scene = AppSceneSession(coordinator: AppCoordinator(playbackHookProvider: { nil }),
+									inspect: { _ in }, refresh: { _ in }, loadBlocklist: {}, clearHome: {})
+		scene.attach(account: 1)
+		let context = scene.rootLinks.capture()
+		scene.rootDidAppear(context)
+		let hub = SettingsHubPageController(style: .insetGrouped)
+		let nav = UINavigationController(rootViewController: MinePageSettingsContainer(hub))
+		defer { hub.tearDown(); scene.detach() }
+		nav.loadViewIfNeeded()
+		nav.topViewController?.loadViewIfNeeded()
+		var opened: [URL] = []
+		var finish: (@MainActor @Sendable (Bool) -> Void)?
+		hub.updateRoutes(openUser: { _ in }, openVideo: { _ in }, openLink: { url in
+			scene.openPresentedURL(url, account: 1, context: context) { web, completion in
+				opened.append(web)
+				finish = completion
+			}
+		}, accounts: .shared, auth: .shared)
+		hub.open(.detail(.about))
+		nav.topViewController?.loadViewIfNeeded()
+		let page = try #require(nav.topViewController?.children.first as? AboutPageController)
+		let item = release
+		page.checkRelease = { _ in .resolved(.updateAvailable(item)) }
+		tap(page, 1, 0)
+		finish?(true)
+		#expect(scene.notices.alert == nil)
+		tap(page, 2, 0)
+		await page.checkTask?.value
+		tap(page, 2, 1)
+		#expect(opened == [SwiftPiliProjectLinks.repositoryURL, item.htmlURL])
+		finish?(false)
+		#expect(scene.notices.alert?.text == String(localized: "Unable to Open Link"))
+		scene.notices.dismissAlert()
+		scene.updateAccount(2)
+		finish?(false)
+		tap(page, 1, 0)
+		#expect(scene.notices.alert == nil && opened.count == 2)
+	}
+
 	@Test("Sharing includes the localized message, repository URL and SwiftPili subject")
 	func sharing() throws {
 		let page = AboutPageController()

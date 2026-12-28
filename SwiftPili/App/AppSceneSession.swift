@@ -420,9 +420,23 @@ final class AppSceneSession {
 
 	// Unlike launch URLs, in-app actions must still belong to the visible surface.
 	@discardableResult
-	func openPresentedURL(_ url: URL, account: UInt64, context: ContentLinkContext) -> OpenURLAction.Result {
+	func openPresentedURL(
+		_ url: URL, account: UInt64, context: ContentLinkContext,
+		openWeb: (URL, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = { url, completion in
+			UIApplication.shared.open(url, options: [:], completionHandler: completion)
+		}
+	) -> OpenURLAction.Result {
 		guard acceptsLink(context, account: account) else { return .discarded }
 		if handleCommentSeek(url) { return .handled }
+		// UIKit pages invoke this action directly, outside a SwiftUI environment.
+		if BiliLinkHostPolicy.isSupportedScheme(url.scheme), !BiliURLParser.handlesContent(url) {
+			coordinator.contentLinks.cancel()
+			openWeb(url) { [weak self] opened in
+				guard !opened, let self, self.acceptsLink(context, account: account) else { return }
+				self.notices.showError(String(localized: "Unable to Open Link"))
+			}
+			return .handled
+		}
 		return coordinator.openContentURL(url, context: context)
 	}
 

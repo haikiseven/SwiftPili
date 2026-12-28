@@ -65,13 +65,13 @@ final class CommentAIFilterEngine {
 	@ObservationIgnored private var pendingAvatarComments: [String: [Int: (comment: CommentResult.CommentItem, upMid: Int?)]] = [:]
 	@ObservationIgnored private var inFlightTasks: [Int: Task<Void, Never>] = [:]
 	@ObservationIgnored private var inFlightAvatarTasks: [String: Task<Void, Never>] = [:]
-	@ObservationIgnored private var authorScores: [Int: [Int: Int]] = [:]
-	@ObservationIgnored private var authorOrder: [Int] = []
+	@ObservationIgnored private var authorScores: [ThreadAuthor: [Int: Int]] = [:]
+	@ObservationIgnored private var authorOrder: [ThreadAuthor] = []
 	@ObservationIgnored private var lastAppliedRules: CommentAIFilterRuleSet
 
 	private let settings = ExperimentalSettingsStore.shared
 
-	private init() {
+	init() {
 		lastAppliedRules = settings.commentAIFilter.rules
 		settings.addObserver(owner: self) { engine, changes in
 			guard changes.contains(.aiCommentFilter) else { return }
@@ -103,40 +103,68 @@ final class CommentAIFilterEngine {
 		config.allowedAuthorMIDs.contains(mid)
 	}
 
+	private struct ThreadAuthor: Hashable {
+		let type: Int
+		let oid: Int
+		let mid: Int
+
+		init?(_ comment: CommentResult.CommentItem) {
+			guard let type = comment.type, type > 0, let oid = comment.oid, oid > 0, comment.mid > 0 else { return nil }
+			self.type = type
+			self.oid = oid
+			mid = comment.mid
+		}
+	}
+
 	func assessment(
 		for comment: CommentResult.CommentItem,
 		upMid: Int?,
 		revision: ReplyRevision? = nil
 	) -> CommentAIAssessment? {
-		guard let raw = rawAssessment(for: comment, upMid: upMid, revision: revision) else { return nil }
-		return accountBoosted(raw, mid: comment.mid)
+		guard isEnabled, !isAllowedAuthor(mid: comment.mid) else { return nil }
+		let currentUser = AuthManager.shared.isLoggedIn ? AuthManager.shared.dedeUserID : nil
+		return assess(comment, upMid: upMid, currentUser: currentUser, revision: revision)
 	}
 
-	/// First comment counts fully, each further one at half.
-	private func accountTotal(mid: Int) -> Int {
-		let scores = (authorScores[mid] ?? [:]).values.filter { $0 >= 20 }.sorted(by: >)
-		guard scores.count >= 2 else { return 0 }
-		return scores[0] + scores.dropFirst().reduce(0) { $0 + $1 / 2 }
-	}
-
-	private func accountBoosted(_ a: CommentAIAssessment, mid: Int) -> CommentAIAssessment {
-		let t = config.effectiveThreshold
-		guard a.score < t, accountTotal(mid: mid) >= t else { return a }
+	func assess(
+		_ comment: CommentResult.CommentItem, upMid: Int?, currentUser: String?, revision: ReplyRevision? = nil
+	) -> CommentAIAssessment {
+		// Exemptions depend on the active viewer and must also bypass the author score.
+		if comment.mid == upMid || currentUser == String(comment.mid) {
+			return CommentAIAssessment(score: 0, reasons: [], stage: .heuristic)
+		}
+		let raw = rawAssessment(for: comment, upMid: upMid, revision: revision)
+		guard let author = ThreadAuthor(comment) else { return raw }
+		let threshold = config.effectiveThreshold
+		guard raw.score < threshold, accountTotal(author) >= threshold else { return raw }
 		let reason = String(localized: "Same account repeatedly shows AI traits in this thread")
-		return CommentAIAssessment(score: t, reasons: Array(([reason] + a.reasons).prefix(4)), stage: a.stage)
+		return CommentAIAssessment(score: threshold, reasons: Array(([reason] + raw.reasons).prefix(4)), stage: raw.stage)
 	}
 
-	private func recordAuthorScore(_ score: Int, mid: Int, rpid: Int) {
-		let wasHit = accountTotal(mid: mid) >= config.effectiveThreshold
-		if authorScores[mid] == nil {
-			authorOrder.append(mid)
+	private func accountTotal(_ author: ThreadAuthor) -> Int {
+		guard let scores = authorScores[author], scores.count >= 2 else { return 0 }
+		var count = 0, highest = 0, half = 0
+		for score in scores.values where score >= 20 {
+			count += 1
+			highest = max(highest, score)
+			half += score / 2
+		}
+		return count >= 2 ? half + highest - highest / 2 : 0
+	}
+
+	private func recordAuthorScore(_ score: Int, for comment: CommentResult.CommentItem) {
+		guard let author = ThreadAuthor(comment) else { return }
+		let threshold = config.effectiveThreshold
+		let wasHit = accountTotal(author) >= threshold
+		if authorScores[author] == nil {
+			authorOrder.append(author)
 			if authorOrder.count > Self.maxCacheEntries {
 				authorScores.removeValue(forKey: authorOrder.removeFirst())
 			}
 		}
-		authorScores[mid, default: [:]][rpid] = score
-		guard !wasHit, accountTotal(mid: mid) >= config.effectiveThreshold else { return }
-		let rpids = authorScores[mid]?.keys.filter { $0 != rpid } ?? []
+		authorScores[author, default: [:]][comment.rpid] = score
+		guard wasHit != (accountTotal(author) >= threshold) else { return }
+		let rpids = authorScores[author]?.keys.filter { $0 != comment.rpid } ?? []
 		Task { @MainActor [weak self] in
 			for r in rpids { self?.publishRefinement(for: r) }
 		}
@@ -146,18 +174,12 @@ final class CommentAIFilterEngine {
 		for comment: CommentResult.CommentItem,
 		upMid: Int?,
 		revision: ReplyRevision? = nil
-	) -> CommentAIAssessment? {
-		guard isEnabled, !isAllowedAuthor(mid: comment.mid) else { return nil }
+	) -> CommentAIAssessment {
 		if let revision {
 			_ = revision.value
 			_ = scoreCacheRevision
 		} else {
 			_ = refinementVersion
-		}
-		// Author exemptions depend on the current account and detail page.
-		// Never reuse a previous account's exemption as the cached score.
-		if comment.mid == upMid || (AuthManager.shared.isLoggedIn && AuthManager.shared.dedeUserID == String(comment.mid)) {
-			return CommentAIAssessment(score: 0, reasons: [], stage: .heuristic)
 		}
 		if config.foundationModelsRefinerEnabled, let refined = refinedCache[comment.rpid] {
 			return refined
@@ -178,7 +200,7 @@ final class CommentAIFilterEngine {
 			avatarBlue: avatarBlue
 		)
 		storeHeuristic(scored, for: comment.rpid)
-		recordAuthorScore(scored.score, mid: comment.mid, rpid: comment.rpid)
+		recordAuthorScore(scored.score, for: comment)
 		return scored
 	}
 

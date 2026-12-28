@@ -367,6 +367,7 @@
 "Comments Unavailable" = "评论不可用";
 "Comments (%@)" = "评论（%@）";
 "No Comments Yet" = "暂无评论";
+"No visible comments" = "已加载的评论均被本机过滤规则隐藏。";
 "Couldn't Load Moment" = "动态加载失败";
 "This moment is unavailable." = "该动态不可用。";
 "Search following" = "搜索关注的人";
