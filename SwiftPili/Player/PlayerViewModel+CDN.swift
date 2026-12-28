@@ -50,6 +50,7 @@ extension PlayerViewModel {
 		_ rawURLs: [String],
 		resume: DemandDASHRouteResume? = nil,
 		failedHost: String? = nil,
+		forceProbe: Bool = false,
 		requestAdmission: @escaping @MainActor @Sendable () -> Bool = { true }
 	) async -> StreamURLSelection {
 		let evidence = StreamProbeEvidence()
@@ -58,6 +59,7 @@ extension PlayerViewModel {
 			evidence: evidence,
 			resume: resume,
 			failedHost: failedHost,
+			forceProbe: forceProbe,
 			requestAdmission: requestAdmission
 		)
 		let cancelled = Task.isCancelled || !requestAdmission()
@@ -69,10 +71,12 @@ extension PlayerViewModel {
 		evidence: StreamProbeEvidence,
 		resume: DemandDASHRouteResume?,
 		failedHost: String?,
+		forceProbe: Bool,
 		requestAdmission: @escaping @MainActor @Sendable () -> Bool
 	) async -> URL? {
 		guard !Task.isCancelled, requestAdmission(),
 			  let admitted = admittedVODCandidates(rawURLs, evidence: evidence) else { return nil }
+		let mustProbe = admitted.rewrittenFromPCDN || forceProbe
 		let effectiveFailedHost = CDNHostPolicy.canonicalHost(failedHost ?? resume?.failedHost)
 		if let resume, resume.startAt > DemandDASHRouteResume.minimumPosition {
 			let effectiveResume = effectiveFailedHost == resume.failedHost
@@ -85,7 +89,7 @@ extension PlayerViewModel {
 			return await pickResumeURL(
 				admitted.urls,
 				resume: effectiveResume,
-				rewrittenFromPCDN: admitted.rewrittenFromPCDN,
+				rewrittenFromPCDN: mustProbe,
 				evidence: evidence,
 				requestAdmission: requestAdmission
 			)
@@ -93,7 +97,7 @@ extension PlayerViewModel {
 		return await pickLegacyReachableURL(
 			admitted.urls,
 			failedHost: effectiveFailedHost,
-			rewrittenFromPCDN: admitted.rewrittenFromPCDN,
+			rewrittenFromPCDN: mustProbe,
 			evidence: evidence
 		)
 	}
@@ -387,10 +391,11 @@ extension PlayerViewModel {
 				}
 			}
 		}
-		var seenHosts = Set<String>()
+		var seenKeys = Set<String>()
 		candidates = candidates.filter {
 			guard let host = CDNHostPolicy.canonicalHost($0.host()) else { return false }
-			return seenHosts.insert(host).inserted
+			let key = host == CDNHostPolicy.proxyTFHost ? $0.absoluteString : host
+			return seenKeys.insert(key).inserted
 		}
 		let excludedKey = CDNHostPolicy.canonicalHost(excludedHost)
 		if let excludedKey {
@@ -438,7 +443,7 @@ extension PlayerViewModel {
 				  let admitted = Self.admittedNetworkURL(rewritten, stage: "race-extended"),
 				  let host = CDNHostPolicy.canonicalHost(admitted.host()),
 				  host != excludedKey,
-				  seenHosts.insert(host).inserted else { return nil }
+				  seenKeys.insert(host).inserted else { return nil }
 			return admitted
 		}
 		guard !extended.isEmpty else { return nil }

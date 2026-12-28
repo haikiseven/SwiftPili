@@ -21,6 +21,7 @@ struct MultiConnectionDisplay: Equatable {
 	var state: State = .off
 	var activeRequests: Int?
 	var concurrencyLimit = MultiConnectionPlanner.requestLimit()
+	var isThrottled = false
 	var activeHelperHosts: [String] = []
 	var candidateHosts = 0
 	var completedBytes: Int64 = 0
@@ -30,7 +31,9 @@ struct MultiConnectionDisplay: Equatable {
 	var completedPayloadRate: Double?
 
 	var requestCountText: String {
-		"\(activeRequests.map(String.init) ?? "—")/\(concurrencyLimit)"
+		let base = "\(activeRequests.map(String.init) ?? "—")/\(concurrencyLimit)"
+		guard isThrottled else { return base }
+		return "\(base) (\(String(localized: "Throttled")))"
 	}
 
 	struct Context {
@@ -64,6 +67,7 @@ struct MultiConnectionDisplay: Equatable {
 			activeRequests: telemetry.identity != nil ? telemetry.activeRequests
 				: telemetry.state == .notConfigured ? 0 : nil,
 			concurrencyLimit: telemetry.concurrencyLimit,
+			isThrottled: telemetry.throttled,
 			activeHelperHosts: activeHosts(telemetry),
 			candidateHosts: telemetry.candidateHosts,
 			completedBytes: telemetry.completedBytes, completedFragments: telemetry.completedFragments,

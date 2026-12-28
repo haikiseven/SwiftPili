@@ -78,7 +78,7 @@ final class DownloadManager {
 		}
 	}
 
-	private struct RankedStageCandidates: Sendable {
+	struct RankedStageCandidates: Sendable {
 		let segmentedURLs: [URL]
 		let verifiedAPIHosts: Set<String>
 		let fallbackURLStrings: [String]
@@ -908,22 +908,29 @@ final class DownloadManager {
 			func pickDownloadStreams(_ dash: PlayURLResult.DashInfo) -> (
 				dash: PlayURLResult.DashInfo,
 				video: PlayURLResult.DashInfo.DashStream,
-				audio: PlayURLResult.DashInfo.DashStream?
+				audio: PlayURLResult.DashInfo.DashStream?,
+				videoURLs: [String],
+				audioURLs: [String]?,
+				recoveredVideo: Bool,
+				recoveredAudio: Bool
 			)? {
 				guard let video = dash.video.first(where: { $0.id == requested })
 					?? dash.video.filter({ $0.id <= requested }).max(by: { $0.id < $1.id })
 					?? dash.video.max(by: { $0.id < $1.id })
 				else { return nil }
 				let audio = dash.audio?.max(by: { $0.bandwidth < $1.bandwidth })
-				return (dash: dash, video: video, audio: audio)
+				let sharedTRID = dash.sharedMCDNTRID
+				let v = CDNHostPolicy.resolveTrackURLs(video.allURLs, sharedMCDNTRID: sharedTRID)
+				let a = audio.map { CDNHostPolicy.resolveTrackURLs($0.allURLs, sharedMCDNTRID: sharedTRID) }
+				return (dash, video, audio, v.urls, a?.urls, v.recoveredFromMCDN, a?.recoveredFromMCDN ?? false)
 			}
 			guard let initialPicked = pickDownloadStreams(initialDash) else { throw DownloadError.noStream }
 			let refetched = await CDNHostPolicy.refetchIfPureMCDN(
 				initial: initialPicked,
 				score: {
 					CDNHostPolicy.pureMCDNScore(
-						videoURLs: $0.video.allURLs,
-						audioURLs: $0.audio?.allURLs
+						videoURLs: $0.videoURLs,
+						audioURLs: $0.audioURLs
 					)
 				},
 				shouldContinue: { self.isCurrent(id: id, token: token) },
@@ -945,6 +952,12 @@ final class DownloadManager {
 			let dash = refetched.result.dash
 			let video = refetched.result.video
 			let audio = refetched.result.audio
+			if refetched.result.recoveredVideo || refetched.result.recoveredAudio {
+				PlayerLog.log(
+					"[Download] MCDN trid recovery id=\(id) video=\(refetched.result.recoveredVideo) " +
+						"audio=\(refetched.result.recoveredAudio)"
+				)
+			}
 			let resolvedDurationSeconds = manifest.durationSeconds > 0
 				? manifest.durationSeconds
 				: max(0, dash.duration ?? 0)
@@ -967,9 +980,9 @@ final class DownloadManager {
 			updateOperationManifest(id: id, token: token, manifest: manifest)
 			try? DownloadStore.writeManifest(manifest, folder: stagingFolder)
 
-			let videoCandidates = try rankDownloadCandidates(video.allURLs, stage: .video)
-			let audioCandidates = try audio.map {
-				try rankDownloadCandidates($0.allURLs, stage: .audio)
+			let videoCandidates = try rankDownloadCandidates(refetched.result.videoURLs, stage: .video)
+			let audioCandidates = try refetched.result.audioURLs.map {
+				try rankDownloadCandidates($0, stage: .audio)
 			}
 			let requiredStages: [DownloadStage] = audio == nil ? [.video] : [.video, .audio]
 			let networkPolicy = DownloadNetworkPolicy.current.forTransfer(
@@ -1279,13 +1292,20 @@ final class DownloadManager {
 				phase: stage == .video ? .downloadingVideo : .downloadingAudio
 			)
 
-			let profile: SegmentedDownloadProfile
+			let baseProfile: SegmentedDownloadProfile
 			if stage == .audio {
-				profile = .concurrentAudio
+				baseProfile = .concurrentAudio
 			} else if hasAudioSibling {
-				profile = .videoWithConcurrentAudio
+				baseProfile = .videoWithConcurrentAudio
 			} else {
-				profile = .standardVideo
+				baseProfile = .standardVideo
+			}
+			let profile = baseProfile.adapted(for: candidates.segmentedURLs)
+			if profile != baseProfile {
+				PlayerLog.log(
+					"[Download] capped segmented concurrency stage=\(stage.rawValue) " +
+						"wifiBound=\(profile.wifiTotalBound) edgeBound=\(profile.wifiEdgeBound)"
+				)
 			}
 
 			let segmented = SegmentedFileDownloader()
@@ -1310,6 +1330,8 @@ final class DownloadManager {
 			let refreshURLs: @Sendable () async throws -> SegmentedRefreshedCandidates = { [weak self] in
 				func extractStageURLs(from playURL: PlayURLResult) -> [String]? {
 					guard let refreshedDash = playURL.dash else { return nil }
+					let sharedTRID = refreshedDash.sharedMCDNTRID
+					let raw: [String]
 					switch stage {
 					case .video:
 						guard let matched = refreshedDash.video.first(where: {
@@ -1317,10 +1339,14 @@ final class DownloadManager {
 						}) ?? refreshedDash.video.first(where: { $0.id == resolvedVideoID }) else {
 							return nil
 						}
-						return matched.allURLs
+						raw = matched.allURLs
 					case .audio:
-						return refreshedDash.audio?.max(by: { $0.bandwidth < $1.bandwidth })?.allURLs
+						guard let matched = refreshedDash.audio?.max(by: { $0.bandwidth < $1.bandwidth }) else {
+							return nil
+						}
+						raw = matched.allURLs
 					}
+					return CDNHostPolicy.resolveTrackURLs(raw, sharedMCDNTRID: sharedTRID).urls
 				}
 				let refreshedResult = try await Self.fetchDownloadPlayURL(
 					aid: aid, cid: cid, epId: epId, quality: requestedQuality, fnval: 4048
@@ -1910,7 +1936,7 @@ final class DownloadManager {
 		.ali, .cos, .hw, .estgoss, .estgcos, .estghw, .alib, .cosb, .hwb,
 	]
 
-	private func rankDownloadCandidates(
+	func rankDownloadCandidates(
 		_ rawURLs: [String],
 		stage: DownloadStage
 	) throws -> RankedStageCandidates {
@@ -2015,6 +2041,11 @@ final class DownloadManager {
 		appendFallback(primary)
 		for url in segmented.prefix(5) { appendFallback(url) }
 		for url in trustedPool { appendFallback(url) }
+		for url in parsedAll {
+			if let proxied = CDNHostPolicy.proxyTFURL(for: url) {
+				appendFallback(proxied)
+			}
+		}
 		// Only retain original PCDN URLs at the very tail if every non-PCDN host fails.
 		for url in parsedAll { appendFallback(url) }
 
@@ -2146,6 +2177,15 @@ final class DownloadManager {
 			return 0
 		}
 		guard !Task.isCancelled else { return 0 }
+		let chapters = VideoChapter.from(viewPoints: info.viewPoints)
+		if !chapters.isEmpty {
+			do {
+				try OfflineChapterSidecar.saveChapters(chapters, in: folder)
+				PlayerLog.log("[Download] chapters persisted aid=\(aid) cid=\(cid) count=\(chapters.count)")
+			} catch {
+				PlayerLog.log("[Download] chapters persist failed aid=\(aid) cid=\(cid) error=\(error)")
+			}
+		}
 		let items = info.subtitle?.subtitles ?? []
 		guard !items.isEmpty else { return 0 }
 

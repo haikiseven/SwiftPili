@@ -110,10 +110,13 @@ enum AudioStreamSelection {
 	}
 
 	static func rewriteStreamURL(_ rawURLs: [String], toHostOf provenURL: URL) -> URL? {
-		guard let provenHost = CDNHostPolicy.canonicalHost(provenURL.host()) else { return nil }
+		guard let provenHost = CDNHostPolicy.canonicalHost(provenURL.host()),
+			  !CDNHostPolicy.isProxyTFURL(provenURL)
+		else { return nil }
 		for raw in rawURLs {
 			guard let parsed = URL(string: raw),
 				  CDNHostPolicy.allows(parsed),
+				  CDNHostPolicy.isUPOSRewriteEligible(parsed),
 				  let rewritten = CDNHostPolicy.replacingAuthority(
 					  of: parsed,
 					  withHost: provenHost,

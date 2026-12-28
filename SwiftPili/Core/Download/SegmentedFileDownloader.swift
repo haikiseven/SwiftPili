@@ -45,6 +45,24 @@ struct SegmentedDownloadProfile: Sendable, Equatable {
 		cellularEdgeBound: 1,
 		cellularSessionsPerEdge: 1
 	)
+
+	/// proxy-tf-all-ws throttles sharply above 4 concurrent streams (16 MB/s at 4 -> ~1.4 MB/s at 8);
+	/// pure MCDN edge peers behave similarly. Cap concurrency whenever no standard UPOS mirror is present.
+	func adapted(for urls: [URL]) -> SegmentedDownloadProfile {
+		guard !urls.isEmpty,
+			  urls.allSatisfy({ CDNHostPolicy.isProxyTFURL($0) || CDNHostPolicy.isMCDNURL($0) })
+		else { return self }
+		return SegmentedDownloadProfile(
+			wifiStartLevel: min(wifiStartLevel, 2),
+			wifiTotalBound: min(wifiTotalBound, 4),
+			wifiEdgeBound: min(wifiEdgeBound, 4),
+			wifiSessionsPerEdge: min(wifiSessionsPerEdge, 2),
+			cellularStartLevel: min(cellularStartLevel, 2),
+			cellularTotalBound: min(cellularTotalBound, 2),
+			cellularEdgeBound: min(cellularEdgeBound, 2),
+			cellularSessionsPerEdge: min(cellularSessionsPerEdge, 2)
+		)
+	}
 }
 
 struct SegmentedDownloadRequest: Sendable {
@@ -1876,12 +1894,20 @@ private actor SegmentedDownloadCoordinator {
 		let now = clock()
 		var state = hosts[host] ?? HostState()
 		if case MultiConnectionTransportError.refused(let status) = error {
-			refusals += 1
 			let isEstablished = isTier1Host(host) || state.pieces > 0
+			let isRateLimit = (error as? MultiConnectionTransportError)?.isRateLimitRefusal ?? false
 			if isEstablished {
 				state.failures += 2
 				state.demotedUntil = max(state.demotedUntil, now + 60)
 				hosts[host] = state
+				guard isRateLimit else {
+					PlayerLog.log(
+						"[Download] \(label) host rejected host=\(host) status=\(status) " +
+							"— rotating host op=\(operationLabel)"
+					)
+					return
+				}
+				refusals += 1
 				if policy.auto, let decision = controller.noteRefusal(now: now) {
 					storeMemo()
 					PlayerLog.log(
@@ -1906,14 +1932,6 @@ private actor SegmentedDownloadCoordinator {
 			state.demotedUntil = max(state.demotedUntil, now + 60)
 		}
 		hosts[host] = state
-		if policy.auto, MultiConnectionTransportError.isConnectionReset(error),
-		   let decision = controller.noteTransportReset(edge: edgeKey(host), now: now) {
-			refusals += 1
-			storeMemo()
-			PlayerLog.log(
-				"[Download] \(label) reset storm host=\(host) decision=\(decision) op=\(operationLabel)"
-			)
-		}
 	}
 
 	private func penalizeStalledHost(_ host: String, now: TimeInterval) {

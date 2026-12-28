@@ -512,14 +512,32 @@ extension PlayerViewModel {
 					preference: audioPreference,
 					decodable: { runningEngine.decodesAudio($0) }
 				)
+				func resolveDASH(
+					_ dash: PlayURLResult.DashInfo,
+					_ video: PlayURLResult.DashInfo.DashStream,
+					_ audio: PlayURLResult.DashInfo.DashStream?
+				) -> (
+					dash: PlayURLResult.DashInfo,
+					video: PlayURLResult.DashInfo.DashStream,
+					audio: PlayURLResult.DashInfo.DashStream?,
+					videoURLs: [String],
+					audioURLs: [String]?,
+					recoveredVideo: Bool,
+					recoveredAudio: Bool
+				) {
+					let sharedTRID = dash.sharedMCDNTRID
+					let v = CDNHostPolicy.resolveTrackURLs(video.allURLs, sharedMCDNTRID: sharedTRID)
+					let a = audio.map { CDNHostPolicy.resolveTrackURLs($0.allURLs, sharedMCDNTRID: sharedTRID) }
+					return (dash, video, audio, v.urls, a?.urls, v.recoveredFromMCDN, a?.recoveredFromMCDN ?? false)
+				}
 				let requiresHardware = activeBackendKind == .demandPaced
 				let rejectedCodecs = session.decodeFallback.rejectedCodecKeys
 				let refetched = await CDNHostPolicy.refetchIfPureMCDN(
-					initial: (dash: initialDash, video: initialVideoStream, audio: initialAudio),
+					initial: resolveDASH(initialDash, initialVideoStream, initialAudio),
 					score: {
 						CDNHostPolicy.pureMCDNScore(
-							videoURLs: $0.video.allURLs,
-							audioURLs: $0.audio?.allURLs
+							videoURLs: $0.videoURLs,
+							audioURLs: $0.audioURLs
 						)
 					},
 					shouldContinue: { [weak self] in
@@ -544,7 +562,7 @@ extension PlayerViewModel {
 							preference: audioPreference,
 							decodable: { runningEngine.decodesAudio($0) }
 						)
-						return (dash: nextDash, video: nextVideo, audio: nextAudio)
+						return resolveDASH(nextDash, nextVideo, nextAudio)
 					}
 				)
 				if refetched.attempts > 0 {
@@ -566,6 +584,14 @@ extension PlayerViewModel {
 				let dash = refetched.result.dash
 				let videoStream = refetched.result.video
 				let bestAudio = refetched.result.audio
+				let videoCandidateURLs = refetched.result.videoURLs
+				let audioCandidateURLs = refetched.result.audioURLs
+				if refetched.result.recoveredVideo || refetched.result.recoveredAudio {
+					PlayerLog.log(
+						"[Player] MCDN trid recovery video=\(refetched.result.recoveredVideo) " +
+							"audio=\(refetched.result.recoveredAudio)"
+					)
+				}
 
 				availableCodecs = codecsOffered(in: dash.video, quality: videoStream.id)
 				stats.codec = videoStream.codecs
@@ -598,27 +624,71 @@ extension PlayerViewModel {
 						  ) else { return false }
 					return requestAdmission?() ?? true
 				}
+				let recoveredVideo = refetched.result.recoveredVideo
+				let recoveredAudio = refetched.result.recoveredAudio
+				var effectiveVideoURLs = videoCandidateURLs
+				var audioUsedRawMCNDFallback = false
+				let videoResume = runningEngine == .demandPaced ? DemandDASHRouteResume(
+					startAt: startAt, track: .video, failedHost: failedFallbackHost
+				) : nil
+				let audioResume = runningEngine == .demandPaced ? DemandDASHRouteResume(
+					startAt: startAt, track: .audio, failedHost: failedFallbackHost
+				) : nil
 				async let probedVideo = selectReachableURL(
-					videoStream.allURLs,
-					resume: runningEngine == .demandPaced ? .init(
-						startAt: startAt, track: .video, failedHost: failedFallbackHost
-					) : nil,
+					videoCandidateURLs,
+					resume: videoResume,
 					failedHost: failedFallbackHost,
+					forceProbe: recoveredVideo,
 					requestAdmission: probeAdmission
 				)
 				async let probedAudio: StreamURLSelection? = { () async -> StreamURLSelection? in
-					guard let bestAudio else { return nil }
+					guard let audioCandidateURLs else { return nil }
 					return await self.selectReachableURL(
-						bestAudio.allURLs,
-						resume: runningEngine == .demandPaced ? .init(
-							startAt: startAt, track: .audio, failedHost: failedFallbackHost
-						) : nil,
+						audioCandidateURLs,
+						resume: audioResume,
 						failedHost: failedFallbackHost,
+						forceProbe: recoveredAudio,
 						requestAdmission: probeAdmission
 					)
 				}()
-				let videoSelection = await probedVideo
-				let audioSelection = await probedAudio
+				var videoSelection = await probedVideo
+				var audioSelection = await probedAudio
+				if recoveredVideo, videoSelection.url == nil, !videoSelection.cancelled, probeAdmission() {
+					PlayerLog.log("[Player] MCDN trid-recovered video rejected — falling back to proxy-tf")
+					let fallback = await selectReachableURL(
+						videoStream.allURLs,
+						resume: videoResume,
+						failedHost: failedFallbackHost,
+						requestAdmission: probeAdmission
+					)
+					videoSelection = StreamURLSelection(
+						url: fallback.url,
+						outcomes: videoSelection.outcomes + fallback.outcomes,
+						cancelled: fallback.cancelled
+					)
+					if fallback.url != nil {
+						effectiveVideoURLs = videoStream.allURLs
+					}
+				}
+				if recoveredAudio, let bestAudio,
+				   let failedAudio = audioSelection, failedAudio.url == nil,
+				   !failedAudio.cancelled, probeAdmission() {
+					PlayerLog.log("[Player] MCDN trid-recovered audio rejected — falling back to proxy-tf")
+					let fallback = await selectReachableURL(
+						bestAudio.allURLs,
+						resume: audioResume,
+						failedHost: failedFallbackHost,
+						requestAdmission: probeAdmission
+					)
+					audioSelection = StreamURLSelection(
+						url: fallback.url,
+						outcomes: failedAudio.outcomes + fallback.outcomes,
+						cancelled: fallback.cancelled
+					)
+					if fallback.url != nil {
+						audioUsedRawMCNDFallback = true
+					}
+				}
 				let videoURL = videoSelection.url
 				var selectedAudio = bestAudio
 				var audioURL = audioSelection?.url
@@ -721,8 +791,13 @@ extension PlayerViewModel {
 				streamNominalBitrate = videoStream.bandwidth + (selectedAudio?.bandwidth ?? 0)
 				PlayerLog.log("[Player] DASH: \(videoStream.codecs) qn=\(videoStream.id) audio=\(audioURL != nil)")
 
-				multiConnectionVideoURLs = videoStream.allURLs
-				multiConnectionAudioURLs = selectedAudio?.allURLs ?? []
+				multiConnectionVideoURLs = effectiveVideoURLs
+				multiConnectionAudioURLs = selectedAudio.map { stream in
+					if audioUsedRawMCNDFallback, stream.id == bestAudio?.id {
+						return stream.allURLs
+					}
+					return CDNHostPolicy.resolveTrackURLs(stream.allURLs, sharedMCDNTRID: dash.sharedMCDNTRID).urls
+				} ?? []
 				let videoBootstrapIdentity = Self.selectedDASHBootstrapIdentity(
 					aid: aid, cid: cid, source: source, track: .video, stream: videoStream
 				)
@@ -916,7 +991,9 @@ extension PlayerViewModel {
 		requestAdmission: @escaping @MainActor @Sendable () -> Bool
 	) async -> (stream: PlayURLResult.DashInfo.DashStream, url: URL)? {
 		guard !Task.isCancelled, requestAdmission() else { return nil }
-		if let sameHost = AudioStreamSelection.rewriteStreamURL(primary.allURLs, toHostOf: videoURL),
+		let sharedTRID = dash.sharedMCDNTRID
+		let primaryURLs = CDNHostPolicy.resolveTrackURLs(primary.allURLs, sharedMCDNTRID: sharedTRID).urls
+		if let sameHost = AudioStreamSelection.rewriteStreamURL(primaryURLs, toHostOf: videoURL),
 		   await probeURL(sameHost, evidence: evidence),
 		   !Task.isCancelled, requestAdmission() {
 			PlayerLog.log(
@@ -933,7 +1010,8 @@ extension PlayerViewModel {
 		)
 		for alternate in alternates {
 			guard !Task.isCancelled, requestAdmission() else { return nil }
-			if let sameHost = AudioStreamSelection.rewriteStreamURL(alternate.allURLs, toHostOf: videoURL),
+			let altURLs = CDNHostPolicy.resolveTrackURLs(alternate.allURLs, sharedMCDNTRID: sharedTRID).urls
+			if let sameHost = AudioStreamSelection.rewriteStreamURL(altURLs, toHostOf: videoURL),
 			   await probeURL(sameHost, evidence: evidence),
 			   !Task.isCancelled, requestAdmission() {
 				PlayerLog.log(
@@ -944,7 +1022,7 @@ extension PlayerViewModel {
 			}
 			guard !Task.isCancelled, requestAdmission() else { return nil }
 			let selection = await selectReachableURL(
-				alternate.allURLs,
+				altURLs,
 				resume: runningEngine == .demandPaced ? .init(
 					startAt: startAt, track: .audio, failedHost: failedHost
 				) : nil,

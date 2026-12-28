@@ -287,7 +287,7 @@ final class SmartCDNSelector {
 		guard let key = admittedHost(host, stage: "blacklist") else { return }
 		mediaVerifiedHosts.remove(key)
 		partialRangeVerifiedHosts.remove(key)
-		guard selectionEnabled else { return }
+		guard selectionEnabled, key != CDNHostPolicy.proxyTFHost else { return }
 		blacklist[key] = Date().addingTimeInterval(blacklistDuration)
 		let diagHost = CDNHostPolicy.diagnosticHost(key)
 		let diagReason = CDNHostPolicy.diagnosticReason(reason)

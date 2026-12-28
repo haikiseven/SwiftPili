@@ -4057,6 +4057,134 @@ struct PlayerArchitectureTests {
 		#expect(staleCalls == 0)
 	}
 
+	@Test("Sibling trid recovers /v1/resource/upgcxcode/ MCDN to UPOS and skips legacy resource paths")
+	func siblingTRIDRecoversMCDNToUPOS() throws {
+		let uposSibling = "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/57/81/44388648157/44388648157-1-30116.m4s?e=abc%3D&trid=deee50f18ed343eb829a6efbf307055u&os=cosbv&upsig=179f08"
+		let edgeSibling = "https://9oi525z.edge.mountaintoys.cn:4483/upgcxcode/57/81/44388648157/44388648157-1-30080.m4s?e=abc%3D&trid=0000deee50f18ed343eb829a6efbf307055u&os=mcdn&upsig=e7ff37"
+		let mcdnTarget = "https://xy115x231x41x12xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/57/81/44388648157/44388648157-1-30106.m4s?e=abc%3D&os=mcdn&og=cos&sign=7a202c&traceid=trhQGAoxcGymgA_0_e_N&uparams=e%2Cuipk%2Ctrid%2Cos%2Cog&upsig=3205c241149921f38593043288be689d"
+		let legacyMCDN = "https://xy115x231x41x12xy.mcdn.bilivideo.cn:8082/v1/resource/44388648157-1-30106.m4s?e=abc%3D&os=mcdn&sign=7a202c&traceid=tr123&uparams=e%2Ctrid&upsig=3205c241149921f38593043288be689d"
+
+		// Both 32-char UPOS trid and 36-char 0000-prefixed edge trid normalize to the same 36-char trid.
+		let fromUPOS = try #require(CDNHostPolicy.extractMCDNTRID(from: [mcdnTarget, uposSibling]))
+		let fromEdge = try #require(CDNHostPolicy.extractMCDNTRID(from: [mcdnTarget, edgeSibling]))
+		#expect(fromUPOS == "0000deee50f18ed343eb829a6efbf307055u")
+		#expect(fromEdge == fromUPOS)
+		#expect(CDNHostPolicy.extractMCDNTRID(from: [mcdnTarget]) == nil)
+
+		// Pure MCDN track recovers directly into UPOS without triggering refetch.
+		let resolved = CDNHostPolicy.resolveTrackURLs([mcdnTarget], sharedMCDNTRID: fromUPOS, blockPCDN: true)
+		#expect(resolved.recoveredFromMCDN)
+		#expect(!CDNHostPolicy.isPureMCDN(resolved.urls))
+		#expect(CDNHostPolicy.pureMCDNScore(videoURLs: resolved.urls) == 0)
+
+		let rebuilt = try #require(URL(string: resolved.urls[0]))
+		#expect(rebuilt.scheme == "https")
+		#expect(rebuilt.host() == "upos-sz-mirrorcos.bilivideo.com")
+		#expect(rebuilt.port == nil)
+		#expect(rebuilt.path == "/upgcxcode/57/81/44388648157/44388648157-1-30106.m4s")
+		#expect(CDNHostPolicy.admitsTrustedVODHost(rebuilt))
+		#expect(CDNHostPolicy.isUPOSRewriteEligible(rebuilt))
+		let comps = try #require(URLComponents(url: rebuilt, resolvingAgainstBaseURL: false))
+		let names = Set((comps.queryItems ?? []).map(\.name))
+		#expect(!names.contains("traceid"))
+		#expect(!names.contains("sign"))
+		#expect(comps.queryItems?.first(where: { $0.name == "trid" })?.value == "0000deee50f18ed343eb829a6efbf307055u")
+		// Preserves raw percent-encoding of signed parameters such as `e` and `uparams`.
+		#expect(comps.percentEncodedQuery?.contains("e=abc%3D") == true)
+		#expect(comps.percentEncodedQuery?.contains("uparams=e%2Cuipk%2Ctrid%2Cos%2Cog") == true)
+		// Reconstructed URL can be rewritten across all UPOS vendors.
+		let aliURL = try #require(CDNService.ali.safeRewriteURL(rebuilt))
+		#expect(aliURL.host() == "upos-sz-mirrorali.bilivideo.com")
+
+		// Legacy /v1/resource/ paths without /upgcxcode/ are left untouched.
+		let legacyResolved = CDNHostPolicy.resolveTrackURLs([legacyMCDN], sharedMCDNTRID: fromUPOS, blockPCDN: true)
+		#expect(!legacyResolved.recoveredFromMCDN)
+		#expect(legacyResolved.urls == [legacyMCDN])
+
+		// Already-mixed tracks or blockPCDN=false do not touch URLs.
+		let mixed = CDNHostPolicy.resolveTrackURLs([mcdnTarget, edgeSibling], sharedMCDNTRID: fromUPOS, blockPCDN: true)
+		#expect(!mixed.recoveredFromMCDN)
+		#expect(mixed.urls == [mcdnTarget, edgeSibling])
+		let unblocked = CDNHostPolicy.resolveTrackURLs([mcdnTarget], sharedMCDNTRID: fromUPOS, blockPCDN: false)
+		#expect(!unblocked.recoveredFromMCDN)
+		#expect(unblocked.urls == [mcdnTarget])
+	}
+
+	@Test("Segmented download profile caps concurrency for proxy-tf and pure MCDN pools but preserves UPOS")
+	func segmentedProfileCapsProxyTFAndMCDNConcurrency() throws {
+		let proxyURL = try #require(URL(string: "https://proxy-tf-all-ws.bilivideo.com/?url=https%3A%2F%2Fxy1.mcdn.bilivideo.cn%3A8082%2Fv1%2Fresource%2F1.m4s"))
+		let mcdnURL = try #require(URL(string: "https://xy1.mcdn.bilivideo.cn:8082/v1/resource/1.m4s"))
+		let uposURL = try #require(URL(string: "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1.m4s"))
+
+		let cappedProxy = SegmentedDownloadProfile.standardVideo.adapted(for: [proxyURL])
+		#expect(cappedProxy.wifiStartLevel == 2)
+		#expect(cappedProxy.wifiTotalBound == 4)
+		#expect(cappedProxy.wifiEdgeBound == 4)
+		#expect(cappedProxy.wifiSessionsPerEdge == 2)
+		#expect(cappedProxy.cellularTotalBound == 2)
+
+		let cappedMCDN = SegmentedDownloadProfile.videoWithConcurrentAudio.adapted(for: [mcdnURL])
+		#expect(cappedMCDN.wifiTotalBound == 4)
+		#expect(cappedMCDN.wifiEdgeBound == 4)
+
+		let uncappedUPOS = SegmentedDownloadProfile.standardVideo.adapted(for: [uposURL])
+		#expect(uncappedUPOS == .standardVideo)
+
+		// Audio profile already below cap stays untouched.
+		let audioProxy = SegmentedDownloadProfile.concurrentAudio.adapted(for: [proxyURL])
+		#expect(audioProxy.wifiTotalBound == 4)
+		#expect(audioProxy.cellularTotalBound == 1)
+	}
+
+	@MainActor @Test("proxy-tf gateway is never authority-rewritten, blacklisted, or dropped to empty resume pool")
+	func proxyTFGatewayRewriteAndFailoverSafety() throws {
+		let mcdnA = try #require(URL(
+			string: "https://xy1.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/1/2/3/3-1-30080.m4s?os=mcdn&upsig=aaa"
+		))
+		let mcdnB = try #require(URL(
+			string: "https://xy2.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/1/2/3/3-1-30080.m4s?os=mcdn&upsig=bbb"
+		))
+		let proxyA = try #require(CDNHostPolicy.proxyTFURL(for: mcdnA))
+		let proxyB = try #require(CDNHostPolicy.proxyTFURL(for: mcdnB))
+		let uposVideo = try #require(URL(
+			string: "https://upos-sz-mirrorali.bilivideo.com/upgcxcode/1/2/3/3-1-30080.m4s?os=upos&upsig=ccc"
+		))
+		let uposAudio = "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/3/3-1-30280.m4s?os=upos&upsig=ddd"
+
+		// AudioStreamSelection must not authority-rewrite onto proxy-tf-all-ws or from /v1/resource/ MCDN.
+		#expect(AudioStreamSelection.rewriteStreamURL([uposAudio], toHostOf: proxyA) == nil)
+		#expect(AudioStreamSelection.rewriteStreamURL([mcdnA.absoluteString], toHostOf: uposVideo) == nil)
+		#expect(AudioStreamSelection.rewriteStreamURL([proxyA.absoluteString], toHostOf: uposVideo) == nil)
+		let validAudio = try #require(AudioStreamSelection.rewriteStreamURL([uposAudio], toHostOf: uposVideo))
+		#expect(validAudio.host() == "upos-sz-mirrorali.bilivideo.com")
+
+		// SmartCDNSelector evicts session evidence for proxy-tf on failure but never blacklists it.
+		let selector = SmartCDNSelector.shared
+		selector.recordMediaReachable(host: CDNHostPolicy.proxyTFHost)
+		#expect(selector.hasSessionReachabilityEvidence(for: CDNHostPolicy.proxyTFHost))
+		selector.reportPlaybackIssue(host: CDNHostPolicy.proxyTFHost, reason: "timeout")
+		#expect(!selector.hasSessionReachabilityEvidence(for: CDNHostPolicy.proxyTFHost))
+		#expect(!selector.excludesPrefetchHost(CDNHostPolicy.proxyTFHost))
+
+		// DASH resume keeps distinct proxy-tf upstream URLs even when proxy-tf was the prior failedHost.
+		let vm = PlayerViewModel.shared
+		let resume = DemandDASHRouteResume(startAt: 30, track: .video, failedHost: CDNHostPolicy.proxyTFHost)
+		let plan = vm.resumeCandidates([proxyA.absoluteString, proxyB.absoluteString], resume: resume)
+		#expect(plan.proxyTFOnlyFallback)
+		#expect(plan.preference == [proxyA, proxyB])
+		#expect(plan.compatibility == [proxyA, proxyB])
+
+		// Download ranking retains proxy-tf in fallbackURLStrings even when trid recovery puts a UPOS mirror first.
+		let tridRecovered = "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/3/3-1-30080.m4s?os=mcdn&trid=0000deee50f18ed343eb829a6efbf307055u&upsig=aaa"
+		let ranked = try DownloadManager.shared.rankDownloadCandidates(
+			[tridRecovered, mcdnA.absoluteString],
+			stage: .video
+		)
+		let proxyIndex = try #require(ranked.fallbackURLStrings.firstIndex(of: proxyA.absoluteString))
+		let rawMCDNIndex = try #require(ranked.fallbackURLStrings.firstIndex(of: mcdnA.absoluteString))
+		#expect(proxyIndex < rawMCDNIndex)
+	}
+
 	@Test("Danmaku area and speed presets map cleanly onto DanmakuRenderPreferences")
 	func danmakuAreaAndSpeedPresetsMapping() {
 		#expect(DanmakuAreaPreset.matching(0.25) == .quarter)

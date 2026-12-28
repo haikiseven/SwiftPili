@@ -12,6 +12,7 @@ struct MultiConnectionTelemetry: Sendable, Equatable {
 	var activeRequests = 0
 	var concurrencyLimit = MultiConnectionPlanner.requestLimit()
 	var level = MultiConnectionPlanner.requestLimit()
+	var throttled = false
 	var activeHelperHosts: [String] = []
 	var candidateHosts = 0
 	var completedBytes: Int64 = 0

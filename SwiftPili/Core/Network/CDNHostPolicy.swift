@@ -178,6 +178,99 @@ enum CDNHostPolicy {
 		return URL(string: "https://\(proxyTFHost)/?url=\(encoded)")
 	}
 
+	static func isProxyTFURL(_ url: URL) -> Bool {
+		decision(for: url).canonicalHost == proxyTFHost
+	}
+
+	private static let mcdnResourcePrefix = "/v1/resource/upgcxcode/"
+	private static let defaultRecoveredUPOSHost = "upos-sz-mirrorcos.bilivideo.com"
+
+	/// Extract the shared 32-char request trid from any non-MCDN URL in the same
+	/// playurl response and normalize it to the 36-char `0000`-prefixed form that
+	/// `os=mcdn` signatures expect.
+	static func extractMCDNTRID(from rawURLs: [String]) -> String? {
+		for raw in rawURLs {
+			guard let comps = URLComponents(string: raw),
+				  let value = comps.queryItems?.first(where: { $0.name == "trid" })?.value,
+				  !value.isEmpty
+			else { continue }
+			if value.hasPrefix("0000"), value.count == 36 {
+				return value
+			}
+			if value.count == 32 {
+				return "0000" + value
+			}
+		}
+		return nil
+	}
+
+	/// Reconstruct a UPOS-compatible URL from a `/v1/resource/upgcxcode/` MCDN URL
+	/// using the sibling `trid` from the same playurl response.
+	static func reconstructUPOSURL(
+		from mcdnURL: URL,
+		trid: String,
+		host: String = defaultRecoveredUPOSHost
+	) -> URL? {
+		guard isMCDNURL(mcdnURL),
+			  let targetHost = canonicalHost(host),
+			  !trid.isEmpty,
+			  var comps = URLComponents(url: mcdnURL, resolvingAgainstBaseURL: false),
+			  comps.path.hasPrefix(mcdnResourcePrefix),
+			  let encodedItems = comps.percentEncodedQueryItems,
+			  let decodedItems = comps.queryItems,
+			  decodedItems.contains(where: { $0.name == "upsig" && !($0.value ?? "").isEmpty }),
+			  let uparams = decodedItems.first(where: { $0.name == "uparams" })?.value,
+			  uparams.split(separator: ",").contains("trid")
+		else { return nil }
+
+		let normalizedTRID: String
+		if trid.hasPrefix("0000"), trid.count == 36 {
+			normalizedTRID = trid
+		} else if trid.count == 32 {
+			normalizedTRID = "0000" + trid
+		} else {
+			return nil
+		}
+
+		comps.scheme = "https"
+		comps.host = targetHost
+		comps.port = nil
+		comps.path = String(comps.path.dropFirst("/v1/resource".count))
+		var kept = encodedItems.filter {
+			$0.name != "traceid" && $0.name != "sign" && $0.name != "trid"
+		}
+		kept.append(URLQueryItem(name: "trid", value: normalizedTRID))
+		comps.percentEncodedQueryItems = kept
+		guard let rebuilt = comps.url,
+			  admitsTrustedVODHost(rebuilt),
+			  isUPOSRewriteEligible(rebuilt)
+		else { return nil }
+		return rebuilt
+	}
+
+	static func resolveTrackURLs(
+		_ rawURLs: [String],
+		sharedMCDNTRID: String?,
+		blockPCDN: Bool = CDNHostPolicy.blockPCDN
+	) -> (urls: [String], recoveredFromMCDN: Bool) {
+		guard blockPCDN,
+			  let trid = sharedMCDNTRID,
+			  isPureMCDN(rawURLs)
+		else {
+			return (rawURLs, false)
+		}
+		var seen: Set<String> = []
+		let recovered = rawURLs.compactMap { raw -> String? in
+			guard let url = URL(string: raw),
+				  let rebuilt = reconstructUPOSURL(from: url, trid: trid)?.absoluteString,
+				  seen.insert(rebuilt).inserted
+			else { return nil }
+			return rebuilt
+		}
+		guard !recovered.isEmpty else { return (rawURLs, false) }
+		return (recovered + rawURLs, true)
+	}
+
 	static let pureMCDNMaxRefetchAttempts = 2
 	static let pureMCDNRefetchDelay: Duration = .milliseconds(150)
 

@@ -5546,4 +5546,17 @@ extension PlayURLResult.DashInfo {
 		audio = try container.decodeIfPresent([DashStream].self, forKey: .audio)
 		flac = (try? container.decodeIfPresent(FlacInfo.self, forKey: .flac)) ?? nil
 	}
+
+	var sharedMCDNTRID: String? {
+		var urls: [String] = []
+		urls.reserveCapacity(video.count * 3 + (audio?.count ?? 0) * 3 + 3)
+		for stream in video { urls.append(contentsOf: stream.allURLs) }
+		if let audio {
+			for stream in audio { urls.append(contentsOf: stream.allURLs) }
+		}
+		if let flacAudio = flac?.audio {
+			urls.append(contentsOf: flacAudio.allURLs)
+		}
+		return CDNHostPolicy.extractMCDNTRID(from: urls)
+	}
 }

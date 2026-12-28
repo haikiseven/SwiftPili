@@ -74,7 +74,10 @@ extension PlayerViewModel {
 	// MARK: - CDN switch (in place)
 
 	private static func url(_ url: URL, movedToHostOf other: URL) -> URL? {
-		guard let host = other.host() else { return nil }
+		guard let host = other.host(),
+			  !CDNHostPolicy.isProxyTFURL(other),
+			  CDNHostPolicy.isUPOSRewriteEligible(url)
+		else { return nil }
 		return CDNHostPolicy.replacingAuthority(
 			of: url,
 			withHost: host,

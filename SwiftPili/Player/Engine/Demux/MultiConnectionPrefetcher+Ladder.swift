@@ -207,6 +207,9 @@ extension MultiConnectionPrefetcher {
 			availableHosts(track: work.candidate.track).map { edgeKey($0.host ?? "") }
 		})
 		let explore = urgentQueued ? nil : explorationEdge()
+		if explore != nil {
+			lastExploredPieces = hosts.values.reduce(0) { $0 + $1.pieces }
+		}
 		allocation = controller.allocate(
 			edges: edgeSamples(now: now, exploreEdge: explore), explore: explore, now: now,
 			retainingSamples: Set(tracks.flatMap { $0.helpers.compactMap(\.host) }), inFlight: inFlight,
@@ -458,11 +461,12 @@ extension MultiConnectionPrefetcher {
 	@discardableResult
 	func observeLadder(now: TimeInterval) -> [MultiConnectionConcurrencyController.Decision] {
 		guard policy.auto else { return [] }
-		let waiting = works.values.contains { !$0.committing && !$0.cancellation.isCancelled && $0.hasQueuedBytes }
-			|| (claimable && works.count < MultiConnectionPolicy.maxWorks)
+		let hasQueuedBytes = works.values.contains { !$0.committing && !$0.cancellation.isCancelled && $0.hasQueuedBytes }
+		let waiting = hasQueuedBytes || (claimable && works.count < MultiConnectionPolicy.maxWorks)
 		let observation = MultiConnectionConcurrencyController.Observation(
 			saturated: canSchedule && activeRequests >= level && waiting,
-			backlog: backlog, behind: behind || rankZeroProjectedLate(),
+			backlog: backlog || hasQueuedBytes,
+			behind: behind || rankZeroProjectedLate(),
 			capacity: admittedCapacity
 		)
 		let decisions = controller.observe(observation, now: now)

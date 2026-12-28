@@ -10,8 +10,8 @@ struct MultiConnectionConcurrencyController: Sendable {
 		var maxExtensions = 2
 		var restDuration: TimeInterval = 60
 		var restMax: TimeInterval = 300
-		var hardRest: TimeInterval = 300
-		var hardRestMax: TimeInterval = 1800
+		var hardRest: TimeInterval = 60
+		var hardRestMax: TimeInterval = 300
 		var pruneRatio = 0.25
 		var pruneDuration: TimeInterval = 60
 		var pruneMinimumEdges = 3
@@ -127,6 +127,12 @@ struct MultiConnectionConcurrencyController: Sendable {
 		return policy.levels.first { $0 > level && $0 <= limit }
 	}
 
+	func isThrottled(now: TimeInterval) -> Bool {
+		guard policy.auto else { return false }
+		let startFloor = policy.levels.last { $0 <= policy.startLevel } ?? (policy.levels.first ?? level)
+		return memo.activeCeiling(now: now) != nil && level < startFloor
+	}
+
 	// MARK: - Observations
 
 	mutating func noteCompletion(bytes: Int64, seconds: TimeInterval, now: TimeInterval) {
@@ -214,7 +220,10 @@ struct MultiConnectionConcurrencyController: Sendable {
 			return decisions
 		}
 		let from = level
-		let target = previousLevel ?? (policy.levels.last { $0 < from } ?? from)
+		let defaultTarget = previousLevel ?? (policy.levels.last { $0 < from } ?? from)
+		let startFloor = policy.levels.last { $0 <= policy.startLevel } ?? (policy.levels.first ?? from)
+		let floor = memo.activeCeiling(now: now) != nil ? (policy.levels.first ?? from) : startFloor
+		let target = max(defaultTarget, min(from, floor))
 		let count = (rests[from]?.count ?? 0) + 1
 		let restFor = min(tunables.restMax, tunables.restDuration * pow(2, Double(count - 1)))
 		rests[from] = (now + restFor, count)
@@ -251,12 +260,12 @@ struct MultiConnectionConcurrencyController: Sendable {
 		let from = level
 		let floor = policy.levels.first ?? from
 		let ceiling = policy.levels.last { $0 < from } ?? floor
-		let count = (memo.hardRest?.count ?? 0) + 1
+		let activePriorCount = (memo.hardRest?.until ?? 0) > now ? (memo.hardRest?.count ?? 0) : 0
+		let count = activePriorCount + 1
 		let restFor = min(tunables.hardRestMax, tunables.hardRest * pow(2, Double(count - 1)))
 		let limit = min(ceiling, memo.activeCeiling(now: now) ?? ceiling)
 		memo.hardRest = .init(ceiling: limit, until: now + restFor, count: count)
 		level = min(level, limit)
-		memo.level = level
 		phase = .holding
 		baseline = nil
 		restartWindow(now: now)
@@ -394,23 +403,23 @@ final class MultiConnectionLadderMemo: @unchecked Sendable {
 		}
 	}
 
-	// Each preset and the downloader learn independently. Refusals apply to the whole network.
+	// Each scope learns and cools down independently so downloads never throttle playback.
 	private struct History {
 		var levels: [MultiConnectionPolicy.LearningScope: Int] = [:]
-		var hardRest: HardRest?
+		var hardRests: [MultiConnectionPolicy.LearningScope: HardRest] = [:]
 
 		mutating func store(_ entry: Entry, scope: MultiConnectionPolicy.LearningScope, now: TimeInterval) {
 			levels[scope] = entry.level
 			guard let incoming = entry.hardRest, incoming.until > now else { return }
 			// A concurrent session may still hold an older, less restrictive snapshot.
-			if let current = hardRest, current.until > now {
-				hardRest = HardRest(
+			if let current = hardRests[scope], current.until > now {
+				hardRests[scope] = HardRest(
 					ceiling: min(current.ceiling, incoming.ceiling),
 					until: max(current.until, incoming.until),
 					count: max(current.count, incoming.count)
 				)
 			} else {
-				hardRest = incoming
+				hardRests[scope] = incoming
 			}
 		}
 	}
@@ -423,7 +432,10 @@ final class MultiConnectionLadderMemo: @unchecked Sendable {
 	func entryAndGeneration(for policy: MultiConnectionPolicy) -> (entry: Entry, generation: UInt64) {
 		lock.withLock {
 			let history = histories[policy.networkClass]
-			return (Entry(level: history?.levels[policy.learningScope], hardRest: history?.hardRest), generation)
+			return (Entry(
+				level: history?.levels[policy.learningScope],
+				hardRest: history?.hardRests[policy.learningScope]
+			), generation)
 		}
 	}
 

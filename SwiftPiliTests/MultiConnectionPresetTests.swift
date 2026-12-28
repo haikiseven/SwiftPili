@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import SwiftPili
 
@@ -80,13 +81,12 @@ struct MultiConnectionPresetTests {
 		#expect(!MultiConnectionFeatureGate.cellularEnabled(defaults: defaults))
 	}
 
-	@Test("Learned levels are independent, but a refusal limits all presets on the same network")
-	func scopedLearningAndSharedCooldown() {
+	@Test("Learned levels and refusal cooldowns are isolated per scope and reset count after expiry")
+	func scopedLearningAndIsolatedCooldown() {
 		let memo = MultiConnectionLadderMemo()
 		let standard = MultiConnectionPolicy.make(networkClass: .wifi, preset: .standard, environment: [:])
 		let gentle = MultiConnectionPolicy.make(networkClass: .wifi, preset: .gentle, environment: [:])
 		let aggressive = MultiConnectionPolicy.make(networkClass: .wifi, preset: .aggressive, environment: [:])
-		let cellular = MultiConnectionPolicy.make(networkClass: .expensive, preset: .aggressive, environment: [:])
 		let download = SegmentedFileDownloader.makePolicy(
 			profile: .standardVideo, isCellular: false, verifiedAPIHosts: []
 		)
@@ -100,22 +100,186 @@ struct MultiConnectionPresetTests {
 		#expect(controller(standard, at: 1).level == 24)
 		#expect(controller(download, at: 1).level == 12)
 		#expect(controller(aggressive, at: 1).level == 16)
-		var throttled = controller(gentle, at: 1)
-		#expect(throttled.level == 4)
-		_ = throttled.noteRefusal(now: 2)
-		memo.store(throttled.memo, for: gentle, generation: generation, now: 2)
-		// A download already in progress must not discard the newer refusal.
-		memo.store(.init(level: 8), for: download, generation: generation, now: 3)
-		#expect(controller(aggressive, at: 4).level == 3)
-		#expect(controller(standard, at: 4).level == 3)
-		#expect(controller(cellular, at: 4).level == 16)
-		#expect(controller(aggressive, at: 303).level == 16)
-		#expect(controller(standard, at: 303).level == 24)
-		#expect(controller(download, at: 303).level == 8)
+
+		// A download refusal must not poison playback scopes on the same network.
+		var throttledDownload = controller(download, at: 1)
+		let firstDecision = throttledDownload.noteRefusal(now: 2)
+		#expect(firstDecision == .hardRest(from: 12, target: 8, ceiling: 8, restFor: 60))
+		#expect(throttledDownload.memo.level == 12)
+		memo.store(throttledDownload.memo, for: download, generation: generation, now: 2)
+		#expect(controller(standard, at: 4).level == 24)
+		#expect(controller(aggressive, at: 4).level == 16)
+		#expect(controller(gentle, at: 4).level == 4)
+		#expect(controller(download, at: 4).level == 8)
+
+		// After the 60s cooldown expires, download restores its level and resets backoff count.
+		var recovered = controller(download, at: 63)
+		#expect(recovered.level == 12)
+		#expect(!recovered.isThrottled(now: 63))
+		let afterExpiryDecision = recovered.noteRefusal(now: 64)
+		#expect(afterExpiryDecision == .hardRest(from: 12, target: 8, ceiling: 8, restFor: 60))
+
 		memo.reset()
-		let stored = memo.store(throttled.memo, for: gentle, generation: generation, now: 5)
+		let stored = memo.store(throttledDownload.memo, for: download, generation: generation, now: 5)
 		#expect(!stored)
-		#expect(controller(standard, at: 5).level == 8)
+		#expect(controller(download, at: 5).level == 6)
+	}
+
+	@Test("Playback prefetcher isolates sessions from global memo and classifies 403 vs 412/429 and resets")
+	func playbackSessionIsolationAndRefusalClassification() async throws {
+		let memo = MultiConnectionLadderMemo()
+		let policy = MultiConnectionPolicy.make(
+			networkClass: .wifi,
+			preset: .standard,
+			environment: [:],
+			verifiedAPIHosts: ["upos-sz-mirrorcos.bilivideo.com"]
+		)
+		let gen = memo.entryAndGeneration(for: policy).generation
+		// Seed a poisoned global memo entry; playback must ignore it and start at preset startLevel (8).
+		memo.store(
+			.init(level: 2, hardRest: .init(ceiling: 2, until: 10_000, count: 4)),
+			for: policy,
+			generation: gen,
+			now: 0
+		)
+		let nowBox = OSAllocatedUnfairLock(initialState: TimeInterval(100))
+		let store = MediaByteRangeStore(caps: .init(totalBytes: 32 << 20, backBytesPerKey: 0))
+		let primary = URL(string: "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s")!
+		let mirror = URL(string: "https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/a.m4s")!
+		let key = try #require(MediaByteRangeStore.Key.key(for: primary, contentLength: 16 << 20))
+		let track = MultiConnectionPrefetcher.Track(
+			key: key,
+			helpers: [primary, mirror],
+			tier1Hosts: ["upos-sz-mirrorcos.bilivideo.com"],
+			fragments: [.init(range: 0..<(16 << 20), startSeconds: 0, durationSeconds: 20)],
+			cursor: 0,
+			primaryHost: primary.host
+		)
+		let prefetcher = MultiConnectionPrefetcher(
+			store: store,
+			tracks: [track],
+			ahead: 30,
+			position: 0,
+			rate: 1,
+			policy: policy,
+			memo: memo,
+			clock: { nowBox.withLock { $0 } }
+		)
+		#expect(await prefetcher.level == 8)
+
+		// Unproven mirror 403/412/429 sidelines the mirror for 1 hour without reducing concurrency.
+		await prefetcher.noteAutoFailure(
+			host: "upos-sz-mirrorhw.bilivideo.com",
+			error: MultiConnectionTransportError.refused(status: 403)
+		)
+		#expect(await prefetcher.level == 8)
+		#expect(await prefetcher.hosts["upos-sz-mirrorhw.bilivideo.com"]?.demotedUntil == 3700)
+
+		// Established host 403 rotates host without reducing concurrency.
+		await prefetcher.noteAutoFailure(
+			host: "upos-sz-mirrorcos.bilivideo.com",
+			error: MultiConnectionTransportError.refused(status: 403)
+		)
+		#expect(await prefetcher.level == 8)
+		#expect(await prefetcher.telemetry().throttled == false)
+
+		// Connection resets only demote the failing host and never reduce concurrency.
+		for _ in 0..<4 {
+			await prefetcher.noteAutoFailure(
+				host: "upos-sz-mirrorcos.bilivideo.com",
+				error: URLError(.networkConnectionLost)
+			)
+		}
+		#expect(await prefetcher.level == 8)
+
+		// Established host 429 triggers session-scoped downgrade and marks telemetry as throttled.
+		nowBox.withLock { $0 = 110 }
+		await prefetcher.noteAutoFailure(
+			host: "upos-sz-mirrorcos.bilivideo.com",
+			error: MultiConnectionTransportError.refused(status: 429)
+		)
+		#expect(await prefetcher.level == 6)
+		#expect(await prefetcher.telemetry().throttled == true)
+
+		// A fresh playback prefetcher on the same memo still starts clean at 8.
+		let nextPrefetcher = MultiConnectionPrefetcher(
+			store: store,
+			tracks: [track],
+			ahead: 30,
+			position: 0,
+			rate: 1,
+			policy: policy,
+			memo: memo,
+			clock: { nowBox.withLock { $0 } }
+		)
+		#expect(await nextPrefetcher.level == 8)
+		#expect(await nextPrefetcher.telemetry().throttled == false)
+	}
+
+	@Test("MultiConnectionTransportError distinguishes 403 from rate-limit 412/429/200-json and display formats throttled text")
+	func refusalClassificationAndThrottledDisplay() {
+		#expect(MultiConnectionTransportError.refusal(status: 403, contentType: nil) == .refused(status: 403))
+		#expect(MultiConnectionTransportError.refused(status: 403).isRateLimitRefusal == false)
+		#expect(MultiConnectionTransportError.refused(status: 412).isRateLimitRefusal == true)
+		#expect(MultiConnectionTransportError.refused(status: 429).isRateLimitRefusal == true)
+		#expect(MultiConnectionTransportError.refusal(status: 200, contentType: "application/json")?.isRateLimitRefusal == true)
+
+		let normal = MultiConnectionDisplay(
+			state: .downloading, activeRequests: 8, concurrencyLimit: 8, isThrottled: false
+		)
+		#expect(normal.requestCountText == "8/8")
+
+		let throttled = MultiConnectionDisplay(
+			state: .downloading, activeRequests: 2, concurrencyLimit: 2, isThrottled: true
+		)
+		#expect(throttled.requestCountText == "2/2 (\(String(localized: "Throttled")))")
+	}
+
+	@Test("Normal trial stepBack never lowers concurrency below preset startLevel and exploration fires once per milestone")
+	func startLevelFloorAndExplorationMilestone() async throws {
+		let policy = MultiConnectionPolicy.make(networkClass: .wifi, preset: .standard, environment: [:])
+		var controller = MultiConnectionConcurrencyController(policy: policy, now: 0)
+		#expect(controller.level == 8)
+
+		// Step up 8 -> 12, then fail trial -> must step back to 8 (never below startLevel).
+		let obs = MultiConnectionConcurrencyController.Observation(
+			saturated: true, backlog: true, behind: false, capacity: 16
+		)
+		_ = controller.observe(obs, now: 0)
+		controller.noteCompletion(bytes: 10_000_000, seconds: 0.5, now: 1)
+		let up = controller.observe(obs, now: 2.1)
+		#expect(up.contains { if case .stepUp(from: 8, target: 12, _, _) = $0 { true } else { false } })
+		#expect(controller.level == 12)
+		// Finish settling
+		_ = controller.observe(obs, now: 4.5)
+		// Trial with zero gain -> stepBack to 8
+		controller.noteCompletion(bytes: 10_000_000, seconds: 0.5, now: 5.5)
+		let back = controller.observe(obs, now: 6.6)
+		#expect(back.contains { if case .stepBack(from: 12, target: 8, _, _, _, _) = $0 { true } else { false } })
+		#expect(controller.level == 8)
+
+		// Exploration milestone only fires once per multiple-of-6 piece count.
+		let store = MediaByteRangeStore(caps: .init(totalBytes: 32 << 20, backBytesPerKey: 0))
+		let primary = URL(string: "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s")!
+		let mirrorA = URL(string: "https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/a.m4s")!
+		let key = try #require(MediaByteRangeStore.Key.key(for: primary, contentLength: 16 << 20))
+		let track = MultiConnectionPrefetcher.Track(
+			key: key,
+			helpers: [primary, mirrorA],
+			tier1Hosts: ["upos-sz-mirrorcos.bilivideo.com"],
+			fragments: [.init(range: 0..<(16 << 20), startSeconds: 0, durationSeconds: 20)],
+			cursor: 0,
+			primaryHost: primary.host
+		)
+		let prefetcher = MultiConnectionPrefetcher(
+			store: store, tracks: [track], ahead: 30, position: 0, rate: 1, policy: policy
+		)
+		await prefetcher.seedHostForTest(host: "upos-sz-mirrorcos.bilivideo.com", pieces: 6, speed: 5_000_000)
+		let firstProbe = await prefetcher.explorationEdge()
+		#expect(firstProbe == "upos-sz-mirrorhw.bilivideo.com")
+		await prefetcher.markExploredForTest(6)
+		let secondProbeSameMilestone = await prefetcher.explorationEdge()
+		#expect(secondProbeSameMilestone == nil)
 	}
 
 	@MainActor
@@ -152,5 +316,18 @@ struct MultiConnectionPresetTests {
 		try restore(legacy)
 		#expect(MultiConnectionPreset.load(defaults: defaults) == .standard)
 		#expect(defaults.bool(forKey: MultiConnectionFeatureGate.defaultsKey))
+	}
+}
+
+private extension MultiConnectionPrefetcher {
+	func seedHostForTest(host: String, pieces: Int, speed: Double) {
+		var state = hosts[host] ?? Host()
+		state.pieces = pieces
+		state.speed = speed
+		hosts[host] = state
+	}
+
+	func markExploredForTest(_ pieces: Int) {
+		lastExploredPieces = pieces
 	}
 }

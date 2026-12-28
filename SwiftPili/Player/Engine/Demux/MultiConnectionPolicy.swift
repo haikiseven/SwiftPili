@@ -252,8 +252,9 @@ extension MultiConnectionPrefetcher {
 	}
 
 	func explorationEdge() -> String? {
+		let pieces = hosts.values.reduce(0) { $0 + $1.pieces }
 		guard policy.explores, hosts.values.contains(where: { $0.speed != nil }),
-			  hosts.values.reduce(0, { $0 + $1.pieces }) % 6 == 0 else { return nil }
+			  pieces > 0, pieces % 6 == 0, lastExploredPieces != pieces else { return nil }
 		for track in tracks.indices {
 			if let untriedTier1 = availableHosts(track: track).first(where: {
 				let host = $0.host ?? ""
@@ -310,10 +311,24 @@ extension MultiConnectionPrefetcher {
 			PlayerLog.log("[Prefetch] policy-unavailable reason=\(reason) → quiet")
 			return
 		case MultiConnectionTransportError.refused(let status):
-			refusals += 1
+			let isEstablished = isTier1Host(host) || state.pieces > 0
+			let isRateLimit = (error as? MultiConnectionTransportError)?.isRateLimitRefusal ?? false
+			if !isEstablished {
+				// Unproven synthesized mirror rejected the request — sideline it without lowering concurrency.
+				state.failures += 4
+				state.demotedUntil = max(state.demotedUntil, now + 3600)
+				hosts[host] = state
+				PlayerLog.log("[Prefetch] mirror rejected host=\(host) status=\(status) — sidelined")
+				return
+			}
 			state.failures += 2
-			state.demotedUntil = now + 60
+			state.demotedUntil = max(state.demotedUntil, now + 60)
 			hosts[host] = state
+			guard isRateLimit else {
+				PlayerLog.log("[Prefetch] host rejected host=\(host) status=\(status) — rotating host")
+				return
+			}
+			refusals += 1
 			let decision = controller.noteRefusal(now: now)
 			PlayerLog.log("[Prefetch] refusal host=\(host) edge=\(edgeKey(host)) status=\(status) " +
 						  "class=\(status == 200 ? "json" : "status") → " +
@@ -322,16 +337,9 @@ extension MultiConnectionPrefetcher {
 			return
 		default:
 			state.failures += 1
-			if state.failures >= 2 { state.demotedUntil = now + 60 }
+			if state.failures >= 2 { state.demotedUntil = max(state.demotedUntil, now + 60) }
 			hosts[host] = state
 			PlayerLog.log("[Prefetch] drop host=\(host) failures=\(state.failures) reason=transport_or_range")
-			if MultiConnectionTransportError.isConnectionReset(error),
-			   let decision = controller.noteTransportReset(edge: edgeKey(host), now: now) {
-				refusals += 1
-				PlayerLog.log("[Prefetch] refusal host=\(host) edge=\(edgeKey(host)) status=0 class=resetStorm → " +
-							  hardRestText(decision))
-				storeMemo()
-			}
 		}
 	}
 

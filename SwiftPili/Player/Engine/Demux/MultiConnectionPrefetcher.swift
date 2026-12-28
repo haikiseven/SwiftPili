@@ -65,6 +65,7 @@ actor MultiConnectionPrefetcher {
 	var tickEdgeMax = 0
 	var rankZeroWaitSince: TimeInterval?
 	var tickRankZeroWaitMs = 0
+	var lastExploredPieces: Int?
 	var loggedConnections: Set<String> = []
 
 	init(
@@ -84,10 +85,15 @@ actor MultiConnectionPrefetcher {
 		self.stallPolicy = stallPolicy
 		self.memo = memo
 		self.clock = clock
+		let isPlaybackSession: Bool
+		if case .playback = resolved.learningScope { isPlaybackSession = true } else { isPlaybackSession = false }
 		let learned = memo.entryAndGeneration(for: resolved)
 		memoGeneration = learned.generation
+		// Playback sessions always start fresh from the preset's startLevel and never persist cross-video state.
+		let initialMemo: MultiConnectionLadderMemo.Entry = isPlaybackSession ? .init() : learned.entry
+		if isPlaybackSession { memoFrozen = true }
 		controller = MultiConnectionConcurrencyController(
-			policy: resolved, memo: learned.entry, now: clock()
+			policy: resolved, memo: initialMemo, now: clock()
 		)
 		self.store = store
 		self.headers = headers
@@ -222,6 +228,7 @@ actor MultiConnectionPrefetcher {
 			identity: telemetryIdentity, epoch: epoch,
 			observedAt: ProcessInfo.processInfo.systemUptime, state: state,
 			activeRequests: active, concurrencyLimit: level, level: level,
+			throttled: controller.isThrottled(now: clock()),
 			activeHelperHosts: works.values.flatMap { $0.allFlights.map(\.host) }.sorted(),
 			candidateHosts: Set(tracks.flatMap { $0.helpers.compactMap(\.host) }).count,
 			completedBytes: hosts.values.reduce(0) { $0 + $1.bytes },

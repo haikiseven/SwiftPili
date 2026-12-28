@@ -702,7 +702,7 @@ private func inspectMP4Boxes(at url: URL) throws -> MP4BoxInspection {
 	return MP4BoxInspection(moovOffset: moovOffset, mdatOffset: mdatOffset, moovBytes: moovBytes)
 }
 
-private func writeSyntheticVideoTrack(
+func writeSyntheticVideoTrack(
 	to url: URL,
 	width: Int = 320,
 	height: Int = 240,

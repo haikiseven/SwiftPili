@@ -43,6 +43,12 @@ enum MultiConnectionTransportError: Error, Equatable {
 	case policyUnavailable(reason: String)
 
 	static let refusalStatuses: Set<Int> = [403, 412, 429]
+	static let rateLimitStatuses: Set<Int> = [412, 429]
+
+	var isRateLimitRefusal: Bool {
+		guard case .refused(let status) = self else { return false }
+		return Self.rateLimitStatuses.contains(status) || (200..<300).contains(status)
+	}
 
 	static func refusal(status: Int, contentType: String?) -> Self? {
 		if refusalStatuses.contains(status) { return .refused(status: status) }
