@@ -9,6 +9,16 @@ import Observation
 final class ObservationBinder<Snapshot> {
 	private var generation: UInt64 = 0
 	private var refreshScheduled = false
+	// A visible page can keep its first frame stable during navigation. Only a
+	// reported change needs a new snapshot when the transition finishes.
+	var defersChanges = false {
+		didSet {
+			if oldValue && !defersChanges && refreshScheduled {
+				refreshScheduled = false
+				scheduleRefresh()
+			}
+		}
+	}
 	private(set) var isSuspended = false
 	private(set) var isActive = false
 	private var lastSnapshot: Snapshot?
@@ -70,6 +80,7 @@ final class ObservationBinder<Snapshot> {
 		isSuspended = false
 		generation &+= 1
 		refreshScheduled = false
+		defersChanges = false
 		lastSnapshot = nil
 		derive = nil
 		apply = nil
@@ -79,9 +90,10 @@ final class ObservationBinder<Snapshot> {
 	private func scheduleRefresh() {
 		guard isActive, !isSuspended, !refreshScheduled else { return }
 		refreshScheduled = true
+		guard !defersChanges else { return }
 		let token = generation
 		Task { @MainActor [weak self] in
-			guard let self, self.isActive, !self.isSuspended, self.generation == token else { return }
+			guard let self, self.isActive, !self.isSuspended, !self.defersChanges, self.generation == token else { return }
 			self.refreshScheduled = false
 			self.refreshNow(forceApply: false)
 		}

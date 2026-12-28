@@ -142,6 +142,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 			}
 		}
 		if source != nil {
+			binder.defersChanges = animated && transitionCoordinator != nil
 			tasks.appear { [weak self] in
 				await self?.source?.loadOnAppearance()
 			}
@@ -150,6 +151,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		defer { binder.defersChanges = false }
 		if presentedViewController == nil {
 			covered = true
 			syncObservation()
@@ -159,6 +161,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
+		binder.defersChanges = false
 		installNavigation()
 		presentErrorIfNeeded()
 	}
@@ -169,7 +172,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 		notice: ToastMessage?, error: String?, clearError: @escaping () -> Void
 	) {
 		loadViewIfNeeded()
-		self.title = title
+		if self.title != title { self.title = title }
 		if self.onSearch == nil {
 			search.searchBar.delegate = self
 			search.searchBar.text = query
@@ -268,8 +271,8 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 		if candidate !== owner { removeNavigation() }
 		owner = candidate
 		let item = candidate.navigationItem
-		item.title = title
-		item.largeTitleDisplayMode = .never
+		if item.title != title { item.title = title }
+		if item.largeTitleDisplayMode != .never { item.largeTitleDisplayMode = .never }
 		navigationSearch.install(on: candidate)
 		if item.rightBarButtonItems != [secondary, primary] { item.rightBarButtonItems = [secondary, primary] }
 	}

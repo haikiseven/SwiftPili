@@ -202,7 +202,7 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 		super.viewDidLoad()
 		if #available(iOS 26.0, *) { collectionView.topEdgeEffect.isHidden = true }
 		configureDataSource()
-		applySnapshot(reconfigureAll: false)
+		if !rows.isEmpty || placeholderCount > 0 { applySnapshot(reconfigureAll: false) }
 	}
 
 	static func shelfWidth(bounds: CGFloat, safe: UIEdgeInsets) -> CGFloat {

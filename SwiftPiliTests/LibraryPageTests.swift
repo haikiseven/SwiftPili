@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 import UIKit
 @testable import SwiftPili
@@ -31,6 +32,57 @@ func presentTestFolderForm(_ root: UIViewController) async throws -> UIWindow? {
 @MainActor
 @Suite("Library page UIKit state")
 struct LibraryPageTests {
+	@MainActor
+	@Observable
+	fileprivate final class IncomingHistory: LibraryPageSource {
+		var items: [MineLibraryCardItem] = []
+		@ObservationIgnored var reads: [Int] = []
+		var page: LibraryPage {
+			reads.append(items.count)
+			return LibraryPage(
+				sections: [.init(id: "history", title: nil, items: items)],
+				state: items.isEmpty ? .skeletons(6) : .content(.none),
+				loadingTitle: "History", query: "", onSearch: { _ in },
+				toolbar: .history(paused: false, updating: false, canClear: !items.isEmpty, toggle: {}, clear: {}),
+				notice: nil, error: nil, clearError: {}, onRetry: {}, onSelectItem: { _ in }, makeMenu: { _, _, _ in nil }
+			)
+		}
+		func loadOnAppearance() async {
+			for i in 1...2 {
+				items.append(.init(id: .string("\(i)"), title: "Item \(i)", sources: .init(widescreen: ""),
+								   duration: 180, subtitle: nil))
+				await Task.yield()
+			}
+		}
+		func refresh() async {}
+		func clearNotice(_ id: UUID) {}
+	}
+
+	@Test func animatedEntryKeepsTheFirstLayoutUntilHistoryIsVisible() async throws {
+		let scene = try await activeMessageTestScene()
+		let previous = scene.keyWindow
+		let window = UIWindow(windowScene: scene)
+		let root = UIViewController()
+		let navigation = UINavigationController(rootViewController: root)
+		window.rootViewController = navigation
+		window.makeKeyAndVisible()
+		let source = IncomingHistory()
+		let page = LibraryPageController(source: source)
+		defer { page.tearDown(); window.isHidden = true; previous?.makeKey() }
+		page.applyHostEnvironment(.init())
+		navigation.pushViewController(page, animated: true)
+		for _ in 0..<40 where source.items.count != 2 { await Task.yield() }
+		#expect(source.items.count == 2)
+		if navigation.transitionCoordinator != nil { #expect(source.reads == [0]) }
+		await waitForFolderTransition(navigation)
+		for _ in 0..<20 where source.reads.last != 2 { await Task.yield() }
+		#expect(source.reads == [0, 2])
+		let feed = try #require(page.children.first as? MineLibraryRowFeedController)
+		#expect(feed.collectionView.numberOfItems(inSection: 0) == 2)
+		navigation.popViewController(animated: false)
+		#expect(navigation.topViewController === root)
+	}
+
 	@Test func duplicateFoldersAndDelayedSubscriptionPages() async throws {
 		let model = FavoritesViewModel(resolveOwner: { 42 })
 		let folders: [FavoriteFolderResult.FavoriteFolder] = [

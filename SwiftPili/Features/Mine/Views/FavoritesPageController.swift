@@ -126,11 +126,13 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 				self.syncObservation()
 			}
 		}
+		binder.defersChanges = animated && transitionCoordinator != nil
 		tasks.appear(model.loadInitial)
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
+		binder.defersChanges = false
 		installNavigationChrome()
 		guard !closed, view.window != nil else { return }
 		visible = true
@@ -141,6 +143,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		defer { binder.defersChanges = false }
 		guard presentedViewController == nil else { return }
 		visible = false
 		covered = true

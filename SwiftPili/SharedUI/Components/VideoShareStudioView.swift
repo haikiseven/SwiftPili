@@ -224,29 +224,35 @@ class VideoShareStudioButton: UIButton {
 }
 
 final class VideoShareStudioUtility: VideoShareStudioButton {
+	private let disc = UIView()
 	private let icon = UIImageView()
 	private let caption = UILabel()
 	private var stroke: UIColor = .clear
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
+		disc.isUserInteractionEnabled = false
 		icon.contentMode = .center
-		icon.layer.cornerRadius = 24
-		icon.layer.borderWidth = 0.6
+		disc.layer.cornerRadius = 24
+		disc.layer.borderWidth = 0.6
 		icon.preferredSymbolConfiguration = .init(pointSize: 17, weight: .semibold)
 		caption.textAlignment = .center
 		caption.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 11, weight: .medium))
 		caption.adjustsFontForContentSizeCategory = true
 		caption.adjustsFontSizeToFitWidth = true
 		caption.minimumScaleFactor = 0.8
+		disc.translatesAutoresizingMaskIntoConstraints = false
 		icon.translatesAutoresizingMaskIntoConstraints = false
 		caption.translatesAutoresizingMaskIntoConstraints = false
-		addSubview(icon)
+		addSubview(disc)
+		disc.addSubview(icon)
 		addSubview(caption)
 		NSLayoutConstraint.activate([
-			icon.widthAnchor.constraint(equalToConstant: 48), icon.heightAnchor.constraint(equalToConstant: 48),
-			icon.centerXAnchor.constraint(equalTo: centerXAnchor), icon.topAnchor.constraint(equalTo: topAnchor),
-			caption.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 6),
+			disc.widthAnchor.constraint(equalToConstant: 48), disc.heightAnchor.constraint(equalToConstant: 48),
+			disc.centerXAnchor.constraint(equalTo: centerXAnchor), disc.topAnchor.constraint(equalTo: topAnchor),
+			icon.centerXAnchor.constraint(equalTo: disc.centerXAnchor),
+			icon.centerYAnchor.constraint(equalTo: disc.centerYAnchor),
+			caption.topAnchor.constraint(equalTo: disc.bottomAnchor, constant: 6),
 			caption.leadingAnchor.constraint(equalTo: leadingAnchor), caption.trailingAnchor.constraint(equalTo: trailingAnchor),
 			caption.bottomAnchor.constraint(equalTo: bottomAnchor),
 		])
@@ -256,16 +262,16 @@ final class VideoShareStudioUtility: VideoShareStudioButton {
 
 	override func layoutSubviews() {
 		super.layoutSubviews()
-		icon.layer.borderColor = stroke.cgColor
+		disc.layer.borderColor = stroke.resolvedColor(with: traitCollection).cgColor
 	}
 
 	func configure(_ title: String, symbol: String, highlighted: Bool = false) {
 		caption.text = title
 		accessibilityLabel = title
-		caption.textColor = highlighted ? .biliAccent : .secondaryLabel
-		icon.image = UIImage(systemName: symbol)
+		caption.textColor = highlighted ? .biliAccent : .label
+		icon.image = UIImage(systemName: symbol)?.withRenderingMode(.alwaysTemplate)
 		icon.tintColor = highlighted ? .biliAccent : .label
-		icon.backgroundColor = highlighted ? UIColor.biliAccent.withAlphaComponent(0.16) : .tertiarySystemFill
+		disc.backgroundColor = highlighted ? UIColor.biliAccent.withAlphaComponent(0.16) : .secondarySystemBackground
 		stroke = highlighted ? UIColor.biliAccent.withAlphaComponent(0.45) : UIColor.label.withAlphaComponent(0.07)
 		setNeedsLayout()
 	}

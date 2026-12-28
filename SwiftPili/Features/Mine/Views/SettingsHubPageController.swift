@@ -11,6 +11,8 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 	private var summary = SettingsHubSummary()
 	private var summaries: [SettingsHubPageState.Row: String] = [:]
 	private var cacheTask: Task<Void, Never>?
+	private var entering = false
+	private var summariesPending = false
 	private var observing = false
 	private var retired = false
 	private let pages = NSHashTable<SettingsStackPage>.weakObjects()
@@ -60,16 +62,25 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		guard !retired else { return }
+		entering = animated && transitionCoordinator != nil
 		if didRunInitialSummaries {
 			didRunInitialSummaries = false
 		} else {
 			refreshSummaries()
 		}
+	}
+
+	override func viewDidAppear(_ animated: Bool) {
+		super.viewDidAppear(animated)
+		guard !retired else { return }
+		entering = false
+		if summariesPending { refreshSummaries() }
 		refreshCache()
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		entering = false
 		cacheTask?.cancel()
 	}
 
@@ -94,6 +105,8 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 
 	private func refreshSummaries() {
 		guard !retired else { return }
+		summariesPending = entering
+		guard !entering else { return }
 		let previous = summaries
 		// Only re-arm observation after its one-shot callback, not on every defaults change.
 		if observing {
@@ -110,7 +123,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 				}
 			}
 		}
-		guard state.query.isEmpty, previous != summaries else { return }
+		guard !previous.isEmpty, state.query.isEmpty, previous != summaries else { return }
 		let changed = (tableView.indexPathsForVisibleRows ?? []).filter { path in
 			let row = state.sections[path.section].rows[path.row]
 			return previous[row] != summaries[row]
@@ -134,8 +147,15 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 		cacheTask = Task { [weak self] in
 			let bytes = await CacheManager.currentDiskUsage()
 			guard !Task.isCancelled, let self else { return }
-			self.summary.cacheSize = CacheManager.format(bytes)
-			self.refreshSummaries()
+			let size = CacheManager.format(bytes)
+			guard self.summary.cacheSize != size else { return }
+			self.summary.cacheSize = size
+			let row = SettingsHubPageState.Row.category(.networkStorage)
+			self.summaries[row] = self.summary.categorySummary(for: .networkStorage)
+			guard self.state.query.isEmpty, let path = self.tableView.indexPathsForVisibleRows?.first(where: {
+				self.state.sections[$0.section].rows[$0.row] == row
+			}) else { return }
+			self.tableView.reconfigureRows(at: [path])
 		}
 	}
 

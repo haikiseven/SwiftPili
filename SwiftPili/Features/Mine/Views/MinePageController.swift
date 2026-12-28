@@ -256,11 +256,11 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		super.viewWillDisappear(animated)
 		appeared = false
 		navigationVisible = false
+		if sheet.root == nil { stateBinder.suspend() }
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
-		if sheet.root == nil { stateBinder.suspend() }
 		removeEditItem()
 		cancelLoad()
 	}
@@ -352,7 +352,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 			self.refreshControl?.endRefreshing()
 			self.load = nil
 			self.lastReloadAt = self.profile != nil ? Date() : nil
-			self.render()
+			if !self.stateBinder.isSuspended { self.render() }
 		}
 	}
 

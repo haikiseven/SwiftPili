@@ -56,10 +56,13 @@ struct LibraryReadSession {
 	static func current(auth: AuthManager = .shared, accounts: AccountManager = .shared) -> Self {
 		let url = URL(string: "https://api.bilibili.com/x/")!
 		let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
+		guard cookies.contains(where: { $0.name == "SESSDATA" && !$0.value.isEmpty }) else {
+			return Self(accountID: nil, cookieID: nil, hasSession: false)
+		}
 		return Self(
 			accountID: accounts.activeMid ?? auth.dedeUserID,
 			cookieID: cookies.first { $0.name == "DedeUserID" }?.value,
-			hasSession: cookies.contains { $0.name == "SESSDATA" && !$0.value.isEmpty }
+			hasSession: true
 		)
 	}
 

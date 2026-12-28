@@ -327,7 +327,7 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 		if #available(iOS 26.0, *) { collectionView.topEdgeEffect.isHidden = true }
 		collectionView.prefetchDataSource = self
 		configureDataSource()
-		applySnapshot(reconfigureAll: false)
+		if !flatItems.isEmpty || placeholderCount > 0 { applySnapshot(reconfigureAll: false) }
 	}
 
 	override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {

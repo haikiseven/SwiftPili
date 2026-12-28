@@ -22,6 +22,44 @@ struct ObservationBinderTests {
 		}
 	}
 
+	@Test func appearanceCoalescesSeparateUpdatesAndSkipsUnchangedPages() async {
+		let model = Model()
+		let binder = ObservationBinder<Int>()
+		var reads = 0
+		var applied: [Int] = []
+		binder.start(derive: {
+			reads += 1
+			return model.tracked
+		}, apply: { value, _ in applied.append(value) })
+		binder.defersChanges = true
+		binder.defersChanges = false
+		#expect(reads == 1)
+		binder.defersChanges = true
+		model.tracked = 1
+		await settle()
+		model.tracked = 2
+		await settle()
+		#expect(reads == 1 && applied == [0])
+		binder.defersChanges = false
+		await settle()
+		#expect(reads == 2 && applied == [0, 2])
+
+		binder.defersChanges = true
+		model.tracked = 3
+		await settle()
+		binder.suspend()
+		binder.defersChanges = false
+		#expect(applied == [0, 2])
+		model.tracked = 4
+		binder.resume()
+		#expect(applied == [0, 2, 4])
+		binder.defersChanges = true
+		model.tracked = 5
+		await settle()
+		binder.stop()
+		#expect(applied == [0, 2, 4] && !binder.defersChanges)
+	}
+
 	@Test func unchangedSeekMuteDoesNotInvalidatePlayerHUD() async {
 		let player = PlayerViewModel.shared
 		let initial = player.muteAuthority

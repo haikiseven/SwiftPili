@@ -16,6 +16,46 @@ struct VideoShareStudioTests {
 		UIGraphicsImageRenderer(size: CGSize(width: 50, height: 75)).image { _ in }
 	}
 
+	@Test func utilitySymbolsAndLabelsStayLegibleAcrossAppearanceChanges() async throws {
+		let scene = try await activeMessageTestScene()
+		let previous = scene.keyWindow
+		let window = UIWindow(windowScene: scene)
+		let controller = UIViewController()
+		let studio = VideoShareStudioView()
+		studio.backgroundColor = .systemBackground
+		studio.updatePoster(image(), rendering: false)
+		controller.view = studio
+		window.rootViewController = controller
+		window.makeKeyAndVisible()
+		defer { window.isHidden = true; previous?.makeKey() }
+
+		for style: UIUserInterfaceStyle in [.dark, .light] {
+			window.overrideUserInterfaceStyle = style
+			window.layoutIfNeeded()
+			for button in [studio.shareLink, studio.savePoster, studio.copyPoster, studio.copyLink] {
+				let label = try #require(button.subviews.compactMap { $0 as? UILabel }.first)
+				#expect(label.text == button.accessibilityLabel)
+				#expect(label.textColor == UIColor.label)
+				// Sample inside the circle so the outline and caption cannot hide a missing glyph.
+				let format = UIGraphicsImageRendererFormat()
+				format.scale = 1
+				let sample = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30), format: format).image { _ in
+					let rect = button.convert(button.bounds, to: window)
+					window.drawHierarchy(in: window.bounds.offsetBy(dx: 15 - rect.midX, dy: -rect.minY - 9), afterScreenUpdates: true)
+				}
+				let pixels = try #require(sample.cgImage)
+				var gray = [UInt8](repeating: 0, count: 900)
+				try gray.withUnsafeMutableBytes { bytes in
+					let ctx = try #require(CGContext(data: bytes.baseAddress, width: 30, height: 30, bitsPerComponent: 8,
+						bytesPerRow: 30, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+					ctx.draw(pixels, in: CGRect(x: 0, y: 0, width: 30, height: 30))
+				}
+				#expect(gray.filter { $0 > 175 }.count > 25)
+				#expect(gray.filter { $0 < 100 }.count > 25)
+			}
+		}
+	}
+
 	@Test("The poster fits the available stage without cropping, including four points of vertical padding")
 	func previewSize() {
 		let preview = VideoShareStudioPreview(frame: CGRect(x: 0, y: 0, width: 250, height: 308))
