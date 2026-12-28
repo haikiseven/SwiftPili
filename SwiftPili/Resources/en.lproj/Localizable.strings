@@ -2736,3 +2736,11 @@
 "Complete security verification and send the verification result over local HTTP to %@?" = "Complete security verification and send the verification result over local HTTP to %@?";
 "Continue" = "Continue";
 "Select Text" = "Select Text";
+
+/* Chapter Navigation */
+"Previous Chapter" = "Previous Chapter";
+"Next Chapter" = "Next Chapter";
+"No Chapters" = "No Chapters";
+
+/* Multi-Connection Concurrency */
+"Throttled" = "Throttled";

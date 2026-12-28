@@ -1004,18 +1004,37 @@ final class SeekStripRuntime {
 	@ObservationIgnored private var source: PlayerBarScrub.Source?
 	@ObservationIgnored private var energy: Energy?
 	@ObservationIgnored private var scrubbing = false
-	@ObservationIgnored private var chapterCache: (key: PlayerChapterStore.ContentKey, duration: Double,
+	private enum ChapterCacheKey: Equatable {
+		case vod(PlayerChapterStore.ContentKey)
+		case offline(URL, Int, Int)
+	}
+
+	@ObservationIgnored private var chapterCache: (key: ChapterCacheKey, duration: Double,
 												   revision: UInt64, ticks: [Double])?
 
 	fileprivate func chapterTicks(for player: PlayerViewModel) -> [Double] {
-		guard player.mode.usesOnlineVODServices, let aid = player.currentAid, let cid = player.currentCid else {
+		switch player.mode {
+		case .vod:
+			guard let aid = player.currentAid, let cid = player.currentCid else { return [] }
+			return chapterTicks(aid: aid, cid: cid, duration: player.duration, store: .shared)
+		case .offline:
+			guard let asset = player.offlineAsset else { return [] }
+			let folder = asset.videoURL.deletingLastPathComponent().standardizedFileURL
+			let key = ChapterCacheKey.offline(folder, asset.aid, asset.cid)
+			let duration = player.duration
+			let revision = PlayerChapterStore.shared.revision
+			if let chapterCache, chapterCache.key == key, chapterCache.duration == duration,
+			   chapterCache.revision == revision { return chapterCache.ticks }
+			let ticks = VideoChapter.tickFractions(for: player.videoChapters, duration: duration)
+			chapterCache = (key, duration, revision, ticks)
+			return ticks
+		case .live:
 			return []
 		}
-		return chapterTicks(aid: aid, cid: cid, duration: player.duration, store: .shared)
 	}
 
 	func chapterTicks(aid: Int, cid: Int, duration: Double, store: PlayerChapterStore) -> [Double] {
-		let key = PlayerChapterStore.ContentKey(aid: aid, cid: cid)
+		let key = ChapterCacheKey.vod(PlayerChapterStore.ContentKey(aid: aid, cid: cid))
 		let revision = store.revision
 		if let chapterCache, chapterCache.key == key, chapterCache.duration == duration,
 		   chapterCache.revision == revision { return chapterCache.ticks }

@@ -277,6 +277,7 @@ struct PlayerMoreMenuActions {
 	var onOpenDanmakuSettings: (() -> Void)?
 	var onOpenSponsorBlock: (() -> Void)?
 	var onOpenDanmakuList: (() -> Void)?
+	var onOpenChapters: (() -> Void)?
 	var onHideVideo: (() -> Void)?
 	var onBlockOwner: (() -> Void)?
 	var onReport: (() -> Void)?
@@ -496,18 +497,27 @@ enum PlayerMoreUIMenuBuilder {
 			)
 
 		case .chapters:
+			let source = player.chapterSource
 			let chapters = player.videoChapters
-			let activeID = VideoChapter.activeChapter(at: player.displayTime, in: chapters)?.id
+			let active = VideoChapter.activeChapter(at: player.displayTime, in: chapters)
+			if let onOpenChapters = actions.onOpenChapters {
+				return UIAction(
+					title: String(localized: "Chapters"),
+					subtitle: active?.title ?? "\(chapters.count)",
+					image: UIImage(systemName: "list.bullet.indent")
+				) { _ in
+					guard actionAdmission(), source == player.chapterSource, !player.videoChapters.isEmpty else { return }
+					onOpenChapters()
+				}
+			}
+			let activeID = active?.id
 			let children = chapters.map { chapter in
 				UIAction(
 					title: "\(FormatUtils.duration(Int(chapter.from)))  \(chapter.title)",
 					state: chapter.id == activeID ? .on : .off
 				) { _ in
-					guard actionAdmission() else { return }
-					player.seek(to: chapter.from)
-					if !player.isPlaying {
-						player.play()
-					}
+					guard actionAdmission(), source == player.chapterSource else { return }
+					player.jumpToChapter(chapter)
 				}
 			}
 			return UIMenu(

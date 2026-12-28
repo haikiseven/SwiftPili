@@ -5,6 +5,7 @@ enum PlayerLandscapeDrawerPage {
 	case subtitles(player: PlayerViewModel, onClose: (() -> Void)? = nil)
 	case danmaku(presentation: DanmakuPresentation, onClose: (() -> Void)? = nil)
 	case playlist(player: PlayerViewModel, onClose: (() -> Void)? = nil)
+	case chapters(player: PlayerViewModel, onClose: (() -> Void)? = nil)
 	case sponsor(player: PlayerViewModel, onClose: (() -> Void)? = nil)
 	case danmakuList(player: PlayerViewModel, onClose: (() -> Void)? = nil)
 	case enhancement(player: PlayerViewModel, canEdit: () -> Bool, onClose: (() -> Void)? = nil)
@@ -12,7 +13,7 @@ enum PlayerLandscapeDrawerPage {
 				   access: ExperimentalAccessReceipt, presentationAdmission: () -> Bool, onClose: (() -> Void)? = nil)
 
 	enum Identity: Equatable {
-		case subtitles, playlist, sponsor, danmakuList, enhancement
+		case subtitles, playlist, chapters, sponsor, danmakuList, enhancement
 		case danmaku(DanmakuPresentation)
 		case equalizer(PlayerEqualizerPresentationIdentity, ExperimentalAccessReceipt)
 	}
@@ -22,6 +23,7 @@ enum PlayerLandscapeDrawerPage {
 		case .subtitles: .subtitles
 		case .danmaku(let presentation, _): .danmaku(presentation)
 		case .playlist: .playlist
+		case .chapters: .chapters
 		case .sponsor: .sponsor
 		case .danmakuList: .danmakuList
 		case .enhancement: .enhancement
@@ -31,7 +33,7 @@ enum PlayerLandscapeDrawerPage {
 
 	var player: PlayerViewModel? {
 		switch self {
-		case .subtitles(let player, _), .playlist(let player, _), .sponsor(let player, _),
+		case .subtitles(let player, _), .playlist(let player, _), .chapters(let player, _), .sponsor(let player, _),
 			 .danmakuList(let player, _), .enhancement(let player, _, _), .equalizer(let player, _, _, _, _): player
 		case .danmaku: nil
 		}
@@ -122,6 +124,8 @@ final class PlayerLandscapeDrawerController: UIViewController, UIGestureRecogniz
 							   onClose: guarded(close ?? dismiss))
 		case .playlist(_, let close):
 			playlist?.onClose = guarded(close ?? dismiss)
+		case .chapters(_, let close):
+			(root as? PlayerChapterListController)?.onClose = guarded(close ?? dismiss)
 		case .sponsor(_, let close):
 			(root as? SponsorBlockPanelController)?.onClose = guarded(close ?? dismiss)
 		case .danmakuList(_, let close):
@@ -156,6 +160,10 @@ final class PlayerLandscapeDrawerController: UIViewController, UIGestureRecogniz
 			let page = PlaylistDrawerController(player: player)
 			playlist = page
 			nav = page.makeNavigation(overlay: true)
+			cleanup = { page.detach() }
+		case .chapters(let player, _):
+			let page = PlayerChapterListController(player: player, overlay: true)
+			nav = PlayerDrawerNavigation.make(root: page, overlay: true)
 			cleanup = { page.detach() }
 		case .sponsor(let player, _):
 			let page = SponsorBlockPanelController(client: SponsorBlockPanelPlayer(vm: player), overlay: true)

@@ -62,6 +62,39 @@ struct PortraitFullscreenDetailsTests {
 		}
 	}
 
+	@Test func chapterSelectionRequiresCurrentPartAndKeepsPlaybackPaused() throws {
+		let fixture = try Fixture()
+		let player = PlayerViewModel.shared
+		player.stop()
+		defer {
+			player.stop()
+			PlayerChapterStore.shared.clear()
+		}
+		fixture.model.adoptPlayerLease(player.claimOwnerLease(owner: "portrait-chapter"))
+		player.mode = .vod
+		player.currentAid = 42
+		player.currentCid = 10
+		player.duration = 75
+		player.playbackIntent = .pausedByUser
+		let chapter = VideoChapter(id: "next", title: "Demo", from: 23, to: 50, imgURL: nil)
+		for cid in [10, 20] { PlayerChapterStore.shared.record([chapter], aid: 42, cid: cid) }
+		let page = fixture.makePage()
+		let before = player.lastSeekRequest
+		player.currentCid = 20
+		page.handle(.chapter(chapter))
+		fixture.model.currentCid = 20
+		page.handle(.chapter(chapter))
+		#expect(player.lastSeekRequest == before)
+		#expect(fixture.events.isEmpty)
+		player.currentCid = 10
+		fixture.model.currentCid = 10
+		page.handle(.chapter(chapter))
+		#expect(player.lastSeekRequest == 23)
+		#expect(player.playbackIntent == .pausedByUser)
+		#expect(!player.isPlaying)
+		#expect(fixture.events == ["close"])
+	}
+
 	@Test func inactiveRouteRejectsActionsButDoneStillClosesOnce() throws {
 		let fixture = try Fixture()
 		let page = fixture.makePage()

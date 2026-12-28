@@ -55,6 +55,7 @@ struct PlayerTopControlsInput {
 	let appSceneID: UUID?
 	let morePanels: PlayerMorePanelController
 	var onOpenDanmakuList: (() -> Void)? = nil
+	var onOpenChapters: (() -> Void)? = nil
 
 	private var activeFullscreenDrawerQueue: PlaybackQueueContext? {
 		player.isFullscreen && player.hasDrawerQueue ? player.activeDrawerQueue : nil
@@ -100,7 +101,8 @@ struct PlayerTopControlsInput {
 			onCast: supportsCasting ? { PlayerCastingController.shared.presentPicker() } : nil,
 			onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
 			onOpenEqualizerDrawer: onOpenEqualizerDrawer,
-			onDanmakuList: (hasDanmakuSupport && danmakuEnabled) ? onOpenDanmakuList : nil
+			onDanmakuList: (hasDanmakuSupport && danmakuEnabled) ? onOpenDanmakuList : nil,
+			onOpenChapters: onOpenChapters
 		)
 	}
 

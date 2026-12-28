@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 enum PlayerTransportReadout: Equatable {
-	case finite(elapsed: String, duration: String)
+	case finite(elapsed: String, duration: String, chapterTitle: String? = nil)
 	case live(networkSpeed: Double?)
 }
 
@@ -19,6 +19,7 @@ struct PlayerTransportReadoutKey: Equatable {
 	let currentURL: URL?
 	let currentAid: Int?
 	let currentCid: Int?
+	let chapterRevision: UInt64
 	let showsNetworkSpeed: Bool
 	let isBuffering: Bool
 	let isCenterBufferingOverlayPresented: Bool
@@ -47,11 +48,13 @@ struct PlayerTransportTimeRow {
 	let localeIdentifier: String
 	let accent: UIColor
 	let reduceMotion: Bool
+	var onOpenChapters: (() -> Void)? = nil
 
 	func matches(_ other: Self) -> Bool {
 		player === other.player && owner == other.owner && gestureDisplay === other.gestureDisplay
 			&& showNetworkSpeed == other.showNetworkSpeed && accessibilityEnabled == other.accessibilityEnabled
 			&& localeIdentifier == other.localeIdentifier && accent == other.accent && reduceMotion == other.reduceMotion
+			&& (onOpenChapters == nil) == (other.onOpenChapters == nil)
 	}
 
 	func trackedSample() -> (key: PlayerTransportReadoutKey, value: PlayerTransportReadout?) {
@@ -68,6 +71,7 @@ struct PlayerTransportTimeRow {
 			currentURL: player.currentURL,
 			currentAid: player.currentAid,
 			currentCid: player.currentCid,
+			chapterRevision: PlayerChapterStore.shared.revision,
 			showsNetworkSpeed: showNetworkSpeed,
 			isBuffering: player.isBuffering,
 			isCenterBufferingOverlayPresented: player.isCenterBufferingOverlayPresented,
@@ -84,9 +88,22 @@ struct PlayerTransportTimeRow {
 				: (key.isCurrentOwner ? player.displayTime : 0)
 			let elapsedText = FormatUtils.duration(max(0, PlayerHUDTime.seconds(elapsed)))
 			let duration = FormatUtils.duration(max(0, PlayerHUDTime.seconds(key.isCurrentOwner ? player.duration : 0)))
+			let chapterTitle: String?
+			if key.isCurrentOwner {
+				let chapters = player.videoChapters
+				if !chapters.isEmpty {
+					chapterTitle = VideoChapter.activeChapter(at: elapsed, in: chapters)?.title
+						?? String(localized: "Chapters")
+				} else {
+					chapterTitle = nil
+				}
+			} else {
+				chapterTitle = nil
+			}
 			return .finite(
 				elapsed: elapsedText,
-				duration: duration
+				duration: duration,
+				chapterTitle: chapterTitle
 			)
 		}
 		return .live(networkSpeed: captureLiveNetworkSpeed(for: key))
@@ -105,9 +122,24 @@ struct PlayerTransportTimeRow {
 }
 
 @MainActor
+private final class PlayerTransportChapterButton: UIButton {
+	override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+		// Extend upward so taps stay comfortable without stealing touches from the seek bar below.
+		let expanded = CGRect(
+			x: bounds.minX - 6,
+			y: bounds.minY - 14,
+			width: bounds.width + 12,
+			height: bounds.height + 16
+		)
+		return expanded.contains(point)
+	}
+}
+
+@MainActor
 final class PlayerTransportReadoutView: UIView {
 	private static let badgeHeight: CGFloat = 21
 	private let elapsed = PlayerHUDCapsule.label(.caption1, weight: .medium, digits: true)
+	private let chapterButton = PlayerTransportChapterButton(type: .system)
 	private let duration = PlayerHUDCapsule.label(.caption1, weight: .medium, digits: true, alpha: 0.68)
 	private let live = PlayerHUDCapsule.label(.subheadline, weight: .bold)
 	private let dot = UIView()
@@ -116,10 +148,14 @@ final class PlayerTransportReadoutView: UIView {
 	private lazy var badge = PlayerHUDCapsule([arrow, speed], spacing: 4, border: 0.18)
 	private var reserveHeight = false
 	private var source: PlayerTransportTimeRow?
+	private var onOpenChapters: (() -> Void)?
+	private var currentChapterTitle: String?
 	private var observationID: UInt64 = 0
 	private var memo: (key: PlayerTransportReadoutKey, value: PlayerTransportReadout)?
 
 	func bind(_ next: PlayerTransportTimeRow) {
+		onOpenChapters = next.onOpenChapters
+		chapterButton.isEnabled = next.onOpenChapters != nil
 		if let source, source.matches(next) { return }
 		isHidden = true
 		source = next
@@ -130,7 +166,10 @@ final class PlayerTransportReadoutView: UIView {
 	func unbind() {
 		observationID &+= 1
 		source = nil
+		onOpenChapters = nil
+		currentChapterTitle = nil
 		memo = nil
+		chapterButton.isHidden = true
 		speed.layer.removeAnimation(forKey: "speed")
 	}
 
@@ -167,7 +206,7 @@ final class PlayerTransportReadoutView: UIView {
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
-		isUserInteractionEnabled = false
+		isUserInteractionEnabled = true
 		dot.backgroundColor = .systemRed
 		dot.layer.cornerRadius = 4
 		live.textColor = .systemRed
@@ -179,16 +218,57 @@ final class PlayerTransportReadoutView: UIView {
 		for label in [elapsed, duration] {
 			label.adjustsFontSizeToFitWidth = true
 			label.minimumScaleFactor = 0.8
+			label.isUserInteractionEnabled = false
 		}
+		chapterButton.isHidden = true
+		chapterButton.contentHorizontalAlignment = .leading
+		chapterButton.accessibilityIdentifier = "player.transport.chapter"
+		chapterButton.accessibilityLabel = String(localized: "Chapters")
+		chapterButton.addAction(UIAction { [weak self] _ in
+			self?.onOpenChapters?()
+		}, for: .touchUpInside)
 		layer.shadowOffset = CGSize(width: 0, height: 0.5)
 		layer.shadowRadius = 1.5
 		layer.shadowOpacity = 0.45
 		layer.shadowColor = UIColor.black.cgColor
-		for item in [elapsed, duration, live, dot, badge] { addSubview(item) }
+		for item in [elapsed, chapterButton, duration, live, dot, badge] { addSubview(item) }
 	}
 
 	@available(*, unavailable)
 	required init?(coder: NSCoder) { fatalError() }
+
+	private func applyChapterTitle(_ title: String?, seeking: Bool, accent: UIColor) {
+		currentChapterTitle = title
+		guard let title, !title.isEmpty else {
+			chapterButton.isHidden = true
+			chapterButton.accessibilityValue = nil
+			return
+		}
+		var config = UIButton.Configuration.plain()
+		config.contentInsets = .zero
+		config.title = title
+		config.titleLineBreakMode = .byTruncatingTail
+		config.image = UIImage(
+			systemName: "chevron.right",
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+		)
+		config.imagePlacement = .trailing
+		config.imagePadding = 3
+		config.baseForegroundColor = seeking ? accent : UIColor.white.withAlphaComponent(0.86)
+		let font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+			for: .systemFont(ofSize: 12, weight: .medium),
+			compatibleWith: traitCollection
+		)
+		config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+			var out = incoming
+			out.font = font
+			return out
+		}
+		chapterButton.configuration = config
+		chapterButton.isHidden = false
+		chapterButton.isEnabled = onOpenChapters != nil
+		chapterButton.accessibilityValue = title
+	}
 
 	func configure(_ readout: PlayerTransportReadout, mode: PlayerMode, seeking: Bool,
 				   reserveHeight: Bool, accent: UIColor, reduceMotion: Bool = false) {
@@ -196,7 +276,7 @@ final class PlayerTransportReadoutView: UIView {
 		let previousSpeed = speed.text
 		if reduceMotion { speed.layer.removeAnimation(forKey: "speed") }
 		switch readout {
-		case let .finite(current, total):
+		case let .finite(current, total, chapterTitle):
 			layer.shadowOpacity = 0.45
 			elapsed.text = current
 			duration.text = total
@@ -207,12 +287,14 @@ final class PlayerTransportReadoutView: UIView {
 			} else {
 				elapsed.font = duration.font
 			}
+			applyChapterTitle(chapterTitle, seeking: seeking, accent: accent)
 			speed.text = nil
 			live.isHidden = true
 		case .live(let rate):
 			layer.shadowOpacity = 0.40
 			elapsed.text = nil
 			duration.text = nil
+			applyChapterTitle(nil, seeking: false, accent: accent)
 			live.isHidden = false
 			let text = rate.flatMap { PlayerBufferingPresentationPolicy.formattedNetworkSpeed($0, mode: mode) }
 			if previousSpeed != text, previousSpeed != nil, text != nil, !reduceMotion,
@@ -235,6 +317,18 @@ final class PlayerTransportReadoutView: UIView {
 		if badge.isHidden { speed.layer.removeAnimation(forKey: "speed") }
 		invalidateIntrinsicContentSize()
 		setNeedsLayout()
+	}
+
+	override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+		guard !isHidden, alpha > 0.01, !chapterButton.isHidden, chapterButton.isEnabled else { return nil }
+		let local = convert(point, to: chapterButton)
+		return chapterButton.point(inside: local, with: event) ? chapterButton : nil
+	}
+
+	override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+		guard !isHidden, alpha > 0.01, !chapterButton.isHidden, chapterButton.isEnabled else { return false }
+		let local = convert(point, to: chapterButton)
+		return chapterButton.point(inside: local, with: event)
 	}
 
 	override var intrinsicContentSize: CGSize {
@@ -260,9 +354,24 @@ final class PlayerTransportReadoutView: UIView {
 			let start = elapsed.intrinsicContentSize.width
 			let end = duration.intrinsicContentSize.width
 			let scale = min(1, available / max(1, start + end))
+			let startWidth = start * scale
 			let endWidth = end * scale
-			place(elapsed, leading: 0, width: start * scale, height: bounds.height)
+			place(elapsed, leading: 0, width: startWidth, height: bounds.height)
 			place(duration, leading: bounds.width - endWidth, width: endWidth, height: bounds.height)
+			if let title = currentChapterTitle, !title.isEmpty {
+				let gap: CGFloat = 10
+				let middleStart = startWidth + gap
+				let middleLimit = bounds.width - endWidth - middleStart - gap
+				if middleLimit >= 36 {
+					let fit = chapterButton.sizeThatFits(CGSize(width: middleLimit, height: bounds.height))
+					chapterButton.isHidden = false
+					place(chapterButton, leading: middleStart, width: min(ceil(fit.width), middleLimit), height: bounds.height)
+				} else {
+					chapterButton.isHidden = true
+				}
+			} else {
+				chapterButton.isHidden = true
+			}
 		} else {
 			let titleWidth = min(live.intrinsicContentSize.width, max(0, bounds.width - 16))
 			place(dot, leading: 0, width: 8, height: 8)

@@ -197,6 +197,7 @@ struct PlayerMoreControl {
 	var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
 	var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
 	var onDanmakuList: (() -> Void)? = nil
+	var onOpenChapters: (() -> Void)? = nil
 
 	private let experiments = ExperimentalSettingsStore.shared
 	private(set) var nativePanels: PlayerMorePanelController? = nil
@@ -214,6 +215,7 @@ struct PlayerMoreControl {
 
 	private func bindActions(to button: PlayerMoreUIKitButton) {
 		panels.anchor = button
+		button.chapterPlayer = player
 		button.buildMenuElements = { [weak button] in
 			guard let button, panels.anchor === button else { return [] }
 			let generation = player.loadGeneration
@@ -283,6 +285,12 @@ struct PlayerMoreControl {
 				}
 			},
 			onOpenDanmakuList: onDanmakuList.map { callback in
+				{
+					panels.handedOffToExternalPanel = true
+					callback()
+				}
+			},
+			onOpenChapters: onOpenChapters.map { callback in
 				{
 					panels.handedOffToExternalPanel = true
 					callback()
@@ -563,6 +571,11 @@ struct PlayerMoreControl {
 
 @MainActor
 final class PlayerMoreUIKitButton: UIButton {
+	private static let rootID = UIMenu.Identifier("player.more.root")
+	fileprivate weak var chapterPlayer: PlayerViewModel?
+	private let chapterBinder = ObservationBinder<[VideoChapter]?>()
+	private var menuSource: PlayerViewModel.ChapterSource?
+	private var menuChapters: [VideoChapter] = []
 	var buildMenuElements: (@MainActor () -> [UIMenuElement])?
 	var onMenuPresentationChanged: (@MainActor (Bool) -> Void)?
 	private(set) var isMenuPresented = false
@@ -596,6 +609,8 @@ final class PlayerMoreUIKitButton: UIButton {
 	func detachSession() {
 		menuGeneration &+= 1
 		isMenuPresented = false
+		stopChapterUpdates()
+		chapterPlayer = nil
 		revision &+= 1
 		sessionUpdate = nil
 		buildMenuElements = nil
@@ -670,15 +685,44 @@ final class PlayerMoreUIKitButton: UIButton {
 	func refreshDeferredMenuIfIdle() {
 		guard !isMenuPresented else { return }
 		menu = UIMenu(
+			identifier: Self.rootID,
 			options: [],
 			children: [
 				UIDeferredMenuElement.uncached { [weak self] completion in
 					MainActor.assumeIsolated {
-						completion(self?.buildMenuElements?() ?? [])
+						guard let self else { completion([]); return }
+						self.menuSource = self.chapterPlayer?.chapterSource
+						self.menuChapters = self.chapterPlayer?.videoChapters ?? []
+						completion(self.buildMenuElements?() ?? [])
+						self.observeVisibleChapters()
 					}
 				}
 			]
 		)
+	}
+
+	private func observeVisibleChapters() {
+		guard isMenuPresented, !chapterBinder.isActive, let source = menuSource, let player = chapterPlayer else { return }
+		chapterBinder.start(derive: { [weak player] in
+			guard let player, player.chapterSource == source else { return nil }
+			return player.videoChapters
+		}, apply: { [weak self] chapters, _ in
+			guard let self, self.isMenuPresented, let interaction = self.contextMenuInteraction else { return }
+			guard let chapters else { interaction.dismissMenu(); return }
+			guard self.menuChapters != chapters else { return }
+			// UIKit also calls this block for any open submenu. Only replace the root.
+			interaction.updateVisibleMenu { visible in
+				guard visible.identifier == Self.rootID, let items = self.buildMenuElements?() else { return visible }
+				self.menuChapters = chapters
+				return visible.replacingChildren(items)
+			}
+		})
+	}
+
+	private func stopChapterUpdates() {
+		chapterBinder.stop()
+		menuSource = nil
+		menuChapters = []
 	}
 
 	override func contextMenuInteraction(
@@ -690,6 +734,15 @@ final class PlayerMoreUIKitButton: UIButton {
 		menuGeneration &+= 1
 		isMenuPresented = true
 		onMenuPresentationChanged?(true)
+		// A menu can already accept actions before the presentation animator completes.
+		observeVisibleChapters()
+		let generation = menuGeneration
+		animator?.addCompletion { [weak self] in
+			MainActor.assumeIsolated {
+				guard let self, self.menuGeneration == generation else { return }
+				self.chapterBinder.invalidate(forceApply: true)
+			}
+		}
 	}
 
 	override func contextMenuInteraction(
@@ -698,6 +751,7 @@ final class PlayerMoreUIKitButton: UIButton {
 		animator: (any UIContextMenuInteractionAnimating)?
 	) {
 		super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+		stopChapterUpdates()
 		let generation = menuGeneration
 		let finish: @Sendable () -> Void = { [weak self] in
 			MainActor.assumeIsolated {

@@ -27,6 +27,9 @@ struct BangumiDetailColumnState: @MainActor Equatable {
 
 	let presentation: DetailStagePresentation?
 	var header: Header?
+	var chapters: [VideoChapter] = []
+	var chapterAid: Int?
+	var chapterCid: Int?
 	var seasons: [UIKitPillBar<Int>.Entry] = []
 	var selector: UIKitVideoDockedEpisodeBarCell.Model?
 	var canDownload = false
@@ -56,6 +59,13 @@ struct BangumiDetailColumnState: @MainActor Equatable {
 			shareURL: model.shareURL ?? BangumiViewModel.shareURL(seasonId: seasonID, selectedEpisodeId: model.selectedEpisodeId),
 			heroComments: presentation == .hero && !model.commentsClosed ? FormatUtils.viewCount(model.commentTotal) : nil
 		)
+		if let episode = model.selectedEpisode,
+		   let aid = episode.aid, aid > 0,
+		   let cid = episode.cid, cid > 0 {
+			chapterAid = aid
+			chapterCid = cid
+			chapters = PlayerChapterStore.shared.chapters(aid: aid, cid: cid)
+		}
 		if let briefs = season.seasons, briefs.count > 1 {
 			seasons = briefs.map { brief in
 				let title = brief.seasonTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -106,6 +116,7 @@ struct BangumiDetailColumn {
 		let onFollow: () -> Void
 		let onStatus: (BangumiFollowStatus) -> Void
 		let onUnfollow: () -> Void
+		var onSelectChapter: ((VideoChapter) -> Void)? = nil
 	}
 
 	let state: BangumiDetailColumnState
@@ -339,6 +350,7 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate, UIContextMenu
 	private let topScrimLayer = CAGradientLayer()
 	private let header = BangumiDetailColumnHeader()
 	private let actionBar = BangumiActionBarView()
+	private let chaptersRail = VideoChaptersRailView()
 	private let seasonTitle = UILabel()
 	private let seasons = PillBarView<Int>()
 	private let episodes = BangumiEpisodePageRow()
@@ -370,7 +382,7 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate, UIContextMenu
 		scroll.contentInsetAdjustmentBehavior = .never
 		scroll.delegate = self
 		scrollClipView.addSubview(scroll)
-		for row in [header, actionBar, seasonTitle, seasons, episodes, spinner, feedback, synopsisTitle, summary, toggle, comments] as [UIView] {
+		for row in [header, actionBar, chaptersRail, seasonTitle, seasons, episodes, spinner, feedback, synopsisTitle, summary, toggle, comments] as [UIView] {
 			scroll.addSubview(row)
 		}
 		topScrimLayer.startPoint = CGPoint(x: 0.5, y: 0)
@@ -461,6 +473,25 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate, UIContextMenu
 			actionBar.reset()
 		}
 		actionBar.isHidden = !showsUnifiedBar || !actionBar.hasVisibleButtons
+		chaptersRail.isHidden = state.chapters.isEmpty
+		if !state.chapters.isEmpty {
+			let aid = state.chapterAid
+			let cid = state.chapterCid
+			chaptersRail.configure(
+				chapters: state.chapters,
+				horizontalInset: metrics.inset,
+				accent: .biliAccent,
+				isPlaybackOwner: {
+					let player = PlayerViewModel.shared
+					return player.mode == .vod && player.currentAid == aid && player.currentCid == cid
+				},
+				onSelect: { [weak self] chapter in
+					self?.actions?.onSelectChapter?(chapter)
+				}
+			)
+		} else {
+			chaptersRail.reset()
+		}
 		seasonTitle.isHidden = state.seasons.isEmpty
 		seasons.isHidden = state.seasons.isEmpty
 		if !state.seasons.isEmpty {
@@ -594,6 +625,12 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate, UIContextMenu
 		if !actionBar.isHidden {
 			place(actionBar, height: actionBar.sizeThatFits(size).height, spacing: 12)
 		}
+		if !state.chapters.isEmpty {
+			let railHeight = measure(chaptersRail) {
+				chaptersRail.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
+			}.height
+			place(chaptersRail, height: railHeight, spacing: 14, fullWidth: true)
+		}
 		if !state.seasons.isEmpty {
 			place(seasonTitle, height: fitting(seasonTitle))
 			place(seasons, height: seasons.intrinsicBarHeight(for: .filterChip, verticalInset: 2), spacing: 6, fullWidth: true)
@@ -690,6 +727,8 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate, UIContextMenu
 		header.configure(nil, hero: false, cinematic: false, reduced: false)
 		actionBar.reset()
 		actionBar.isHidden = true
+		chaptersRail.reset()
+		chaptersRail.isHidden = true
 		episodes.reset()
 		comments.reset()
 		spinner.stopAnimating()

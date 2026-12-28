@@ -2968,6 +2968,11 @@ struct VideoDetailView {
 			))
 		}
 
+		let chapters = PlayerChapterStore.shared.chapters(aid: info.aid, cid: cid)
+		if !chapters.isEmpty {
+			rows.append(.chapters(chapters, horizontalInset: horizontalInset))
+		}
+
 		if presentation == nil, !viewModel.commentsClosed {
 			let rawComments: [CommentResult.CommentItem] = if !viewModel.hotCommentPreviews.isEmpty {
 				viewModel.hotCommentPreviews
@@ -3129,6 +3134,14 @@ struct VideoDetailView {
 					guard case .episode(let episode) = selection else { return }
 					switchToSeasonEpisodeInline(episode, season: season, fallbackOwnerName: info.owner.name)
 				}
+			},
+			onSelectChapter: { chapter in
+				guard isActiveVideoRoute,
+					  let info = snapshot.payload.info,
+					  player.currentOwnerLease == viewModel.playerLease,
+					  player.currentAid == info.aid,
+					  player.currentCid == snapshot.payload.cid else { return }
+				player.jumpToChapter(chapter)
 			},
 			onOpenComments: openComments,
 			onRetry: retryDetail

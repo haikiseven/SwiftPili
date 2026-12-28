@@ -364,6 +364,11 @@ final class PlayerStageHUDView: UIView {
 			guard let delta = (info["delta"] as? NSNumber)?.doubleValue, delta.isFinite,
 				  let target = (info["target"] as? NSNumber)?.doubleValue, target.isFinite else { return }
 			showKeyboard(command: .seek(delta: delta, target: target, duration: duration), volume: nil)
+		case "chapter":
+			guard let title = info["title"] as? String, !title.isEmpty,
+				  let time = (info["time"] as? NSNumber)?.doubleValue, time.isFinite else { return }
+			let isNext = (info["isNext"] as? NSNumber)?.boolValue ?? true
+			showKeyboard(command: .chapter(title: title, time: time, isNext: isNext), volume: nil)
 		default: break
 		}
 	}

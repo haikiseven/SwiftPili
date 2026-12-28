@@ -140,6 +140,61 @@ enum DownloadStore {
 	static func danmakuMetadataURL(in folder: URL) -> URL {
 		danmakuDirectory(in: folder).appendingPathComponent("metadata.pb")
 	}
+
+	static func chaptersURL(in folder: URL) -> URL {
+		folder.appendingPathComponent("chapters.json")
+	}
+}
+
+struct OfflineChapterEntry: Codable, Equatable, Hashable, Sendable {
+	let title: String
+	let from: Double
+	// swiftlint:disable:next identifier_name
+	let to: Double
+	let imgURL: String?
+}
+
+struct OfflineChapterManifest: Codable, Equatable, Sendable {
+	static let currentVersion = 1
+
+	let version: Int
+	let chapters: [OfflineChapterEntry]
+
+	init(version: Int = Self.currentVersion, chapters: [OfflineChapterEntry]) {
+		self.version = version
+		self.chapters = chapters
+	}
+}
+
+enum OfflineChapterSidecar {
+	static func saveChapters(_ chapters: [VideoChapter], in folder: URL) throws {
+		guard !chapters.isEmpty else { return }
+		let entries = chapters.map {
+			OfflineChapterEntry(title: $0.title, from: $0.from, to: $0.to, imgURL: $0.imgURL)
+		}
+		let manifest = OfflineChapterManifest(chapters: entries)
+		let encoder = JSONEncoder()
+		encoder.outputFormatting = [.sortedKeys]
+		let data = try encoder.encode(manifest)
+		try data.write(to: DownloadStore.chaptersURL(in: folder), options: .atomic)
+	}
+
+	static func loadChapters(in folder: URL) -> [VideoChapter] {
+		let url = DownloadStore.chaptersURL(in: folder)
+		guard let data = try? Data(contentsOf: url) else { return [] }
+		let entries: [OfflineChapterEntry]
+		if let manifest = try? JSONDecoder().decode(OfflineChapterManifest.self, from: data) {
+			entries = manifest.chapters
+		} else if let plain = try? JSONDecoder().decode([OfflineChapterEntry].self, from: data) {
+			entries = plain
+		} else {
+			return []
+		}
+		let points = entries.map {
+			PlayerV2Info.ViewPoint(from: $0.from, to: $0.to, imgURL: $0.imgURL, content: $0.title)
+		}
+		return VideoChapter.from(viewPoints: points)
+	}
 }
 
 struct OfflineSubtitleTrackEntry: Codable, Equatable, Hashable, Sendable {

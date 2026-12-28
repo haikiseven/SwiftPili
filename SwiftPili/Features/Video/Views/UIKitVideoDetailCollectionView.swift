@@ -62,6 +62,7 @@ enum UIKitVideoDetailHeaderRow: Equatable {
 		tags: [TagSignature],
 		horizontalInset: CGFloat
 	)
+	case chapters([VideoChapter], horizontalInset: CGFloat)
 	case partsBar(VideoEpisodeCardCell.Model)
 	case seasonBar(VideoEpisodeCardCell.Model)
 	case hotComments(UIKitVideoHotCommentsCardCell.Model)
@@ -169,6 +170,10 @@ final class VideoDetailCollectionViewController: UIViewController,
 		collectionView.register(
 			UIKitVideoDescriptionCell.self,
 			forCellWithReuseIdentifier: UIKitVideoDescriptionCell.reuseIdentifier
+		)
+		collectionView.register(
+			UIKitVideoChaptersCell.self,
+			forCellWithReuseIdentifier: UIKitVideoChaptersCell.reuseIdentifier
 		)
 		collectionView.register(
 			VideoEpisodeCardCell.self,
@@ -608,7 +613,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 	// MARK: - Animated Section 0 Diffing
 
 	private enum HeaderRowKind: Equatable {
-		case unavailable, skeleton, titleStats, creatorActions, offlineActions, jointCreators, description, partsBar, seasonBar, hotComments
+		case unavailable, skeleton, titleStats, creatorActions, offlineActions, jointCreators, description, chapters, partsBar, seasonBar, hotComments
 
 		init(_ row: UIKitVideoDetailHeaderRow) {
 			switch row {
@@ -619,6 +624,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 			case .offlineActions: self = .offlineActions
 			case .jointCreators: self = .jointCreators
 			case .description: self = .description
+			case .chapters: self = .chapters
 			case .partsBar: self = .partsBar
 			case .seasonBar: self = .seasonBar
 			case .hotComments: self = .hotComments
@@ -663,6 +669,8 @@ final class VideoDetailCollectionViewController: UIViewController,
 				|| a.previews.count != b.previews.count
 				|| (a.previews.isEmpty && (a.total > 0) != (b.total > 0))
 				|| abs(a.horizontalInset - b.horizontalInset) > 0.5
+		case (.chapters(let a, let aInset), .chapters(let b, let bInset)):
+			return a.isEmpty != b.isEmpty || abs(aInset - bInset) > 0.5
 		case (.partsBar(let a), .partsBar(let b)), (.seasonBar(let a), .seasonBar(let b)):
 			return abs(a.horizontalInset - b.horizontalInset) > 0.5
 		default:
@@ -917,6 +925,28 @@ final class VideoDetailCollectionViewController: UIViewController,
 				onSelectMusic: { [weak self] dest in self?.actions?.onSelectMusic(dest) },
 				onSelectTag: { [weak self] tag in self?.actions?.onSelectTag(tag) },
 				allowsTagInteraction: headerPayload.offline == nil
+			)
+		case (let c as UIKitVideoChaptersCell, .chapters(let chapters, let inset)):
+			let isOffline = headerPayload.offline != nil
+			let aid = headerPayload.info?.aid
+			let cid = headerPayload.cid
+			c.configure(
+				chapters: chapters,
+				horizontalInset: inset,
+				isPlaybackOwner: {
+					let player = PlayerViewModel.shared
+					if isOffline {
+						return player.mode == .offline && player.currentCid == cid
+					}
+					return player.mode == .vod && player.currentAid == aid && player.currentCid == cid
+				},
+				onSelect: { [weak self] chapter in
+					if let offline = self?.headerPayload.offline {
+						offline.onSelectChapter?(chapter)
+					} else {
+						self?.actions?.onSelectChapter?(chapter)
+					}
+				}
 			)
 		case (let c as VideoEpisodeCardCell, .partsBar(let model)):
 			c.configure(model: model) { [weak self] in
@@ -1214,6 +1244,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 		case .creatorActions, .offlineActions: UIKitVideoCreatorActionsCell.reuseIdentifier
 		case .jointCreators: UIKitVideoJointCreatorsCell.reuseIdentifier
 		case .description: UIKitVideoDescriptionCell.reuseIdentifier
+		case .chapters: UIKitVideoChaptersCell.reuseIdentifier
 		case .partsBar, .seasonBar: VideoEpisodeCardCell.reuseIdentifier
 		case .hotComments: UIKitVideoHotCommentsCardCell.reuseIdentifier
 		}

@@ -64,6 +64,19 @@ final class OfflinePlayerPageActions {
 			otherDownloads: otherDownloads,
 			onSelectOtherDownload: onSelectOtherDownload
 		)
+		let folder = asset.videoURL.deletingLastPathComponent()
+		let offlineChapters = PlayerChapterStore.shared.offlineChapters(for: folder)
+		if !offlineChapters.isEmpty {
+			data.chapters = offlineChapters
+		} else if asset.aid > 0, asset.cid > 0 {
+			data.chapters = PlayerChapterStore.shared.chapters(aid: asset.aid, cid: asset.cid)
+		}
+		if !data.chapters.isEmpty {
+			data.onSelectChapter = { chapter in
+				guard isCurrent() else { return }
+				player.jumpToChapter(chapter)
+			}
+		}
 		if let ownerMid, !item.resolvedIsBangumi {
 			let ownerName = item.ownerName
 			let ownerAvatar = item.ownerAvatarURL ?? ""

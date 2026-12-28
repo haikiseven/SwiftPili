@@ -113,6 +113,7 @@ private struct PortraitChromeInputs {
 	let effectiveLoadingDisplayMode: PlayerLoadingDisplayMode
 	let sheets: PortraitChromeSheetCoordinator
 	var onOpenDanmakuList: (() -> Void)? = nil
+	var onOpenChapters: (() -> Void)? = nil
 
 	private var context: PlayerPortraitFullscreenContext? {
 		PlayerPortraitChromePolicy.matchedContext(
@@ -309,6 +310,23 @@ private struct PortraitChromeInputs {
 				sheets.present(.playlist)
 			}))
 		}
+		let chapters = player.videoChapters
+		if !chapters.isEmpty, let onOpenChapters {
+			let source = player.chapterSource
+			let count = "\(chapters.count)"
+			trailing.append(.init(
+				id: "player.portrait.chapters",
+				label: String(localized: "Chapters"),
+				symbol: "list.bullet.indent",
+				title: count,
+				value: count,
+				style: .portraitQueue,
+				action: .tap {
+					guard admit(), source == player.chapterSource, !player.videoChapters.isEmpty else { return }
+					onOpenChapters()
+				}
+			))
+		}
 		return ([back], trailing)
 	}
 
@@ -354,7 +372,10 @@ private struct PortraitChromeInputs {
 			} : nil,
 			onDanmakuList: (hasDanmakuSupport && danmakuEnabled) ? onOpenDanmakuList.map { open in
 				{ if admit() { open() } }
-			} : nil
+			} : nil,
+			onOpenChapters: onOpenChapters.map { open in
+				{ if admit() { open() } }
+			}
 		)
 	}
 
@@ -825,6 +846,7 @@ final class PlayerPortraitChromeController: UIViewController, UIAdaptivePresenta
 		@Binding var isDraggingHairlineBar: Bool
 		var onOpenComments: (() -> Void)? = nil
 		var onOpenDanmakuList: (() -> Void)? = nil
+		var onOpenChapters: (() -> Void)? = nil
 	}
 
 	private lazy var nativeSheets = PortraitChromeSheetCoordinator()
@@ -867,7 +889,8 @@ final class PlayerPortraitChromeController: UIViewController, UIAdaptivePresenta
 			speedCapsulePersistenceRaw: PlayerPlaybackPreferences.speedCapsulePersistence.rawValue,
 			motion: display.motion, appSceneID: display.sceneID, accent: display.accent, danmakuEnabled: danmakuEnabled,
 			effectiveLoadingDisplayMode: PlayerPlaybackPreferences.loadingDisplayMode, sheets: nativeSheets,
-			onOpenDanmakuList: configuration.onOpenDanmakuList)
+			onOpenDanmakuList: configuration.onOpenDanmakuList,
+			onOpenChapters: configuration.onOpenChapters)
 		let animated = !display.motion.reducesGeometry
 		let enabled = PlayerPlaybackPreferences.aiVideoSummaryEnabled && display.enabled
 		let displayMode = defaults.string(forKey: key).flatMap(VideoEpisodeDrawerDisplayMode.init(rawValue:)) ?? .list

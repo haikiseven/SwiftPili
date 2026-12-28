@@ -68,9 +68,8 @@ enum VideoAPI {
 			),
 			type: PlayerV2Info.self
 		)
-		let chapters = VideoChapter.from(viewPoints: info.viewPoints)
-		Task { @MainActor in
-			PlayerChapterStore.shared.record(chapters, aid: aid, cid: cid)
+		if let chapters = VideoChapter.update(from: info) {
+			await PlayerChapterStore.shared.record(chapters, aid: aid, cid: cid)
 		}
 		return info
 	}

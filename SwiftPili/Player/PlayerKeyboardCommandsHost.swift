@@ -4,6 +4,7 @@ enum PlayerKeyboardHUD {
 	case seek(delta: TimeInterval, target: TimeInterval)
 	case volume(Double)
 	case mute(Bool)
+	case chapter(title: String, time: TimeInterval, isNext: Bool)
 
 	@MainActor func post() {
 		let payload: [AnyHashable: Any]
@@ -14,6 +15,8 @@ enum PlayerKeyboardHUD {
 			payload = ["kind": "volume", "value": value]
 		case let .mute(muted):
 			payload = ["kind": "mute", "isMuted": muted]
+		case let .chapter(title, time, isNext):
+			payload = ["kind": "chapter", "title": title, "time": time, "isNext": isNext]
 		}
 		NotificationCenter.default.post(name: PlayerKeyboardShortcutPolicy.keyboardHUDNotification,
 										object: nil, userInfo: payload)
@@ -376,6 +379,8 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 		#selector(handleToggleMute),
 		#selector(handlePreviousItem),
 		#selector(handleNextItem),
+		#selector(handlePreviousChapter),
+		#selector(handleNextChapter),
 		#selector(handleDecreaseSpeed),
 		#selector(handleIncreaseSpeed),
 	]
@@ -612,6 +617,10 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 			return player.onPreviousEpisode != nil || player.playbackQueue?.hasPrevious == true
 		case #selector(handleNextItem):
 			return player.onNextEpisode != nil || player.playbackQueue?.hasNext == true
+		case #selector(handlePreviousChapter):
+			return player.adjacentChapter(.previous) != nil
+		case #selector(handleNextChapter):
+			return player.adjacentChapter(.next) != nil
 		case #selector(handleDecreaseSpeed), #selector(handleIncreaseSpeed):
 			return player.mode.supportsPlaybackRate
 		case #selector(handleEscape):
@@ -987,6 +996,18 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 				action: #selector(handleNextItem)
 			),
 			makeCommand(
+				title: String(localized: "Previous Chapter"),
+				input: "[",
+				modifierFlags: .alternate,
+				action: #selector(handlePreviousChapter)
+			),
+			makeCommand(
+				title: String(localized: "Next Chapter"),
+				input: "]",
+				modifierFlags: .alternate,
+				action: #selector(handleNextChapter)
+			),
+			makeCommand(
 				title: String(localized: "Decrease Speed"),
 				input: "<",
 				action: #selector(handleDecreaseSpeed)
@@ -1120,6 +1141,25 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 		if !player.playNextInQueue() {
 			player.onNextEpisode?()
 		}
+	}
+
+	@objc private func handlePreviousChapter() {
+		stepChapter(.previous)
+	}
+
+	@objc private func handleNextChapter() {
+		stepChapter(.next)
+	}
+
+	private func stepChapter(_ direction: VideoChapter.StepDirection) {
+		guard isHostActive, !PlayerKeyboardShortcutPolicy.hasActiveTextInputResponder(in: viewIfLoaded?.window?.windowScene) else { return }
+		let player = PlayerViewModel.shared
+		guard let target = player.jumpToAdjacentChapter(direction) else { return }
+		PlayerKeyboardHUD.chapter(
+			title: target.title,
+			time: target.from,
+			isNext: direction == .next
+		).post()
 	}
 
 	@objc private func handleDecreaseSpeed() {

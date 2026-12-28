@@ -57,6 +57,7 @@ extension PlayerViewModel {
 		} else {
 			presentationResetPendingForOwnerChange = false
 			applyAspectRatioHint(aspectRatioHint)
+			ensureOfflineSidecarsLoaded(for: asset)
 			if stats.decoderType.isEmpty {
 				prepareOfflineDecoderLabel(for: asset)
 			}
@@ -179,14 +180,7 @@ extension PlayerViewModel {
 		mode = .offline
 		armDurableResumeTarget(nil, source: "offline-load")
 		offlineAsset = asset
-		let offlineFolderURL = asset.videoURL.deletingLastPathComponent()
-		syncOfflineDanmakuRegistration(for: asset, folderURL: offlineFolderURL)
-		loadOfflineSubtitles(
-			from: offlineFolderURL,
-			asset: asset,
-			generation: loadGeneration,
-			ownerLease: currentOwnerLease
-		)
+		ensureOfflineSidecarsLoaded(for: asset)
 		currentAid = asset.aid
 		currentCid = asset.cid
 		currentBvid = nil
@@ -349,8 +343,6 @@ extension PlayerViewModel {
 			PlayerLog.log("[Queue] offline item unavailable downloadID=\(payload.downloadID)")
 			return
 		}
-		ensureOfflineSidecarsLoaded(for: asset)
-
 		let updatedContext = OfflinePlaybackQueuePolicy.pagingContext(
 			forQueue: playbackQueue,
 			activeItem: item,
@@ -425,6 +417,12 @@ extension PlayerViewModel {
 	func ensureOfflineSidecarsLoaded(for asset: OfflinePlaybackAsset) {
 		let folderURL = asset.videoURL.deletingLastPathComponent()
 		syncOfflineDanmakuRegistration(for: asset, folderURL: folderURL)
+		loadOfflineChapters(
+			from: folderURL,
+			asset: asset,
+			generation: loadGeneration,
+			ownerLease: currentOwnerLease
+		)
 		if availableSubtitles.isEmpty {
 			loadOfflineSubtitles(
 				from: folderURL,
@@ -432,6 +430,26 @@ extension PlayerViewModel {
 				generation: loadGeneration,
 				ownerLease: currentOwnerLease
 			)
+		}
+	}
+
+	func loadOfflineChapters(
+		from folderURL: URL,
+		asset: OfflinePlaybackAsset,
+		generation: Int,
+		ownerLease: PlayerOwnerLease?
+	) {
+		Task { [weak self] in
+			let chapters = await Task.detached(priority: .userInitiated) {
+				OfflineChapterSidecar.loadChapters(in: folderURL)
+			}.value
+			guard let self,
+				  !Task.isCancelled,
+				  self.loadGeneration == generation,
+				  self.mode == .offline,
+				  self.offlineAsset == asset,
+				  self.currentOwnerLease == ownerLease else { return }
+			PlayerChapterStore.shared.recordOffline(chapters, folderURL: folderURL)
 		}
 	}
 

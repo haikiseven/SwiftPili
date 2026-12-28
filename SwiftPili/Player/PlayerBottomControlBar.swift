@@ -109,7 +109,8 @@ final class PlayerControlsContainer: UIView {
 				guard let self else { return }
 				let (plan, strip) = stripSnapshot
 				self.bindBottom(player: player, gestureDisplay: input.gestureDisplay, content: content,
-								layout: plan.layout, strip: strip, lifecycle: plan.lifecycle, display: display)
+								layout: plan.layout, strip: strip, lifecycle: plan.lifecycle, display: display,
+								onOpenChapters: input.onOpenChapters)
 			})
 			if !self.controlsVisible || self.window == nil {
 				self.seekRuntime.sample(every: nil)
@@ -131,7 +132,7 @@ final class PlayerControlsContainer: UIView {
 	func bindBottom(player: PlayerViewModel, gestureDisplay: PlayerGestureDisplay,
 					content: PlayerBottomChromeContent, layout: PlayerBottomChromeLayout?,
 					strip: PlayerBottomChromeView.Strip?, lifecycle: SeekStripRuntime.Lifecycle,
-					display: PlayerControlsDisplay) {
+					display: PlayerControlsDisplay, onOpenChapters: (() -> Void)? = nil) {
 		let view = bottom
 		guard let layout else {
 			lastLayout = nil
@@ -144,10 +145,20 @@ final class PlayerControlsContainer: UIView {
 			view.configure(layout: layout, leading: content.leading, trailing: content.trailing)
 		}
 		view.mount.bind(lifecycle, to: view)
+		let source = player.chapterSource
+		let scope = content.scope
+		let openChapters: (() -> Void)? = onOpenChapters.map { action in
+			{
+				guard scope.isCurrent(for: player), player.chapterSource == source,
+					  !player.videoChapters.isEmpty else { return }
+				action()
+			}
+		}
 		view.readout.bind(PlayerTransportTimeRow(
 			player: player, owner: content.scope, gestureDisplay: gestureDisplay, showNetworkSpeed: content.showNetworkSpeed,
 			accessibilityEnabled: display.accessibilityEnabled, localeIdentifier: display.localeIdentifier,
-			accent: display.accent, reduceMotion: display.motion.reduceMotion
+			accent: display.accent, reduceMotion: display.motion.reduceMotion,
+			onOpenChapters: openChapters
 		))
 		var next = strip
 		next?.bar.accent = display.accent

@@ -667,7 +667,16 @@ private struct BangumiPageConfiguration {
 			onToggleSynopsis: { pageState.isDescExpanded.toggle() },
 			onFollow: { episodePresenter.perform(.follow, season: season, source: viewModel) },
 			onStatus: { episodePresenter.perform(.status($0), season: season, source: viewModel) },
-			onUnfollow: { episodePresenter.perform(.unfollow, season: season, source: viewModel) }
+			onUnfollow: { episodePresenter.perform(.unfollow, season: season, source: viewModel) },
+			onSelectChapter: { chapter in
+				guard isActiveBangumiRoute,
+					  let aid = state.chapterAid,
+					  let cid = state.chapterCid,
+					  player.currentOwnerLease == viewModel.playerLease,
+					  player.currentAid == aid,
+					  player.currentCid == cid else { return }
+				player.jumpToChapter(chapter)
+			}
 		)
 		let radius = layout.radius
 		let size = layout.size

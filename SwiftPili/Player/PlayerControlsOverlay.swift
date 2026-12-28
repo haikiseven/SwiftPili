@@ -27,6 +27,7 @@ struct PlayerControlsInput {
 	var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
 	var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
 	var onOpenDanmakuList: (() -> Void)? = nil
+	var onOpenChapters: (() -> Void)? = nil
 
 	func topInput(sceneID: UUID?, enabled: Binding<Bool>, panels: PlayerMorePanelController) -> PlayerTopControlsInput {
 		PlayerTopControlsInput(
@@ -46,7 +47,8 @@ struct PlayerControlsInput {
 			onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
 			onOpenEqualizerDrawer: onOpenEqualizerDrawer,
 			danmakuEnabled: enabled, appSceneID: sceneID, morePanels: panels,
-			onOpenDanmakuList: onOpenDanmakuList
+			onOpenDanmakuList: onOpenDanmakuList,
+			onOpenChapters: onOpenChapters
 		)
 	}
 }

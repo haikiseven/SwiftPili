@@ -79,6 +79,7 @@ final class PlayerCommandHUDView: UIView {
 		case skip(TimeInterval)
 		case mute(Bool)
 		case fastForward
+		case chapter(title: String, time: TimeInterval, isNext: Bool)
 	}
 
 	private let icon = PlayerHUDCapsule.symbol("forward.fill")
@@ -98,6 +99,7 @@ final class PlayerCommandHUDView: UIView {
 
 	func configure(_ command: Command) {
 		position.text = nil
+		pill.maximumWidth = .greatestFiniteMagnitude
 		pill.stack.spacing = 6
 		let name: String
 		switch command {
@@ -126,6 +128,13 @@ final class PlayerCommandHUDView: UIView {
 			text.font = PlayerHUDCapsule.font(.subheadline)
 			name = "forward.fill"
 			text.text = String(localized: "2x")
+		case let .chapter(title, time, isNext):
+			pill.maximumWidth = 320
+			text.font = PlayerHUDCapsule.font(.subheadline, weight: .semibold)
+			text.lineBreakMode = .byTruncatingTail
+			name = isNext ? "forward.end.fill" : "backward.end.fill"
+			text.text = title
+			position.text = FormatUtils.duration(max(0, PlayerHUDTime.seconds(time)))
 		}
 		icon.image = UIImage(systemName: name)
 		icon.preferredSymbolConfiguration = .init(font: position.font)

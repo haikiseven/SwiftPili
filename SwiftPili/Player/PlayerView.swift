@@ -643,6 +643,11 @@ final class PlayerPanelHost: UIViewController {
 			page.onClose = close
 			root = page
 			cleanup = { page.detach() }
+		case .chapters:
+			let page = PlayerChapterListController(player: input.player, overlay: false)
+			page.onClose = close
+			root = page
+			cleanup = { page.detach() }
 		case .sponsor:
 			let page = SponsorBlockPanelController(client: SponsorBlockPanelPlayer(vm: input.player), overlay: false)
 			page.onClose = close
@@ -716,7 +721,7 @@ final class PlayerPanelHost: UIViewController {
 
 @MainActor @Observable
 final class PlayerPanelSelection {
-	enum Sheet: Equatable { case danmaku, subtitles, playlist, sponsor, danmakuList }
+	enum Sheet: Equatable { case danmaku, subtitles, playlist, chapters, sponsor, danmakuList }
 	enum Destination {
 		case sheet(Sheet)
 		case comments
@@ -1288,7 +1293,8 @@ struct PlayerStageInput {
 					showSponsorBlock: panelBinding(.sponsor),
 					isDraggingHairlineBar: Binding(get: { session.isDraggingHairlineBar }, set: { session.isDraggingHairlineBar = $0 }),
 					onOpenComments: openComments,
-					onOpenDanmakuList: openDanmakuList
+					onOpenDanmakuList: openDanmakuList,
+					onOpenChapters: openChapters
 			), visible: visible)
 		}
 		guard surfaceRole == .inline || vm.isFullscreen else { return .none }
@@ -1326,12 +1332,17 @@ struct PlayerStageInput {
 						panels.present(.equalizer(request))
 					}
 				} : nil,
-				onOpenDanmakuList: openDanmakuList
+				onOpenDanmakuList: openDanmakuList,
+				onOpenChapters: openChapters
 		), visible: visible)
 	}
 
 	private func openDanmakuList() {
 		withAnimation(controlAnimation) { panels.present(.sheet(.danmakuList)) }
+	}
+
+	private func openChapters() {
+		withAnimation(controlAnimation) { panels.present(.sheet(.chapters)) }
 	}
 
 	private func playbackStatus(insets: PlayerChromeInsets) -> PlayerMediaStageView.Status? {
@@ -1461,6 +1472,7 @@ struct PlayerStageInput {
 		case .sheet(.subtitles): return .subtitles(player: vm)
 		case .sheet(.danmaku): return danmakuEnabled ? .danmaku(presentation: .fullscreen) : nil
 		case .sheet(.playlist): return .playlist(player: vm)
+		case .sheet(.chapters): return .chapters(player: vm)
 		case .sheet(.sponsor): return .sponsor(player: vm)
 		case .sheet(.danmakuList): return .danmakuList(player: vm)
 		case .comments: return nil

@@ -22,6 +22,7 @@ struct UIKitVideoDetailActions {
 	let onSelectTag: (VideoTag) -> Void
 	let onOpenPartsSheet: () -> Void
 	let onOpenSeasonSheet: () -> Void
+	var onSelectChapter: ((VideoChapter) -> Void)? = nil
 	let onOpenComments: () -> Void
 	let onRetry: () -> Void
 }
