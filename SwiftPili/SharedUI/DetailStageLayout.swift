@@ -8,6 +8,7 @@ enum DetailStagePresentation: Equatable, Sendable {
 
 enum DetailStageLayout {
 	static let outerMargin: CGFloat = 24
+	static let foldingMargin: CGFloat = 12
 	static let columnGap: CGFloat = 20
 	static let playerCornerRadius: CGFloat = 20
 	static let panelCornerRadius: CGFloat = 28
@@ -47,8 +48,8 @@ enum DetailStageLayout {
 	) -> Geometry {
 		let width = containerSize.width.isFinite ? max(0, containerSize.width) : 0
 		let height = containerSize.height.isFinite ? max(0, containerSize.height) : 0
-		let margin = folding ? 12 : outerMargin
-		let gap = folding ? 12 : columnGap
+		let margin = folding ? foldingMargin : outerMargin
+		let gap = folding ? foldingMargin : columnGap
 		let panel = folding ? min(440, max(300, floor(width * panelFraction))) : panelWidth(containerWidth: width)
 		switch presentation {
 		case .hero:

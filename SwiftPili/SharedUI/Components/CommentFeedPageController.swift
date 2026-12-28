@@ -268,7 +268,11 @@ class CommentFeedPageController: UIViewController {
 			)
 			bottom = max(bottom, minBottom)
 		}
-		let safe = fillsFoldingPanel ? view.bounds : view.safeAreaLayoutGuide.layoutFrame
+		let fills = fillsFoldingPanel
+		if fills && !isCoverDrawer {
+			bottom = max(bottom, view.safeAreaInsets.bottom + IPadKeyboardComposerLayout.keyboardBottomSpacing)
+		}
+		let safe = fills ? view.bounds : view.safeAreaLayoutGuide.layoutFrame
 		let width = min(safe.width, ReadableWidth.feed)
 		let height = CommentComposerDockView.diameter + bottom
 		toastBottom?.constant = -height - 10

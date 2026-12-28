@@ -63,6 +63,7 @@ enum DetailCommentChrome {
 		}
 		let stack = UIStackView(arrangedSubviews: [heading, UIView()])
 		stack.alignment = .center
+		stack.insetsLayoutMarginsFromSafeArea = false
 		stack.isLayoutMarginsRelativeArrangement = true
 		stack.directionalLayoutMargins = .init(top: isSeason ? 12 : 4, leading: 0, bottom: isSeason ? 8 : 4, trailing: 0)
 		if isSeason { stack.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true }

@@ -80,8 +80,8 @@ final class VideoWideCommentsController: UIViewController {
 	}
 
 	func updatePanelPosition() {
-		if let host = view.superview, let panelEdges {
-			VideoDetailLayoutMetrics.positionPanel(in: host, top: panelEdges.top, trailing: panelEdges.trailing)
+		if let host = view.superview, let panelEdges, let bottom {
+			VideoDetailLayoutMetrics.positionPanel(view, in: host, top: panelEdges.top, trailing: panelEdges.trailing, bottom: bottom)
 		}
 	}
 
@@ -97,7 +97,6 @@ final class VideoWideCommentsController: UIViewController {
 		let trailing = view.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin)
 		panelEdges = (topEdge, trailing)
 		topEdge.priority = UILayoutPriority(999)
-		updatePanelPosition()
 		let minimum = view.heightAnchor.constraint(
 			greaterThanOrEqualToConstant: VideoDetailLayoutMetrics.Canvas.minimumPanelHeight)
 		minimum.priority = UILayoutPriority(999.5)
@@ -111,6 +110,7 @@ final class VideoWideCommentsController: UIViewController {
 		replies.usesPanelWidth = true
 		addChild(replies)
 		DetailCompanionPanel.embed(replies.view, in: view)
+		updatePanelPosition()
 		replies.didMove(toParent: self)
 	}
 

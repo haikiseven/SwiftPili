@@ -52,6 +52,42 @@ struct DetailCompanionPanelTests {
 		}
 	}
 
+	@Test func sideCommentsRespectTheDisplayAndKeepTheKeyboardConstraintIndependent() async throws {
+		let scene = try await activeMessageTestScene()
+		let window = UIWindow(windowScene: scene)
+		let controller = UIViewController()
+		window.rootViewController = controller
+		window.isHidden = false
+		defer { window.isHidden = true }
+		let stage = BangumiStageOverlayView()
+		stage.frame = controller.view.bounds
+		controller.view.addSubview(stage)
+		DetailCompanionPanel.embed(UIView(), in: stage.panel)
+		stage.panel.isHidden = false
+		for layout in [UIUserInterfaceLayoutDirection.leftToRight, .rightToLeft] {
+			stage.semanticContentAttribute = layout == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+			for docked in [false, true, false] {
+				stage.placePanel(width: 300, visible: true, docked: docked, reduceMotion: true)
+				window.layoutIfNeeded()
+				stage.layoutIfNeeded()
+				let frame = stage.panel.frame
+				let safe = stage.safeAreaLayoutGuide.layoutFrame
+				let folded = stage.usesFoldingDetailLayout
+				let margin: CGFloat = folded ? 12 : 24
+				let bounds = folded ? stage.bounds : safe
+				let gap = layout == .rightToLeft ? frame.minX - bounds.minX : bounds.maxX - frame.maxX
+				#expect(abs(gap - margin) < 1)
+				#expect(stage.panel.layer.cornerRadius == (folded ? DetailStageLayout.playerCornerRadius : DetailStageLayout.panelCornerRadius))
+				if docked {
+					#expect(abs(frame.maxY + AppSpacing.s - stage.keyboardLayoutGuide.layoutFrame.minY) < 1)
+				} else {
+					#expect(abs(frame.maxY + margin - bounds.maxY) < 1)
+				}
+				#expect(stage.panel.subviews.first?.frame == stage.panel.bounds)
+			}
+		}
+	}
+
 	@Test("Device capability isolates Pro Max landscape from Duo unfolded and iPad")
 	func deviceCapabilityMatrix() {
 		// Standard iPhone portrait & landscape

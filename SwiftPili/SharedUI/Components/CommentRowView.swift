@@ -578,6 +578,9 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
 	private func buildPersistentHierarchy() {
 		stack.axis = .vertical
+		// The feed already accounts for safe areas when it measures the cell.
+		// A moving window edge must not narrow text after the height is cached.
+		stack.insetsLayoutMarginsFromSafeArea = false
 		stack.isLayoutMarginsRelativeArrangement = true
 		stack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -689,6 +692,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		translationMessage.onHeightChange = primaryMessage.onHeightChange
 		translationBox.axis = .vertical
 		translationBox.spacing = 4
+		translationBox.insetsLayoutMarginsFromSafeArea = false
 		translationBox.isLayoutMarginsRelativeArrangement = true
 		translationBox.directionalLayoutMargins = .init(top: 8, leading: 12, bottom: 8, trailing: 12)
 		translationBox.accessibilityIdentifier = "comment.translation"
@@ -702,6 +706,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		upLikedTag.axis = .horizontal
 		upLikedTag.alignment = .center
 		upLikedTag.spacing = MediaBadgeStyle.spacing
+		upLikedTag.insetsLayoutMarginsFromSafeArea = false
 		upLikedTag.isLayoutMarginsRelativeArrangement = true
 		let badge = MediaBadgeStyle.standard
 		upLikedTag.directionalLayoutMargins = .init(top: badge.vertical, leading: badge.horizontal,
@@ -736,6 +741,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		// Grow the reusable preview pool only when a comment actually shows replies.
 		repliesBox.axis = .vertical
 		repliesBox.spacing = 7
+		repliesBox.insetsLayoutMarginsFromSafeArea = false
 		repliesBox.isLayoutMarginsRelativeArrangement = true
 		repliesBox.directionalLayoutMargins = .init(top: 10, leading: 12, bottom: 10, trailing: 12)
 		styleInset(repliesBox)

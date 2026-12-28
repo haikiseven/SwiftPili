@@ -151,7 +151,7 @@ final class BangumiStageOverlayView: UIView {
 
 	override func layoutSubviews() {
 		super.layoutSubviews()
-		VideoDetailLayoutMetrics.positionPanel(in: self, top: panelTop, trailing: panelTrailing)
+		VideoDetailLayoutMetrics.positionPanel(panel, in: self, top: panelTop, trailing: panelTrailing, bottom: panelBottom)
 		shield.frame = bounds
 		let area = column ?? bounds
 		let width = max(0, area.width - 32)

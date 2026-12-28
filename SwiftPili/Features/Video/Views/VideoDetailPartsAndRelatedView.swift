@@ -102,8 +102,8 @@ enum VideoDetailLayoutMetrics {
 		guard regularWidth, let division, division.height > division.width,
 			  bounds.width.isFinite, bounds.height.isFinite, bounds.intersects(division) else { return nil }
 		let margin = DetailStageLayout.outerMargin
-		let leading = folding ? 12 : (rtl ? safeArea.right : safeArea.left) + margin
-		let trailing = folding ? 12 : (rtl ? safeArea.left : safeArea.right) + margin
+		let leading = folding ? DetailStageLayout.foldingMargin : (rtl ? safeArea.right : safeArea.left) + margin
+		let trailing = folding ? DetailStageLayout.foldingMargin : (rtl ? safeArea.left : safeArea.right) + margin
 		let near = rtl ? bounds.maxX - division.maxX : division.minX - bounds.minX
 		let far = rtl ? division.minX - bounds.minX : bounds.maxX - division.maxX
 		let gutter = folding ? 0 : DetailStageLayout.columnGap / 2
@@ -171,12 +171,21 @@ enum VideoDetailLayoutMetrics {
 
 	// Keep only the top of the companion panel below the vertical status controls.
 	@MainActor
-	static func positionPanel(in host: UIView, top: NSLayoutConstraint, trailing: NSLayoutConstraint) {
+	static func positionPanel(
+		_ panel: UIView, in host: UIView, top: NSLayoutConstraint,
+		trailing: NSLayoutConstraint, bottom: NSLayoutConstraint
+	) {
 		let folding = host.usesFoldingDetailLayout
 		let side = host.effectiveUserInterfaceLayoutDirection == .rightToLeft
 			? host.safeAreaInsets.left : host.safeAreaInsets.right
-		let x = folding ? side - 12 : -DetailStageLayout.outerMargin
-		let y = folding ? max(12, panelClearance(in: host) - host.safeAreaInsets.top) : DetailStageLayout.outerMargin
+		let margin = folding ? DetailStageLayout.foldingMargin : DetailStageLayout.outerMargin
+		let x = (folding ? side : 0) - margin
+		let y = folding ? max(margin, panelClearance(in: host) - host.safeAreaInsets.top) : margin
+		// Extend only the background past the safe area. The composer keeps its own clearance.
+		let bottomOffset = (folding ? host.safeAreaInsets.bottom : 0) - margin
+		let radius = folding ? DetailStageLayout.playerCornerRadius : DetailStageLayout.panelCornerRadius
+		if panel.layer.cornerRadius != radius { panel.layer.cornerRadius = radius }
+		if bottom.constant != bottomOffset { bottom.constant = bottomOffset }
 		// Keep sorting controls reachable even with the keyboard docked.
 		let priority = UILayoutPriority(folding ? 999.75 : 999)
 		if top.priority != priority { top.priority = priority }

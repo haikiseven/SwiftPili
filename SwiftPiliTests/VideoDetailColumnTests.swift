@@ -177,6 +177,54 @@ struct VideoDetailColumnTests {
 		}
 	}
 
+	@Test func pinnedCommentRetainsActionHeightWhenTheSystemBarMovesOverItsTrailingEdge() async throws {
+		let scene = try await activeMessageTestScene()
+		let window = UIWindow(windowScene: scene)
+		let host = UIViewController()
+		window.rootViewController = host
+		window.isHidden = false
+		defer { window.isHidden = true }
+		host.traitOverrides.horizontalSizeClass = .regular
+		host.traitOverrides.verticalSizeClass = .regular
+		host.traitOverrides.preferredContentSizeCategory = .large
+		let data = Data("""
+		{"rpid":112233,"oid":5,"type":1,"mid":17,"rcount":1,"like":248,"member":{"mid":"17","uname":"Author","avatar":""},
+		 "content":{"message":"这是一段用于在横屏评论区测试自动换行和图标位置的置顶文字。切换屏幕和播放器布局后，点赞和回复依然应该可见。"},
+		 "replies":[{"rpid":223344,"oid":5,"type":1,"mid":21,"member":{"mid":"21","uname":"UP","avatar":""},
+		 "content":{"message":"谢谢提醒，确认信息很重要。"}}]}
+		""".utf8)
+		var comment = try JSONDecoder().decode(CommentResult.CommentItem.self, from: data)
+		comment.isPinned = true
+		let row = NativeCommentRow(configuration: .init(
+			row: .init(comment: comment, upMid: 21, bypassContentFilter: true, onReply: { _ in }, onViewThread: { _ in }),
+			openURL: { _ in }, openProfile: { _ in }
+		))
+		host.view.addSubview(row)
+		window.layoutIfNeeded()
+		let width = min(272, host.view.bounds.width - 112)
+		let size = row.fittedSize(for: width)
+		let x = host.view.bounds.maxX - width - 28
+		row.frame = CGRect(origin: CGPoint(x: x, y: 90), size: size)
+		func controls(_ view: UIView) -> [UIControl] {
+			view.subviews.flatMap { child -> [UIControl] in
+				if let button = child as? UIControl { return [button] }
+				return controls(child)
+			}
+		}
+		let like = try #require(controls(row).first { $0.accessibilityValue == "248" })
+		let reply = try #require(controls(row).first { $0.accessibilityLabel == String(localized: "Reply") })
+		for inset: CGFloat in [0, 84, 0] {
+			host.additionalSafeAreaInsets.right = inset - window.safeAreaInsets.right
+			window.layoutIfNeeded()
+			row.layoutIfNeeded()
+			#expect(abs(row.safeAreaInsets.right - max(0, inset - 28)) < 1)
+			for button in [like, reply] {
+				#expect(button.bounds.height >= 20)
+				#expect(row.bounds.contains(button.convert(button.bounds, to: row)))
+			}
+		}
+	}
+
 	@Test func panelWidthOverrideDoesNotLeakIntoStandaloneComments() throws {
 		let feed = UIKitCommentFeedViewController()
 		feed.loadViewIfNeeded()

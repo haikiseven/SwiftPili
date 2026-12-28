@@ -232,6 +232,33 @@ struct HomePageTests {
 		#expect(!feed.usesWideHero(width: 553))
 	}
 
+	@Test func recommendationFadeTracksScrollingWithoutMovingTheHeader() throws {
+		let page = HomePageController(model: model { _, _ in .init(item: []) },
+									  selection: .init(visible: [.recommend]), openMessages: {},
+									  openVideo: { _ in }, navigate: { _ in }, playAll: { _, _ in })
+		defer { page.tearDown() }
+		page.applyHostEnvironment(.init(isTabSelected: false))
+		var header = HomePageHeader(visible: [.recommend], regular: false, loggedIn: false, badge: nil)
+		page.update(header: header, layout: .grid)
+		page.view.frame = CGRect(x: 0, y: 0, width: 951, height: 669)
+		page.view.layoutIfNeeded()
+		let feed = try #require(page.recommendation?.list)
+		let list = feed.collectionView
+		let frame = feed.view.frame
+		let gradient = try #require(feed.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
+		#expect(gradient.opacity == 0 && gradient.frame.width == frame.width)
+		#expect(gradient.frame.height > 0 && gradient.frame.height < 40)
+		for y: CGFloat in [-30, 12, 100, 0] {
+			list.contentOffset.y = y - list.adjustedContentInset.top
+			let expected = Float(min(1, max(0, y / gradient.bounds.height)))
+			#expect(abs(gradient.opacity - expected) < 0.01)
+			#expect(gradient.frame.minY == 0 && feed.view.frame == frame)
+		}
+		header.reduceTransparency = true
+		page.update(header: header, layout: .grid)
+		#expect(gradient.superlayer == nil && page.recommendation?.list === feed)
+	}
+
 	@Test func scrollToTopPreservesLeadingSystemInset() {
 		let feed = DivisionFeedSpy()
 		feed.loadViewIfNeeded()
