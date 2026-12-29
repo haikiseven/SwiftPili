@@ -219,10 +219,10 @@ xcodebuild build \
 
 ## GitHub Actions 与自动发布
 
-- [`build.yml`](.github/workflows/build.yml) 在推送或手动选择 `v*` 版本标签时发布 Release，并更新 `altsource` 分支的 `altsource.json`。带连字符的版本标签（如 `v1.1.0-rc1`）发布为 Pre-release。
-  - 手动选择分支时只打包未签名的 Release IPA，可额外编译 Debug 模拟器版本。
+- [`build.yml`](.github/workflows/build.yml) 在 Ubuntu ARM64 上通过 iDroid（[`.github/actions/archive-ios`](.github/actions/archive-ios/action.yml)）归档未签名 Release IPA，在推送或手动选择 `v*` 版本标签时发布 Release，并更新 `altsource` 分支的 `altsource.json`。带连字符的版本标签（如 `v1.1.1-rc1`）发布为 Pre-release。
+  - 手动选择分支时只打包未签名的 Release IPA，可额外在 macOS 运行器上编译 Debug 模拟器版本。
   - 该工作流的临时产物保留 7 天，Release 附件不受影响。
-- [`nightly.yml`](.github/workflows/nightly.yml)：每天凌晨 2 点（UTC+8）检查 `develop` 是否有新提交，有更新时自动构建并发布滚动的 `nightly` Pre-release 与 `altsource.json`。
+- [`nightly.yml`](.github/workflows/nightly.yml)：每天凌晨 2 点（UTC+8）检查 `develop` 是否有新提交，有更新时通过 iDroid 自动构建并发布滚动的 `nightly` Pre-release 与 `altsource.json`。
 - [`tests.yml`](.github/workflows/tests.yml) 在推送到 `develop`、向 `main` 或 `develop` 提交 PR 时运行模拟器单元测试，也支持手动运行。PR 不自动归档 IPA。
   - 仅修改 Markdown、议题模板或部分发布配置时跳过自动测试。
   - 同一提交已有排队或运行中的 PR 测试时，`develop` 跳过重复测试。
