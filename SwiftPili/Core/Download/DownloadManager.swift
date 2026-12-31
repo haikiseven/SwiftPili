@@ -1933,7 +1933,7 @@ final class DownloadManager {
 	// MARK: - CDN Filtering & Multi-CDN Ranking
 
 	private static let fallbackCDNMirrors: [CDNService] = [
-		.ali, .cos, .hw, .estgoss, .estgcos, .estghw, .alib, .cosb, .hwb,
+		.ali, .cos, .hw08c, .estgoss, .estgcos, .hw08ct, .alib, .cosb, .hwb,
 	]
 
 	func rankDownloadCandidates(
@@ -3273,6 +3273,24 @@ final class FileDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 	}
 
 	// MARK: URLSessionDataDelegate
+
+	func urlSession(
+		_ session: URLSession,
+		task: URLSessionTask,
+		willPerformHTTPRedirection response: HTTPURLResponse,
+		newRequest request: URLRequest,
+		completionHandler: @escaping (URLRequest?) -> Void
+	) {
+		if let sourceHost = (task.originalRequest?.url ?? response.url)?.host,
+		   let targetURL = request.url,
+		   CDNHostPolicy.isThirdPartyRedirect(targetURL, from: sourceHost) {
+			let targetHost = CDNHostPolicy.canonicalHost(targetURL.host()) ?? targetURL.host()
+			Task { @MainActor in
+				SmartCDNSelector.shared.recordThirdPartyRedirect(host: sourceHost, targetHost: targetHost)
+			}
+		}
+		completionHandler(request)
+	}
 
 	func urlSession(
 		_ session: URLSession,

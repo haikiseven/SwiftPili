@@ -350,6 +350,7 @@ extension PlayerViewModel {
 		probes: [String: VideoHostProbe]
 	) -> Int {
 		guard let host = service.host, let probe = probes[host] else { return 2 }
+		if probe.thirdPartyRedirectHost != nil { return 0 }
 		if probe.cacheHit == true { return 4 }
 		return probe.cacheHit == nil ? 3 : 1
 	}
@@ -370,8 +371,8 @@ extension PlayerViewModel {
 		return probe.isHealthyForFailover
 	}
 
-	static let fallbackMirrors: [CDNService] = [.ali, .cos, .hw]
-	static let extendedFallbackMirrors: [CDNService] = [.estgoss, .estgcos, .estghw]
+	static let fallbackMirrors: [CDNService] = [.ali, .cos, .hw08c]
+	static let extendedFallbackMirrors: [CDNService] = [.estgoss, .estgcos, .hw08ct]
 
 	func lowestLatencyURL(
 		from urls: [String], excluding excludedHost: String? = nil, evidence: StreamProbeEvidence? = nil
@@ -407,21 +408,24 @@ extension PlayerViewModel {
 		func race(_ wave: [URL]) async -> URL? {
 			let raceStart = CACurrentMediaTime()
 			let winner = await withTaskGroup(
-				of: (URL, TimeInterval, StreamProbeOutcome, Bool).self, returning: URL?.self
+				of: (URL, TimeInterval, StreamRouteProbeResult).self, returning: URL?.self
 			) { group in
 				for url in wave {
 					group.addTask {
 						let start = CACurrentMediaTime()
 						let result = await Self.probeStatus(url, timeout: 4)
-						let succeeded = result.evidence == .reachable && !Task.isCancelled
-						return (url, CACurrentMediaTime() - start, result.outcome, succeeded)
+						return (url, CACurrentMediaTime() - start, result)
 					}
 				}
-				for await (url, latency, outcome, succeeded) in group {
-					evidence?.outcomes.append(outcome)
-					if succeeded, !Task.isCancelled {
+				for await (url, latency, result) in group {
+					evidence?.outcomes.append(result.outcome)
+					if let thirdParty = result.redirectedToThirdPartyHost, let host = url.host() {
+						SmartCDNSelector.shared.recordThirdPartyRedirect(host: host, targetHost: thirdParty)
+					}
+					let succeeded = result.evidence == .reachable && !Task.isCancelled
+					if succeeded {
 						group.cancelAll()
-						if let host = url.host() {
+						if let host = url.host(), result.redirectedToThirdPartyHost == nil {
 							SmartCDNSelector.shared.recordMediaReachable(host: host)
 						}
 						PlayerLog.log("[Player] CDN race (\(wave.count) hosts): \(url.host() ?? "") won in \(Int(latency * 1000))ms")

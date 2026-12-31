@@ -5,6 +5,17 @@ struct StreamRouteProbeResult: Sendable {
 
 	let evidence: Evidence
 	let outcome: StreamProbeOutcome
+	let redirectedToThirdPartyHost: String?
+
+	init(
+		evidence: Evidence,
+		outcome: StreamProbeOutcome,
+		redirectedToThirdPartyHost: String? = nil
+	) {
+		self.evidence = evidence
+		self.outcome = outcome
+		self.redirectedToThirdPartyHost = redirectedToThirdPartyHost
+	}
 }
 
 enum StreamRouteProbe {
@@ -79,6 +90,7 @@ private final class RouteProbeReceiver: NSObject, URLSessionDataDelegate, @unche
 	private var continuation: CheckedContinuation<StreamRouteProbeResult, Never>?
 	private var result: StreamRouteProbeResult?
 	private var remainingBodyBytes: Int?
+	private var thirdPartyRedirectHost: String?
 
 	init(
 		host: String?, mode: StreamRouteProbe.Mode, deadline: ContinuousClock.Instant,
@@ -124,6 +136,12 @@ private final class RouteProbeReceiver: NSObject, URLSessionDataDelegate, @unche
 	}
 
 	private func admittedRedirect(_ request: URLRequest) async -> URLRequest? {
+		if let url = request.url, CDNHostPolicy.isThirdPartyRedirect(url, from: host) {
+			let targetHost = CDNHostPolicy.canonicalHost(url.host())
+			lock.withLock {
+				if thirdPartyRedirectHost == nil { thirdPartyRedirectHost = targetHost }
+			}
+		}
 		guard mode == .reachability, let url = request.url, CDNHostPolicy.allows(url) else { return nil }
 		if let admits, !(await admits(url)) { return nil }
 		let pending = lock.withLock { result == nil && ContinuousClock.now < deadline }
@@ -222,7 +240,12 @@ private final class RouteProbeReceiver: NSObject, URLSessionDataDelegate, @unche
 	private func finish(_ verdict: StreamRouteProbeResult, cancelTask: Bool = false) {
 		let completion = lock.withLock { () -> Completion? in
 			guard result == nil else { return nil }
-			let admitted = ContinuousClock.now < deadline ? verdict : failed(URLError(.timedOut))
+			let base = ContinuousClock.now < deadline ? verdict : failed(URLError(.timedOut))
+			let admitted = StreamRouteProbeResult(
+				evidence: base.evidence,
+				outcome: base.outcome,
+				redirectedToThirdPartyHost: base.redirectedToThirdPartyHost ?? thirdPartyRedirectHost
+			)
 			result = admitted
 			let completion = Completion(waiter: continuation, task: task, result: admitted)
 			continuation = nil

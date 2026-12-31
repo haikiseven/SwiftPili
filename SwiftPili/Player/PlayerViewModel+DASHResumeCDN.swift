@@ -174,6 +174,9 @@ extension PlayerViewModel {
 				switch event {
 				case .result(let index, let result):
 					evidence.outcomes.append(result.outcome)
+					if let thirdParty = result.redirectedToThirdPartyHost, let host = candidates[index].host() {
+						SmartCDNSelector.shared.recordThirdPartyRedirect(host: host, targetHost: thirdParty)
+					}
 					finished[index] = result.evidence
 					for offset in candidates.indices {
 						guard let verdict = finished[offset] else { break }

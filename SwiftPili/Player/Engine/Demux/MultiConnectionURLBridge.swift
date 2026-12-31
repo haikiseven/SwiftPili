@@ -14,6 +14,7 @@ final class MultiConnectionURLBridge: NSObject, URLSessionDataDelegate, @uncheck
 		var terminal: MultiConnectionResponse?
 		var failure: (any Error)?
 		var connection: MultiConnectionResponse.Connection?
+		var redirectedToThirdPartyHost: String?
 		var waiter: CheckedContinuation<Void, Never>?
 		var drain: Task<Void, Never>?
 
@@ -96,16 +97,31 @@ final class MultiConnectionURLBridge: NSObject, URLSessionDataDelegate, @uncheck
 		_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
 		newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
 	) {
-		let decision: (allowed: URLRequest?, invalid: Bool) = lock.withLock {
+		let sourceURL = task.originalRequest?.url ?? response.url
+		let decision: (allowed: URLRequest?, invalid: Bool, thirdParty: (source: String, target: String)?) = lock.withLock {
 			guard let transfer = transfers[task.taskIdentifier], transfer.task === task,
 				  transfer.failure == nil, transfer.response == nil else {
-				return (nil, false)
+				return (nil, false, nil)
 			}
 			guard let targetURL = request.url,
-				  Self.isAllowedRedirect(from: task.originalRequest?.url ?? response.url, to: targetURL) else {
-				return (nil, true)
+				  Self.isAllowedRedirect(from: sourceURL, to: targetURL) else {
+				return (nil, true, nil)
 			}
-			return (request, false)
+			var report: (String, String)?
+			if let sourceHost = sourceURL?.host,
+			   CDNHostPolicy.isThirdPartyRedirect(targetURL, from: sourceHost) {
+				let targetHost = CDNHostPolicy.canonicalHost(targetURL.host()) ?? targetURL.host() ?? ""
+				if transfer.redirectedToThirdPartyHost == nil {
+					transfer.redirectedToThirdPartyHost = targetHost
+					report = (sourceHost, targetHost)
+				}
+			}
+			return (request, false, report)
+		}
+		if let report = decision.thirdParty {
+			Task { @MainActor in
+				SmartCDNSelector.shared.recordThirdPartyRedirect(host: report.source, targetHost: report.target)
+			}
 		}
 		if decision.invalid {
 			retire(task, error: PathAHTTPMediaSource.SourceError.invalidRange)
@@ -201,7 +217,8 @@ final class MultiConnectionURLBridge: NSObject, URLSessionDataDelegate, @uncheck
 				transfer.terminal = MultiConnectionResponse(
 					status: response.statusCode, contentRange: response.value(forHTTPHeaderField: "Content-Range"),
 					contentLength: response.value(forHTTPHeaderField: "Content-Length"), bodyCount: transfer.bodyCount,
-					connection: transfer.connection
+					connection: transfer.connection,
+					redirectedToThirdPartyHost: transfer.redirectedToThirdPartyHost
 				)
 				waiter = transfer.waiter
 				transfer.waiter = nil

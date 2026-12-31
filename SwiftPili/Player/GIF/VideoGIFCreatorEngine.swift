@@ -594,6 +594,9 @@ enum VideoGIFCreatorEngine {
 	static func selectDurlURL(from result: PlayURLResult) -> URL? {
 		guard let durl = result.durl else { return nil }
 		for item in durl.sorted(by: { $0.order < $1.order }) {
+			if let best = CDNHostPolicy.orderedVODCandidateURLs(item.allURLs).first {
+				return best
+			}
 			let trimmed = item.url.trimmingCharacters(in: .whitespacesAndNewlines)
 			if !trimmed.isEmpty, let url = URL(string: trimmed) {
 				return url
@@ -670,21 +673,43 @@ enum VideoGIFCreatorEngine {
 			// 2. Fallback to DASH fnval=4048 AVC stream with out-of-band video/mp4 MIME hint
 			for quality in [64, 80] {
 				try Task.checkCancellation()
-				guard let dashResult = try? await fetchPlayURL(
+				guard let initialDash = try? await fetchPlayURL(
 					aid: aid,
 					cid: cid,
 					epId: epId,
 					quality: quality,
 					fnval: 4048
-				),
-					  let stream = selectFallbackDASHStream(from: dashResult.dash?.video ?? [])
-				else {
+				) else {
 					continue
 				}
-				for rawURL in stream.allURLs {
+				let dashResult = await CDNHostPolicy.refetchIfPureMCDN(
+					initial: initialDash,
+					score: { candidate in
+						guard let d = candidate.dash,
+							  let s = selectFallbackDASHStream(from: d.video)
+						else { return 0 }
+						let resolved = CDNHostPolicy.resolveTrackURLs(s.allURLs, sharedMCDNTRID: d.sharedMCDNTRID).urls
+						return CDNHostPolicy.pureMCDNScore(videoURLs: resolved)
+					},
+					fetch: {
+						try await fetchPlayURL(
+							aid: aid,
+							cid: cid,
+							epId: epId,
+							quality: quality,
+							fnval: 4048
+						)
+					}
+				).result
+				guard let stream = selectFallbackDASHStream(from: dashResult.dash?.video ?? []) else {
+					continue
+				}
+				let candidateURLs = CDNHostPolicy.orderedVODCandidateURLs(
+					stream.allURLs,
+					sharedMCDNTRID: dashResult.dash?.sharedMCDNTRID
+				)
+				for url in candidateURLs {
 					try Task.checkCancellation()
-					let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-					guard !trimmed.isEmpty, let url = URL(string: trimmed) else { continue }
 					let asset = AVURLAsset(
 						url: url,
 						options: [

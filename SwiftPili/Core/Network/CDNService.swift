@@ -25,7 +25,7 @@ enum CDNProvider: String, CaseIterable, Sendable, Identifiable {
 		switch self {
 		case .alibaba: .ali
 		case .tencent: .cos
-		case .huawei: .hw
+		case .huawei: .hw08c
 		case .baidu: .upcdnbda2
 		case .other: .mirrorzos
 		case .overseas: .aliov
@@ -139,13 +139,58 @@ enum CDNService: String, CaseIterable, Sendable, Identifiable {
 		set { UserDefaults.standard.set(newValue.rawValue, forKey: "cdn_service") }
 	}
 
+	static func pickSampleVideoURL(from result: PlayURLResult) -> String? {
+		guard let dash = result.dash else { return nil }
+		let sharedTRID = dash.sharedMCDNTRID
+		for stream in dash.video {
+			let resolved = CDNHostPolicy.resolveTrackURLs(
+				stream.allURLs,
+				sharedMCDNTRID: sharedTRID,
+				blockPCDN: true
+			).urls
+			let parsed = resolved.compactMap { URL(string: $0) }
+			if let base = CDNHostPolicy.uposRewriteBase(from: parsed) {
+				return base.absoluteString
+			}
+		}
+		if let fallback = dash.video.first?.baseUrl, CDNHostPolicy.allows(fallback) {
+			return fallback
+		}
+		return nil
+	}
+
 	static func fetchSampleVideoURL() async throws -> String {
 		let result = try await VideoAPI.getPlayURL(bvid: "BV1fK4y1t7hj", cid: 196018899, quality: 80, fnval: 4048)
-		guard let url = result.dash?.video.first?.baseUrl,
-			  CDNHostPolicy.allows(url) else {
+		guard let url = pickSampleVideoURL(from: result) else {
 			throw CDNTestError.noStream
 		}
 		return url
+	}
+
+	private final class SpeedTestRedirectObserver: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+		private let sourceHost: String?
+
+		init(sourceHost: String?) {
+			self.sourceHost = sourceHost
+		}
+
+		func urlSession(
+			_ session: URLSession,
+			task: URLSessionTask,
+			willPerformHTTPRedirection response: HTTPURLResponse,
+			newRequest request: URLRequest,
+			completionHandler: @escaping (URLRequest?) -> Void
+		) {
+			if let sourceHost,
+			   let target = request.url,
+			   CDNHostPolicy.isThirdPartyRedirect(target, from: sourceHost) {
+				let targetHost = CDNHostPolicy.canonicalHost(target.host()) ?? target.host()
+				Task { @MainActor in
+					SmartCDNSelector.shared.recordThirdPartyRedirect(host: sourceHost, targetHost: targetHost)
+				}
+			}
+			completionHandler(request)
+		}
 	}
 
 	static func testDownloadSpeed(_ cdn: CDNService, sampleURL: String) async -> CDNTestResult {
@@ -160,10 +205,16 @@ enum CDNService: String, CaseIterable, Sendable, Identifiable {
 
 		let maxBytes = 8 * 1024 * 1024
 		request.setValue("bytes=0-\(maxBytes - 1)", forHTTPHeaderField: "Range")
+		let config = URLSessionConfiguration.ephemeral
+		config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+		config.urlCache = nil
+		let observer = SpeedTestRedirectObserver(sourceHost: testURL.host)
+		let session = URLSession(configuration: config, delegate: observer, delegateQueue: nil)
+		defer { session.finishTasksAndInvalidate() }
 		let start = Date()
 
 		do {
-			let (data, response) = try await URLSession.shared.data(for: request)
+			let (data, response) = try await session.data(for: request)
 			let elapsed = Date().timeIntervalSince(start)
 
 			if let http = response as? HTTPURLResponse, http.statusCode >= 400 {

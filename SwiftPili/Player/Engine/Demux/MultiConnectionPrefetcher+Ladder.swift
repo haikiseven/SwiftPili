@@ -328,7 +328,11 @@ extension MultiConnectionPrefetcher {
 		} else {
 			slots = allocation.slots[edge, default: 0]
 		}
-		return (isTier1Host(host, track: track) || isIdentified(host)) ? slots : min(1, slots)
+		let uncapped = (isTier1Host(host, track: track) || isIdentified(host)) ? slots : min(1, slots)
+		if let hostCap = CDNHostPolicy.maxEdgeConcurrency(forHost: host) {
+			return min(uncapped, hostCap)
+		}
+		return uncapped
 	}
 
 	private func canLaunchMore(
@@ -413,6 +417,7 @@ extension MultiConnectionPrefetcher {
 		var samples: [String: Int] = [:]
 		var observations: [String: [String: Int]] = [:]
 		var uncappedEdges: Set<String> = []
+		var hostCaps: [String: Int] = [:]
 		var seenHosts: Set<String> = []
 		for track in tracks.indices {
 			for url in candidateURLsForAllocation(track: track, now: now, exploreEdge: exploreEdge) {
@@ -424,6 +429,9 @@ extension MultiConnectionPrefetcher {
 					samples[edge] = 0
 				}
 				if isTier1Host(host, track: track) || isIdentified(host) { uncappedEdges.insert(edge) }
+				if let cap = CDNHostPolicy.maxEdgeConcurrency(forHost: host) {
+					hostCaps[edge] = min(hostCaps[edge] ?? cap, cap)
+				}
 				if let state = hosts[host] {
 					samples[edge, default: 0] += state.pieces
 					observations[edge, default: [:]][host] = state.pieces
@@ -433,10 +441,11 @@ extension MultiConnectionPrefetcher {
 		}
 		let bound = max(1, policy.edgeBound)
 		let edges = order.map { edge in
-			MultiConnectionConcurrencyController.Edge(
+			let maxSlots: Int? = uncappedEdges.contains(edge) ? hostCaps[edge] : 1
+			return MultiConnectionConcurrencyController.Edge(
 				key: edge, rate: rates[edge], samples: samples[edge] ?? 0,
 				observations: observations[edge] ?? [:],
-				maxSlots: uncappedEdges.contains(edge) ? nil : 1
+				maxSlots: maxSlots
 			)
 		}
 		let activeEdges = edges.filter { !controller.isPruned($0.key, now: now) }

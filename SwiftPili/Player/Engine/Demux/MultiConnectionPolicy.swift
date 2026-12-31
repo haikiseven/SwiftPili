@@ -224,51 +224,63 @@ extension MultiConnectionPrefetcher {
 
 	func availableHosts(track: Int) -> [URL] {
 		let now = clock()
-		let currentDate = Date()
-		var eligible = tracks[track].helpers.filter { url in
-			let host = url.host ?? ""
-			return MultiConnectionPlanner.isFresh(url, now: currentDate) && (hosts[host]?.demotedUntil ?? 0) <= now
-		}
-		if hosts.values.contains(where: { $0.speed != nil }) {
-			let tier1 = tracks[track].tier1Hosts
-			eligible.sort { lhs, rhs in
-				let leftHost = lhs.host ?? "", rightHost = rhs.host ?? ""
-				let leftSpeed = hosts[leftHost]?.speed, rightSpeed = hosts[rightHost]?.speed
-				let leftRank = (tier1.contains(MultiConnectionPlanner.canonicalHost(leftHost))
-					|| leftSpeed != nil) ? 0 : 1
-				let rightRank = (tier1.contains(MultiConnectionPlanner.canonicalHost(rightHost))
-					|| rightSpeed != nil) ? 0 : 1
-				if leftRank != rightRank { return leftRank < rightRank }
-				return (leftSpeed ?? 0) > (rightSpeed ?? 0)
-			}
-			if !policy.auto {
-				let pieces = hosts.values.reduce(0) { $0 + $1.pieces }
-				if pieces % 6 == 0, let untried = eligible.firstIndex(where: { hosts[$0.host ?? ""] == nil }) {
-					eligible.insert(eligible.remove(at: untried), at: 0)
+		let nowTimestamp = Date().timeIntervalSince1970
+		let hasSpeed = hosts.values.contains(where: { $0.speed != nil })
+		let helpers = tracks[track].helpers
+		if !hasSpeed {
+			var eligible: [URL] = []
+			eligible.reserveCapacity(helpers.count)
+			for url in helpers {
+				let meta = MultiConnectionPlanner.urlMeta(for: url)
+				if meta.isFresh(at: nowTimestamp), (hosts[meta.host]?.demotedUntil ?? 0) <= now {
+					eligible.append(url)
 				}
 			}
+			return eligible
 		}
-		return eligible
+		let tier1 = tracks[track].tier1Hosts
+		var entries: [(url: URL, host: String, rank: Int, speed: Double)] = []
+		entries.reserveCapacity(helpers.count)
+		for url in helpers {
+			let meta = MultiConnectionPlanner.urlMeta(for: url)
+			let state = hosts[meta.host]
+			guard meta.isFresh(at: nowTimestamp), (state?.demotedUntil ?? 0) <= now else { continue }
+			let speed = state?.speed
+			let rank = (tier1.contains(meta.canonicalHost) || speed != nil) ? 0 : 1
+			entries.append((url, meta.host, rank, speed ?? 0))
+		}
+		entries.sort { lhs, rhs in
+			if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+			return lhs.speed > rhs.speed
+		}
+		if !policy.auto {
+			let pieces = hosts.values.reduce(0) { $0 + $1.pieces }
+			if pieces % 6 == 0, let untried = entries.firstIndex(where: { hosts[$0.host] == nil }) {
+				entries.insert(entries.remove(at: untried), at: 0)
+			}
+		}
+		return entries.map(\.url)
 	}
 
 	func explorationEdge() -> String? {
 		let pieces = hosts.values.reduce(0) { $0 + $1.pieces }
 		guard policy.explores, hosts.values.contains(where: { $0.speed != nil }),
 			  pieces > 0, pieces % 6 == 0, lastExploredPieces != pieces else { return nil }
+		var fallbackHost: String?
 		for track in tracks.indices {
-			if let untriedTier1 = availableHosts(track: track).first(where: {
-				let host = $0.host ?? ""
-				return hosts[host] == nil && isTier1Host(host, track: track)
-			}) {
-				return edgeKey(untriedTier1.host ?? "")
+			let tier1 = tracks[track].tier1Hosts
+			for url in availableHosts(track: track) {
+				let meta = MultiConnectionPlanner.urlMeta(for: url)
+				guard hosts[meta.host] == nil else { continue }
+				if tier1.contains(meta.canonicalHost) {
+					return edgeKey(meta.host)
+				}
+				if fallbackHost == nil {
+					fallbackHost = meta.host
+				}
 			}
 		}
-		for track in tracks.indices {
-			if let untried = availableHosts(track: track).first(where: { hosts[$0.host ?? ""] == nil }) {
-				return edgeKey(untried.host ?? "")
-			}
-		}
-		return nil
+		return fallbackHost.map(edgeKey)
 	}
 
 	func recordFailure(host: String, error: any Error) {
@@ -291,12 +303,14 @@ extension MultiConnectionPrefetcher {
 	) -> Bool {
 		let now = clock()
 		guard !allHelperHostsDemoted(now: now) else { return false }
-		let currentDate = Date()
-		let configuredFresh = Set(
-			tracks[track].helpers
-				.filter { MultiConnectionPlanner.isFresh($0, now: currentDate) }
-				.compactMap(\.host)
-		)
+		let nowTimestamp = Date().timeIntervalSince1970
+		var configuredFresh: Set<String> = []
+		for url in tracks[track].helpers {
+			let meta = MultiConnectionPlanner.urlMeta(for: url)
+			if meta.isFresh(at: nowTimestamp), let host = meta.rawHost {
+				configuredFresh.insert(host)
+			}
+		}
 		guard !configuredFresh.isEmpty else { return false }
 		if configuredFresh.allSatisfy({ (hosts[$0]?.demotedUntil ?? 0) > now }) { return false }
 		return retries > Work.maxRangeRetries || configuredFresh.isSubset(of: failedHosts)
@@ -352,13 +366,12 @@ extension MultiConnectionPrefetcher {
 	}
 
 	func updateAssistAvailability() {
-		let now = Date()
+		let nowTimestamp = Date().timeIntervalSince1970
 		let trackAvailableAfter: [TimeInterval] = tracks.map { track in
-			let freshHosts = track.helpers.filter { MultiConnectionPlanner.isFresh($0, now: now) }
-				.compactMap(\.host)
-			guard !freshHosts.isEmpty else { return .infinity }
 			var earliest = TimeInterval.infinity
-			for host in freshHosts {
+			for url in track.helpers {
+				let meta = MultiConnectionPlanner.urlMeta(for: url)
+				guard meta.isFresh(at: nowTimestamp), let host = meta.rawHost else { continue }
 				let until = hosts[host]?.demotedUntil ?? 0
 				if until < earliest { earliest = until }
 			}
@@ -373,17 +386,28 @@ extension MultiConnectionPrefetcher {
 	}
 
 	func allHelperHostsDemoted(now: TimeInterval) -> Bool {
-		let configuredHosts = Set(tracks.flatMap { $0.helpers.compactMap(\.host) })
-		guard !configuredHosts.isEmpty else { return false }
-		return configuredHosts.allSatisfy { (hosts[$0]?.demotedUntil ?? 0) > now }
+		var hasAny = false
+		for track in tracks {
+			for url in track.helpers {
+				guard let host = MultiConnectionPlanner.urlMeta(for: url).rawHost else { continue }
+				hasAny = true
+				if (hosts[host]?.demotedUntil ?? 0) <= now { return false }
+			}
+		}
+		return hasAny
 	}
 
 	func hasDemotedTrackCooldown(now: TimeInterval) -> Bool {
 		if allHelperHostsDemoted(now: now) { return true }
 		guard cooldownWakeTask != nil else { return false }
 		return tracks.contains { track in
-			let trackHosts = Set(track.helpers.compactMap(\.host))
-			return !trackHosts.isEmpty && trackHosts.allSatisfy { (hosts[$0]?.demotedUntil ?? 0) > now }
+			var hasAny = false
+			for url in track.helpers {
+				guard let host = MultiConnectionPlanner.urlMeta(for: url).rawHost else { continue }
+				hasAny = true
+				if (hosts[host]?.demotedUntil ?? 0) <= now { return false }
+			}
+			return hasAny
 		}
 	}
 
@@ -418,18 +442,25 @@ extension MultiConnectionPrefetcher {
 		for neededTracks: Set<Int>, pending: [MultiConnectionPlanner.Candidate]?
 	) -> TimeInterval? {
 		let now = clock()
-		let currentDate = Date()
+		let nowTimestamp = Date().timeIntervalSince1970
 		var earliestCooldown = TimeInterval.infinity
 		var hasAvailableHost = false
 		for trackIndex in neededTracks where tracks.indices.contains(trackIndex) {
-			let freshHosts = tracks[trackIndex].helpers
-				.filter { MultiConnectionPlanner.isFresh($0, now: currentDate) }
-				.compactMap(\.host)
-			if freshHosts.contains(where: { (hosts[$0]?.demotedUntil ?? 0) <= now }) {
+			var trackHasAvailable = false
+			var trackEarliest = TimeInterval.infinity
+			for url in tracks[trackIndex].helpers {
+				let meta = MultiConnectionPlanner.urlMeta(for: url)
+				guard meta.isFresh(at: nowTimestamp), let host = meta.rawHost else { continue }
+				let until = hosts[host]?.demotedUntil ?? 0
+				if until <= now {
+					trackHasAvailable = true
+				} else if until < trackEarliest {
+					trackEarliest = until
+				}
+			}
+			if trackHasAvailable {
 				hasAvailableHost = true
 			} else {
-				let trackEarliest = freshHosts.compactMap { hosts[$0]?.demotedUntil }
-					.filter { $0 > now }.min() ?? .infinity
 				earliestCooldown = min(earliestCooldown, trackEarliest)
 			}
 		}

@@ -499,6 +499,18 @@ extension MultiConnectionPrefetcher {
 		state.bytes += Int64(response.bodyCount)
 		logConnection(response.connection, host: host, known: state.connection != nil)
 		state.connection = response.connection ?? state.connection
+		if let redirectTarget = response.redirectedToThirdPartyHost {
+			let currentDate = Date()
+			let hasAlternative = tracks[work.candidate.track].helpers.contains { candidate in
+				guard let other = candidate.host, other != host else { return false }
+				return MultiConnectionPlanner.isFresh(candidate, now: currentDate)
+					&& (hosts[other]?.demotedUntil ?? 0) <= finishedAt
+			}
+			if hasAlternative {
+				state.demotedUntil = max(state.demotedUntil, finishedAt + 600)
+				PlayerLog.log("[Prefetch] host=\(host) redirected to third-party \(redirectTarget) — demoted")
+			}
+		}
 		hosts[host] = state
 		updateAssistAvailability()
 		if policy.auto {

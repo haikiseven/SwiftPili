@@ -1570,6 +1570,24 @@ private final class ChunkStreamBridge: NSObject, URLSessionDataDelegate, @unchec
 
 	func urlSession(
 		_ session: URLSession,
+		task: URLSessionTask,
+		willPerformHTTPRedirection response: HTTPURLResponse,
+		newRequest request: URLRequest,
+		completionHandler: @escaping @Sendable (URLRequest?) -> Void
+	) {
+		if let sourceHost = (task.originalRequest?.url ?? response.url)?.host,
+		   let targetURL = request.url,
+		   CDNHostPolicy.isThirdPartyRedirect(targetURL, from: sourceHost) {
+			let targetHost = CDNHostPolicy.canonicalHost(targetURL.host()) ?? targetURL.host()
+			Task { @MainActor in
+				SmartCDNSelector.shared.recordThirdPartyRedirect(host: sourceHost, targetHost: targetHost)
+			}
+		}
+		completionHandler(request)
+	}
+
+	func urlSession(
+		_ session: URLSession,
 		dataTask: URLSessionDataTask,
 		didReceive response: URLResponse,
 		completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void

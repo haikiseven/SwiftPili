@@ -13,6 +13,23 @@ struct MultiConnectionResponse: Sendable {
 	let contentLength: String?
 	let bodyCount: Int
 	let connection: Connection?
+	let redirectedToThirdPartyHost: String?
+
+	init(
+		status: Int,
+		contentRange: String?,
+		contentLength: String?,
+		bodyCount: Int,
+		connection: Connection?,
+		redirectedToThirdPartyHost: String? = nil
+	) {
+		self.status = status
+		self.contentRange = contentRange
+		self.contentLength = contentLength
+		self.bodyCount = bodyCount
+		self.connection = connection
+		self.redirectedToThirdPartyHost = redirectedToThirdPartyHost
+	}
 }
 
 struct MultiConnectionFetchOptions: Sendable, Equatable {

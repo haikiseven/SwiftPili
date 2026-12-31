@@ -2302,22 +2302,49 @@ final class CastStreamResolver: Sendable {
 		title: String,
 		requestedQuality: Int
 	) async -> ResolvedCastStream? {
-		guard let result = try? await fetchPlayURL(
+		guard let initial = try? await fetchPlayURL(
 			aid: aid,
 			cid: cid,
 			epId: epId,
 			quality: requestedQuality,
 			fnval: 4048
-		),
-		let dash = result.dash,
-		let videoStream = Self.selectDASHVideoStream(from: dash.video, requestedQuality: requestedQuality)
+		) else { return nil }
+		let refetched = await CDNHostPolicy.refetchIfPureMCDN(
+			initial: initial,
+			score: { candidate in
+				guard let d = candidate.dash,
+					  let v = Self.selectDASHVideoStream(from: d.video, requestedQuality: requestedQuality)
+				else { return 0 }
+				let shared = d.sharedMCDNTRID
+				let vURLs = CDNHostPolicy.resolveTrackURLs(v.allURLs, sharedMCDNTRID: shared).urls
+				let aURLs = Self.selectDASHAudioStream(from: d.audio).map {
+					CDNHostPolicy.resolveTrackURLs($0.allURLs, sharedMCDNTRID: shared).urls
+				}
+				return CDNHostPolicy.pureMCDNScore(videoURLs: vURLs, audioURLs: aURLs)
+			},
+			fetch: {
+				try await self.fetchPlayURL(
+					aid: aid,
+					cid: cid,
+					epId: epId,
+					quality: requestedQuality,
+					fnval: 4048
+				)
+			}
+		)
+		let result = refetched.result
+		guard let dash = result.dash,
+			  let videoStream = Self.selectDASHVideoStream(from: dash.video, requestedQuality: requestedQuality)
 		else { return nil }
 
-		let videoURLs = Self.validHTTPURLs(from: videoStream.allURLs)
+		let sharedTRID = dash.sharedMCDNTRID
+		let videoURLs = CDNHostPolicy.orderedVODCandidateURLs(videoStream.allURLs, sharedMCDNTRID: sharedTRID)
 		guard let primaryVideoURL = videoURLs.first else { return nil }
 
 		let audioStream = Self.selectDASHAudioStream(from: dash.audio)
-		let audioURLs = audioStream.map { Self.validHTTPURLs(from: $0.allURLs) } ?? []
+		let audioURLs = audioStream.map {
+			CDNHostPolicy.orderedVODCandidateURLs($0.allURLs, sharedMCDNTRID: sharedTRID)
+		} ?? []
 
 		async let videoHeadTask = fetchAndExtractDASHTrack(urls: videoURLs, headers: Self.vodHeaders)
 		async let audioHeadTask = fetchAndExtractOptionalDASHTrack(urls: audioURLs, headers: Self.vodHeaders)
@@ -2447,6 +2474,19 @@ final class CastStreamResolver: Sendable {
 			quality: requestedQuality,
 			fnval: 1
 		)
+		result = await CDNHostPolicy.refetchIfPureMCDN(
+			initial: result,
+			score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.durl?.first?.allURLs ?? []) },
+			fetch: {
+				try await self.fetchPlayURL(
+					aid: aid,
+					cid: cid,
+					epId: epId,
+					quality: requestedQuality,
+					fnval: 1
+				)
+			}
+		).result
 
 		var durlString = firstValidDurlURL(in: result)
 		if durlString == nil, requestedQuality != 80 {
@@ -2621,8 +2661,13 @@ final class CastStreamResolver: Sendable {
 	}
 
 	private func firstValidDurlURL(in result: PlayURLResult) -> String? {
-		result.durl?
-			.sorted { $0.order < $1.order }
+		let sorted = result.durl?.sorted { $0.order < $1.order } ?? []
+		for item in sorted {
+			if let best = CDNHostPolicy.orderedVODCandidateURLs(item.allURLs).first {
+				return best.absoluteString
+			}
+		}
+		return sorted
 			.map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines) }
 			.first { !$0.isEmpty }
 	}

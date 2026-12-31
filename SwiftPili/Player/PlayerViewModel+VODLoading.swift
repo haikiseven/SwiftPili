@@ -832,7 +832,7 @@ extension PlayerViewModel {
 				  ) else { return }
 			let durlRefetched = await CDNHostPolicy.refetchIfPureMCDN(
 				initial: initialDurlResult,
-				score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.durl?.first.map { [$0.url] } ?? []) },
+				score: { CDNHostPolicy.pureMCDNScore(videoURLs: $0.durl?.first?.allURLs ?? []) },
 				shouldContinue: { [weak self] in
 					guard let self else { return false }
 					return self.mediaResetRecovery.allowsLoadCompletion(
@@ -869,7 +869,7 @@ extension PlayerViewModel {
 				)
 			}
 			let durlSelection = await selectReachableURL(
-				durlResult.durl?.first.map { [$0.url] } ?? [],
+				durlResult.durl?.first?.allURLs ?? [],
 				failedHost: failedFallbackHost
 			)
 			let fallback = durlResult

@@ -301,6 +301,7 @@ struct BatchEpisodeDownloadTests {
 		var cancellations = 0
 		page.update(qualities: options, onSelect: { selected.append($0) }, onCancel: { cancellations += 1 })
 		page.loadViewIfNeeded()
+		#expect(page.tableView.backgroundColor == UINavigationController.readingSheetGroupedBackgroundColor)
 		for row in options.indices {
 			let path = IndexPath(row: row, section: 0)
 			let cell = page.tableView(page.tableView, cellForRowAt: path)

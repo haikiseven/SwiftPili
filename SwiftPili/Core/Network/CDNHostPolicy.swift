@@ -182,6 +182,80 @@ enum CDNHostPolicy {
 		decision(for: url).canonicalHost == proxyTFHost
 	}
 
+	static func isThirdPartyRedirect(_ targetURL: URL, from sourceHost: String?) -> Bool {
+		guard let source = canonicalHost(sourceHost),
+			  !source.contains("mcdn.bilivideo"),
+			  trustedVODCDNDomains.contains(where: { source == $0 || source.hasSuffix(".\($0)") })
+		else { return false }
+		return !admitsTrustedVODHost(targetURL)
+	}
+
+	static func maxEdgeConcurrency(forHost host: String) -> Int? {
+		guard let canonical = canonicalHost(host) else { return nil }
+		if canonical == proxyTFHost || canonical.contains("mcdn.bilivideo") {
+			return 4
+		}
+		if canonical.contains("upcdnbda")
+			|| canonical.contains("mirrorbd")
+			|| canonical.contains("mirrorbos") {
+			return 4
+		}
+		return nil
+	}
+
+	static func parseCacheHit(from response: HTTPURLResponse) -> Bool? {
+		var normalized: [String: String] = [:]
+		for (key, value) in response.allHeaderFields {
+			guard let name = key as? String, let text = value as? String else { continue }
+			normalized[name.lowercased(with: comparisonLocale)] = text
+		}
+		return parseCacheHit(headers: normalized)
+	}
+
+	/// Parse CDN cache hit/miss across Alibaba, Tencent, Huawei, Baidu, Telecom, and EdgeOne.
+	/// Multi-hop chain headers (`Via`, `Cache-Status`, `Ctl-Cache-Status`) are evaluated on
+	/// the outermost edge hop (earliest token) so an upstream HIT never masks an edge MISS.
+	static func parseCacheHit(headers rawHeaders: [String: String]) -> Bool? {
+		var headers: [String: String] = [:]
+		headers.reserveCapacity(rawHeaders.count)
+		for (key, value) in rawHeaders {
+			headers[key.lowercased(with: comparisonLocale)] = value
+		}
+
+		func earliestHitOrMiss(_ raw: String) -> Bool? {
+			let lowered = raw.lowercased(with: comparisonLocale)
+			let hitRange = lowered.range(of: "hit")
+			let missRange = lowered.range(of: "miss")
+			switch (hitRange, missRange) {
+			case (let h?, let m?):
+				return h.lowerBound < m.lowerBound
+			case (.some, nil):
+				return true
+			case (nil, .some):
+				return false
+			case (nil, nil):
+				return nil
+			}
+		}
+
+		for key in ["x-cache-lookup", "eo-cache-status", "x-cache-status", "x-cache", "x-hit"] {
+			if let value = headers[key], let verdict = earliestHitOrMiss(value) {
+				return verdict
+			}
+		}
+		for key in ["cache-status", "ctl-cache-status", "via"] {
+			if let value = headers[key], let verdict = earliestHitOrMiss(value) {
+				return verdict
+			}
+		}
+		if let timing = headers["server-timing"]?.lowercased(with: comparisonLocale),
+		   timing.contains("cdn-cache") {
+			if timing.contains("desc=hit") { return true }
+			if timing.contains("desc=miss") { return false }
+		}
+		return nil
+	}
+
 	private static let mcdnResourcePrefix = "/v1/resource/upgcxcode/"
 	private static let defaultRecoveredUPOSHost = "upos-sz-mirrorcos.bilivideo.com"
 
@@ -269,6 +343,58 @@ enum CDNHostPolicy {
 		}
 		guard !recovered.isEmpty else { return (rawURLs, false) }
 		return (recovered + rawURLs, true)
+	}
+
+	/// Order VOD candidate URLs for secondary consumers (casting, GIF export):
+	/// recover pure-MCDN tracks using sibling `trid`, prefer trusted UPOS hosts,
+	/// rewrite PCDN `/upgcxcode/` onto standard mirrors, fall back to `proxy-tf`
+	/// for MCDN, and keep original untrusted URLs last.
+	static func orderedVODCandidateURLs(
+		_ rawURLs: [String],
+		sharedMCDNTRID: String? = nil,
+		blockPCDN: Bool = CDNHostPolicy.blockPCDN
+	) -> [URL] {
+		let resolved = resolveTrackURLs(rawURLs, sharedMCDNTRID: sharedMCDNTRID, blockPCDN: blockPCDN)
+		var seen: Set<String> = []
+		let parsed: [URL] = resolved.urls.compactMap { raw in
+			let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard !trimmed.isEmpty,
+				  let url = URL(string: trimmed),
+				  allows(url),
+				  seen.insert(url.absoluteString).inserted
+			else { return nil }
+			return url
+		}
+		guard !parsed.isEmpty else { return [] }
+		guard blockPCDN else { return parsed }
+
+		let trusted = parsed.filter { admitsTrustedVODHost($0) }
+		let untrusted = parsed.filter { !admitsTrustedVODHost($0) }
+		var ordered: [URL] = []
+		var outSeen: Set<String> = []
+		func appendUnique(_ url: URL) {
+			if outSeen.insert(url.absoluteString).inserted {
+				ordered.append(url)
+			}
+		}
+
+		for url in trusted { appendUnique(url) }
+		if trusted.isEmpty, let base = uposRewriteBase(from: untrusted) {
+			for mirror in [CDNService.ali, .cos, .hw08c] {
+				if let rewritten = mirror.safeRewriteURL(base) {
+					appendUnique(rewritten)
+				}
+			}
+		}
+		if trusted.isEmpty || resolved.recoveredFromMCDN {
+			for url in untrusted {
+				if let proxied = proxyTFURL(for: url) {
+					appendUnique(proxied)
+				}
+			}
+		}
+		for url in untrusted { appendUnique(url) }
+		return ordered
 	}
 
 	static let pureMCDNMaxRefetchAttempts = 2

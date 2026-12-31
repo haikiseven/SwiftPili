@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import Observation
@@ -78,6 +79,7 @@ final class SmartCDNSelector {
 		let address: String
 		let latencyMs: Int
 		let systemDNSFake: Bool
+		let thirdPartyRedirectHost: String?
 	}
 
 	private struct SweepProbe: Sendable {
@@ -86,6 +88,7 @@ final class SmartCDNSelector {
 		let ip: String
 		let latencyMs: Int
 		let systemDNSFake: Bool
+		let thirdPartyRedirectHost: String?
 	}
 
 	// MARK: - Settings
@@ -171,16 +174,65 @@ final class SmartCDNSelector {
 		}
 	}
 
+	nonisolated static func normalizedIPAddress(_ raw: String) -> String {
+		var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+		if text.hasPrefix("["), text.hasSuffix("]") {
+			text = String(text.dropFirst().dropLast())
+		}
+		guard !text.isEmpty, !text.contains("%") else { return text }
+		var addr = in6_addr()
+		if text.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 {
+			let bytes = withUnsafeBytes(of: &addr) { Array($0) }
+			if bytes.count == 16,
+			   bytes[0..<10].allSatisfy({ $0 == 0 }),
+			   bytes[10] == 0xff, bytes[11] == 0xff {
+				return "\(bytes[12]).\(bytes[13]).\(bytes[14]).\(bytes[15])"
+			}
+		}
+		return text
+	}
+
 	nonisolated static func isPublicIP(_ ip: String) -> Bool {
-		let parts = ip.split(separator: ".").compactMap { UInt8($0) }
-		guard parts.count == 4 else { return false }
-		let (first, second) = (parts[0], parts[1])
-		if first == 0 || first == 10 || first == 127 { return false }
+		let trimmed = normalizedIPAddress(ip)
+		guard !trimmed.isEmpty else { return false }
+		if let v4 = parseIPv4(trimmed) {
+			return isPublicIPv4(v4)
+		}
+		return isPublicIPv6(trimmed)
+	}
+
+	private nonisolated static func parseIPv4(_ ip: String) -> (UInt8, UInt8, UInt8, UInt8)? {
+		let parts = ip.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
+		guard parts.count == 4 else { return nil }
+		return (parts[0], parts[1], parts[2], parts[3])
+	}
+
+	private nonisolated static func isPublicIPv4(_ addr: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
+		let (first, second, _, _) = addr
+		if first == 0 || first == 10 || first == 127 || first >= 224 { return false }
 		if first == 100, (64...127).contains(second) { return false }
 		if first == 169, second == 254 { return false }
 		if first == 172, (16...31).contains(second) { return false }
 		if first == 192, second == 168 { return false }
 		if first == 198, second == 18 || second == 19 { return false }
+		return true
+	}
+
+	private nonisolated static func isPublicIPv6(_ raw: String) -> Bool {
+		var text = raw
+		if text.hasPrefix("["), text.hasSuffix("]") {
+			text = String(text.dropFirst().dropLast())
+		}
+		if text.contains("%") { return false }
+		var addr = in6_addr()
+		guard text.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return false }
+		let bytes = withUnsafeBytes(of: &addr) { Array($0) }
+		guard bytes.count == 16 else { return false }
+		if bytes[0..<10].allSatisfy({ $0 == 0 }), bytes[10] == 0xff, bytes[11] == 0xff {
+			return isPublicIPv4((bytes[12], bytes[13], bytes[14], bytes[15]))
+		}
+		guard (bytes[0] & 0xE0) == 0x20 else { return false }
+		if bytes[0] == 0x20, bytes[1] == 0x01, bytes[2] == 0x0d, bytes[3] == 0xb8 { return false }
 		return true
 	}
 
@@ -233,6 +285,7 @@ final class SmartCDNSelector {
 
 	private var blacklist: [String: Date] = [:]
 	private let blacklistDuration: TimeInterval = 10 * 60
+	private var thirdPartyRedirectHosts: Set<String> = []
 
 	private func isBlacklisted(_ host: String) -> Bool {
 		guard let key = CDNHostPolicy.canonicalHost(host) else { return true }
@@ -242,8 +295,34 @@ final class SmartCDNSelector {
 		return false
 	}
 
+	func isThirdPartyRedirectHost(_ host: String) -> Bool {
+		guard let key = CDNHostPolicy.canonicalHost(host) else { return false }
+		return thirdPartyRedirectHosts.contains(key)
+	}
+
+	func recordThirdPartyRedirect(host: String, targetHost: String?, reRank: Bool = true) {
+		guard let key = admittedHost(host, stage: "third-party-redirect") else { return }
+		mediaVerifiedHosts.remove(key)
+		partialRangeVerifiedHosts.remove(key)
+		let inserted = thirdPartyRedirectHosts.insert(key).inserted
+		guard inserted else { return }
+		let diagHost = CDNHostPolicy.diagnosticHost(key)
+		let diagTarget = CDNHostPolicy.diagnosticHost(targetHost)
+		PlayerLog.log("[SmartCDN] ⚠️ host=\(diagHost) redirected to third-party \(diagTarget) — demoted")
+		guard reRank, !ranked.isEmpty else { return }
+		let previous = best?.host
+		ranked = sortByPreference(ranked)
+		best = ranked.first { !isBlacklisted($0.host) }
+		if previous != best?.host {
+			PlayerLog.log(
+				"[SmartCDN] redirect demotion moved selection: \(previous ?? "none") → \(best?.host ?? "none")"
+			)
+		}
+	}
+
 	func excludesPrefetchHost(_ host: String) -> Bool {
 		guard let key = CDNHostPolicy.canonicalHost(host) else { return true }
+		if thirdPartyRedirectHosts.contains(key) { return true }
 		return blacklist[key].map { $0 > Date() } ?? false
 	}
 
@@ -463,12 +542,29 @@ final class SmartCDNSelector {
 		guard selectionEnabled else { return [] }
 		sanitizeRankedState()
 		let excludedKey = excludedHost.flatMap(CDNHostPolicy.canonicalHost)
-		return ranked
-			.filter {
-				guard let host = CDNHostPolicy.canonicalHost($0.host) else { return false }
-				return host != excludedKey && !isBlacklisted(host)
+		let excludedIP = excludedKey.flatMap { key in
+			ranked.first(where: { CDNHostPolicy.canonicalHost($0.host) == key })?.ip
+		}.flatMap { Self.isPublicIP($0) ? $0 : nil }
+
+		let eligible = ranked.filter {
+			guard let host = CDNHostPolicy.canonicalHost($0.host) else { return false }
+			return host != excludedKey && !isBlacklisted(host)
+		}
+		var seenIPs: Set<String> = []
+		if let excludedIP { seenIPs.insert(excludedIP) }
+		var distinctIP: [CDNService] = []
+		var sharedIP: [CDNService] = []
+		var demoted: [CDNService] = []
+		for report in eligible {
+			if isThirdPartyRedirectHost(report.host) {
+				demoted.append(report.service)
+			} else if Self.isPublicIP(report.ip), !seenIPs.insert(report.ip).inserted {
+				sharedIP.append(report.service)
+			} else {
+				distinctIP.append(report.service)
 			}
-			.map(\.service)
+		}
+		return distinctIP + sharedIP + demoted
 	}
 
 	// MARK: - Cache lifecycle
@@ -482,7 +578,7 @@ final class SmartCDNSelector {
 		guard client != nil || best != nil || !ranked.isEmpty || !rampEWMA.isEmpty
 			|| !sweepReachableHosts.isEmpty || !mediaVerifiedHosts.isEmpty
 			|| !partialRangeVerifiedHosts.isEmpty
-			|| !blacklist.isEmpty else { return }
+			|| !blacklist.isEmpty || !thirdPartyRedirectHosts.isEmpty else { return }
 		PlayerLog.log("[SmartCDN] cache invalidated reason=\(CDNHostPolicy.diagnosticReason(reason))")
 		client = nil
 		ranked = []
@@ -494,6 +590,7 @@ final class SmartCDNSelector {
 		mediaVerifiedHosts = []
 		partialRangeVerifiedHosts = []
 		blacklist = [:]
+		thirdPartyRedirectHosts = []
 		seedApplied = false
 	}
 
@@ -713,7 +810,8 @@ final class SmartCDNSelector {
 						host: host,
 						ip: probe.address,
 						latencyMs: probe.latencyMs,
-						systemDNSFake: probe.systemDNSFake
+						systemDNSFake: probe.systemDNSFake,
+						thirdPartyRedirectHost: probe.thirdPartyRedirectHost
 					)
 				}
 			}
@@ -729,7 +827,8 @@ final class SmartCDNSelector {
 							host: host,
 							ip: probe.address,
 							latencyMs: probe.latencyMs,
-							systemDNSFake: probe.systemDNSFake
+							systemDNSFake: probe.systemDNSFake,
+							thirdPartyRedirectHost: probe.thirdPartyRedirectHost
 						)
 					}
 				}
@@ -776,6 +875,12 @@ final class SmartCDNSelector {
 			guard selectionEnabled, lastFullSweepAt == now else { return }
 			for entry in looked {
 				geoCache[entry.ip] = (entry.isp, entry.province)
+			}
+		}
+
+		for probe in probes {
+			if let redirectTarget = probe.thirdPartyRedirectHost {
+				recordThirdPartyRedirect(host: probe.host, targetHost: redirectTarget, reRank: false)
 			}
 		}
 
@@ -833,6 +938,8 @@ final class SmartCDNSelector {
 		}
 		let bestKBps = rampEWMA.values.filter { $0.samples >= 2 }.map(\.kBps).max() ?? 0
 		return admitted.sorted {
+			let (demoted0, demoted1) = (isThirdPartyRedirectHost($0.host), isThirdPartyRedirectHost($1.host))
+			if demoted0 != demoted1 { return !demoted0 }
 			let (tier0, tier1) = (rampTier($0.host, bestKBps: bestKBps), rampTier($1.host, bestKBps: bestKBps))
 			if preferThroughput {
 				if tier0 != tier1 { return tier0 < tier1 }
@@ -865,13 +972,27 @@ final class SmartCDNSelector {
 	// MARK: - Detection helpers
 
 	private nonisolated static func probeHost(_ host: String, passes: Int = 2) async -> HostProbe? {
+		guard let latency = await probeLatencyMs(host: host, passes: passes) else {
+			PlayerLog.log("[SmartCDN] \(host): unreachable")
+			return nil
+		}
+		let connectedIP = latency.remoteAddress.flatMap { $0.isEmpty ? nil : $0 }
+		if let connectedIP, isPublicIP(connectedIP) {
+			return HostProbe(
+				address: connectedIP,
+				latencyMs: latency.latencyMs,
+				systemDNSFake: false,
+				thirdPartyRedirectHost: latency.thirdPartyRedirectHost
+			)
+		}
 		let system = await resolveIP(host: host)
-		let systemFake = system.map { !isPublicIP($0) } ?? false
-		var ip = system
-		if system == nil || systemFake {
+		let observed = connectedIP ?? system
+		let systemFake = observed.map { !isPublicIP($0) } ?? false
+		var ip = system ?? connectedIP
+		if ip == nil || !isPublicIP(ip!) {
 			if let real = await resolveIPViaDoH(host: host) {
 				let flag = systemFake ? " (fake-IP)" : ""
-				PlayerLog.log("[SmartCDN] \(host): system DNS → \(system ?? "failed")\(flag) — DoH → \(real)")
+				PlayerLog.log("[SmartCDN] \(host): system DNS → \(observed ?? "failed")\(flag) — DoH → \(real)")
 				ip = real
 			}
 		}
@@ -879,11 +1000,12 @@ final class SmartCDNSelector {
 			PlayerLog.log("[SmartCDN] \(host): DNS resolution failed (system AND DoH)")
 			return nil
 		}
-		guard let latencyMs = await probeLatencyMs(host: host, passes: passes) else {
-			PlayerLog.log("[SmartCDN] \(host) (\(ip)): unreachable")
-			return nil
-		}
-		return HostProbe(address: ip, latencyMs: latencyMs, systemDNSFake: systemFake)
+		return HostProbe(
+			address: ip,
+			latencyMs: latency.latencyMs,
+			systemDNSFake: systemFake,
+			thirdPartyRedirectHost: latency.thirdPartyRedirectHost
+		)
 	}
 
 	private struct ZoneInfo: Decodable, Sendable {
@@ -1036,16 +1158,69 @@ final class SmartCDNSelector {
 		return nil
 	}
 
-	private nonisolated static func probeLatencyMs(host: String, passes: Int = 2) async -> Int? {
+	private final class SweepRedirectObserver: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+		private let sourceHost: String
+		private let lock = NSLock()
+		private var targetHost: String?
+		private var connectedAddress: String?
+
+		init(sourceHost: String) {
+			self.sourceHost = sourceHost
+		}
+
+		var thirdPartyRedirectHost: String? {
+			lock.withLock { targetHost }
+		}
+
+		var remoteAddress: String? {
+			lock.withLock { connectedAddress }
+		}
+
+		func urlSession(
+			_ session: URLSession,
+			task: URLSessionTask,
+			willPerformHTTPRedirection response: HTTPURLResponse,
+			newRequest request: URLRequest,
+			completionHandler: @escaping (URLRequest?) -> Void
+		) {
+			if let url = request.url, CDNHostPolicy.isThirdPartyRedirect(url, from: sourceHost) {
+				let host = CDNHostPolicy.canonicalHost(url.host()) ?? url.host()
+				lock.withLock {
+					if targetHost == nil { targetHost = host }
+				}
+				completionHandler(nil)
+				return
+			}
+			completionHandler(request)
+		}
+
+		func urlSession(
+			_ session: URLSession,
+			task: URLSessionTask,
+			didFinishCollecting metrics: URLSessionTaskMetrics
+		) {
+			guard let raw = metrics.transactionMetrics.last?.remoteAddress, !raw.isEmpty else { return }
+			let normalized = SmartCDNSelector.normalizedIPAddress(raw)
+			lock.withLock { connectedAddress = normalized }
+		}
+	}
+
+	private nonisolated static func probeLatencyMs(
+		host: String,
+		passes: Int = 2
+	) async -> (latencyMs: Int, remoteAddress: String?, thirdPartyRedirectHost: String?)? {
 		guard CDNHostPolicy.allowsHost(host) else { return nil }
 		guard let url = URL(string: "https://\(host)/") else { return nil }
 		var best: Int?
+		var bestRemoteAddress: String?
+		var thirdPartyRedirectHost: String?
 		for _ in 1...max(1, passes) {
 			let config = URLSessionConfiguration.ephemeral
 			config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
 			config.urlCache = nil
 			config.timeoutIntervalForRequest = 5
-			let session = URLSession(configuration: config)
+			let observer = SweepRedirectObserver(sourceHost: host)
+			let session = URLSession(configuration: config, delegate: observer, delegateQueue: nil)
 			defer { session.finishTasksAndInvalidate() }
 
 			var request = URLRequest(url: url)
@@ -1057,12 +1232,24 @@ final class SmartCDNSelector {
 				let (_, response) = try await session.data(for: request)
 				guard response is HTTPURLResponse else { continue }
 				let ms = Int((CACurrentMediaTime() - start) * 1000)
-				best = min(best ?? .max, ms)
+				if best == nil || ms < best! {
+					best = ms
+					if let remote = observer.remoteAddress {
+						bestRemoteAddress = remote
+					}
+				} else if bestRemoteAddress == nil, let remote = observer.remoteAddress {
+					bestRemoteAddress = remote
+				}
+				if let redirected = observer.thirdPartyRedirectHost {
+					thirdPartyRedirectHost = thirdPartyRedirectHost ?? redirected
+					break
+				}
 			} catch {
 				continue
 			}
 		}
-		return best
+		guard let best else { return nil }
+		return (best, bestRemoteAddress, thirdPartyRedirectHost)
 	}
 
 	// MARK: - Matching normalization

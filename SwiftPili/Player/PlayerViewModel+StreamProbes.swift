@@ -13,8 +13,11 @@ extension PlayerViewModel {
 		guard !Task.isCancelled else { return false }
 		let result = await Self.probeStatus(url, timeout: 5)
 		evidence?.outcomes.append(result.outcome)
+		if let thirdParty = result.redirectedToThirdPartyHost, let host = url.host() {
+			SmartCDNSelector.shared.recordThirdPartyRedirect(host: host, targetHost: thirdParty)
+		}
 		if result.evidence == .reachable, !Task.isCancelled {
-			if let host = url.host() {
+			if let host = url.host(), result.redirectedToThirdPartyHost == nil {
 				SmartCDNSelector.shared.recordMediaReachable(host: host)
 			}
 			return true
@@ -46,6 +49,7 @@ private final class VideoProbeBodyMeter: NSObject, URLSessionDataDelegate, @unch
 	private var responseInspected = false
 	private var responseHeadersObservedAt: CFTimeInterval?
 	private var firstBodyCallbackObservedAt: CFTimeInterval?
+	private var thirdPartyRedirectHost: String?
 
 	init(
 		host: String, maxBytes: Int, start: CFTimeInterval, deadline: CFTimeInterval,
@@ -87,6 +91,23 @@ private final class VideoProbeBodyMeter: NSObject, URLSessionDataDelegate, @unch
 	}
 
 	// MARK: - URLSessionDataDelegate
+
+	func urlSession(
+		_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+		newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+	) {
+		guard let url = request.url, CDNHostPolicy.allows(url) else {
+			completionHandler(nil)
+			return
+		}
+		if CDNHostPolicy.isThirdPartyRedirect(url, from: host) {
+			let targetHost = CDNHostPolicy.canonicalHost(url.host())
+			lock.withLock {
+				if thirdPartyRedirectHost == nil { thirdPartyRedirectHost = targetHost }
+			}
+		}
+		completionHandler(request)
+	}
 
 	func urlSession(
 		_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
@@ -146,11 +167,7 @@ private final class VideoProbeBodyMeter: NSObject, URLSessionDataDelegate, @unch
 		guard let http = response as? HTTPURLResponse else { return true }
 		responseInspected = true
 		guard (200 ... 299).contains(http.statusCode) else { return false }
-		for key in ["X-Cache", "X-Cache-Status", "X-Hit", "Via"] {
-			guard let value = http.value(forHTTPHeaderField: key)?.lowercased() else { continue }
-			if value.contains("hit") { hit = true; break }
-			if value.contains("miss") { hit = false }
-		}
+		hit = CDNHostPolicy.parseCacheHit(from: http)
 		responseMetadata = CDNProbeResponseMetadata(response: http)
 		sawValidResponse = true
 		PlayerLog.log("[SmartCDN] \(host) range-support: status=\(http.statusCode) accept-ranges=\(http.value(forHTTPHeaderField: "Accept-Ranges") ?? "-") content-length=\(http.value(forHTTPHeaderField: "Content-Length") ?? "-") content-range=\(http.value(forHTTPHeaderField: "Content-Range") ?? "-")")
@@ -179,7 +196,8 @@ private final class VideoProbeBodyMeter: NSObject, URLSessionDataDelegate, @unch
 			observedResponseHeadersMs: responseHeadersObservedAt.map(elapsedMilliseconds),
 			firstObservedBodyCallbackMs: firstBodyCallbackObservedAt.map(elapsedMilliseconds),
 			completedBudget: verdict == .complete,
-			verdict: verdict
+			verdict: verdict,
+			thirdPartyRedirectHost: thirdPartyRedirectHost
 		)
 	}
 
@@ -192,7 +210,8 @@ private final class VideoProbeBodyMeter: NSObject, URLSessionDataDelegate, @unch
 		PlayerViewModel.VideoHostProbe(
 			host: host, totalElapsedMs: elapsedMilliseconds(at: now()), rampKBps: 0, cacheHit: nil, ok: false,
 			observedResponseHeadersMs: responseHeadersObservedAt.map(elapsedMilliseconds),
-			firstObservedBodyCallbackMs: firstBodyCallbackObservedAt.map(elapsedMilliseconds)
+			firstObservedBodyCallbackMs: firstBodyCallbackObservedAt.map(elapsedMilliseconds),
+			thirdPartyRedirectHost: thirdPartyRedirectHost
 		)
 	}
 
@@ -238,6 +257,7 @@ extension PlayerViewModel {
 		let ok: Bool
 		let verdict: CDNProbeVerdict
 		var completedBudget: Bool = true
+		let thirdPartyRedirectHost: String?
 
 		init(
 			host: String,
@@ -248,7 +268,8 @@ extension PlayerViewModel {
 			observedResponseHeadersMs: Int? = nil,
 			firstObservedBodyCallbackMs: Int? = nil,
 			completedBudget: Bool = true,
-			verdict: CDNProbeVerdict? = nil
+			verdict: CDNProbeVerdict? = nil,
+			thirdPartyRedirectHost: String? = nil
 		) {
 			self.host = host
 			self.totalElapsedMs = totalElapsedMs
@@ -259,6 +280,7 @@ extension PlayerViewModel {
 			self.ok = ok
 			self.completedBudget = completedBudget
 			self.verdict = verdict ?? (ok && completedBudget ? .complete : (ok ? .partial : .failed))
+			self.thirdPartyRedirectHost = thirdPartyRedirectHost
 		}
 
 		var isHealthyForFailover: Bool {
@@ -266,7 +288,7 @@ extension PlayerViewModel {
 		}
 
 		var isEligibleForRamp: Bool {
-			isHealthyForFailover && ok && completedBudget
+			isHealthyForFailover && ok && completedBudget && thirdPartyRedirectHost == nil
 		}
 	}
 
@@ -332,7 +354,12 @@ extension PlayerViewModel {
 			guard let self, !Task.isCancelled, self.loadGeneration == generation,
 				  experimentalAccess.map(ExperimentalSettingsStore.shared.isCurrentAccess) ?? true
 			else { return }
-			for probe in probes { self.videoHostProbes[probe.host] = probe }
+			for probe in probes {
+				self.videoHostProbes[probe.host] = probe
+				if let target = probe.thirdPartyRedirectHost {
+					SmartCDNSelector.shared.recordThirdPartyRedirect(host: probe.host, targetHost: target)
+				}
+			}
 			for probe in probes where probe.isEligibleForRamp && probe.rampKBps > 0 && probe.cacheHit == true &&
 				CDNHostPolicy.allowsHost(probe.host) {
 				SmartCDNSelector.shared.recordRamp(

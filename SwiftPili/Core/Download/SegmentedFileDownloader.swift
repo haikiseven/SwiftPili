@@ -46,11 +46,14 @@ struct SegmentedDownloadProfile: Sendable, Equatable {
 		cellularSessionsPerEdge: 1
 	)
 
-	/// proxy-tf-all-ws throttles sharply above 4 concurrent streams (16 MB/s at 4 -> ~1.4 MB/s at 8);
-	/// pure MCDN edge peers behave similarly. Cap concurrency whenever no standard UPOS mirror is present.
+	/// proxy-tf-all-ws, pure MCDN, and Baidu Cloud edges throttle sharply above 4 concurrent streams.
+	/// Cap profile concurrency whenever every candidate in the pool is rate-limited at high fanout.
 	func adapted(for urls: [URL]) -> SegmentedDownloadProfile {
 		guard !urls.isEmpty,
-			  urls.allSatisfy({ CDNHostPolicy.isProxyTFURL($0) || CDNHostPolicy.isMCDNURL($0) })
+			  urls.allSatisfy({ url in
+				  guard let host = url.host else { return false }
+				  return CDNHostPolicy.maxEdgeConcurrency(forHost: host) != nil
+			  })
 		else { return self }
 		return SegmentedDownloadProfile(
 			wifiStartLevel: min(wifiStartLevel, 2),
@@ -443,6 +446,7 @@ final class SegmentedFileDownloader: @unchecked Sendable {
 		let candidates = freshURLs.isEmpty ? urls : freshURLs
 		var lastError: Error = DownloadTransferError.invalidURL
 		var failedHosts: Set<String> = []
+		var deferredRedirectedSuccess: ProbeSuccess?
 
 		for url in candidates {
 			try Task.checkCancellation()
@@ -460,7 +464,7 @@ final class SegmentedFileDownloader: @unchecked Sendable {
 			let outcome = await client.probe(request: request, maxBytes: Int(rangeEndInclusive + 1))
 			let host = url.host ?? "unknown"
 			switch outcome {
-			case let .partial(data, contentRange, connection, elapsed):
+			case let .partial(data, contentRange, connection, elapsed, redirectedToThirdPartyHost):
 				guard let total = contentRange.totalLength, total > 0,
 					  contentRange.firstByte == 0,
 					  Int64(data.count) == contentRange.lastByte - contentRange.firstByte + 1 else {
@@ -468,18 +472,29 @@ final class SegmentedFileDownloader: @unchecked Sendable {
 					lastError = DownloadTransferError.rangeNotHonoured(host: host)
 					continue
 				}
-				PlayerLog.log(
-					"[Download] \(label) probe 206 host=\(host) bytes=\(data.count)/\(total) " +
-						"ms=\(Int(elapsed * 1000)) op=\(operationLabel)"
-				)
-				return .succeeded(ProbeSuccess(
+				let success = ProbeSuccess(
 					data: data,
 					totalLength: total,
 					host: host,
 					elapsed: elapsed,
 					connection: connection,
 					failedHosts: failedHosts
-				))
+				)
+				if let redirectTarget = redirectedToThirdPartyHost {
+					PlayerLog.log(
+						"[Download] \(label) probe 206 host=\(host) redirected to third-party \(redirectTarget) " +
+							"— preferring direct candidate op=\(operationLabel)"
+					)
+					if deferredRedirectedSuccess == nil {
+						deferredRedirectedSuccess = success
+					}
+					continue
+				}
+				PlayerLog.log(
+					"[Download] \(label) probe 206 host=\(host) bytes=\(data.count)/\(total) " +
+						"ms=\(Int(elapsed * 1000)) op=\(operationLabel)"
+				)
+				return .succeeded(success)
 			case .noRangeSupport(let contentLength):
 				return .fallbackToSingle(expectedBytes: contentLength)
 			case .policyUnavailable(let error):
@@ -495,6 +510,9 @@ final class SegmentedFileDownloader: @unchecked Sendable {
 			}
 		}
 
+		if let deferredRedirectedSuccess {
+			return .succeeded(deferredRedirectedSuccess)
+		}
 		return .allFailed(lastError)
 	}
 }
@@ -638,7 +656,8 @@ private final class ProbeClient: NSObject, URLSessionDataDelegate, @unchecked Se
 			data: Data,
 			contentRange: DownloadContentRange,
 			connection: MultiConnectionResponse.Connection?,
-			elapsed: TimeInterval
+			elapsed: TimeInterval,
+			redirectedToThirdPartyHost: String?
 		)
 		case noRangeSupport(contentLength: Int64?)
 		case refused(status: Int)
@@ -657,6 +676,7 @@ private final class ProbeClient: NSObject, URLSessionDataDelegate, @unchecked Se
 		var expectedBodyBytes: Int = 0
 		var buffer = Data()
 		var connection: MultiConnectionResponse.Connection?
+		var redirectedToThirdPartyHost: String?
 	}
 
 	private let lock = NSLock()
@@ -738,14 +758,31 @@ private final class ProbeClient: NSObject, URLSessionDataDelegate, @unchecked Se
 		newRequest request: URLRequest,
 		completionHandler: @escaping (URLRequest?) -> Void
 	) {
+		let sourceURL = task.originalRequest?.url ?? response.url
 		guard let target = request.url,
-			  Self.isAllowedRedirect(from: task.originalRequest?.url ?? response.url, to: target) else {
+			  Self.isAllowedRedirect(from: sourceURL, to: target) else {
 			completionHandler(nil)
 			settle(
 				taskIdentifier: task.taskIdentifier,
 				with: .retryableFailure(DownloadTransferError.rangeNotHonoured(host: response.url?.host ?? "unknown"))
 			)
 			return
+		}
+		if let sourceHost = sourceURL?.host,
+		   CDNHostPolicy.isThirdPartyRedirect(target, from: sourceHost) {
+			let targetHost = CDNHostPolicy.canonicalHost(target.host()) ?? target.host() ?? ""
+			let shouldReport: Bool = lock.withLock {
+				guard var probe = current, probe.task.taskIdentifier == task.taskIdentifier else { return false }
+				guard probe.redirectedToThirdPartyHost == nil else { return false }
+				probe.redirectedToThirdPartyHost = targetHost
+				current = probe
+				return true
+			}
+			if shouldReport {
+				Task { @MainActor in
+					SmartCDNSelector.shared.recordThirdPartyRedirect(host: sourceHost, targetHost: targetHost)
+				}
+			}
 		}
 		completionHandler(request)
 	}
@@ -912,7 +949,8 @@ private final class ProbeClient: NSObject, URLSessionDataDelegate, @unchecked Se
 					data: probe.buffer,
 					contentRange: range,
 					connection: probe.connection,
-					elapsed: elapsed
+					elapsed: elapsed,
+					redirectedToThirdPartyHost: probe.redirectedToThirdPartyHost
 				)
 			)
 		}
@@ -1351,7 +1389,9 @@ private actor SegmentedDownloadCoordinator {
 			let edge = edgeKey(host)
 			let rawSlots = fallbackSlots[edge] ?? allocation.slots[edge, default: 0]
 			let trusted = isTier1Host(host) || isIdentified(host)
-			var edgeCap = min(effectiveEdgeBound, trusted ? rawSlots : min(1, rawSlots))
+			let hostBound = CDNHostPolicy.maxEdgeConcurrency(forHost: host).map { min(effectiveEdgeBound, $0) }
+				?? effectiveEdgeBound
+			var edgeCap = min(hostBound, trusted ? rawSlots : min(1, rawSlots))
 			if edgeCap == 0, hasDeferredNeedingHost(host, among: orderedURLs, effectiveEdgeBound: effectiveEdgeBound) {
 				edgeCap = 1
 			}
@@ -1466,6 +1506,7 @@ private actor SegmentedDownloadCoordinator {
 		var samples: [String: Int] = [:]
 		var observations: [String: [String: Int]] = [:]
 		var uncappedEdges: Set<String> = []
+		var edgeHostCaps: [String: Int] = [:]
 		var seenHosts: Set<String> = []
 
 		for url in eligibleURLs {
@@ -1479,6 +1520,9 @@ private actor SegmentedDownloadCoordinator {
 			if isTier1Host(host) || isIdentified(host) {
 				uncappedEdges.insert(edge)
 			}
+			if let hostCap = CDNHostPolicy.maxEdgeConcurrency(forHost: host) {
+				edgeHostCaps[edge] = min(edgeHostCaps[edge] ?? hostCap, hostCap)
+			}
 			if let state = hosts[host] {
 				samples[edge, default: 0] += state.pieces
 				observations[edge, default: [:]][host] = state.pieces
@@ -1490,12 +1534,17 @@ private actor SegmentedDownloadCoordinator {
 
 		let bound = max(1, effectiveEdgeBound)
 		let edges = order.map { edge in
-			MultiConnectionConcurrencyController.Edge(
+			let slotsCap: Int? = if uncappedEdges.contains(edge) {
+				edgeHostCaps[edge]
+			} else {
+				1
+			}
+			return MultiConnectionConcurrencyController.Edge(
 				key: edge,
 				rate: rates[edge],
 				samples: samples[edge] ?? 0,
 				observations: observations[edge] ?? [:],
-				maxSlots: uncappedEdges.contains(edge) ? nil : 1
+				maxSlots: slotsCap
 			)
 		}
 		let activeEdges = edges.filter { !controller.isPruned($0.key, now: now) }
@@ -1787,6 +1836,20 @@ private actor SegmentedDownloadCoordinator {
 		state.pieces += 1
 		state.bytes += Int64(response.bodyCount)
 		state.connection = response.connection ?? state.connection
+		if let redirectTarget = response.redirectedToThirdPartyHost {
+			let currentDate = Date()
+			let hasAlternative = candidateURLs.contains { candidate in
+				guard let other = candidate.host, other != host else { return false }
+				return MultiConnectionPlanner.isFresh(candidate, now: currentDate)
+					&& (hosts[other]?.demotedUntil ?? 0) <= now
+			}
+			if hasAlternative {
+				state.demotedUntil = max(state.demotedUntil, now + 600)
+				PlayerLog.log(
+					"[Download] \(label) host=\(host) redirected to third-party \(redirectTarget) — demoted op=\(operationLabel)"
+				)
+			}
+		}
 		hosts[host] = state
 
 		if policy.auto {

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum MultiConnectionPlanner {
 	struct Fragment: Sendable, Equatable, Hashable {
@@ -215,16 +216,50 @@ enum MultiConnectionPlanner {
 		return tail
 	}
 
+	struct URLMeta: Sendable {
+		let rawHost: String?
+		let host: String
+		let canonicalHost: String
+		let deadlineCutoff: TimeInterval?
+
+		func isFresh(at timestamp: TimeInterval) -> Bool {
+			guard let deadlineCutoff else { return true }
+			return timestamp < deadlineCutoff
+		}
+	}
+
+	private static let urlMetaCap = 512
+	private static let urlMetaCache = OSAllocatedUnfairLock<[URL: URLMeta]>(initialState: [:])
+
+	static func urlMeta(for url: URL) -> URLMeta {
+		if let cached = urlMetaCache.withLock({ $0[url] }) { return cached }
+		let rawHost = url.host
+		let host = rawHost ?? ""
+		let meta = URLMeta(
+			rawHost: rawHost,
+			host: host,
+			canonicalHost: canonicalHost(host),
+			deadlineCutoff: parseDeadlineCutoff(url)
+		)
+		urlMetaCache.withLock { cache in
+			if cache.count >= urlMetaCap { cache.removeAll(keepingCapacity: true) }
+			cache[url] = meta
+		}
+		return meta
+	}
+
 	static func helperURLs(_ urls: [URL], primary: URL, now: Date = Date()) -> [URL] {
 		_ = primary
+		let nowTimestamp = now.timeIntervalSince1970
 		var hosts: Set<String> = []
 		return urls.filter { url in
-			guard let rawHost = url.host, !rawHost.isEmpty else { return false }
-			let host = canonicalHost(rawHost)
+			let meta = urlMeta(for: url)
+			guard let rawHost = meta.rawHost, !rawHost.isEmpty else { return false }
+			let host = meta.canonicalHost
 			guard host.hasPrefix("upos-"),
 				  host.hasSuffix(".bilivideo.com"), !host.contains("mcdn.bilivideo"),
 				  ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-				  isFresh(url, now: now), hosts.insert(host).inserted else { return false }
+				  meta.isFresh(at: nowTimestamp), hosts.insert(host).inserted else { return false }
 			return true
 		}
 	}
@@ -254,15 +289,67 @@ enum MultiConnectionPlanner {
 	}
 
 	private static func comparisonHost(_ url: URL) -> String {
-		canonicalHost(url.host ?? "")
+		urlMeta(for: url).canonicalHost
 	}
 
 	static func isFresh(_ url: URL, now: Date) -> Bool {
+		urlMeta(for: url).isFresh(at: now.timeIntervalSince1970)
+	}
+
+	private static func parseDeadlineCutoff(_ url: URL) -> TimeInterval? {
+		let raw = url.absoluteString
+		let utf8 = raw.utf8
+		var index = utf8.startIndex
+		var queryStart: String.UTF8View.Index?
+		while index < utf8.endIndex {
+			let byte = utf8[index]
+			if byte == 0x23 { return nil }
+			if byte == 0x3F {
+				queryStart = utf8.index(after: index)
+				break
+			}
+			utf8.formIndex(after: &index)
+		}
+		guard let start = queryStart else { return nil }
+		var queryEnd = start
+		while queryEnd < utf8.endIndex && utf8[queryEnd] != 0x23 {
+			utf8.formIndex(after: &queryEnd)
+		}
+		var cutoff: TimeInterval?
+		var segStart = start
+		while segStart < queryEnd {
+			var segEnd = segStart
+			var eqIndex: String.UTF8View.Index?
+			while segEnd < queryEnd && utf8[segEnd] != 0x26 {
+				if eqIndex == nil && utf8[segEnd] == 0x3D { eqIndex = segEnd }
+				utf8.formIndex(after: &segEnd)
+			}
+			let name = utf8[segStart..<(eqIndex ?? segEnd)]
+			if name.contains(0x25) { return parseDeadlineCutoffSlow(url) }
+			if name.elementsEqual("deadline".utf8) {
+				guard let eq = eqIndex else { return -.infinity }
+				let value = utf8[utf8.index(after: eq)..<segEnd]
+				if value.contains(0x25) { return parseDeadlineCutoffSlow(url) }
+				guard let parsed = Double(String(decoding: value, as: UTF8.self)), parsed.isFinite else {
+					return -.infinity
+				}
+				let itemCutoff = parsed - 30
+				cutoff = min(cutoff ?? itemCutoff, itemCutoff)
+			}
+			segStart = segEnd < queryEnd ? utf8.index(after: segEnd) : queryEnd
+		}
+		return cutoff
+	}
+
+	private static func parseDeadlineCutoffSlow(_ url: URL) -> TimeInterval? {
 		let deadlines = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
 			.filter { $0.name == "deadline" } ?? []
-		return deadlines.allSatisfy { item in
-			guard let raw = item.value, let deadline = Double(raw), deadline.isFinite else { return false }
-			return now.timeIntervalSince1970 < deadline - 30
+		var cutoff: TimeInterval?
+		for item in deadlines {
+			guard let raw = item.value, let deadline = Double(raw), deadline.isFinite else { return -.infinity }
+			let itemCutoff = deadline - 30
+			cutoff = min(cutoff ?? itemCutoff, itemCutoff)
 		}
+		return cutoff
 	}
 }

@@ -894,9 +894,19 @@ struct PlayURLResult: Decodable, Sendable {
 
 	struct DurlInfo: Decodable, Sendable {
 		let url: String
+		let backupUrl: [String]?
 		let length: Int
 		let size: Int
 		let order: Int
+
+		var allURLs: [String] {
+			([url] + (backupUrl ?? [])).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+		}
+
+		enum CodingKeys: String, CodingKey {
+			case url, length, size, order
+			case backupUrl = "backup_url"
+		}
 	}
 
 	let clipInfo: [ClipInfo]?
