@@ -1272,6 +1272,7 @@
 "Skipped" = "已跳过";
 "Paused (%@)" = "已暂停 (%@)";
 "Low Power Mode" = "低电量模式";
+"High playback speed" = "高倍速跳过";
 "Warming up" = "预热中";
 "Memory limited" = "内存限制";
 "VideoEnhancementSRFooter" = "适用于 1080p 及以下的 SDR Demand 点播。开启「限制在屏幕分辨率」后，输出不超过视频在屏幕上实际占用的像素，放大后看不出差别时直接跳过超分。设备温度过高时会暂停增强。";

@@ -2565,14 +2565,31 @@ final class EngineAudioRenderer: MediaAudioRendering {
 		}
 	}
 
-	private var activeDrainPeriod: TimeInterval {
-		let base = max(fillPeriod, 0.01)
-		#if canImport(UIKit)
-		if UIApplication.shared.applicationState == .background {
-			return max(base, 0.20)
+	static func drainPeriod(
+		base: TimeInterval,
+		playbackRate: Float,
+		isBackground: Bool
+	) -> TimeInterval {
+		let safeBase = max(base, 0.01)
+		if isBackground {
+			return max(safeBase, 0.20)
 		}
+		let rate = Double(playbackRate.isFinite ? playbackRate : 1)
+		guard rate > 1.05 else { return safeBase }
+		return max(0.025, min(safeBase, safeBase / rate))
+	}
+
+	private var activeDrainPeriod: TimeInterval {
+		#if canImport(UIKit)
+		let isBackground = UIApplication.shared.applicationState == .background
+		#else
+		let isBackground = false
 		#endif
-		return base
+		return Self.drainPeriod(
+			base: fillPeriod,
+			playbackRate: playbackRate,
+			isBackground: isBackground
+		)
 	}
 
 	private func startDrainReportTask() {

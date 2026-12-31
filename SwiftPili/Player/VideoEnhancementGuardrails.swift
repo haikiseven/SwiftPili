@@ -6,6 +6,11 @@ import UIKit
 enum VideoEnhancementGuardrails {
 	static let maxInputLongEdge = 1920
 	static let maxInputShortEdge = 1080
+	static let maxPlaybackRate: Double = 1.5
+
+	static func isHighPlaybackRateBlocked(_ playbackRate: Double) -> Bool {
+		playbackRate.isFinite && playbackRate > maxPlaybackRate + 0.001
+	}
 
 	private static let memoryPressureCooldown: Duration = .seconds(30)
 	private static let lastMemoryWarning = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
@@ -112,12 +117,16 @@ enum VideoEnhancementGuardrails {
 	static func commonBypassReason(
 		configuration: VideoEnhancementConfiguration,
 		pixelBuffer: CVPixelBuffer,
+		playbackRate: Double = 1.0,
 		thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState,
 		memoryPressure: Bool = VideoEnhancementGuardrails.isUnderMemoryPressure,
 		lowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
 	) -> String? {
 		if configuration.isLiveStream {
 			return "VOD only"
+		}
+		if isHighPlaybackRateBlocked(playbackRate) {
+			return "High playback speed"
 		}
 		let forceFI = configuration.isForceInterpolationActive
 		if isThermalBlocked(thermalState, forceFrameInterpolation: forceFI) {

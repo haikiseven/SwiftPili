@@ -721,6 +721,7 @@ enum VideoEnhancementBypassDisplay {
 		(["> 2160p", ">2160p", "> 4k", ">4k"], { String(localized: ">4K") }),
 		(["hdr", "10-bit", "log transfer"], { String(localized: "HDR") }),
 		(["thermal"], { String(localized: "Thermal") }),
+		(["high playback speed"], { String(localized: "High playback speed") }),
 		(["low power"], { String(localized: "Low Power Mode") }),
 		(["warming"], { String(localized: "Warming up") }),
 		(["memory"], { String(localized: "Memory limited") }),

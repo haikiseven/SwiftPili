@@ -323,7 +323,9 @@ final class VideoFramePostProcessor {
 		cadenceEstimator.observe(pts: frame.pts)
 
 		if let reason = VideoEnhancementGuardrails.commonBypassReason(
-			configuration: configuration, pixelBuffer: frame.pixelBuffer
+			configuration: configuration,
+			pixelBuffer: frame.pixelBuffer,
+			playbackRate: playbackRate
 		) {
 			noteBypass(reason)
 			return .ineligible(bypassReason: reason, activeOriginalDuration: nil)
@@ -836,9 +838,11 @@ final class VideoFramePostProcessor {
 			  ExperimentalSettingsPolicy.videoEnhancementEnabled else {
 			return
 		}
+		let speed = VideoFrameInterpolationPlan.normalizedPlaybackRate(playbackRate)
 		guard VideoEnhancementGuardrails.commonBypassReason(
 			configuration: configuration,
-			pixelBuffer: frame.pixelBuffer
+			pixelBuffer: frame.pixelBuffer,
+			playbackRate: speed
 		) == nil else {
 			return
 		}
@@ -846,7 +850,6 @@ final class VideoFramePostProcessor {
 		let width = CVPixelBufferGetWidth(frame.pixelBuffer)
 		let height = CVPixelBufferGetHeight(frame.pixelBuffer)
 		let pixelFormat = CVPixelBufferGetPixelFormatType(frame.pixelBuffer)
-		let speed = VideoFrameInterpolationPlan.normalizedPlaybackRate(playbackRate)
 		let resolvedBackend = resolvedFrameInterpolationBackend
 		let key = WarmKey(
 			superResolutionMode: configuration.superResolutionMode,

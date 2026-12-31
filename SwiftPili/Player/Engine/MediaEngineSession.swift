@@ -106,13 +106,45 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 		static let aacOutputQuantumSeconds: TimeInterval = 1024.0 / sampleRate
 	}
 
-	/// 0.3 s normally; video enhancement may raise it (memory-bounded) so the worker has slack.
-	var videoPresentLeadSeconds: TimeInterval {
-		(videoRender as? SampleBufferVideoRenderer)?.preferredPresentLeadSeconds ?? 0.3
+	var playbackRateScale: TimeInterval {
+		let rate = Double(clock.playbackRate)
+		return (rate.isFinite && rate > 1) ? rate : 1
 	}
-	var videoFrameQueueHighWater: TimeInterval { max(0.4, videoPresentLeadSeconds + 0.15) }
+
+	/// 0.3 s wall-time normally (scaled into media time at >1x); video enhancement may raise it.
+	var videoPresentLeadSeconds: TimeInterval {
+		let base = (videoRender as? SampleBufferVideoRenderer)?.preferredPresentLeadSeconds ?? 0.3
+		return min(base * playbackRateScale, 1.2)
+	}
+	var videoFrameQueueHighWater: TimeInterval {
+		let scale = playbackRateScale
+		return max(0.4 * scale, videoPresentLeadSeconds + 0.15 * scale)
+	}
 	let displayResyncEpsilonSeconds: TimeInterval = 0.25
 	let displayDriftResyncSeconds: TimeInterval = 0.08
+	var effectiveDisplayResyncEpsilonSeconds: TimeInterval {
+		displayResyncEpsilonSeconds * playbackRateScale
+	}
+	var effectiveDisplayDriftResyncSeconds: TimeInterval {
+		displayDriftResyncSeconds * playbackRateScale
+	}
+	var effectiveDisplayOffsetResyncThresholdSeconds: TimeInterval {
+		0.002 * playbackRateScale
+	}
+	var effectiveVideoDecodeBurstLimit: Int {
+		min(32, max(videoDecodeBurstLimit, Int(ceil(Double(videoDecodeBurstLimit) * playbackRateScale))))
+	}
+	var effectiveVideoDecodeBatchSize: Int {
+		let scale = playbackRateScale
+		if scale <= 1.05 { return 4 }
+		return min(16, max(8, Int(ceil(6.0 * scale))))
+	}
+	func maxDecodedPendingVideoFrames() -> Int {
+		let w = knownVideoFrameWidth > 0 ? knownVideoFrameWidth : defaultVideoFrameWidth
+		let h = knownVideoFrameHeight > 0 ? knownVideoFrameHeight : defaultVideoFrameHeight
+		let approxDecodedBytes = max(w * h * 2, 64 * 1024)
+		return max(8, min(36, videoPixelFrameBudgetBytes / approxDecodedBytes))
+	}
 	var lastDisplayResyncPresentationTime: TimeInterval = -1
 	var lastDisplayPresentationOffset: TimeInterval?
 	var lastDisplayPinGeneration: Int?
@@ -556,6 +588,9 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 	let videoPrerollClassifierFactory: VideoPrerollClassifierFactory
 	var videoPrerollClassifier: (any VideoPrerollSampleClassifying)?
 	var videoPrerollClassifierDecoder: ObjectIdentifier?
+	var videoPlaybackDependencyClassifier: (any VideoPrerollSampleClassifying)?
+	var videoPlaybackDependencyClassifierDecoder: ObjectIdentifier?
+	var lastAdmittedVideoPTS: TimeInterval?
 	var videoPrerollCodec: String?
 	var prerollBatchingActive = false
 	var activePrerollStats: SeekPrerollStats?
@@ -616,6 +651,12 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 	var pipeWindowWakes = 0
 	var pipeWindowNotDue = 0
 	var pipeWindowNotReady = 0
+	var pipeWindowLateDroppedFrames = 0
+	var pipeWindowThinnedFrames = 0
+	var pipeWindowSkippedNonRefPackets = 0
+	var totalLateDroppedVideoFrames = 0
+	var totalThinnedVideoFrames = 0
+	var totalSkippedNonRefVideoPackets = 0
 
 	var pipeStickyFields: [String: String] = [:]
 	var pipeWindowIndex = 0
@@ -720,10 +761,17 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 				hold.rateRevision = playbackRateRevision
 				activeWarmVideoImageHold = hold
 			}
+			if abs(newValue - previousRate) > 0.001 {
+				lastAdmittedVideoPTS = nil
+			}
 			if isReady {
 				applyPipelineDemand()
 				requestSupplyWake()
 				scheduleAudioDecodeIfNeeded()
+				if isPlaying, !isVideoLaneWarmSuspended {
+					scheduleVideoDecodeIfNeeded()
+					presentDueVideoFrames()
+				}
 			}
 		}
 	}
@@ -1339,6 +1387,9 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 		totalVideoPacketsSubmitted = 0
 		totalVideoInputContentSecondsConsumed = 0
 		totalVideoOutputPTSAdvanced = false
+		totalLateDroppedVideoFrames = 0
+		totalThinnedVideoFrames = 0
+		totalSkippedNonRefVideoPackets = 0
 	}
 
 	private func closeEngineResources() async {

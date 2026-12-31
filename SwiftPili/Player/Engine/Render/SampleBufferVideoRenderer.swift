@@ -615,9 +615,21 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 		postProcessor.telemetry
 	}
 
+	var displayMaximumFramesPerSecond: Int {
+		let screenFPS = displayView.window?.windowScene?.screen.maximumFramesPerSecond
+			?? AppWindowMetrics.current?.windowScene?.screen.maximumFramesPerSecond
+			?? 60
+		let safeFPS = screenFPS > 0 ? screenFPS : 60
+		return ProcessInfo.processInfo.isLowPowerModeEnabled ? min(safeFPS, 60) : safeFPS
+	}
+
 	/// Presentation lookahead requested by enhancement; memory-aware while active, 0.3 s otherwise.
 	var preferredPresentLeadSeconds: TimeInterval {
-		postProcessor.configuration.isRequested ? postProcessor.preferredPresentLeadSeconds : 0.3
+		guard postProcessor.configuration.isRequested,
+			  !VideoEnhancementGuardrails.isHighPlaybackRateBlocked(Double(displayRate)) else {
+			return 0.3
+		}
+		return postProcessor.preferredPresentLeadSeconds
 	}
 
 	/// No-op retained for engine call-site compatibility; lightweight prewarm triggers once Frame 0 settles.
@@ -2450,11 +2462,14 @@ extension SampleBufferVideoRenderer {
 		renderer: AVSampleBufferVideoRenderer
 	) throws -> DemandFramePresentationResult {
 		let forceFI = postProcessor.configuration.isForceInterpolationActive
+		let rateBlocked = VideoEnhancementGuardrails.isHighPlaybackRateBlocked(playbackRate)
 		let thermalBlocked = VideoEnhancementGuardrails.isThermalBlocked(forceFrameInterpolation: forceFI)
 		let memoryBlocked = VideoEnhancementGuardrails.isUnderMemoryPressure && !forceFI
 		let lowPowerBlocked = VideoEnhancementGuardrails.isLowPowerBlocked(forceFrameInterpolation: forceFI)
-		if thermalBlocked || memoryBlocked || lowPowerBlocked {
-			let reason = thermalBlocked ? "Thermal throttling" : (memoryBlocked ? "Memory pressure" : "Low Power Mode")
+		if rateBlocked || thermalBlocked || memoryBlocked || lowPowerBlocked {
+			let reason = rateBlocked
+				? "High playback speed"
+				: (thermalBlocked ? "Thermal throttling" : (memoryBlocked ? "Memory pressure" : "Low Power Mode"))
 			postProcessor.noteBypass(reason)
 			if tracksSuperResolutionAdmissions {
 				enhancementDiagnostics.superResolution.noteBypass(reason)

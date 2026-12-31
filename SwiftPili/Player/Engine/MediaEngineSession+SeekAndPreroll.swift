@@ -187,6 +187,7 @@ extension MediaEngineSession {
 			}
 			videoRender.flush()
 			videoPrerollClassifier?.reset()
+			videoPlaybackDependencyClassifier?.reset()
 			seekPhaseStopwatch?.mark(.flush)
 			logSeekTrace(
 				phase: "flush",
@@ -832,6 +833,8 @@ extension MediaEngineSession {
 	) {
 		guard videoDecoderOpened, ObjectIdentifier(videoDecoder) == identity else { return }
 		videoPrerollCodec = codec
+		videoPlaybackDependencyClassifier = videoPrerollClassifierFactory(codec, config)
+		videoPlaybackDependencyClassifierDecoder = identity
 		if activePrerollStats != nil, activePrerollStatsGeneration == generation {
 			activePrerollStats?.codec = codec ?? "unknown"
 			prerollAnomalyBaseline = (identity, videoDecoder.decodeAnomalyCounters)

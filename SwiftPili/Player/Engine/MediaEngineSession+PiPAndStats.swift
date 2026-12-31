@@ -699,6 +699,9 @@ extension MediaEngineSession {
 		pipeWindowWakes = 0
 		pipeWindowNotDue = 0
 		pipeWindowNotReady = 0
+		pipeWindowLateDroppedFrames = 0
+		pipeWindowThinnedFrames = 0
+		pipeWindowSkippedNonRefPackets = 0
 		resetVideoLivenessWindowCounters()
 		if clearSample {
 			decodedVideoFPS = 0
@@ -835,6 +838,9 @@ extension MediaEngineSession {
 			line += pipeField("wakes", "\(pipeWindowWakes)", force: fullLine, omitted: &omitted)
 			line += pipeField("notDue", "\(pipeWindowNotDue)", force: fullLine, omitted: &omitted)
 			line += pipeField("notRdy", "\(pipeWindowNotReady)", force: fullLine, omitted: &omitted)
+			if pipeWindowLateDroppedFrames > 0 || pipeWindowThinnedFrames > 0 || pipeWindowSkippedNonRefPackets > 0 {
+				line += "dropL=\(pipeWindowLateDroppedFrames) thin=\(pipeWindowThinnedFrames) skipNR=\(pipeWindowSkippedNonRefPackets) "
+			}
 			line += pipeField(
 				"aGap", "\(insertedAudioTimelineGapSampleFrameCount)",
 				force: fullLine, omitted: &omitted

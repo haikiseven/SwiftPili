@@ -528,6 +528,7 @@ protocol MediaVideoDecoding: AnyObject, Sendable {
 
 	func open(format: MediaVideoFormat) async throws
 	func decode(_ packet: MediaPacket) async throws -> [MediaVideoFrame]
+	func decodeBatch(_ packets: [MediaPacket]) async throws -> [MediaVideoFrame]
 	func decodePrerollBatch(
 		_ batch: [VideoPrerollSubmission],
 		keepOutput: @escaping @Sendable (TimeInterval, TimeInterval) -> Bool
@@ -565,6 +566,14 @@ extension MediaVideoDecoding {
 	var debugSessionID: UInt64 { 0 }
 
 	var decodeAnomalyCounters: VideoDecodeAnomalyCounters { VideoDecodeAnomalyCounters() }
+
+	func decodeBatch(_ packets: [MediaPacket]) async throws -> [MediaVideoFrame] {
+		var frames: [MediaVideoFrame] = []
+		for packet in packets {
+			frames.append(contentsOf: try await decode(packet))
+		}
+		return frames
+	}
 
 	func decodePrerollBatch(
 		_ batch: [VideoPrerollSubmission],
@@ -670,6 +679,7 @@ extension MediaAudioDecoding {
 @MainActor
 protocol MediaVideoRendering: AnyObject {
 	var demandLivenessRenderer: DemandLivenessRenderer { get }
+	var displayMaximumFramesPerSecond: Int { get }
 	func setScaleMode(_ mode: VideoScaleMode)
 	func present(_ frame: MediaVideoFrame) throws
 	func setDisplayPlayback(rate: Float, mediaTime: TimeInterval)
@@ -680,6 +690,7 @@ protocol MediaVideoRendering: AnyObject {
 
 extension MediaVideoRendering {
 	var demandLivenessRenderer: DemandLivenessRenderer { .ready }
+	var displayMaximumFramesPerSecond: Int { 120 }
 
 	func enqueuedAheadSeconds(from mediaTime: TimeInterval) -> TimeInterval {
 		_ = mediaTime

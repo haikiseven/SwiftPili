@@ -29,7 +29,7 @@ final class VideoToolboxOutputRouter: @unchecked Sendable {
 		var records: [Record] = []
 	}
 
-	private static let maxPendingEntries = 16
+	private static let maxPendingEntries = 32
 
 	private let lock = NSLock()
 	private var activeGeneration: UInt64 = 0
@@ -832,6 +832,114 @@ final class VideoToolboxDecoder: MediaVideoDecoding, MediaVideoDecodeTimingRepor
 		try await onDecodeQueue {
 			UncheckedQueueResult(value: try self.decodeOnQueue(packet))
 		}.value
+	}
+
+	func decodeBatch(_ packets: [MediaPacket]) async throws -> [MediaVideoFrame] {
+		guard !packets.isEmpty else { return [] }
+		if packets.count == 1 {
+			return try await decode(packets[0])
+		}
+		return try await onDecodeQueue {
+			UncheckedQueueResult(value: try self.decodeBatchOnQueue(packets))
+		}.value
+	}
+
+	private func decodeBatchOnQueue(_ packets: [MediaPacket]) throws -> [MediaVideoFrame] {
+		guard opened else {
+			throw MediaEngineError.stopped
+		}
+		var submittedIdentities: [VideoToolboxTimingIdentity] = []
+		submittedIdentities.reserveCapacity(packets.count)
+		var preSwitchEntries: [VideoToolboxOutputRouter.Entry] = []
+		var submissionFault: (fault: MediaRuntimeFault, status: OSStatus)?
+		var caughtError: Error?
+
+		for packet in packets {
+			guard packet.track == .video, !packet.data.isEmpty else { continue }
+			decodeCallCount += 1
+			noteSubmissionOrder(packet)
+			noteSubmittedTiling(packet.data, packet: packet)
+
+			do {
+				guard let prepared = try prepareSessionForPacketOnQueue(
+					packet.data, isKeyframe: packet.isKeyframe
+				) else {
+					continue
+				}
+				if !prepared.drainedEntries.isEmpty {
+					preSwitchEntries.append(contentsOf: prepared.drainedEntries)
+				}
+				let timingSubmission = VideoToolboxTimingSubmission(
+					submissionID: UInt64(decodeCallCount),
+					decoderGeneration: queueSessionID,
+					inputPTS: packet.pts,
+					inputDTS: packet.dts,
+					inputDuration: packet.duration,
+					inputOrder: inputOrder
+				)
+				let (sample, timing) = try makeSampleBuffer(
+					data: packet.data,
+					packet: packet,
+					formatDescription: prepared.formatDescription,
+					timingSubmission: timingSubmission
+				)
+				let router = outputRouter
+				router.register(
+					submission: timingSubmission,
+					packet: packet,
+					nativeTiming: timing
+				)
+				let identity = timingSubmission.identity
+				submittedIdentities.append(identity)
+				var infoFlags = VTDecodeInfoFlags()
+				let decodeStatus = VTDecompressionSessionDecodeFrame(
+					prepared.session,
+					sampleBuffer: sample,
+					flags: [._EnableAsynchronousDecompression],
+					infoFlagsOut: &infoFlags
+				) { status, callbackInfoFlags, imageBuffer, callbackPTS, callbackDuration in
+					router.receive(
+						identity: identity,
+						status: status,
+						infoFlags: callbackInfoFlags,
+						imageBuffer: imageBuffer,
+						callbackPTS: callbackPTS,
+						callbackDuration: callbackDuration
+					)
+				}
+				if let fault = Self.runtimeFault(for: decodeStatus, stage: .decodeSubmission) {
+					submissionFault = (fault, decodeStatus)
+					break
+				}
+			} catch {
+				caughtError = error
+				break
+			}
+		}
+
+		if let session, !submittedIdentities.isEmpty {
+			VTDecompressionSessionWaitForAsynchronousFrames(session)
+		}
+		let drainedEntries = preSwitchEntries + outputRouter.drain(
+			identities: submittedIdentities,
+			forGeneration: queueSessionID
+		)
+		if let caughtError {
+			throw caughtError
+		}
+		if let (fault, status) = submissionFault {
+			let lastEvents = submittedIdentities.last.flatMap { lastID in
+				drainedEntries.first { $0.submission.identity == lastID }?.records.map(\.event)
+			} ?? []
+			noteDecodeAnomalies(
+				submissionStatus: status,
+				events: lastEvents,
+				truncated: false
+			)
+			logFaultIfNeeded(fault, status: status)
+			throw fault
+		}
+		return try resolveRouterEntriesOnQueue(drainedEntries, currentSubmissionStatus: noErr)
 	}
 
 	private func decodeOnQueue(_ packet: MediaPacket) throws -> [MediaVideoFrame] {

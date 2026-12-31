@@ -1272,6 +1272,7 @@
 "Skipped" = "Skipped";
 "Paused (%@)" = "Paused (%@)";
 "Low Power Mode" = "Low Power Mode";
+"High playback speed" = "High playback speed";
 "Warming up" = "Warming up";
 "Memory limited" = "Memory limited";
 "VideoEnhancementSRFooter" = "Applies to SDR Demand VOD streams up to 1080p. With Limit to Screen Resolution on, output never exceeds the pixels the video occupies on screen, and super resolution is skipped when it would not be visible. High temperatures pause enhancement.";

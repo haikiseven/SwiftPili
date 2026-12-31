@@ -717,6 +717,7 @@ extension MediaEngineSession {
 	func clearPendingVideoFrames() {
 		pendingVideoFrames = []
 		pendingVideoContentSeconds = 0
+		lastAdmittedVideoPTS = nil
 	}
 
 	func clearPendingPCM() {
@@ -761,7 +762,61 @@ extension MediaEngineSession {
 		case .nothingDue, .waitingOnEnhancement:
 			disarmPresentFeed()
 		}
+		if videoFrameQueueNeedsFill {
+			scheduleVideoDecodeIfNeeded()
+		}
 		maybeReportPipeInstrument()
+	}
+
+	enum HighRateFrameSkipReason: Equatable {
+		case late
+		case refreshThinning
+	}
+
+	func shouldSkipPendingVideoHeadForHighRate(
+		_ head: MediaVideoFrame,
+		next: MediaVideoFrame?,
+		activeMediaTime: TimeInterval,
+		due: TimeInterval
+	) -> HighRateFrameSkipReason? {
+		guard isPlaying, !isSeekInFlight, !isVideoTailDraining else { return nil }
+		let scale = playbackRateScale
+		if presentedVideoFrameCount > 0,
+		   let next,
+		   next.pts.isFinite,
+		   next.pts <= due + 1e-9,
+		   next.pts <= activeMediaTime - 0.016 * scale {
+			return .late
+		}
+		guard presentedVideoFrameCount >= 2,
+			  scale > 1.05,
+			  let lastPTS = lastAdmittedVideoPTS,
+			  lastPTS.isFinite,
+			  head.pts.isFinite,
+			  head.pts > lastPTS else {
+			return nil
+		}
+		let maxFPS = Double(max(videoRender.displayMaximumFramesPerSecond, 30))
+		let minMediaInterval = (0.85 / maxFPS) * scale
+		if head.pts - lastPTS < minMediaInterval {
+			return .refreshThinning
+		}
+		return nil
+	}
+
+	private func discardPendingVideoHead(_ head: MediaVideoFrame, reason: HighRateFrameSkipReason) {
+		_ = pendingVideoFrames.removeFirst()
+		pendingVideoContentSeconds = pendingVideoFrames.isEmpty
+			? 0
+			: max(0, pendingVideoContentSeconds - max(0, head.duration))
+		switch reason {
+		case .late:
+			pipeWindowLateDroppedFrames += 1
+			totalLateDroppedVideoFrames += 1
+		case .refreshThinning:
+			pipeWindowThinnedFrames += 1
+			totalThinnedVideoFrames += 1
+		}
 	}
 
 	func enqueueDueFramesWhileASBDReady(
@@ -787,6 +842,13 @@ extension MediaEngineSession {
 					? 0
 					: max(0, pendingVideoContentSeconds - max(0, head.duration))
 				noteStaleVideoOutputRejection(head)
+				continue
+			}
+			let next = pendingVideoFrames.count > 1 ? pendingVideoFrames[1] : nil
+			if let skipReason = shouldSkipPendingVideoHeadForHighRate(
+				head, next: next, activeMediaTime: activeMediaTime, due: due
+			) {
+				discardPendingVideoHead(head, reason: skipReason)
 				continue
 			}
 			do {
@@ -861,6 +923,9 @@ extension MediaEngineSession {
 		pendingVideoContentSeconds = pendingVideoFrames.isEmpty
 			? 0
 			: max(0, pendingVideoContentSeconds - max(0, head.duration))
+		if head.pts.isFinite {
+			lastAdmittedVideoPTS = head.pts
+		}
 		presentedVideoFrameCount += 1
 		pipeWindowPresentFrames += 1
 		pipeWindowRendererAdmitted += 1
@@ -899,7 +964,8 @@ extension MediaEngineSession {
 			return
 		}
 		pipeWindowPresentCalls += 1
-		let due = isVideoTailDraining ? (clock.mediaTime + videoPresentLeadSeconds) : videoPresentationDueTime
+		let activeMediaTime = isVideoTailDraining ? clock.mediaTime : audioPresentationMediaTime
+		let due = activeMediaTime + videoPresentLeadSeconds
 		switch releaseWarmVideoImageHoldIfDue(due) {
 		case .waiting, .refreshRequired:
 			pipeWindowNotDue += 1
@@ -915,6 +981,13 @@ extension MediaEngineSession {
 					? 0
 					: max(0, pendingVideoContentSeconds - max(0, head.duration))
 				noteStaleVideoOutputRejection(head)
+				continue
+			}
+			let next = pendingVideoFrames.count > 1 ? pendingVideoFrames[1] : nil
+			if let skipReason = shouldSkipPendingVideoHeadForHighRate(
+				head, next: next, activeMediaTime: activeMediaTime, due: due
+			) {
+				discardPendingVideoHead(head, reason: skipReason)
 				continue
 			}
 			do {
@@ -1020,7 +1093,7 @@ extension MediaEngineSession {
 		if isVideoTailDraining {
 			let t = clock.mediaTime
 			if let displayClock, displayClock.isFinite {
-				if abs(displayClock - t) >= displayDriftResyncSeconds {
+				if abs(displayClock - t) >= effectiveDisplayDriftResyncSeconds {
 					applyDisplayPlayback(rate: max(0, clock.playbackRate))
 				}
 			} else {
@@ -1036,12 +1109,14 @@ extension MediaEngineSession {
 		guard sample.timing.isAvailable else { return }
 		let t = sample.mediaTime
 		let offset = sample.timing.contentTimeOffset
-		if lastDisplayPresentationOffset.map({ abs(offset - $0) > 0.000_5 }) ?? true {
+		if lastDisplayPresentationOffset.map({
+			abs(offset - $0) > effectiveDisplayOffsetResyncThresholdSeconds
+		}) ?? true {
 			applyPipelineDemand(presentation: sample)
 			return
 		}
 		if let displayClock, displayClock.isFinite {
-			if abs(displayClock - t) >= displayDriftResyncSeconds {
+			if abs(displayClock - t) >= effectiveDisplayDriftResyncSeconds {
 				applyPipelineDemand(presentation: sample)
 			}
 			return
@@ -1050,7 +1125,7 @@ extension MediaEngineSession {
 			lastDisplayResyncPresentationTime = t
 			return
 		}
-		if abs(t - lastDisplayResyncPresentationTime) >= displayResyncEpsilonSeconds {
+		if abs(t - lastDisplayResyncPresentationTime) >= effectiveDisplayResyncEpsilonSeconds {
 			applyPipelineDemand(presentation: sample)
 		}
 	}
@@ -1188,6 +1263,10 @@ extension MediaEngineSession {
 		if holdsPassThroughVideo {
 			if !canAcceptAnotherPassThroughVideoPacket() { return false }
 			return pendingVideoContentSeconds < min(videoFrameQueueHighWater, 0.5)
+		}
+		if !pendingVideoFrames.isEmpty,
+		   pendingVideoFrames.count >= maxDecodedPendingVideoFrames() {
+			return false
 		}
 		return pendingVideoContentSeconds < videoFrameQueueHighWater
 	}

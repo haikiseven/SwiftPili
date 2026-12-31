@@ -937,166 +937,173 @@ extension MediaEngineSession {
 				directVideoDecodeLane.release()
 			}
 		}
-		var budget = videoDecodeBurstLimit
-		while budget > 0, isCurrentGeneration(gen), !videoPackets.isEmpty {
-			guard isCurrentVideoDecodeOperation(decodeOperationID) else { return }
-			if warmPreparationAttempt != nil,
-			   warmVideoSubmissionsWithoutOutput
-				>= Self.warmVideoNoOutputSubmissionLimit {
-				return
-			}
-			if usesAudioMasterForVideo, !videoFrameQueueNeedsFill {
-				guard holdsPassThroughVideo, pendingVideoFrames.isEmpty else { break }
-			}
-			let packet = videoPackets.removeFirst()
-			observeVideoPrerollSample(packet)
-			let accountsPrerollItem = activePrerollStats != nil
-				&& activePrerollStatsGeneration == gen
-				&& OutputFloorPolicy.isPreTarget(
-					pts: packet.pts,
-					floor: outputMediaFloor,
-					epsilon: outputMediaFloorEpsilon
-				)
-			if activePrerollStatsGeneration == gen {
-				activePrerollStats?.noteAnchor(packet.pts)
-			}
-			if accountsPrerollItem {
-				activePrerollStats?.items += 1
-				activePrerollStats?.submitted += 1
-			}
-			let countsAsWarmSubmission = !packet.data.isEmpty || packet.pixelBuffer != nil
-			noteVideoPacketDequeued(packet)
-			noteVideoPacketSubmitted()
-			tracing.mark(
-				.demandFirstVideoSubmit,
-				token: activeStartupTraceToken
+		if warmPreparationAttempt == nil, !holdsPassThroughVideo, isReady, activePrerollStats == nil {
+			await drainSteadyStateVideoDecodeBatches(
+				generation: gen,
+				decodeOperationID: decodeOperationID
 			)
-			budget -= 1
-
-			let decodingDecoder = videoDecoder
-			let decodingDecoderIdentity = ObjectIdentifier(decodingDecoder)
-			let warmProgressAttempt = (warmPreparationAttempt ?? warmVideoPreparationLedger.currentAttempt).flatMap {
-				isCurrentWarmVideoPreparationAttempt($0) && isDecodingWarmVideoCandidate
-					&& videoDecoderOpened && !videoDecoderWasRetired ? $0 : nil
-			}
-			let decodeStart = diagnostics.isCapturing ? ContinuousClock.now : nil
-			let warmDecodeStart = warmPreparationAttempt.map { _ in ContinuousClock.now }
-			if warmDiagnosticAttemptIsCurrent(warmPreparationAttempt) {
-				activeWarmDiagnostics?.submittedPackets += 1
-			}
-			if warmDiagnosticAttemptIsCurrent(warmPreparationAttempt),
-			   var state = activeWarmDiagnostics,
-			   state.firstDecodeStartedAt == nil {
-				state.firstDecodeStartedAt = warmDecodeStart
-				activeWarmDiagnostics = state
-			}
-			var warmDecodeEndedAt: ContinuousClock.Instant?
-			defer {
-				if let warmDecodeStart, warmDiagnosticAttemptIsCurrent(warmPreparationAttempt),
-				   var state = activeWarmDiagnostics {
-					let duration = warmDecodeStart.duration(to: warmDecodeEndedAt ?? .now)
-					state.totalDecodeTime += duration
-					if state.firstDecodeAwaitMs == nil {
-						state.firstDecodeAwaitMs = Self.warmDiagnosticMilliseconds(duration)
-					}
-					activeWarmDiagnostics = state
-				}
-			}
-			let frames: [MediaVideoFrame]
-			do {
-				frames = try await decodingDecoder.decode(packet)
-				warmDecodeEndedAt = .now
-				guard isCurrentGeneration(gen),
-					  isCurrentVideoDecodeOperation(decodeOperationID),
-					  ObjectIdentifier(videoDecoder) == decodingDecoderIdentity else {
+		} else {
+			var budget = videoDecodeBurstLimit
+			while budget > 0, isCurrentGeneration(gen), !videoPackets.isEmpty {
+				guard isCurrentVideoDecodeOperation(decodeOperationID) else { return }
+				if warmPreparationAttempt != nil,
+				   warmVideoSubmissionsWithoutOutput
+					>= Self.warmVideoNoOutputSubmissionLimit {
 					return
 				}
-				if let decodeStart {
-					let elapsed = decodeStart.duration(to: ContinuousClock.now)
-					let ms = Int(elapsed / .milliseconds(1))
-					if ms > flowWindowMaxDecodeMs { flowWindowMaxDecodeMs = ms }
-					if accountsPrerollItem {
-						activePrerollStats?.decodeSeconds += SeekPhaseStopwatch.seconds(elapsed)
+				if usesAudioMasterForVideo, !videoFrameQueueNeedsFill {
+					guard holdsPassThroughVideo, pendingVideoFrames.isEmpty else { break }
+				}
+				let packet = videoPackets.removeFirst()
+				observeVideoPrerollSample(packet)
+				let accountsPrerollItem = activePrerollStats != nil
+					&& activePrerollStatsGeneration == gen
+					&& OutputFloorPolicy.isPreTarget(
+						pts: packet.pts,
+						floor: outputMediaFloor,
+						epsilon: outputMediaFloorEpsilon
+					)
+				if activePrerollStatsGeneration == gen {
+					activePrerollStats?.noteAnchor(packet.pts)
+				}
+				if accountsPrerollItem {
+					activePrerollStats?.items += 1
+					activePrerollStats?.submitted += 1
+				}
+				let countsAsWarmSubmission = !packet.data.isEmpty || packet.pixelBuffer != nil
+				noteVideoPacketDequeued(packet)
+				noteVideoPacketSubmitted()
+				tracing.mark(
+					.demandFirstVideoSubmit,
+					token: activeStartupTraceToken
+				)
+				budget -= 1
+
+				let decodingDecoder = videoDecoder
+				let decodingDecoderIdentity = ObjectIdentifier(decodingDecoder)
+				let warmProgressAttempt = (warmPreparationAttempt ?? warmVideoPreparationLedger.currentAttempt).flatMap {
+					isCurrentWarmVideoPreparationAttempt($0) && isDecodingWarmVideoCandidate
+						&& videoDecoderOpened && !videoDecoderWasRetired ? $0 : nil
+				}
+				let decodeStart = diagnostics.isCapturing ? ContinuousClock.now : nil
+				let warmDecodeStart = warmPreparationAttempt.map { _ in ContinuousClock.now }
+				if warmDiagnosticAttemptIsCurrent(warmPreparationAttempt) {
+					activeWarmDiagnostics?.submittedPackets += 1
+				}
+				if warmDiagnosticAttemptIsCurrent(warmPreparationAttempt),
+				   var state = activeWarmDiagnostics,
+				   state.firstDecodeStartedAt == nil {
+					state.firstDecodeStartedAt = warmDecodeStart
+					activeWarmDiagnostics = state
+				}
+				var warmDecodeEndedAt: ContinuousClock.Instant?
+				defer {
+					if let warmDecodeStart, warmDiagnosticAttemptIsCurrent(warmPreparationAttempt),
+					   var state = activeWarmDiagnostics {
+						let duration = warmDecodeStart.duration(to: warmDecodeEndedAt ?? .now)
+						state.totalDecodeTime += duration
+						if state.firstDecodeAwaitMs == nil {
+							state.firstDecodeAwaitMs = Self.warmDiagnosticMilliseconds(duration)
+						}
+						activeWarmDiagnostics = state
 					}
 				}
-			} catch {
-				warmDecodeEndedAt = .now
+				let frames: [MediaVideoFrame]
+				do {
+					frames = try await decodingDecoder.decode(packet)
+					warmDecodeEndedAt = .now
+					guard isCurrentGeneration(gen),
+						  isCurrentVideoDecodeOperation(decodeOperationID),
+						  ObjectIdentifier(videoDecoder) == decodingDecoderIdentity else {
+						return
+					}
+					if let decodeStart {
+						let elapsed = decodeStart.duration(to: ContinuousClock.now)
+						let ms = Int(elapsed / .milliseconds(1))
+						if ms > flowWindowMaxDecodeMs { flowWindowMaxDecodeMs = ms }
+						if accountsPrerollItem {
+							activePrerollStats?.decodeSeconds += SeekPhaseStopwatch.seconds(elapsed)
+						}
+					}
+				} catch {
+					warmDecodeEndedAt = .now
+					guard isCurrentGeneration(gen),
+						  isCurrentVideoDecodeOperation(decodeOperationID),
+						  ObjectIdentifier(videoDecoder) == decodingDecoderIdentity else {
+						return
+					}
+					if let warmPreparationAttempt,
+					   !isCurrentWarmVideoPreparationAttempt(warmPreparationAttempt) {
+						return
+					}
+					publishVideoDecodeFault(error, generation: gen)
+					return
+				}
 				guard isCurrentGeneration(gen),
 					  isCurrentVideoDecodeOperation(decodeOperationID),
-					  ObjectIdentifier(videoDecoder) == decodingDecoderIdentity else {
+					  ObjectIdentifier(videoDecoder) == decodingDecoderIdentity,
+					  !isVideoLaneWarmSuspended || isDecodingWarmVideoCandidate else {
 					return
 				}
 				if let warmPreparationAttempt,
 				   !isCurrentWarmVideoPreparationAttempt(warmPreparationAttempt) {
 					return
 				}
-				publishVideoDecodeFault(error, generation: gen)
-				return
-			}
-			guard isCurrentGeneration(gen),
-				  isCurrentVideoDecodeOperation(decodeOperationID),
-				  ObjectIdentifier(videoDecoder) == decodingDecoderIdentity,
-				  !isVideoLaneWarmSuspended || isDecodingWarmVideoCandidate else {
-				return
-			}
-			if let warmPreparationAttempt,
-			   !isCurrentWarmVideoPreparationAttempt(warmPreparationAttempt) {
-				return
-			}
-			pipeWindowVideoCallbacks += 1
-			if warmPreparationAttempt != nil {
-				if frames.isEmpty {
-					if countsAsWarmSubmission {
-						warmVideoSubmissionsWithoutOutput += 1
+				pipeWindowVideoCallbacks += 1
+				if warmPreparationAttempt != nil {
+					if frames.isEmpty {
+						if countsAsWarmSubmission {
+							warmVideoSubmissionsWithoutOutput += 1
+						}
+					} else {
+						warmVideoSubmissionsWithoutOutput = 0
 					}
-				} else {
-					warmVideoSubmissionsWithoutOutput = 0
 				}
-			}
-			if let warmProgressAttempt {
-				observeWarmVideoPreparationProgress(
-					frames, attempt: warmProgressAttempt,
-					decoderIdentity: decodingDecoderIdentity
-				)
-			}
-			if !frames.isEmpty {
-				noteFlowStage(&flowDecOutV, "decOutV")
-				tracing.mark(
-					.demandFirstVideoOutput,
-					token: activeStartupTraceToken
-				)
-			}
-			decodedVideoFrameCount += frames.count
-			pipeWindowDecodeFrames += frames.count
-			if warmDiagnosticAttemptIsCurrent(warmPreparationAttempt),
-			   var state = activeWarmDiagnostics {
-				state.decodedFrames += frames.count
-				if !frames.isEmpty, state.firstOutputMs == nil {
-					state.firstOutputMs = warmDiagnosticElapsedMs(state.startedAt)
+				if let warmProgressAttempt {
+					observeWarmVideoPreparationProgress(
+						frames, attempt: warmProgressAttempt,
+						decoderIdentity: decodingDecoderIdentity
+					)
 				}
-				activeWarmDiagnostics = state
-			}
-
-			for frame in frames {
-				noteVideoFrameSize(from: frame.pixelBuffer)
-				noteVideoLivenessOutput(frame)
-				noteVideoDecodeFrontier(frame.pts)
-				if shouldDropVideoBeforeOutputFloor(frame) {
-					droppedPrerollVideoFrameCount += 1
-					if warmDiagnosticAttemptIsCurrent(warmPreparationAttempt),
-					   var state = activeWarmDiagnostics {
-						state.prerollFramesDropped += 1
-						if frame.pts < state.target { state.initialFloorDrops += 1 }
-						else { state.movingFloorDrops += 1 }
-						activeWarmDiagnostics = state
-					}
-					continue
+				if !frames.isEmpty {
+					noteFlowStage(&flowDecOutV, "decOutV")
+					tracing.mark(
+						.demandFirstVideoOutput,
+						token: activeStartupTraceToken
+					)
 				}
-				enqueuePendingVideoFrame(frame)
+				decodedVideoFrameCount += frames.count
+				pipeWindowDecodeFrames += frames.count
 				if warmDiagnosticAttemptIsCurrent(warmPreparationAttempt),
 				   var state = activeWarmDiagnostics {
-					state.targetFramesBanked += 1
+					state.decodedFrames += frames.count
+					if !frames.isEmpty, state.firstOutputMs == nil {
+						state.firstOutputMs = warmDiagnosticElapsedMs(state.startedAt)
+					}
 					activeWarmDiagnostics = state
+				}
+
+				for frame in frames {
+					noteVideoFrameSize(from: frame.pixelBuffer)
+					noteVideoLivenessOutput(frame)
+					noteVideoDecodeFrontier(frame.pts)
+					if shouldDropVideoBeforeOutputFloor(frame) {
+						droppedPrerollVideoFrameCount += 1
+						if warmDiagnosticAttemptIsCurrent(warmPreparationAttempt),
+						   var state = activeWarmDiagnostics {
+							state.prerollFramesDropped += 1
+							if frame.pts < state.target { state.initialFloorDrops += 1 }
+							else { state.movingFloorDrops += 1 }
+							activeWarmDiagnostics = state
+						}
+						continue
+					}
+					enqueuePendingVideoFrame(frame)
+					if warmDiagnosticAttemptIsCurrent(warmPreparationAttempt),
+					   var state = activeWarmDiagnostics {
+						state.targetFramesBanked += 1
+						activeWarmDiagnostics = state
+					}
 				}
 			}
 		}
@@ -1119,6 +1126,143 @@ extension MediaEngineSession {
 			}
 		}
 		maybeReportPipeInstrument()
+	}
+
+	private func shouldSkipHighRateNonReferencePacket(_ packet: MediaPacket) -> Bool {
+		guard !packet.data.isEmpty,
+			  packet.pixelBuffer == nil,
+			  videoPlaybackDependencyClassifier != nil,
+			  videoPlaybackDependencyClassifierDecoder == ObjectIdentifier(videoDecoder) else {
+			return false
+		}
+		let action = videoPlaybackDependencyClassifier?.classify(
+			packet.data, isKeyframe: packet.isKeyframe
+		) ?? .submit
+		guard case .skip = action,
+			  isPlaying, !isSeekInFlight, !isVideoTailDraining,
+			  presentedVideoFrameCount >= 2,
+			  playbackRateScale > 1.05,
+			  packet.pts.isFinite else {
+			return false
+		}
+		let activeMediaTime = audioPresentationMediaTime
+		let lagHorizon = activeMediaTime + 0.05 * playbackRateScale
+		return packet.pts < lagHorizon
+	}
+
+	private func drainSteadyStateVideoDecodeBatches(
+		generation gen: Int,
+		decodeOperationID: UInt64?
+	) async {
+		var budget = effectiveVideoDecodeBurstLimit
+		let batchCap = effectiveVideoDecodeBatchSize
+		while budget > 0, isCurrentGeneration(gen), !videoPackets.isEmpty {
+			guard isCurrentVideoDecodeOperation(decodeOperationID) else { return }
+			if usesAudioMasterForVideo, !videoFrameQueueNeedsFill {
+				break
+			}
+			let decodingDecoder = videoDecoder
+			let decodingDecoderIdentity = ObjectIdentifier(decodingDecoder)
+			var batch: [MediaPacket] = []
+			batch.reserveCapacity(min(batchCap, budget))
+			var batchContentSeconds: TimeInterval = 0
+			let maxPendingFrames = maxDecodedPendingVideoFrames()
+			let roomForFrames = max(1, maxPendingFrames - pendingVideoFrames.count)
+			let thisBatchCap = min(batchCap, min(budget, roomForFrames))
+
+			while batch.count < thisBatchCap, budget > 0, !videoPackets.isEmpty {
+				if Self.relayDecodeYieldsToPrerollBatch(
+					batchingActive: prerollBatchingActive,
+					head: videoPackets.first,
+					floor: outputMediaFloor,
+					epsilon: outputMediaFloorEpsilon
+				) {
+					break
+				}
+				let packet = videoPackets.removeFirst()
+				noteVideoPacketDequeued(packet)
+				budget -= 1
+				if shouldSkipHighRateNonReferencePacket(packet) {
+					pipeWindowSkippedNonRefPackets += 1
+					totalSkippedNonRefVideoPackets += 1
+					continue
+				}
+				noteVideoPacketSubmitted()
+				tracing.mark(
+					.demandFirstVideoSubmit,
+					token: activeStartupTraceToken
+				)
+				batch.append(packet)
+				batchContentSeconds += max(packet.duration, nominalZeroDurationVideoSeconds)
+				if usesAudioMasterForVideo,
+				   batch.count >= 4,
+				   pendingVideoContentSeconds + batchContentSeconds >= videoFrameQueueHighWater {
+					break
+				}
+			}
+			if batch.isEmpty {
+				if Self.relayDecodeYieldsToPrerollBatch(
+					batchingActive: prerollBatchingActive,
+					head: videoPackets.first,
+					floor: outputMediaFloor,
+					epsilon: outputMediaFloorEpsilon
+				) {
+					break
+				}
+				continue
+			}
+
+			let decodeStart = diagnostics.isCapturing ? ContinuousClock.now : nil
+			let frames: [MediaVideoFrame]
+			do {
+				frames = try await decodingDecoder.decodeBatch(batch)
+				guard isCurrentGeneration(gen),
+					  isCurrentVideoDecodeOperation(decodeOperationID),
+					  ObjectIdentifier(videoDecoder) == decodingDecoderIdentity else {
+					return
+				}
+				if let decodeStart {
+					let elapsed = decodeStart.duration(to: ContinuousClock.now)
+					let ms = Int(elapsed / .milliseconds(1))
+					if ms > flowWindowMaxDecodeMs { flowWindowMaxDecodeMs = ms }
+				}
+			} catch {
+				guard isCurrentGeneration(gen),
+					  isCurrentVideoDecodeOperation(decodeOperationID),
+					  ObjectIdentifier(videoDecoder) == decodingDecoderIdentity else {
+					return
+				}
+				publishVideoDecodeFault(error, generation: gen)
+				return
+			}
+			guard isCurrentGeneration(gen),
+				  isCurrentVideoDecodeOperation(decodeOperationID),
+				  ObjectIdentifier(videoDecoder) == decodingDecoderIdentity,
+				  !isVideoLaneWarmSuspended || isDecodingWarmVideoCandidate else {
+				return
+			}
+			pipeWindowVideoCallbacks += 1
+			if !frames.isEmpty {
+				noteFlowStage(&flowDecOutV, "decOutV")
+				tracing.mark(
+					.demandFirstVideoOutput,
+					token: activeStartupTraceToken
+				)
+			}
+			decodedVideoFrameCount += frames.count
+			pipeWindowDecodeFrames += frames.count
+			for frame in frames {
+				noteVideoFrameSize(from: frame.pixelBuffer)
+				noteVideoLivenessOutput(frame)
+				noteVideoDecodeFrontier(frame.pts)
+				if shouldDropVideoBeforeOutputFloor(frame) {
+					droppedPrerollVideoFrameCount += 1
+					continue
+				}
+				enqueuePendingVideoFrame(frame)
+			}
+			presentDueVideoFrames()
+		}
 	}
 
 	func noteVideoPacketDequeued(_ packet: MediaPacket) {
