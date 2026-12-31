@@ -101,11 +101,13 @@ enum FormatUtils {
 
 	private struct TimeAgoState {
 		let relativeFormatter: RelativeDateTimeFormatter
+		let monthDayFormatter: DateFormatter
 		let dayFormatter: DateFormatter
 		var localeID: String
 		var justNowText: String
 		var relativeCache: [Int: String] = [:]
 		var timeZoneID: String
+		var currentYear: Int
 		var dayCache: [Int: String] = [:]
 	}
 
@@ -115,21 +117,31 @@ enum FormatUtils {
 		relative.locale = .autoupdatingCurrent
 		relative.calendar = .autoupdatingCurrent
 
+		let monthDay = DateFormatter()
+		monthDay.locale = Locale(identifier: "en_US_POSIX")
+		monthDay.dateFormat = "MM-dd"
+
 		let day = DateFormatter()
 		day.locale = Locale(identifier: "en_US_POSIX")
 		day.dateFormat = "yyyy-MM-dd"
 
+		var calendar = Calendar(identifier: .gregorian)
+		calendar.timeZone = .autoupdatingCurrent
+
 		return TimeAgoState(
 			relativeFormatter: relative,
+			monthDayFormatter: monthDay,
 			dayFormatter: day,
 			localeID: Locale.autoupdatingCurrent.identifier,
 			justNowText: String(localized: "just now"),
-			timeZoneID: TimeZone.autoupdatingCurrent.identifier
+			timeZoneID: TimeZone.autoupdatingCurrent.identifier,
+			currentYear: calendar.component(.year, from: Date())
 		)
 	}())
 
 	static func timeAgo(from timestamp: Int) -> String {
-		let nowTimestamp = Date().timeIntervalSince1970
+		let now = Date()
+		let nowTimestamp = now.timeIntervalSince1970
 		let interval = nowTimestamp - TimeInterval(timestamp)
 
 		if interval < 60 {
@@ -144,7 +156,7 @@ enum FormatUtils {
 			}
 		}
 
-		if interval < 2_592_000 {
+		if interval < 604_800 {
 			let key: Int
 			let bucketInterval: TimeInterval
 			if interval < 3_600 {
@@ -180,17 +192,25 @@ enum FormatUtils {
 		let currentTZID = currentTZ.identifier
 		let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
 		guard date >= .distantPast else { return "—" }
+		var calendar = Calendar(identifier: .gregorian)
+		calendar.timeZone = currentTZ
+		let nowYear = calendar.component(.year, from: now)
+		let dateYear = calendar.component(.year, from: date)
 		let localDayBucket = (timestamp + currentTZ.secondsFromGMT(for: date)) / 86_400
 		return timeAgoState.withLockUnchecked { state in
-			if state.timeZoneID != currentTZID {
+			if state.timeZoneID != currentTZID || state.currentYear != nowYear {
 				state.timeZoneID = currentTZID
+				state.currentYear = nowYear
+				state.monthDayFormatter.timeZone = currentTZ
 				state.dayFormatter.timeZone = currentTZ
 				state.dayCache.removeAll(keepingCapacity: true)
 			}
 			if let cached = state.dayCache[localDayBucket] {
 				return cached
 			}
-			let formatted = state.dayFormatter.string(from: date)
+			let formatted = dateYear == nowYear
+				? state.monthDayFormatter.string(from: date)
+				: state.dayFormatter.string(from: date)
 			if state.dayCache.count >= 1024 {
 				state.dayCache.removeAll(keepingCapacity: true)
 			}

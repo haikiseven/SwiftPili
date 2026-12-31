@@ -411,6 +411,49 @@ struct ChatHistoryEstimateTests {
 		}
 	}
 
+	@Test func keyboardCyclesKeepHistoryStillAndFollowTheLatestWhenPinned() throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let list = ChatTableViewController()
+		let host = UIViewController()
+		window.rootViewController = host
+		window.isHidden = false
+		defer { window.isHidden = true }
+		host.addChild(list)
+		list.view.frame = CGRect(x: 0, y: 0, width: 360, height: 600)
+		host.view.addSubview(list.view)
+		list.didMove(toParent: host)
+		window.layoutIfNeeded()
+		let rows = (1...100).map { id -> ChatViewModel.DisplayRow in
+			let message = SessionMsgsResult.ChatMessage(
+				senderUid: 2, receiverId: 1, msgType: 1, content: #"{"content":"Hello"}"#,
+				msgSeqno: id, timestamp: 1_700_000_000 + id, msgKey: id, msgStatus: 0
+			)
+			return .init(message: message, previousTimestamp: 1_699_999_999 + id)
+		}
+		list.update(rows: rows, talkerID: 2, face: nil, myUID: 1, bubbleMaxWidth: 260,
+					isRegularWidth: false, hasMore: false, isLoadingOlder: false, isReading: false, loadedOnce: true,
+					historyFailure: nil, scrollTargetID: nil, animateScroll: false, onLoadOlder: {}, onRetryHistory: {},
+					onOpenUser: { _ in }, onOpenURL: { _ in }, onPreviewImage: { _ in }, onRecall: { _ in })
+		let table = list.tableView
+		func keyboard(_ height: CGFloat) {
+			list.view.frame.size.height = 600 - height
+			list.view.layoutIfNeeded()
+			table.layoutIfNeeded()
+		}
+		keyboard(200)
+		#expect(abs(table.contentOffset.y + table.bounds.height - table.adjustedContentInset.bottom - table.contentSize.height) < 1)
+		keyboard(0)
+		let row = IndexPath(row: 30, section: 0)
+		table.scrollToRow(at: row, at: .top, animated: false)
+		table.layoutIfNeeded()
+		let start = table.rectForRow(at: row).minY - table.contentOffset.y
+		for height: CGFloat in [200, 240, 80, 0, 200, 0] {
+			keyboard(height)
+			#expect(abs(table.rectForRow(at: row).minY - table.contentOffset.y - start) < 1)
+		}
+	}
+
 	@Test func undisplayedHistoryKeepsTheContentHeightStableWhileScrollingUp() throws {
 		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
 		let window = UIWindow(windowScene: scene)

@@ -165,11 +165,14 @@ final class ChatPageController: UIViewController, UIKitCollectionControllable {
 		}
 	}
 
+	private var observeGeneration: UInt64 = 0
+
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		visible = true
 		trailing.update(profileItem, from: self)
 		syncRun()
+		if !retired { observe() }
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
@@ -180,6 +183,7 @@ final class ChatPageController: UIViewController, UIKitCollectionControllable {
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
 		visible = false
+		observeGeneration &+= 1
 		syncRun()
 	}
 
@@ -217,10 +221,15 @@ final class ChatPageController: UIViewController, UIKitCollectionControllable {
 
 	private func observe() {
 		guard !retired else { return }
+		observeGeneration &+= 1
+		let generation = observeGeneration
 		withObservationTracking {
 			render()
 		} onChange: { [weak self] in
-			Task { @MainActor in self?.observe() }
+			Task { @MainActor in
+				guard let self, !self.retired, self.observeGeneration == generation else { return }
+				self.observe()
+			}
 		}
 	}
 

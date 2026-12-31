@@ -133,6 +133,7 @@ private final class MessageCenterPageDetail: UIViewController {
 		super.init(nibName: nil, bundle: nil)
 		title = route.tab.localizedTitle
 		navigationItem.largeTitleDisplayMode = .never
+		hidesBottomBarWhenPushed = true
 		notifications.onExpand = { [weak self] in self?.returnToCenter() }
 	}
 
@@ -369,7 +370,13 @@ extension MessageCenterViewModel.PageSnapshot where Item == UIKitMessageNotifica
 
 @MainActor
 private extension UIKitMessageNotificationRowModel {
-	static func makeSource(title: String?, fallback: String? = nil, business: String?, image: String?) -> Source? {
+	static func makeSource(
+		title: String?,
+		fallback: String? = nil,
+		business: String?,
+		image: String?,
+		deduplicating quote: String? = nil
+	) -> Source? {
 		let primary = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 		let secondary = fallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 		let resolvedTitle = !primary.isEmpty ? primary : secondary
@@ -377,6 +384,16 @@ private extension UIKitMessageNotificationRowModel {
 		let validImage = (cleanImage?.isEmpty == false) ? cleanImage : nil
 		let cleanBusiness = business?.trimmingCharacters(in: .whitespacesAndNewlines)
 		let validBusiness = (cleanBusiness?.isEmpty == false) ? cleanBusiness : nil
+
+		let isDuplicateOfQuote = quote != nil && !resolvedTitle.isEmpty && resolvedTitle == quote
+		if isDuplicateOfQuote {
+			guard let validImage else { return nil }
+			return Source(
+				title: validBusiness ?? String(localized: "View Details"),
+				badge: validBusiness,
+				imageURL: validImage
+			)
+		}
 		guard !resolvedTitle.isEmpty || validImage != nil else { return nil }
 		return Source(
 			title: resolvedTitle.isEmpty ? (validBusiness ?? String(localized: "View Details")) : resolvedTitle,
@@ -387,14 +404,35 @@ private extension UIKitMessageNotificationRowModel {
 
 	static func reply(_ item: ReplyMessageResult.ReplyMsgItem) -> Self {
 		let message = item.item
-		let quote = message?.targetReplyContent?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let cleanQuote = message?.targetReplyContent?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let explicitQuote = (cleanQuote?.isEmpty == false) ? cleanQuote : nil
+		let cleanBusiness = message?.business?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let business = (cleanBusiness?.isEmpty == false) ? cleanBusiness : nil
+		let cleanImage = message?.image?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let hasImage = cleanImage?.isEmpty == false
+		let isCommentBusiness = message?.type == "reply"
+			|| business == "评论"
+			|| (business?.localizedCaseInsensitiveContains("comment") == true)
+			|| (business?.localizedCaseInsensitiveContains("reply") == true)
+		let cleanTitle = message?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let validTitle = (cleanTitle?.isEmpty == false) ? cleanTitle : nil
+		// Some comment-reply payloads omit target_reply_content and place the replied comment in title.
+		let quote = explicitQuote ?? (isCommentBusiness && !hasImage ? validTitle : nil)
+		let context: String = if quote != nil || isCommentBusiness {
+			String(localized: "replied to your comment")
+		} else if let business {
+			String(format: String(localized: "commented on your %@"), business)
+		} else {
+			String(localized: "replied to you")
+		}
+		let rawBody = message?.sourceContent?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let body = (rawBody?.isEmpty == false) ? rawBody : nil
 		let source = makeSource(title: message?.title, fallback: message?.desc,
-								business: message?.business, image: message?.image)
+								business: business, image: message?.image, deduplicating: quote)
 		return comment(
-			id: item.id, user: item.user, time: item.replyTime,
-			body: message?.sourceContent ?? String(localized: "replied to you"),
-			quote: quote?.isEmpty == false ? quote : nil,
-			source: source,
+			id: item.id, user: item.user, time: item.replyTime, context: context,
+			contextIcon: "arrowshape.turn.up.left.fill",
+			body: body, quote: quote, source: source,
 			payload: MessageCommentAnchorPayload(
 				uri: message?.uri, nativeURI: message?.nativeUri, subjectID: message?.subjectId,
 				rootID: message?.rootId, sourceID: message?.sourceId, targetID: message?.targetId,
@@ -405,12 +443,20 @@ private extension UIKitMessageNotificationRowModel {
 
 	static func mention(_ item: AtMessageResult.AtMsgItem) -> Self {
 		let message = item.item
-		let source = makeSource(title: message?.title, business: message?.business, image: message?.image)
+		let cleanBusiness = message?.business?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let business = (cleanBusiness?.isEmpty == false) ? cleanBusiness : nil
+		let context = if let business {
+			String(format: String(localized: "mentioned you in %@"), business)
+		} else {
+			String(localized: "mentioned you")
+		}
+		let rawBody = message?.sourceContent?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let body = (rawBody?.isEmpty == false) ? rawBody : nil
+		let source = makeSource(title: message?.title, business: business, image: message?.image)
 		return comment(
-			id: item.id, user: item.user, time: item.atTime,
-			body: message?.sourceContent ?? String(localized: "mentioned you"),
-			quote: nil,
-			source: source,
+			id: item.id, user: item.user, time: item.atTime, context: context,
+			contextIcon: "at",
+			body: body, quote: nil, source: source,
 			payload: MessageCommentAnchorPayload(
 				uri: message?.uri, nativeURI: message?.nativeUri, subjectID: message?.subjectId,
 				rootID: message?.rootId, sourceID: message?.sourceId, targetID: message?.targetId,
@@ -419,30 +465,81 @@ private extension UIKitMessageNotificationRowModel {
 		)
 	}
 
-	static func comment(id: Int, user: MsgUser?, time: Int?, body: String, quote: String?,
-						source: Source?, payload: MessageCommentAnchorPayload) -> Self {
+	static func comment(id: Int, user: MsgUser?, time: Int?, context: String?, contextIcon: String?,
+						body: String?, quote: String?, source: Source?, payload: MessageCommentAnchorPayload) -> Self {
 		Self(id: String(id), avatarURL: user?.avatarURL, hasAvatarSlot: true, avatarUID: user?.mid,
-			 title: user?.displayName ?? "", timeText: time.map { FormatUtils.timeAgo(from: $0) },
+			 title: user?.displayName ?? "", contextText: context, contextIcon: contextIcon,
+			 timeText: time.map { FormatUtils.timeAgo(from: $0) },
 			 bodyText: body, bodyIsSecondary: false, bodyLineLimit: 3,
 			 quoteText: quote, source: source, actionLabel: nil, destination: .comment(payload))
 	}
 
 	static func like(_ item: LikeMessageResult.LikeMsgItem) -> Self {
-		let first = item.users?.first
-		let names = (item.users ?? []).prefix(3).map(\.displayName)
-		let extra = (item.counts ?? 0) - names.count
-		let business = item.item?.business ?? String(localized: "content")
-		let title = item.item?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-		let desc = item.item?.desc?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-		let quote: String? = (!desc.isEmpty && !title.isEmpty && desc != title) ? desc : nil
-		let source = makeSource(title: item.item?.title, fallback: quote == nil ? item.item?.desc : nil,
-								business: item.item?.business, image: item.item?.image)
+		let users = item.users ?? []
+		let first = users.first
+		let second = users.dropFirst().first
+		let firstName = first?.displayName ?? ""
+		let totalCount = max(item.counts ?? 0, users.count)
+		let titleSuffix: String? = if !firstName.isEmpty, totalCount > 1 {
+			String(
+				format: String(localized: "MessageLikeUsersSuffix"),
+				Int64(totalCount - 1),
+				Int64(totalCount)
+			)
+		} else {
+			nil
+		}
+		let secondAvatar: String? = if totalCount > 1, let second {
+			second.avatarURL.isEmpty ? nil : second.avatarURL
+		} else {
+			nil
+		}
+		let cleanBusiness = item.item?.business?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let validBusiness = (cleanBusiness?.isEmpty == false) ? cleanBusiness : nil
+		let business = validBusiness ?? String(localized: "content")
+		let rawTitle = item.item?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		let rawDesc = item.item?.desc?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		let isCommentLike = item.item?.type == "reply"
+			|| (validBusiness?.contains("评论") == true)
+			|| (validBusiness?.localizedCaseInsensitiveContains("comment") == true)
+		let cleanImage = item.item?.image?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let validImage = (cleanImage?.isEmpty == false) ? cleanImage : nil
+
+		let body: String?
+		let source: Source?
+		if let validImage {
+			if isCommentLike {
+				let commentText = !rawDesc.isEmpty ? rawDesc : rawTitle
+				body = commentText.isEmpty ? nil : commentText
+				let mediaTitle = (!rawDesc.isEmpty && rawTitle != rawDesc) ? rawTitle : ""
+				source = Source(title: mediaTitle, badge: validBusiness, imageURL: validImage)
+			} else {
+				let videoTitle = !rawTitle.isEmpty ? rawTitle : rawDesc
+				body = nil
+				source = Source(title: videoTitle, badge: validBusiness, imageURL: validImage)
+			}
+		} else {
+			let primaryText = isCommentLike
+				? (!rawDesc.isEmpty ? rawDesc : rawTitle)
+				: (!rawTitle.isEmpty ? rawTitle : rawDesc)
+			body = primaryText.isEmpty ? nil : primaryText
+			source = nil
+		}
+
 		return Self(
-			id: String(item.id), avatarURL: first?.avatarURL, hasAvatarSlot: true, avatarUID: first?.mid,
-			title: names.joined(separator: ", ") + (extra > 0 ? " +\(extra)" : ""),
+			id: String(item.id),
+			avatarURL: first?.avatarURL,
+			secondaryAvatarURL: secondAvatar ?? (totalCount > 1 && users.count >= 2 ? "" : nil),
+			hasAvatarSlot: true,
+			avatarUID: first?.mid,
+			title: firstName,
+			titleSuffix: titleSuffix,
+			contextText: String(localized: "liked your \(business)"),
+			contextIcon: "heart.fill",
 			timeText: item.likeTime.map { FormatUtils.timeAgo(from: $0) },
-			bodyText: String(localized: "liked your \(business)"), bodyIsSecondary: true, bodyLineLimit: 2,
-			quoteText: quote, source: source, actionLabel: nil,
+			bodyText: body,
+			bodyIsSecondary: true, bodyLineLimit: 2,
+			quoteText: nil, source: source, actionLabel: nil,
 			destination: .comment(MessageCommentAnchorPayload(
 				uri: item.item?.uri, nativeURI: item.item?.nativeUri, business: item.item?.business, source: "like"
 			))
@@ -452,11 +549,11 @@ private extension UIKitMessageNotificationRowModel {
 	static func system(_ item: SystemNotifyResult.SystemNotifyItem) -> Self {
 		let url = item.actionURL
 		return Self(
-			id: String(item.id), avatarURL: item.avatarURL, hasAvatarSlot: item.avatarURL != nil, avatarUID: nil,
+			id: String(item.id), avatarURL: nil, hasAvatarSlot: false, avatarUID: nil,
 			fallbackIcon: "bell.fill", fallbackTint: .secondaryLabel,
-			title: item.displayTitle, timeText: item.timestampText,
+			title: item.displayTitle, contextText: nil, timeText: item.timestampText,
 			bodyText: item.displayContent.isEmpty ? nil : item.displayContent,
-			bodyIsSecondary: true, bodyLineLimit: 6, quoteText: nil, source: nil,
+			bodyIsSecondary: false, bodyLineLimit: 6, quoteText: nil, source: nil,
 			actionLabel: url == nil ? nil : (item.linkLabel ?? String(localized: "View Details")),
 			isSystemCard: true,
 			destination: url.map(MessageNotificationDestination.link)

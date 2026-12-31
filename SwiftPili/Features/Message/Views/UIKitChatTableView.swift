@@ -164,9 +164,12 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 			applyHeaderState(state, shouldLayout: true)
 		}
 		let keepPinned = isPinnedToBottom
+		let anchor = keepPinned ? nil : captureReadingAnchor()
 		UIView.performWithoutAnimation {
 			tableView.reloadData()
-			if hasPerformedInitialScroll, keepPinned, !models.isEmpty, tableView.bounds.height > 0 {
+			if let anchor {
+				restoreReadingAnchor(anchor)
+			} else if hasPerformedInitialScroll, keepPinned, !models.isEmpty, tableView.bounds.height > 0 {
 				scrollToBottom(animated: false)
 			}
 		}
@@ -190,13 +193,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 
 		if isPinnedToBottom {
 			scrollToBottom(animated: false)
-		} else if delta > 0 {
-			let minOffsetY = -tableView.adjustedContentInset.top
-			let targetY = min(maxOffsetY, max(minOffsetY, tableView.contentOffset.y + delta))
-			isProgrammaticScroll = true
-			tableView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
-			isProgrammaticScroll = false
-		} else {
+		} else if !tableView.isTracking, !tableView.isDecelerating {
 			let minOffsetY = -tableView.adjustedContentInset.top
 			let clampedY = min(maxOffsetY, max(minOffsetY, tableView.contentOffset.y))
 			if abs(clampedY - tableView.contentOffset.y) > 0.5 {
@@ -561,7 +558,8 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 			isProgrammaticScroll = true
 			UIView.performWithoutAnimation {
 				let lastRow = models.count - 1
-				if tableView.numberOfRows(inSection: 0) > lastRow {
+				if tableView.numberOfRows(inSection: 0) > lastRow,
+				   tableView.cellForRow(at: IndexPath(row: lastRow, section: 0)) == nil {
 					tableView.scrollToRow(
 						at: IndexPath(row: lastRow, section: 0),
 						at: .bottom,

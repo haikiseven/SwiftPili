@@ -471,7 +471,9 @@ extension MessageCenterViewModel {
 					id: request.cursor.id, likeTime: request.cursor.time
 				)
 				guard isCurrentPage(request) else { return }
-				let incoming = result.total?.items ?? result.latest?.items ?? []
+				let latest = request.cursor == PageCursor(id: 0, time: 0) ? (result.latest?.items ?? []) : []
+				let total = result.total?.items ?? []
+				let incoming = appendingMessages(total, to: latest)
 				mergePage(incoming, into: &likeItems, cursor: result.total?.cursor, for: request)
 				likeCursor = result.total?.cursor
 				likesLoaded = true

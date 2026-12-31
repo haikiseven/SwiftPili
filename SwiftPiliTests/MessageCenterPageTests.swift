@@ -455,6 +455,7 @@ struct MessageCenterPageTests {
 		navigation.update(.init(isActive: false), parent: first.capture(), reducesMotion: false)
 		navigation.open(route, from: owner, coordinator: AppCoordinator())
 		let detail = try #require(nav.topViewController)
+		#expect(detail.hidesBottomBarWhenPushed)
 		detail.loadViewIfNeeded()
 		let table = try #require(detail.children.first as? MessageNotificationTableViewController)
 		#expect(table.model === route.model)
@@ -482,6 +483,7 @@ struct MessageCenterPageTests {
 		navigation.update(.init(isActive: false), parent: nil, reducesMotion: true)
 		navigation.open(.init(tab: .reply, model: MessageCenterViewModel()), from: owner, coordinator: AppCoordinator())
 		let detail = try #require(nav.topViewController)
+		#expect(detail.hidesBottomBarWhenPushed)
 		detail.loadViewIfNeeded()
 		let table = try #require(detail.children.first as? MessageNotificationTableViewController)
 		let expand = try #require(table.onExpand)
@@ -781,19 +783,32 @@ struct MessageCenterPageTests {
 		  {"mid":3,"nickname":"C"},{"mid":4,"nickname":"D"}],"item":{"desc":"summary"}}]
 		""")
 		let like = try #require(MessageTab.like.snapshot(model).items.first)
-		#expect(like.title == "A, B, C +3")
-		#expect(like.avatarUID == 1 && like.source?.title == "summary")
-		#expect(like.bodyLineLimit == 2 && like.bodyIsSecondary)
+		#expect(like.title == "A" && like.titleSuffix != nil && like.secondaryAvatarURL != nil)
+		#expect(like.contextText?.isEmpty == false && like.contextIcon == "heart.fill" && like.bodyText == "summary" && like.quoteText == nil)
+		#expect(like.avatarUID == 1 && like.source == nil)
+
+		model.likeItems = try decode([LikeMessageResult.LikeMsgItem].self, """
+		[{"id":10,"counts":5,"users":[{"mid":1,"nickname":"A"}],
+		  "item":{"type":"video","business":"视频","title":"60 fps pvp","desc":"https://www.youtube.com/watch?v=abc","image":"https://i0.hdslb.com/v.jpg"}},
+		 {"id":11,"counts":2,"users":[{"mid":2,"nickname":"B"}],
+		  "item":{"type":"reply","business":"评论","title":"最聪明的玩家更新了","desc":""}}]
+		""")
+		let likeRows = MessageTab.like.snapshot(model).items
+		let videoLike = try #require(likeRows.first)
+		#expect(videoLike.bodyText == nil && videoLike.quoteText == nil && videoLike.source?.imageURL == "https://i0.hdslb.com/v.jpg" && videoLike.source?.title == "60 fps pvp")
+		let commentLike = try #require(likeRows.last)
+		#expect(commentLike.bodyText == "最聪明的玩家更新了" && commentLike.quoteText == nil && commentLike.source == nil)
+
 		model.systemItems = try decode([SystemNotifyResult.SystemNotifyItem].self, """
-		[{"id":2,"title":"Info","content":"Read only"},
+		[{"id":2,"title":"Info","content":"Read only","source":{"logo":"https://i0.hdslb.com/dead.png"}},
 		 {"id":3,"content":"[Open](https://space.bilibili.com/42)"}]
 		""")
 		let rows = MessageTab.system.snapshot(model).items
 		let info = try #require(rows.first)
-		#expect(!info.isInteractive && info.actionLabel == nil && info.avatarUID == nil)
+		#expect(!info.isInteractive && info.actionLabel == nil && info.avatarUID == nil && !info.hasAvatarSlot && !info.bodyIsSecondary)
 		#expect(info.fallbackIcon == "bell.fill" && info.isSystemCard)
 		let link = try #require(rows.last)
-		#expect(link.isInteractive && link.actionLabel == "Open")
+		#expect(link.isInteractive && link.actionLabel == "Open" && !link.hasAvatarSlot)
 		let url = try #require(URL(string: "https://space.bilibili.com/42"))
 		#expect(link.destination == .link(url))
 	}
@@ -987,5 +1002,462 @@ struct MessageCenterPageTests {
 		let sysRow = try #require(MessageTab.system.snapshot(model).items.first)
 		#expect(sysRow.isSystemCard)
 		#expect(!sysRow.hasAvatarSlot)
+		#expect(!sysRow.bodyIsSecondary)
+
+		// Screenshot row 3 scenario: target_reply_content is missing, business is 评论, title holds original comment.
+		let commentReply = try JSONDecoder().decode(ReplyMessageResult.self, from: Data("""
+		{
+		  "items": [{
+		    "id": 902,
+		    "reply_time": 1700000000,
+		    "user": {"mid": 99, "nickname": "真的難搞"},
+		    "item": {
+		      "subject_id": 100, "root_id": 200, "source_id": 300, "business_id": 1,
+		      "source_content": "叫ai做的，基于cheatbrekaer",
+		      "title": "什么客户端用的 vulkan",
+		      "business": "评论"
+		    }
+		  }]
+		}
+		""".utf8))
+		model.replyItems = commentReply.items ?? []
+		let promoted = try #require(MessageTab.reply.snapshot(model).items.first)
+		#expect(promoted.quoteText == "什么客户端用的 vulkan")
+		#expect(promoted.source == nil)
+		#expect(promoted.contextText == String(localized: "replied to your comment"))
+	}
+
+	@Test("Reply deduplicates identical quote/source and indents content beside avatar")
+	func replyDeduplicationAndVisualLayout() async throws {
+		let model = MessageCenterViewModel()
+		let decoded = try JSONDecoder().decode(ReplyMessageResult.self, from: Data("""
+		{
+		  "items": [
+		    {
+		      "id": 1001,
+		      "reply_time": 1700000000,
+		      "user": {"mid": 1, "nickname": "Alice"},
+		      "item": {
+		        "subject_id": 100, "root_id": 200, "source_id": 300, "business_id": 1,
+		        "source_content": "完全同意，这期拍得太好了",
+		        "target_reply_content": "这个镜头切换非常丝滑",
+		        "title": "这个镜头切换非常丝滑",
+		        "business": "评论"
+		      }
+		    },
+		    {
+		      "id": 1002,
+		      "reply_time": 1700000000,
+		      "user": {"mid": 2, "nickname": "Bob"},
+		      "item": {
+		        "subject_id": 101, "root_id": 201, "source_id": 301, "business_id": 1,
+		        "source_content": "确实，后面还有彩蛋",
+		        "target_reply_content": "开头那段配乐是什么名字",
+		        "title": "特斯拉 FSDV15 首发震撼来袭：城市NOA实测全记录",
+		        "business": "视频",
+		        "image": "https://i0.hdslb.com/cover.jpg"
+		      }
+		    },
+		    {
+		      "id": 1003,
+		      "reply_time": 1700000000,
+		      "user": {"mid": 3, "nickname": "Charlie"},
+		      "item": {
+		        "subject_id": 102, "root_id": 202, "source_id": 302, "business_id": 1,
+		        "source_content": "讲得很清楚，三连支持",
+		        "title": "从零搭建一套极简 UIKit 列表引擎",
+		        "business": "视频"
+		      }
+		    }
+		  ]
+		}
+		""".utf8))
+		model.replyItems = decoded.items ?? []
+		let replies = MessageTab.reply.snapshot(model)
+		#expect(replies.items.count == 3)
+		#expect(replies.items[0].quoteText == "这个镜头切换非常丝滑" && replies.items[0].source == nil)
+		#expect(replies.items[0].contextText == String(localized: "replied to your comment"))
+		#expect(replies.items[1].quoteText == "开头那段配乐是什么名字" && replies.items[1].source?.title.contains("FSDV15") == true)
+		#expect(replies.items[2].quoteText == nil && replies.items[2].source?.imageURL == nil)
+
+		let page = MessageNotificationTableViewController(tab: .reply, model: model, coordinator: AppCoordinator(), split: false)
+		page.applyHostEnvironment(.init(isActive: false))
+		let window = try await mount(page, width: 390, height: 720)
+		defer { unmount(page, from: window) }
+		window.overrideUserInterfaceStyle = .dark
+		window.rootViewController?.view.backgroundColor = .systemBackground
+		page.apply(replies)
+		page.tableView.layoutIfNeeded()
+
+		let cell1 = try #require(page.tableView.cellForRow(at: IndexPath(row: 1, section: 0)))
+		cell1.layoutIfNeeded()
+		func allLabels(_ v: UIView) -> [UILabel] {
+			if v.isHidden { return [] }
+			return (v as? UILabel).map { [$0] } ?? v.subviews.flatMap { allLabels($0) }
+		}
+		let labels = allLabels(cell1)
+		let titleLabel = try #require(labels.first { $0.text == "Bob" })
+		let bodyLabel = try #require(labels.first { $0.text == "确实，后面还有彩蛋" })
+		let quoteLabel = try #require(labels.first { $0.text == "开头那段配乐是什么名字" })
+		let titleX = titleLabel.convert(titleLabel.bounds, to: cell1).minX
+		let bodyX = bodyLabel.convert(bodyLabel.bounds, to: cell1).minX
+		#expect(abs(titleX - bodyX) < 1 && titleX >= 60)
+		#expect(quoteLabel.convert(quoteLabel.bounds, to: cell1).minX > bodyX)
+
+		model.systemItems = try decode([SystemNotifyResult.SystemNotifyItem].self, """
+		[
+		  {"id":1,"title":"账号安全提醒","content":"你的账号刚刚在新的 iPhone 上登录，如非本人操作请及时修改密码。","time_at":"2026-12-29 20:00:00"},
+		  {"id":2,"title":"创作激励已到账","content":"你本月视频激励收益已发放至贝壳账户，[点击查看账单](https://space.bilibili.com/42)","time_at":"2026-12-28 12:30:00"}
+		]
+		""")
+		let sysPage = MessageNotificationTableViewController(tab: .system, model: model, coordinator: AppCoordinator(), split: false)
+		sysPage.applyHostEnvironment(.init(isActive: false))
+		let sysWindow = try await mount(sysPage, width: 390, height: 720)
+		defer { unmount(sysPage, from: sysWindow) }
+		sysPage.apply(MessageTab.system.snapshot(model))
+		sysPage.tableView.layoutIfNeeded()
+		let sysCell = try #require(sysPage.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+		sysCell.layoutIfNeeded()
+		let sysBody = try #require(allLabels(sysCell).first { ($0.text ?? "").contains("新的 iPhone") })
+		#expect(sysBody.bounds.width >= 290)
+	}
+
+	@Test("Replies, mentions and likes place cover thumbnails on the trailing side and apply press scale")
+	func notificationTrailingMediaAndPressFeedback() async throws {
+		let model = MessageCenterViewModel()
+		model.replyItems = try decode([ReplyMessageResult.ReplyMsgItem].self, """
+		[
+		  {
+		    "id": 2001, "reply_time": 1700000000,
+		    "user": {"mid": 11, "nickname": "山间摄影师"},
+		    "item": {
+		      "subject_id": 100, "root_id": 200, "source_id": 300, "business_id": 1,
+		      "source_content": "我试了你说的这个方法，傍晚再去的时候正好能看到整座山的倒影，谢谢分享！",
+		      "target_reply_content": "从湖边沿着木栈道走到尽头，日落前半小时的光线最适合拍照。",
+		      "title": "镰仓江之电傍晚实拍攻略：光影与构图全解析",
+		      "business": "视频",
+		      "image": "https://i0.hdslb.com/cover-1.jpg"
+		    }
+		  },
+		  {
+		    "id": 2002, "reply_time": 1700000000,
+		    "user": {"mid": 12, "nickname": "小满"},
+		    "item": {
+		      "subject_id": 101, "root_id": 201, "source_id": 301, "business_id": 1,
+		      "source_content": "讲得很透彻，收藏慢慢看",
+		      "target_reply_content": "纯文字动态下的原评论内容，没有封面图时引用区自然撑满整行。",
+		      "title": "纯文字动态下的原评论内容，没有封面图时引用区自然撑满整行。",
+		      "business": "评论"
+		    }
+		  },
+		  {
+		    "id": 2003, "reply_time": 1700000000,
+		    "user": {"mid": 13, "nickname": "林深时见鹿"},
+		    "item": {
+		      "subject_id": 102, "source_id": 302, "business_id": 1,
+		      "source_content": "这个转场太惊艳了，求背景音乐名字！",
+		      "title": "雨夜京都漫步 4K HDR 沉浸式实录",
+		      "business": "视频",
+		      "image": "https://i0.hdslb.com/cover-2.jpg"
+		    }
+		  }
+		]
+		""")
+		model.atItems = try decode([AtMessageResult.AtMsgItem].self, """
+		[{
+		  "id": 2101, "at_time": 1700000000,
+		  "user": {"mid": 21, "nickname": "Blake258"},
+		  "item": {
+		    "subject_id": 110, "target_id": 410, "business_id": 1,
+		    "source_content": "@Daniel_Stonic @TIQS_Offical @加强诺诺削弱基米 @IMunan @PSYCHOCRISIS @SLime_0",
+		    "title": "手把手拆解电影感色调与夜景控光",
+		    "business": "视频",
+		    "image": "https://i0.hdslb.com/cover-at.jpg"
+		  }
+		}]
+		""")
+		model.likeItems = try decode([LikeMessageResult.LikeMsgItem].self, """
+		[
+		  {
+		    "id": 2201, "like_time": 1700000000, "counts": 5,
+		    "users": [{"mid": 31, "nickname": "窝瓜元梦工坊"}, {"mid": 32, "nickname": "女孩书"}, {"mid": 34, "nickname": "enderliege"}],
+		    "item": {
+		      "type": "video",
+		      "title": "60 fps pvp",
+		      "desc": "https://www.youtube.com/watch?v=ie-hx2rudFI",
+		      "business": "视频",
+		      "image": "https://i0.hdslb.com/cover-like-1.jpg"
+		    }
+		  },
+		  {
+		    "id": 2202, "like_time": 1700000000, "counts": 1,
+		    "users": [{"mid": 33, "nickname": "远航"}],
+		    "item": {
+		      "type": "video",
+		      "title": "evaly vs. rewound.cc",
+		      "business": "视频",
+		      "image": "https://i0.hdslb.com/cover-like-2.jpg"
+		    }
+		  },
+		  {
+		    "id": 2203, "like_time": 1700000000, "counts": 256,
+		    "users": [{"mid": 35, "nickname": "Hollowdori"}, {"mid": 36, "nickname": "怪人 Guai_Ren"}, {"mid": 37, "nickname": "ardbug"}],
+		    "item": {
+		      "type": "reply",
+		      "title": "free 是不是想多了，国内 cdn 多少钱心里没点数吗",
+		      "business": "评论"
+		    }
+		  }
+		]
+		""")
+		model.systemItems = try decode([SystemNotifyResult.SystemNotifyItem].self, """
+		[
+		  {
+		    "id": 3301, "title": "举报结果通知", "time_at": "2026-11-18",
+		    "content": "您好，我们收到您举报发布的动态，会重点关注该账号，感谢您对社区秩序的维护。",
+		    "source": {"logo": "https://i0.hdslb.com/dead.png"}
+		  },
+		  {
+		    "id": 3302, "title": "见习搬运工勋章合成完毕！", "time_at": "2026-07-19",
+		    "content": "恭喜！你已成功领取「见习搬运工」勋章，快去装备起来吧 [成就勋章](https://www.bilibili.com)"
+		  }
+		]
+		""")
+
+		func visibleImageViews(_ view: UIView) -> [UIImageView] {
+			if view.isHidden { return [] }
+			var result: [UIImageView] = []
+			if let imageView = view as? UIImageView { result.append(imageView) }
+			for child in view.subviews { result.append(contentsOf: visibleImageViews(child)) }
+			return result
+		}
+		func visibleLabels(_ view: UIView) -> [UILabel] {
+			if view.isHidden { return [] }
+			var result: [UILabel] = []
+			if let label = view as? UILabel { result.append(label) }
+			for child in view.subviews { result.append(contentsOf: visibleLabels(child)) }
+			return result
+		}
+
+		let replyPage = MessageNotificationTableViewController(tab: .reply, model: model, coordinator: AppCoordinator(), split: false)
+		replyPage.applyHostEnvironment(.init(isActive: false))
+		let window = try await mount(replyPage, width: 390, height: 720)
+		defer { unmount(replyPage, from: window) }
+		window.rootViewController?.view.backgroundColor = .systemBackground
+		replyPage.view.backgroundColor = .systemBackground
+		replyPage.apply(MessageTab.reply.snapshot(model))
+		replyPage.tableView.layoutIfNeeded()
+
+		let cellWithThumb = try #require(replyPage.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+		let cellWithoutThumb = try #require(replyPage.tableView.cellForRow(at: IndexPath(row: 1, section: 0)))
+		cellWithThumb.layoutIfNeeded()
+		cellWithoutThumb.layoutIfNeeded()
+
+		let thumb = try #require(visibleImageViews(cellWithThumb).first {
+			abs($0.bounds.width - 68) < 1 && abs($0.bounds.height - 42) < 1
+		})
+		let title = try #require(visibleLabels(cellWithThumb).first { ($0.text ?? "").contains("山间摄影师") })
+		let body = try #require(visibleLabels(cellWithThumb).first { ($0.text ?? "").contains("整座山的倒影") })
+		let quote = try #require(visibleLabels(cellWithThumb).first { ($0.text ?? "").contains("木栈道走到尽头") })
+		let meta = try #require(visibleLabels(cellWithThumb).first { ($0.text ?? "").contains("回复了你的评论") })
+		let time = try #require(visibleLabels(cellWithThumb).first { ($0.text ?? "").contains("2023-11-15") })
+		// Video title is intentionally hidden when trailing cover art is present.
+		#expect(visibleLabels(cellWithThumb).allSatisfy { !($0.text ?? "").contains("镰仓江之电") })
+		let thumbFrame = thumb.convert(thumb.bounds, to: cellWithThumb)
+		let titleFrame = title.convert(title.bounds, to: cellWithThumb)
+		let bodyFrame = body.convert(body.bounds, to: cellWithThumb)
+		let quoteCardView = try #require(quote.superview)
+		let quoteCardFrame = quoteCardView.convert(quoteCardView.bounds, to: cellWithThumb)
+		let metaFrame = meta.convert(meta.bounds, to: cellWithThumb)
+		let timeFrame = time.convert(time.bounds, to: cellWithThumb)
+		// Trailing thumbnail aligns with top edge of content; body, quote, and meta sit in the middle column.
+		#expect(thumbFrame.minX > bodyFrame.maxX)
+		#expect(thumbFrame.minX > quoteCardFrame.maxX)
+		#expect(abs(thumbFrame.minY - titleFrame.minY) < 4)
+		#expect(metaFrame.minY >= quoteCardFrame.maxY - 1)
+		#expect(abs(timeFrame.midY - metaFrame.midY) < 4)
+		#expect(timeFrame.minX > metaFrame.maxX)
+		#expect(cellWithThumb.bounds.contains(thumbFrame))
+		// Typography hierarchy: body (15 regular) > title (13 semibold) == quote (13 regular) > meta (12 regular)
+		#expect(body.font.pointSize > title.font.pointSize)
+		#expect(abs(title.font.pointSize - quote.font.pointSize) < 0.5)
+		#expect(quote.font.pointSize > meta.font.pointSize)
+		// Quote card uses flat left / rounded right corners so the 2pt accent bar is never clipped; thumbnail has a hairline border.
+		#expect(quoteCardView.layer.maskedCorners == [.layerMaxXMinYCorner, .layerMaxXMaxYCorner])
+		#expect(thumb.layer.borderWidth == AppStroke.hairlineWidth)
+
+		let fullWidthQuote = try #require(visibleLabels(cellWithoutThumb).first { ($0.text ?? "").contains("纯文字动态") })
+		let fullWidthCard = try #require(fullWidthQuote.superview)
+		#expect(fullWidthCard.bounds.width > quoteCardView.bounds.width + 60)
+
+		// Verify press scale feedback and clean reset
+		cellWithThumb.setHighlighted(true, animated: false)
+		let scaled = cellWithThumb.contentView.subviews.first
+		if !UIAccessibility.isReduceMotionEnabled {
+			#expect(scaled?.transform.a ?? 1 < 0.995)
+		}
+		cellWithThumb.setHighlighted(false, animated: false)
+		#expect(scaled?.transform == .identity)
+
+		func sampleCover(_ c1: UIColor, _ c2: UIColor) -> UIImage {
+			UIGraphicsImageRenderer(size: CGSize(width: 68, height: 42)).image { ctx in
+				let colors = [c1.cgColor, c2.cgColor] as CFArray
+				if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+					ctx.cgContext.drawLinearGradient(grad, start: .zero, end: CGPoint(x: 68, y: 42), options: [])
+				}
+			}
+		}
+
+		// Check Mentions & Likes share the EXACT same trailing thumbnail + bottom meta row!
+		for (tab, snap) in [(MessageTab.at, MessageTab.at.snapshot(model)), (MessageTab.like, MessageTab.like.snapshot(model))] {
+			let page = MessageNotificationTableViewController(tab: tab, model: model, coordinator: AppCoordinator(), split: false)
+			page.applyHostEnvironment(.init(isActive: false))
+			let tabWindow = try await mount(page, width: 390, height: 640)
+			defer { unmount(page, from: tabWindow) }
+			tabWindow.rootViewController?.view.backgroundColor = .systemBackground
+			page.view.backgroundColor = .systemBackground
+			page.apply(snap)
+			page.tableView.layoutIfNeeded()
+			let row = try #require(page.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+			row.layoutIfNeeded()
+			let cover = try #require(visibleImageViews(row).first {
+				abs($0.bounds.width - 68) < 1 && abs($0.bounds.height - 42) < 1
+			})
+			let coverFrame = cover.convert(cover.bounds, to: row)
+			if tab == .at {
+				let bodyLabel = try #require(visibleLabels(row).first { $0.accessibilityLabel?.contains("@加强诺诺削弱基米") == true })
+				let attributed = try #require(bodyLabel.attributedText)
+				#expect(attributed.string.contains("@\u{2060}加强诺诺削弱基米"))
+				var mentionColorFound = false
+				attributed.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: attributed.length)) { value, range, _ in
+					let slice = (attributed.string as NSString).substring(with: range)
+					if slice.contains("加强诺诺削弱基米"), let color = value as? UIColor {
+						mentionColorFound = color == .biliAccent
+					}
+				}
+				#expect(mentionColorFound)
+				cover.image = sampleCover(.systemBlue, .systemOrange)
+				tabWindow.overrideUserInterfaceStyle = .light
+				tabWindow.updateTraitsIfNeeded()
+				page.view.updateTraitsIfNeeded()
+				page.tableView.layoutIfNeeded()
+				let data = UIGraphicsImageRenderer(bounds: page.view.bounds).pngData {
+					page.view.layer.render(in: $0.cgContext)
+				}
+				Attachment.record(data, named: "MentionsRedesign-Light.png")
+			}
+			if tab == .like {
+				let likeTitle = try #require(visibleLabels(row).first { ($0.text ?? "").contains("窝瓜元梦工坊") })
+				let likeContext = try #require(visibleLabels(row).first { ($0.text ?? "").contains("视频") })
+				let likeTime = try #require(visibleLabels(row).first { ($0.text ?? "").contains("2023-11-15") })
+				let likeTitleFrame = likeTitle.convert(likeTitle.bounds, to: row)
+				let likeContextFrame = likeContext.convert(likeContext.bounds, to: row)
+				let likeTimeFrame = likeTime.convert(likeTime.bounds, to: row)
+				// Action and time share the bottom meta line; trailing cover sits to the right.
+				#expect(abs(likeTimeFrame.midY - likeContextFrame.midY) < 4)
+				#expect(likeTimeFrame.minX > likeContextFrame.maxX)
+				#expect(likeContextFrame.minY >= likeTitleFrame.maxY - 1)
+				#expect(coverFrame.minX > likeTimeFrame.maxX - 1 || coverFrame.minX > likeTitleFrame.maxX)
+				#expect(visibleLabels(row).allSatisfy { !($0.text ?? "").contains("youtube.com") && !($0.text ?? "").contains("60 fps pvp") })
+				// Comment like (row 2, no cover) keeps preview body at the same 15pt scale as other notification pages.
+				let commentRow = try #require(page.tableView.cellForRow(at: IndexPath(row: 2, section: 0)))
+				commentRow.layoutIfNeeded()
+				let commentTitle = try #require(visibleLabels(commentRow).first { ($0.text ?? "").contains("Hollowdori") })
+				let commentBody = try #require(visibleLabels(commentRow).first { ($0.text ?? "").contains("国内 cdn") })
+				let commentContext = try #require(visibleLabels(commentRow).first { ($0.text ?? "").contains("评论") })
+				let commentTime = try #require(visibleLabels(commentRow).first { ($0.text ?? "").contains("2023-11-15") })
+				#expect(commentBody.font.pointSize > commentTitle.font.pointSize)
+				#expect(abs(commentTime.convert(commentTime.bounds, to: commentRow).midY - commentContext.convert(commentContext.bounds, to: commentRow).midY) < 4)
+				cover.image = sampleCover(.systemPink, .systemPurple)
+				if let row1 = page.tableView.cellForRow(at: IndexPath(row: 1, section: 0)),
+				   let cover1 = visibleImageViews(row1).first(where: { abs($0.bounds.width - 68) < 1 }) {
+					cover1.image = sampleCover(.systemGreen, .systemTeal)
+				}
+				for (name, style) in [("LikesRedesign-Light.png", UIUserInterfaceStyle.light), ("LikesRedesign-Dark.png", UIUserInterfaceStyle.dark)] {
+					tabWindow.overrideUserInterfaceStyle = style
+					tabWindow.updateTraitsIfNeeded()
+					page.view.updateTraitsIfNeeded()
+					page.tableView.layoutIfNeeded()
+					let data = UIGraphicsImageRenderer(bounds: page.view.bounds).pngData {
+						page.view.layer.render(in: $0.cgContext)
+					}
+					Attachment.record(data, named: name)
+				}
+			}
+		}
+
+		// Verify System notifications use full-width left alignment (no avatar slot), same font hierarchy, and bottom time
+		let systemPage = MessageNotificationTableViewController(tab: .system, model: model, coordinator: AppCoordinator(), split: false)
+		systemPage.applyHostEnvironment(.init(isActive: false))
+		let sysWindow = try await mount(systemPage, width: 390, height: 640)
+		defer { unmount(systemPage, from: sysWindow) }
+		sysWindow.rootViewController?.view.backgroundColor = .systemBackground
+		systemPage.view.backgroundColor = .systemBackground
+		systemPage.apply(MessageTab.system.snapshot(model))
+		systemPage.tableView.layoutIfNeeded()
+		let sysRow0 = try #require(systemPage.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+		let sysRow1 = try #require(systemPage.tableView.cellForRow(at: IndexPath(row: 1, section: 0)))
+		sysRow0.layoutIfNeeded()
+		sysRow1.layoutIfNeeded()
+		let sysTitle0 = try #require(visibleLabels(sysRow0).first { ($0.text ?? "").contains("举报结果通知") })
+		let sysBody0 = try #require(visibleLabels(sysRow0).first { ($0.text ?? "").contains("举报发布") })
+		let sysTime0 = try #require(visibleLabels(sysRow0).first { ($0.text ?? "").contains("2026-11-18") })
+		#expect(sysTitle0.convert(sysTitle0.bounds, to: sysRow0).minX < 24)
+		#expect(sysBody0.font.pointSize > sysTitle0.font.pointSize)
+		#expect(sysTime0.convert(sysTime0.bounds, to: sysRow0).minY >= sysBody0.convert(sysBody0.bounds, to: sysRow0).maxY - 1)
+		let sysAction = try #require(visibleLabels(sysRow1).first { $0.text == "成就勋章" })
+		let sysBody1 = try #require(visibleLabels(sysRow1).first { ($0.text ?? "").contains("见习搬运工") })
+		let sysTime1 = try #require(visibleLabels(sysRow1).first { ($0.text ?? "").contains("2026-07-19") })
+		let sysActionFrame = sysAction.convert(sysAction.bounds, to: sysRow1)
+		let sysTime1Frame = sysTime1.convert(sysTime1.bounds, to: sysRow1)
+		#expect(sysActionFrame.minY >= sysBody1.convert(sysBody1.bounds, to: sysRow1).maxY - 1)
+		#expect(abs(sysActionFrame.midY - sysTime1Frame.midY) < 4)
+		#expect(sysTime1Frame.minX > sysActionFrame.maxX)
+		sysWindow.overrideUserInterfaceStyle = .dark
+		sysWindow.updateTraitsIfNeeded()
+		systemPage.view.updateTraitsIfNeeded()
+		systemPage.tableView.layoutIfNeeded()
+		let sysData = UIGraphicsImageRenderer(bounds: systemPage.view.bounds).pngData {
+			systemPage.view.layer.render(in: $0.cgContext)
+		}
+		Attachment.record(sysData, named: "SystemRedesign-Dark.png")
+
+		// Render Light and Dark snapshots with synthetic cover art for visual inspection
+		if let cell0 = replyPage.tableView.cellForRow(at: IndexPath(row: 0, section: 0)),
+		   let iv0 = visibleImageViews(cell0).first(where: { abs($0.bounds.width - 68) < 1 }) {
+			iv0.image = sampleCover(.systemIndigo, .systemOrange)
+		}
+		if let cell2 = replyPage.tableView.cellForRow(at: IndexPath(row: 2, section: 0)),
+		   let iv2 = visibleImageViews(cell2).first(where: { abs($0.bounds.width - 68) < 1 }) {
+			iv2.image = sampleCover(.systemTeal, .systemBlue)
+		}
+		for (name, style) in [("ReplyRedesign-Light.png", UIUserInterfaceStyle.light), ("ReplyRedesign-Dark.png", UIUserInterfaceStyle.dark)] {
+			window.overrideUserInterfaceStyle = style
+			window.updateTraitsIfNeeded()
+			replyPage.view.updateTraitsIfNeeded()
+			replyPage.tableView.layoutIfNeeded()
+			let data = UIGraphicsImageRenderer(bounds: replyPage.view.bounds).pngData {
+				replyPage.view.layer.render(in: $0.cgContext)
+			}
+			Attachment.record(data, named: name)
+		}
+	}
+
+	@Test("FormatUtils.timeAgo uses relative within 7 days, MM-dd within current year, and yyyy-MM-dd across years")
+	func unifiedTimeFormat() {
+		let now = Date()
+		let threeDaysAgo = Int(now.timeIntervalSince1970) - 3 * 86_400
+		let rel = FormatUtils.timeAgo(from: threeDaysAgo)
+		#expect(!rel.contains("-"))
+
+		var cal = Calendar(identifier: .gregorian)
+		cal.timeZone = .autoupdatingCurrent
+		let year = cal.component(.year, from: now)
+		let olderSameYear = Int(cal.date(from: DateComponents(year: year, month: 1, day: 15))!.timeIntervalSince1970)
+		if now.timeIntervalSince1970 - TimeInterval(olderSameYear) >= 604_800 {
+			#expect(FormatUtils.timeAgo(from: olderSameYear) == "01-15")
+		}
+		let prevYear = Int(cal.date(from: DateComponents(year: year - 1, month: 11, day: 21))!.timeIntervalSince1970)
+		#expect(FormatUtils.timeAgo(from: prevYear) == "\(year - 1)-11-21")
 	}
 }

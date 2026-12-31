@@ -309,8 +309,13 @@
 "[Message recalled]" = "[Message recalled]";
 "[Unsupported message]" = "[Unsupported message]";
 "replied to you" = "replied to you";
+"replied to your comment" = "replied to your comment";
+"commented on your %@" = "commented on your %@";
 "mentioned you" = "mentioned you";
+"mentioned you in %@" = "mentioned you in %@";
 "liked your %@" = "liked your %@";
+"MessageLikeUsersTotal" = "%1$@ +%2$lld";
+"MessageLikeUsersSuffix" = "+%1$lld";
 "content" = "content";
 "User %lld" = "User %lld";
 "Message..." = "Message...";

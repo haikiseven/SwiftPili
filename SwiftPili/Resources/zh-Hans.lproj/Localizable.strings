@@ -309,8 +309,13 @@
 "[Message recalled]" = "[消息已撤回]";
 "[Unsupported message]" = "[暂不支持的消息]";
 "replied to you" = "回复了你";
+"replied to your comment" = "回复了你的评论";
+"commented on your %@" = "评论了你的%@";
 "mentioned you" = "@了你";
+"mentioned you in %@" = "在%@中@了你";
 "liked your %@" = "赞了你的%@";
+"MessageLikeUsersTotal" = "%1$@ 等%3$lld人";
+"MessageLikeUsersSuffix" = "等%2$lld人";
 "content" = "内容";
 "User %lld" = "用户%lld";
 "Message..." = "发个消息…";
