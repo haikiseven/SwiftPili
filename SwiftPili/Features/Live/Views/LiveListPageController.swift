@@ -244,6 +244,7 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 			feed.didMove(toParent: self)
 		}
 		feed.view.isHidden = false
+		bindBottomScrollView(feed.collectionView)
 		applyEnvironment(to: feed, section: section, selected: true)
 		return feed
 	}

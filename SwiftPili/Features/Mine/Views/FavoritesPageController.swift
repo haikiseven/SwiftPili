@@ -101,7 +101,10 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 	override func didMove(toParent parent: UIViewController?) {
 		super.didMove(toParent: parent)
 		// Joining the host happens before the push, so the search row is there on the first frame.
-		if parent != nil { installNavigationChrome() }
+		if parent != nil {
+			installNavigationChrome()
+			if let activeContent { bindBottomScrollView(activeContent.contentScrollView(for: .bottom)) }
+		}
 	}
 
 	override func viewWillAppear(_ animated: Bool) {
@@ -372,6 +375,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		activeContent?.view.isHidden = true
 		controller.view.isHidden = false
 		activeContent = controller
+		bindBottomScrollView(controller.contentScrollView(for: .bottom))
 		applyContentEnvironment()
 	}
 

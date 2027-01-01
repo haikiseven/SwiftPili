@@ -85,6 +85,7 @@ final class BangumiSchedulePageController: UIViewController, UIKitCollectionCont
 			listView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 		])
 		list.didMove(toParent: self)
+		setContentScrollView(list.contentScrollView(for: .bottom), for: .bottom)
 		dates.onSelect = { [weak self] id in self?.selectDay(id) }
 		list.onRefresh = { [weak self] in self?.load(force: true) }
 		list.onSelectEpisodeWithZoom = { [weak self] episode, zoom in self?.openEpisode(episode, zoom: zoom) }

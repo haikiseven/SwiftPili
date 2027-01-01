@@ -777,6 +777,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		table.refreshControl = refresh
 		refresh.addAction(UIAction { [weak self] _ in self?.refreshPage() }, for: .valueChanged)
 		for child in [table, mode, batch] { view.addSubview(child) }
+		bindBottomScrollView(table)
 		active.collapsesMultipleTasks = true
 		active.onToggleExpanded = { [weak self] in
 			self?.markHeaderDirty()

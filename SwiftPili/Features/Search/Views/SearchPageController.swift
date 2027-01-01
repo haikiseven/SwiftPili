@@ -403,6 +403,10 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 			controller.setTopFadeEnabled(navigationItem.titleView !== search)
 			suggestions = controller
 		}
+		let activeScroll: UIScrollView? = overlay
+			? suggestions?.contentScrollView(for: .bottom)
+			: (model.hasSearched ? results.collectionView : idle.contentScrollView(for: .bottom))
+		bindBottomScrollView(activeScroll)
 		guard let suggestions else { return }
 		suggestions.update(suggestions: model.suggestions, isVisible: overlay,
 			bottomSafeAreaInset: environment.bottomSafeAreaInset,

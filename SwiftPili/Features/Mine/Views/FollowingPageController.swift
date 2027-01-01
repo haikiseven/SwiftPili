@@ -61,6 +61,7 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 			view.addSubview(child)
 		}
 		feed.didMove(toParent: self)
+		setContentScrollView(feed.collectionView, for: .bottom)
 		let safe = feed.view.safeAreaLayoutGuide
 		groupHeight = groups.heightAnchor.constraint(equalToConstant: 0)
 		NSLayoutConstraint.activate([
@@ -86,7 +87,10 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 	override func didMove(toParent parent: UIViewController?) {
 		super.didMove(toParent: parent)
 		// Joining the host happens before the push, so the search row is there on the first frame.
-		if parent != nil { installNavigation() }
+		if parent != nil {
+			installNavigation()
+			bindBottomScrollView(feed.collectionView)
+		}
 	}
 
 	override func viewWillAppear(_ animated: Bool) {

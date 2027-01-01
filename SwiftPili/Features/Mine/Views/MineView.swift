@@ -7,7 +7,8 @@ enum MineRootPage {
 			model: MineViewModel(),
 			coordinator: input.coordinator,
 			auth: input.environment.authManager,
-			accounts: input.environment.accountManager
+			accounts: input.environment.accountManager,
+			bottomTabs: input.bottomTabs
 		)
 		return ShellRootPage(controller) { page, input in
 			let environment = input.environment

@@ -152,7 +152,13 @@ final class AppSceneSession {
 			case .dismissClipboard where suggestion != nil:
 				self.coordinator.dismissClipboardSuggestion()
 			case .downloads where suggestion == nil:
-				self.coordinator.navigate(to: .downloads)
+				if let row = SidebarDestination.myContent.first(where: { $0.root == .downloads }),
+				   self.sidebarMode == true || self.bottomTabs.visible.contains(.row(row)) {
+					self.coordinator.contentLinks.cancel()
+					self.coordinator.select(.row(row))
+				} else {
+					self.coordinator.navigate(to: .downloads)
+				}
 			default:
 				break
 			}

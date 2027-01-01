@@ -468,6 +468,9 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 				page.applyHostEnvironment(host)
 			}
 		}
+		if let active = pages[selected] {
+			bindBottomScrollView(active.contentScrollView(for: .bottom))
+		}
 	}
 
 	private func removePage(_ key: HomeSection) {

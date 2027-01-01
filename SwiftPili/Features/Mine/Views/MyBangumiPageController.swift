@@ -89,7 +89,13 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 			page.grid.reconfigureItems(at: page.grid.indexPathsForVisibleItems)
 		}
 		configureFilters()
+		setContentScrollView(grid, for: .bottom)
 		render()
+	}
+
+	override func didMove(toParent parent: UIViewController?) {
+		super.didMove(toParent: parent)
+		if parent != nil, isViewLoaded { bindBottomScrollView(grid) }
 	}
 
 	override func viewWillAppear(_ animated: Bool) {

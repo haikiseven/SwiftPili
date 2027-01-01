@@ -94,6 +94,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	private let coordinator: AppCoordinator
 	private let auth: AuthManager
 	private let accounts: AccountManager
+	private let bottomTabs: BottomTabs
 	private let generation: UUID
 	private let revision: UInt64
 	private let sheet = PageNavigationSheet()
@@ -143,11 +144,13 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	}
 
 	init(model: MineViewModel, coordinator: AppCoordinator,
-		 auth: AuthManager = .shared, accounts: AccountManager = .shared) {
+		 auth: AuthManager = .shared, accounts: AccountManager = .shared,
+		 bottomTabs: BottomTabs = .shared) {
 		self.model = model
 		self.coordinator = coordinator
 		self.auth = auth
 		self.accounts = accounts
+		self.bottomTabs = bottomTabs
 		generation = auth.sessionGeneration
 		revision = accounts.identityRevision
 		model.bind(authManager: auth, accountManager: accounts)
@@ -188,7 +191,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		let control = UIRefreshControl()
 		control.addAction(UIAction { [weak self] _ in self?.reload(force: true) }, for: .valueChanged)
 		tableView.refreshControl = control
-		setContentScrollView(tableView, for: .top)
+		setContentScrollView(tableView, for: [.top, .bottom])
 		registerForTraitChanges([
 			UITraitPreferredContentSizeCategory.self,
 			UITraitHorizontalSizeClass.self,
@@ -583,6 +586,12 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 
 	private func open(_ route: Route) {
 		guard canInteract, signedIn || route == .downloads else { return }
+		if let row = SidebarDestination.myContent.first(where: { $0.root == route }),
+		   sidebar || bottomTabs.visible.contains(.row(row)) {
+			coordinator.contentLinks.cancel()
+			coordinator.select(.row(row))
+			return
+		}
 		coordinator.navigate(to: route)
 	}
 
@@ -786,7 +795,7 @@ final class MinePageSettingsContainer: UIViewController {
 		hub.view.frame = view.bounds
 		hub.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 		view.addSubview(hub.view)
-		setContentScrollView(hub.tableView, for: .top)
+		setContentScrollView(hub.tableView, for: [.top, .bottom])
 		updateChildInsets()
 		hub.didMove(toParent: self)
 	}

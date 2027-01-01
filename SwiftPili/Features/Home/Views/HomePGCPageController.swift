@@ -205,6 +205,12 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
 			alert?.dismiss(animated: false)
 			sheet.dismiss(animated: false)
 		}
+		let scroll = selectedTab == .schedule ? schedule?.contentScrollView(for: .bottom) : list.collectionView
+		if active {
+			bindBottomScrollView(scroll)
+		} else {
+			setContentScrollView(scroll, for: .bottom)
+		}
 	}
 
 	private func observeVisibleTab() {

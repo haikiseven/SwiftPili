@@ -118,6 +118,7 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
 		columns.addArrangedSubview(right)
 		columns.translatesAutoresizingMaskIntoConstraints = false
 		view.addSubview(columns)
+		bindBottomScrollView(sidebar.tableView)
 		sidebarWidth.priority = UILayoutPriority(999)
 		NSLayoutConstraint.activate([
 			columns.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), columns.bottomAnchor.constraint(equalTo: view.bottomAnchor),

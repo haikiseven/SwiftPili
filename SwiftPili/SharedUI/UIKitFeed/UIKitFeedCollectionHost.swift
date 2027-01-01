@@ -236,6 +236,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 
 		refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
 		syncRefreshControlAttachment()
+		setContentScrollView(collectionView, for: .bottom)
 		topFade.attach(to: view, scrollView: collectionView)
 		registerTraitObservers()
 		view.trackDivisionLayout()

@@ -266,6 +266,12 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 			feed.list.view.isHidden = key != selected
 			feed.update(environment: host, layout: layout, showsHero: showsHero)
 		}
+		let scroll = lists[selected]?.list.collectionView
+		if active {
+			bindBottomScrollView(scroll)
+		} else {
+			setContentScrollView(scroll, for: .bottom)
+		}
 	}
 
 	override func viewDidAppear(_ animated: Bool) {

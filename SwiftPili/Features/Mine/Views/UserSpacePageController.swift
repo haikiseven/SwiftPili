@@ -421,6 +421,7 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 				child.update(mid: page.mid, viewModel: page.viewModel, trigger: trigger, actions: actions)
 				install(child.view)
 				child.didMove(toParent: self)
+				bindBottomScrollView(child.collectionView)
 			}
 			let key = TabLoadKey(tab: trigger.selectedTab, showsArticles: trigger.showsArticles)
 			guard tabKey != key else { return }

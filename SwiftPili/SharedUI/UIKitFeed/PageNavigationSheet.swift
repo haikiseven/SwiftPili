@@ -87,6 +87,16 @@ extension UIViewController {
 		}
 		return nil
 	}
+
+	func bindBottomScrollView(_ scrollView: UIScrollView?) {
+		if contentScrollView(for: .bottom) !== scrollView {
+			setContentScrollView(scrollView, for: .bottom)
+		}
+		if let owner = libraryChromeOwner, owner !== self,
+		   owner.contentScrollView(for: .bottom) !== scrollView {
+			owner.setContentScrollView(scrollView, for: .bottom)
+		}
+	}
 }
 
 @MainActor

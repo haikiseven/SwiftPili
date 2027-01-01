@@ -74,6 +74,7 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		stack.translatesAutoresizingMaskIntoConstraints = false
 		view.addSubview(stack)
 		page.didMove(toParent: self)
+		setContentScrollView(page.contentScrollView(for: .bottom), for: .bottom)
 		let bottom = stack.bottomAnchor.constraint(equalTo: view.bottomAnchor)
 		self.bottom = bottom
 		NSLayoutConstraint.activate([
@@ -106,7 +107,10 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 	override func didMove(toParent parent: UIViewController?) {
 		super.didMove(toParent: parent)
 		// Joining the host happens before the push, so the search row is there on the first frame.
-		if parent != nil { installNavigation() }
+		if parent != nil {
+			installNavigation()
+			bindBottomScrollView(page.contentScrollView(for: .bottom))
+		}
 	}
 
 	override func viewWillAppear(_ animated: Bool) {

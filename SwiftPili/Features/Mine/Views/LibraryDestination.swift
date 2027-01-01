@@ -291,6 +291,7 @@ final class LibraryPageHostController: UIViewController, UIKitCollectionControll
 			child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 			view.addSubview(child.view)
 			child.didMove(toParent: self)
+			setContentScrollView(child.contentScrollView(for: .bottom), for: .bottom)
 		}
 		installTitleIfNeeded()
 		updatePage()

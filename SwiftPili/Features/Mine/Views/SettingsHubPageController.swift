@@ -378,7 +378,7 @@ private final class SettingsStackPage: UIViewController {
 			column.topAnchor.constraint(equalTo: view.topAnchor),
 			column.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 		])
-		setContentScrollView(content.tableView, for: .top)
+		setContentScrollView(content.tableView, for: [.top, .bottom])
 		content.didMove(toParent: self)
 	}
 

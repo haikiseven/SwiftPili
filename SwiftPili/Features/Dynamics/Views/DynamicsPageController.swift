@@ -245,6 +245,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 		let feed = feeds[state.activeTab] ?? installFeed(for: state.activeTab)
 		let previous = activeFeed
 		activeFeed = feed
+		bindBottomScrollView(feed.collectionView)
 		syncFeedEnvironments()
 		guard previous !== feed else { return }
 		feed.view.isHidden = false

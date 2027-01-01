@@ -381,6 +381,12 @@ final class LaunchAndNavigationTests: XCTestCase {
 		tap(downloads)
 		XCTAssertTrue(app.navigationBars["Downloads"].firstMatch.waitForExistence(timeout: 5))
 		tap(tab("Mine", in: app))
+		// Tapping Downloads inside Mine should switch the tabBar to the Downloads tab instead of pushing onto Mine.
+		tap(app.cells.containing(.staticText, identifier: "Downloads").firstMatch)
+		XCTAssertTrue(app.navigationBars["Downloads"].firstMatch.waitForExistence(timeout: 5))
+		XCTAssertTrue(downloads.isSelected)
+		tap(tab("Mine", in: app))
+		XCTAssertTrue(app.cells.containing(.staticText, identifier: "Settings").firstMatch.waitForExistence(timeout: 5))
 		tap(app.cells.containing(.staticText, identifier: "Settings").firstMatch)
 		tap(app.cells.containing(.staticText, identifier: "Appearance & Interaction").firstMatch)
 		let editor = app.cells.containing(.staticText, identifier: "Customize Bottom Tabs").firstMatch
@@ -394,6 +400,102 @@ final class LaunchAndNavigationTests: XCTestCase {
 		tap(downloads)
 		tap(tab("Mine", in: app))
 		XCTAssertTrue(app.navigationBars["Customize Bottom Tabs"].firstMatch.waitForExistence(timeout: 5))
+	}
+
+	private func expandTabBarIfNeeded(in app: XCUIApplication, lookingFor title: String) {
+		if !tab(title, in: app).exists {
+			app.tabBars.buttons.firstMatch.tap()
+			XCTAssertTrue(tab(title, in: app).waitForExistence(timeout: 5))
+		}
+	}
+
+	private func scrollDownToMinimize(_ scrollView: XCUIElement, in app: XCUIApplication, expectedButtonCount: Int,
+									  file: StaticString = #filePath, line: UInt = #line) {
+		XCTAssertTrue(scrollView.waitForExistence(timeout: 8), file: file, line: line)
+		for _ in 0..<4 {
+			if app.tabBars.buttons.count == expectedButtonCount { break }
+			scrollView.swipeUp(velocity: .fast)
+			usleep(400_000)
+		}
+		let minimized = NSPredicate { _, _ in app.tabBars.buttons.count == expectedButtonCount }
+		let exp = XCTNSPredicateExpectation(predicate: minimized, object: app)
+		XCTAssertEqual(XCTWaiter.wait(for: [exp], timeout: 5), .completed,
+					   "Expected tab bar to minimize to \(expectedButtonCount) buttons, got \(app.tabBars.buttons.count)",
+					   file: file, line: line)
+	}
+
+	func testBottomTabAutoCollapseAcrossCustomizations() throws {
+		guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip() }
+		guard #available(iOS 26.0, *) else { throw XCTSkip("Tab bar minimize behavior requires iOS 26.") }
+		let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off"])
+
+		// Home (Recommend) minimizes on scroll down.
+		let homeCollection = app.collectionViews.firstMatch
+		scrollDownToMinimize(homeCollection, in: app, expectedButtonCount: 2)
+
+		// Switching Home channel (Popular) keeps minimizing.
+		homeCollection.swipeDown(velocity: .fast)
+		homeCollection.swipeDown(velocity: .fast)
+		expandTabBarIfNeeded(in: app, lookingFor: "Live")
+		let popular = app.buttons["Popular"].firstMatch
+		if popular.waitForExistence(timeout: 5) {
+			tap(popular)
+			scrollDownToMinimize(app.collectionViews.firstMatch, in: app, expectedButtonCount: 2)
+		}
+
+		// Live tab minimizes on scroll down.
+		expandTabBarIfNeeded(in: app, lookingFor: "Live")
+		tap(tab("Live", in: app))
+		scrollDownToMinimize(app.collectionViews.firstMatch, in: app, expectedButtonCount: 2)
+
+		// Open Customize Bottom Tabs and delete Live (keeps Search last).
+		expandTabBarIfNeeded(in: app, lookingFor: "Mine")
+		tap(tab("Mine", in: app))
+		tap(app.cells.containing(.staticText, identifier: "Settings").firstMatch)
+		tap(app.cells.containing(.staticText, identifier: "Appearance & Interaction").firstMatch)
+		let editor = app.cells.containing(.staticText, identifier: "Customize Bottom Tabs").firstMatch
+		if !editor.isHittable { app.tables.firstMatch.swipeUp() }
+		tap(editor)
+
+		let liveCell = app.cells["bottomTabs.root-tab.live"].firstMatch
+		XCTAssertTrue(liveCell.waitForExistence(timeout: 5))
+		liveCell.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5)).tap()
+		let deleteButton = app.buttons["Delete"].firstMatch
+		XCTAssertTrue(deleteButton.waitForExistence(timeout: 3))
+		deleteButton.tap()
+
+		expandTabBarIfNeeded(in: app, lookingFor: "Home")
+		tap(tab("Home", in: app))
+		app.collectionViews.firstMatch.swipeDown(velocity: .fast)
+		app.collectionViews.firstMatch.swipeDown(velocity: .fast)
+		scrollDownToMinimize(app.collectionViews.firstMatch, in: app, expectedButtonCount: 2)
+
+		// Delete Search and verify Home still minimizes to a single tab button.
+		expandTabBarIfNeeded(in: app, lookingFor: "Mine")
+		tap(tab("Mine", in: app))
+		let searchCell = app.cells["bottomTabs.root-tab.search"].firstMatch
+		XCTAssertTrue(searchCell.waitForExistence(timeout: 5))
+		searchCell.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5)).tap()
+		XCTAssertTrue(deleteButton.waitForExistence(timeout: 3))
+		deleteButton.tap()
+
+		expandTabBarIfNeeded(in: app, lookingFor: "Home")
+		tap(tab("Home", in: app))
+		app.collectionViews.firstMatch.swipeDown(velocity: .fast)
+		app.collectionViews.firstMatch.swipeDown(velocity: .fast)
+		scrollDownToMinimize(app.collectionViews.firstMatch, in: app, expectedButtonCount: 1)
+
+		// Restore Defaults so subsequent launches start clean, and verify minimization survives.
+		expandTabBarIfNeeded(in: app, lookingFor: "Mine")
+		tap(tab("Mine", in: app))
+		let restore = app.cells.containing(.staticText, identifier: "Restore Defaults").firstMatch
+		if !restore.isHittable { app.tables.firstMatch.swipeUp() }
+		tap(restore)
+		expandTabBarIfNeeded(in: app, lookingFor: "Home")
+		tap(tab("Home", in: app))
+		app.collectionViews.firstMatch.swipeDown(velocity: .fast)
+		app.collectionViews.firstMatch.swipeDown(velocity: .fast)
+		scrollDownToMinimize(app.collectionViews.firstMatch, in: app, expectedButtonCount: 2)
 	}
 
 	func testHoldRateAndRestoreIconControls() throws {

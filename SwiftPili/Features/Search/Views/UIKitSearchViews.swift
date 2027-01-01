@@ -93,6 +93,7 @@ final class SearchIdleCollectionViewController: UIViewController,
 			collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 			collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 		])
+		setContentScrollView(collectionView, for: .bottom)
 		topFade.attach(to: view, scrollView: collectionView)
 
 		registerForTraitChanges([
@@ -413,6 +414,7 @@ final class SearchSuggestionsTableViewController: UIViewController,
 			tableTrailing,
 			tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 		])
+		setContentScrollView(tableView, for: .bottom)
 		topFade.attach(to: view, scrollView: tableView)
 
 		registerForTraitChanges([

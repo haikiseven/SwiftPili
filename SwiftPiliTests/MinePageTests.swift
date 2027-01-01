@@ -516,4 +516,32 @@ struct MinePageTests {
 		}
 	}
 
+	@Test("Mine shortcuts switch to matching custom bottom tabs instead of pushing duplicates")
+	func shortcutSwitchesToCustomBottomTab() throws {
+		let suite = "MinePageTests.\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suite))
+		defer { defaults.removePersistentDomain(forName: suite) }
+		let downloads = try #require(SidebarDestination.myContent.first { $0.root == .downloads })
+		let prefs = BottomTabs(defaults: defaults)
+		prefs.save([.tab(.home), .row(downloads), .tab(.mine)])
+
+		let coordinator = AppCoordinator()
+		coordinator.select(.tab(.mine))
+		let page = MinePageController(model: MineViewModel(), coordinator: coordinator, bottomTabs: prefs)
+		defer { page.tearDown() }
+		page.loadViewIfNeeded()
+		page.configure(signedIn: false, hasAccounts: false, sidebar: false)
+		page.beginAppearanceTransition(true, animated: false)
+		page.endAppearanceTransition()
+		page.tableView.layoutIfNeeded()
+		page.tableView(page.tableView, didSelectRowAt: IndexPath(row: 0, section: 1))
+		#expect(coordinator.shellSelection == .row(downloads))
+		#expect(coordinator.stack(for: .mine).isEmpty)
+
+		prefs.save([.tab(.home), .tab(.dynamics), .tab(.mine)])
+		coordinator.select(.tab(.mine))
+		page.tableView(page.tableView, didSelectRowAt: IndexPath(row: 0, section: 1))
+		#expect(coordinator.shellSelection == .tab(.mine))
+		#expect(coordinator.stack(for: .mine) == [.downloads])
+	}
 }

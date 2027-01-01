@@ -61,6 +61,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 		addChild(feed)
 		stack.addArrangedSubview(feed.view)
 		feed.didMove(toParent: self)
+		setContentScrollView(feed.collectionView, for: .bottom)
 		feedback.translatesAutoresizingMaskIntoConstraints = false
 		view.addSubview(feedback)
 		let safe = feed.view.safeAreaLayoutGuide

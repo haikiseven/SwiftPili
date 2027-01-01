@@ -84,6 +84,7 @@ final class BangumiScheduleCollectionController: UIViewController,
 		])
 
 		syncAdditionalSafeAreaInsets()
+		setContentScrollView(collectionView, for: .bottom)
 		topFade.attach(to: view, scrollView: collectionView)
 		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: BangumiScheduleCollectionController, _) in
 			page.topFade.updateColor()

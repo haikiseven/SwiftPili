@@ -21,6 +21,7 @@ struct ShellRootInput: NativePageInput {
 	let selected: Bool
 	let scrollTick: Int
 	var refreshTick: Int = 0
+	var bottomTabs: BottomTabs = .shared
 
 	var host: UIKitHostEnvironment {
 		.init(isActive: environment.isSceneActive, isTabSelected: selected, sceneID: environment.appSceneID,
@@ -93,7 +94,7 @@ private final class WideMineColumn: UIViewController {
 			page.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 		])
 		if let mine = page as? MinePageController {
-			setContentScrollView(mine.tableView, for: .top)
+			setContentScrollView(mine.tableView, for: [.top, .bottom])
 		}
 		page.didMove(toParent: self)
 	}
@@ -232,7 +233,8 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 		let input = ShellRootInput(coordinator: session.coordinator, environment: environment, history: history,
 								   motion: motion, bottomInset: bottom, tab: tab,
 								   selected: selected, scrollTick: session.scrollTick(for: request.selection),
-								   refreshTick: session.refreshTick(for: request.selection))
+								   refreshTick: session.refreshTick(for: request.selection),
+								   bottomTabs: session.bottomTabs)
 		sync(nav, session: session, root: input, request: request, routes: path,
 			 environment: environment, motion: motion, bottom: bottom, downloads: downloads)
 	}
