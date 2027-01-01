@@ -8,6 +8,7 @@ import UIKit
 final class AppSceneSession {
 	let id = UUID()
 	let coordinator: AppCoordinator
+	let bottomTabs: BottomTabs
 	let rootLinks = ContentLinkLifetime()
 	private var rootLinksMounted = false
 	let detailPresentation = RootDetailPresentationState()
@@ -40,8 +41,9 @@ final class AppSceneSession {
 	var isSceneActive: Bool { !attached || active }
 
 	init(coordinator: AppCoordinator = AppCoordinator(), intents: AppIntentNavigationBridge = .shared,
-		 login: FullscreenLoginHandoff = .shared,
+		 login: FullscreenLoginHandoff = .shared, bottomTabs: BottomTabs = .shared,
 		 inspect: @escaping (AppCoordinator) -> Void = { coordinator in
+			 guard ClipboardLinkDetector.mode(in: .standard) != .off else { return }
 			 let pasteboard = UIPasteboard.general
 			 let hasBlockingModal: Bool = {
 				 guard let window = UIApplication.shared.connectedScenes
@@ -64,6 +66,7 @@ final class AppSceneSession {
 		 clearHome: @escaping () -> Void = { HomeFeedSnapshotStore.shared.clear() },
 		 currentAccount: (() -> UInt64)? = nil) {
 		self.coordinator = coordinator
+		self.bottomTabs = bottomTabs
 		sheets = AppSceneSheets(coordinator: coordinator)
 		self.intents = intents
 		self.login = login
@@ -178,7 +181,7 @@ final class AppSceneSession {
 		guard shellRevision == detailPresentation.shellRevision, acceptsShellUpdate(account: account) else { return }
 		// A retiring TabView can write its previous selection after the window folds.
 		if let current = sidebarMode, current != sidebar { return }
-		if case .row = selection, !sidebar { return }
+		if case .row = selection, !sidebar, !bottomTabs.visible.contains(selection) { return }
 		recordScrollRequest()
 		coordinator.select(selection)
 		recordScrollRequest()
@@ -526,7 +529,7 @@ final class AppSceneSession {
 		usesDetailCover = supportsSidebar
 		if next {
 			coordinator.unfoldSidebarSelection()
-		} else {
+		} else if !bottomTabs.visible.contains(coordinator.shellSelection) {
 			coordinator.foldSidebarSelection()
 		}
 		if let revision { detailPresentation.bind(coordinator, account: revision, eligible: usesDetailCover) }

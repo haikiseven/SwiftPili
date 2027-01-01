@@ -873,6 +873,7 @@ struct PlayerStageInput {
 	let fullscreenHostIdentity: UUID?
 	let placeholderCoverURL: String?
 	let showsLoadingIndicator: Bool
+	var onStartDeferredPlayback: (@MainActor () -> Void)? = nil
 	let endedRecommendations: [PlayerEndedRecommendation]
 	let onSelectEndedRecommendation: ((PlayerEndedRecommendation) -> Void)?
 
@@ -1241,7 +1242,9 @@ struct PlayerStageInput {
 			isOwner: isOwner, casting: isActiveCastingForOwner, unavailable: isPlaybackUnavailable,
 			rendered: hasRenderedFirstFrameForOwner, freeze: vm.freezeFrame, outgoing: vm.outgoingRouteStill(for: owner)
 		)
-		let showsCoverProgress = showsLoadingIndicator && (!isOwner || vm.playbackIntent != .pausedByUser)
+		let showsCoverProgress = showsLoadingIndicator
+			&& onStartDeferredPlayback == nil
+			&& (!isOwner || vm.playbackIntent != .pausedByUser)
 		let leadingReserve: CGFloat = !isFullscreenPresentation || isPortraitImmersiveFullscreen
 			? Self.systemBackEdgeReserve : 0
 		let drawer = stageDrawer
@@ -1327,7 +1330,7 @@ struct PlayerStageInput {
 			), visible: visible)
 		}
 		guard surfaceRole == .inline || vm.isFullscreen else { return .none }
-		let visible = !isFullscreenTransitioning &&
+		let visible = !isFullscreenTransitioning && onStartDeferredPlayback == nil &&
 			(isHovering || vm.showControls || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded)
 		return .standard(.init(
 				player: vm,
@@ -1382,6 +1385,12 @@ struct PlayerStageInput {
 				guard surfaceLease == lease, vm.loadGeneration == generation, ownerPlaybackError == error,
 					  !isActiveCastingForOwner, vm.unavailability?.isRetryable != false else { return }
 				vm.retryPlayback()
+			}
+		}
+		if let startDeferred = onStartDeferredPlayback, vm.currentURL == nil {
+			return .standby(reduceTransparency: reduceTransparency) {
+				guard surfaceLease == lease, !isActiveCastingForOwner else { return }
+				startDeferred()
 			}
 		}
 		guard isPlaybackEnded else { return nil }
@@ -1544,7 +1553,7 @@ struct PlayerStageInput {
 		let unmute: (() -> Void)? = showsMute ? { unmuteFromBadge() } : nil
 		return PlayerStageHUD(
 			top: noticeTopPadding(insets: insets), muteTop: muteBadgeTopPadding(insets: insets), leading: insets.horizontal + 12,
-			command: surfaceGestures.skipped.map { .skip($0) }, fastForward: vm.isHoldFastForwarding,
+			command: surfaceGestures.skipped.map { .skip($0) }, fastForward: vm.isHoldFastForwarding ? vm.playbackRate : nil,
 			banner: isOwner ? vm.activeNoticeBanner : nil,
 			isVolume: session.verticalAdjustIsVolume, onUnmute: unmute,
 			onNotice: { banner in
@@ -1743,13 +1752,13 @@ struct PlayerStageInput {
 		}
 	}
 
-	// MARK: - Unified Surface Gesture (tap / hold-2x / swipe-seek)
+	// MARK: - Unified Surface Gesture (tap / hold speed / swipe-seek)
 
 	private static let systemBackEdgeReserve: CGFloat = 24
 
 	private var surfaceInputEnabled: Bool {
 		surfaceLease != nil && !isPlaybackUnavailable && !isPlaybackEnded && !isActiveCastingForOwner
-			&& !vm.fullscreenDanmakuComposerPresented
+			&& !vm.fullscreenDanmakuComposerPresented && onStartDeferredPlayback == nil
 	}
 
 	private func resetSurfaceTouch(reason: String) {
@@ -1856,9 +1865,9 @@ struct PlayerStageInput {
 		surfaceGestures.begin(at: location, canHold: {
 			surfaceLease == lease && surfaceInputEnabled && vm.supportsHoldFastForward && vm.isPlaying
 		}, onHold: {
-			PlayerHapticsManager.shared.playSpeedHoldStart()
-			PlayerLog.log(String(format: "[PlayerGesture] hold → 2x ON wall=%.3f", CFAbsoluteTimeGetCurrent()))
+			PlayerLog.log(String(format: "[PlayerGesture] hold speed ON wall=%.3f", CFAbsoluteTimeGetCurrent()))
 			vm.beginHoldFastForward(mount: mountID)
+			if vm.isHoldFastForwarding { PlayerHapticsManager.shared.playSpeedHoldStart() }
 		})
 	}
 
@@ -1938,7 +1947,7 @@ struct PlayerStageInput {
 		case .hold:
 			guard vm.endHoldFastForward(mount: mountID) else { return }
 			PlayerHapticsManager.shared.playSpeedHoldEnd()
-			PlayerLog.log(String(format: "[PlayerGesture] hold → 2x OFF wall=%.3f", CFAbsoluteTimeGetCurrent()))
+			PlayerLog.log(String(format: "[PlayerGesture] hold speed OFF wall=%.3f", CFAbsoluteTimeGetCurrent()))
 		case .seek:
 			session.swipeSeekHaptics = nil
 			isSeeking = false

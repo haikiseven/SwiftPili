@@ -42,6 +42,20 @@ enum PlayerSpeedCapsulePersistence: String, CaseIterable, Identifiable, Sendable
 enum PlaybackRateOptions {
 	static let minimumKey = "player.minimumPlaybackRate"
 	static let maximumKey = "player.maximumPlaybackRate"
+	static let holdKey = "player.holdPlaybackRate"
+	static let holdChoices: [Float] = [0, 1.25, 1.5, 1.75, 2, 2.5, 3]
+
+	static func hold(defaults: UserDefaults = .standard) -> Float {
+		guard let value = defaults.object(forKey: holdKey) as? NSNumber,
+			  holdChoices.contains(value.floatValue) else { return 2 }
+		return value.floatValue
+	}
+
+	static func holdTarget(current: Float, defaults: UserDefaults = .standard) -> Float? {
+		let target = min(hold(defaults: defaults), maximum(defaults: defaults))
+		return target > current && current > 0 ? target : nil
+	}
+
 	static let reverseEnabledKey = "player.reversePlaybackEnabled"
 
 	private static let forwardSteps: [Float] = [0.5, 1, 1.5, 2, 2.5, 3]
@@ -170,7 +184,30 @@ enum DuoCoverBezelGeometry {
 	}
 }
 
+enum AutoPlayOnOpenMode: String, CaseIterable, Equatable, Sendable {
+	case always = "always"
+	case wifiOnly = "wifi_only"
+	case never = "never"
+
+	var localizedTitle: String {
+		switch self {
+		case .always: String(localized: "Always")
+		case .wifiOnly: String(localized: "Wi-Fi Only")
+		case .never: String(localized: "Off")
+		}
+	}
+
+	func shouldAutoPlay(network: NetworkType) -> Bool {
+		switch self {
+		case .always: true
+		case .wifiOnly: network == .wifi
+		case .never: false
+		}
+	}
+}
+
 enum PlayerPlaybackPreferences {
+	static let autoPlayOnOpenKey = "player_auto_play_on_open"
 	static let ambientModeDefaultsKey = "player_ambient_mode_enabled"
 	static let inAppMiniPlayerDefaultsKey = "in_app_mini_player_enabled"
 	static let portraitVideoModeKey = "player_portrait_video_mode"
@@ -499,6 +536,26 @@ enum PlayerPlaybackPreferences {
 			backgroundAudioEnabled: backgroundAudioEnabled,
 			pictureInPictureEnabled: pictureInPictureEnabled
 		)
+	}
+
+	static func autoPlayOnOpenMode(from defaults: UserDefaults = .standard) -> AutoPlayOnOpenMode {
+		guard let raw = defaults.string(forKey: autoPlayOnOpenKey),
+			  let mode = AutoPlayOnOpenMode(rawValue: raw) else {
+			return .always
+		}
+		return mode
+	}
+
+	static var autoPlayOnOpenMode: AutoPlayOnOpenMode {
+		get { autoPlayOnOpenMode(from: .standard) }
+		set { UserDefaults.standard.set(newValue.rawValue, forKey: autoPlayOnOpenKey) }
+	}
+
+	static func shouldAutoPlayOnOpen(
+		defaults: UserDefaults = .standard,
+		network: NetworkType = PlayerViewModel.currentNetwork
+	) -> Bool {
+		autoPlayOnOpenMode(from: defaults).shouldAutoPlay(network: network)
 	}
 
 	static var resumePlayback: Bool {

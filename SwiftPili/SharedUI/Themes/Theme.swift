@@ -72,12 +72,29 @@ enum AppIconSync {
 
 	static func syncIfEnabled(for theme: AccentTheme?) {
 		guard isEnabled else { return }
+		apply(targetIconName(for: theme))
+	}
+
+	static func restore() { apply(nil) }
+
+	private static var pending: Task<Void, Never>?
+
+	private static func apply(_ name: String?) {
 		let application = UIApplication.shared
 		guard application.supportsAlternateIcons else { return }
-		let targetName = targetIconName(for: theme)
-		guard application.alternateIconName != targetName else { return }
-		Task { @MainActor in
-			try? await application.setAlternateIconName(targetName)
+		let previous = pending
+		previous?.cancel()
+		pending = Task { @MainActor in
+			await previous?.value
+			guard !Task.isCancelled else { return }
+			defer { if !Task.isCancelled { pending = nil } }
+			guard application.alternateIconName != name else { return }
+			do {
+				try await application.setAlternateIconName(name)
+			} catch {
+				guard !Task.isCancelled else { return }
+				AppNoticeCenter.shared.showError(String(localized: "Could not change the app icon. Please try again."))
+			}
 		}
 	}
 }

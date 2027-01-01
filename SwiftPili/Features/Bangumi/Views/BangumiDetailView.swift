@@ -1548,11 +1548,18 @@ extension BangumiDetailPageState {
 		layout: BangumiRouteLifecycle.Host.PageLayout, coordinator: AppCoordinator,
 		environment: AppServiceEnvironment, motion: AppMotionPreferences
 	) -> PlayerViewportController.Configuration {
-		BangumiPlayerStageInput(
+		let awaitingManualPlay = viewModel.isAwaitingManualPlay
+		let startDeferred: (@MainActor () -> Void)? = awaitingManualPlay ? { @MainActor [weak viewModel] in
+			guard let viewModel else { return }
+			viewModel.startDeferredPlayback()
+		} : nil
+		return BangumiPlayerStageInput(
 			owner: PlayerViewModel.pgcOwner(activeSeasonId), viewportTarget: viewportTarget,
 			pageNavigationActions: navigation(coordinator),
 			inlineViewportSize: layout.size, inlineCornerRadius: layout.radius, screenLease: viewModel.playerLease,
-			placeholderCoverURL: placeholderCoverURL, showsLoadingIndicator: viewModel.error == nil,
+			placeholderCoverURL: placeholderCoverURL,
+			showsLoadingIndicator: !awaitingManualPlay && viewModel.error == nil,
+			onStartDeferredPlayback: startDeferred,
 			appSceneID: environment.appSceneID, playerColorScheme: environment.colorScheme,
 			stageContrast: environment.effectiveColorSchemeContrast, verticalSizeClass: environment.verticalSizeClass,
 			reduceMotion: environment.effectiveReduceMotion,
@@ -1580,6 +1587,7 @@ struct BangumiPlayerStageInput {
 	let screenLease: PlayerOwnerLease?
 	let placeholderCoverURL: String?
 	let showsLoadingIndicator: Bool
+	let onStartDeferredPlayback: (@MainActor () -> Void)?
 	let appSceneID: UUID?
 	let playerColorScheme: ColorScheme
 	let stageContrast: ColorSchemeContrast
@@ -1599,6 +1607,7 @@ struct BangumiPlayerStageInput {
 			isInlinePortraitImmersive: false, fullscreenSafeAreaInsets: nil,
 			screenLease: screenLease, presentationReceipt: nil, fullscreenHostIdentity: nil,
 			placeholderCoverURL: placeholderCoverURL, showsLoadingIndicator: showsLoadingIndicator,
+			onStartDeferredPlayback: onStartDeferredPlayback,
 			endedRecommendations: [], onSelectEndedRecommendation: nil,
 			appSceneID: appSceneID, playerColorScheme: playerColorScheme, stageContrast: stageContrast,
 			verticalSizeClass: verticalSizeClass, reduceMotion: reduceMotion,

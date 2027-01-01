@@ -555,6 +555,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 	var ownerLeaseGeneration: UInt64 {
 		get { routeOwnership.ownerLeaseGeneration }
 		set {
+			deferredStandbyPlay = nil
 			cancelEndedAutoAdvance()
 			clearAllEndedRecommendations()
 			backgroundExecution.end(reason: "owner-lease-change")
@@ -1107,6 +1108,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 					)
 				}
 				vm.handleDidEnterBackground()
+				vm.evictInactiveBackends()
 			}
 		}
 
@@ -1438,7 +1440,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 	var isHoldFastForwarding: Bool { session.rateHold != nil }
 
 	var supportsHoldFastForward: Bool {
-		mode.supportsPlaybackRate && backendKind.supportsHoldFastForward
+		mode.supportsPlaybackRate && backendKind.supportsHoldFastForward && PlaybackRateOptions.hold() > 0
 	}
 
 	// MARK: - Video Scale Mode (fullscreen aspect options)
@@ -1716,7 +1718,66 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 	var lastCDNLogGeneration = -1
 	var startupTraceToken: StartupTrace.Token?
 
+	@ObservationIgnored var deferredStandbyPlay: (lease: PlayerOwnerLease, start: @MainActor (TimeInterval?) -> Void)?
+
+	func prepareDeferredStandby(
+		aid: Int,
+		cid: Int,
+		bvid: String? = nil,
+		source: StreamSource = .ugc,
+		durationSeconds: Int,
+		portraitHint: Bool? = nil,
+		aspectRatioHint: CGFloat? = nil,
+		coverURL: String?,
+		ownerLease: PlayerOwnerLease,
+		onStart: @escaping @MainActor (TimeInterval?) -> Void
+	) {
+		guard isCurrentOwner(ownerLease) else { return }
+		stop(reason: .newContentOwnership)
+		mode = .vod
+		currentAid = aid
+		currentCid = cid
+		currentBvid = bvid
+		currentSource = source
+		currentRoomID = nil
+		duration = TimeInterval(max(0, durationSeconds))
+		mediaTime = 0
+		playbackIntent = .pausedByUser
+		playbackTerminalState = .active
+		isBuffering = false
+		showControls = true
+		error = nil
+		unavailability = nil
+		terminalOpenFailure = false
+		hasRenderedFirstFrame = false
+		let initialAspectHint = DetailPlayerGeometry.normalizedAspect(aspectRatioHint)
+		let effectivePortraitHint = portraitHint
+			?? initialAspectHint.map { DetailPlayerGeometry.isPortraitAspect($0) }
+		videoAspectRatio = initialAspectHint
+		let previousPortrait = isPortraitContent
+		isPortraitContent = DeviceCapability.usesCompactPortraitVideoFraming
+			&& (effectivePortraitHint ?? false)
+		if isPortraitContent != previousPortrait {
+			syncFullscreenOrientationIfNeeded()
+		}
+		portraitPropagation = PlayerPortraitPropagationState(
+			mode: .vod,
+			apiHint: effectivePortraitHint,
+			initialIsPortrait: isPortraitContent
+		)
+		setAmbientCoverURL(coverURL, ownerLease: ownerLease)
+		deferredStandbyPlay = (lease: ownerLease, start: onStart)
+		PlayerLog.log("[Player] deferred standby armed aid=\(aid) cid=\(cid)")
+	}
+
 	func play() {
+		if let deferred = deferredStandbyPlay {
+			deferredStandbyPlay = nil
+			if currentOwnerLease == deferred.lease {
+				deferred.start(nil)
+				return
+			}
+		}
 		if let time = reversePlayback?.displayedTime {
 			stopReversePlayback()
 			resumeAfterReverse(at: time)
@@ -1943,6 +2004,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 		preservingLiveReconnect: Bool = false
 	) {
 		prepareBackgroundExecutionForStop(reason)
+		deferredStandbyPlay = nil
 		cancelLiveRecoveryTasks(resetAttempts: !preservingLiveReconnect, clearBackups: true)
 		let preservesStreamRecovery = preservesStreamRetryForReload(id: streamRetryID, reason: reason)
 		revokeEqualizerMaintenancePermission()

@@ -160,7 +160,7 @@ struct PlayerStageHUD {
 	var leading: CGFloat
 	var preview: PlayerScrubPreviewBubble?
 	var command: PlayerCommandHUDView.Command?
-	var fastForward: Bool
+	var fastForward: Float?
 	var banner: PlayerNoticeBanner?
 	var adjustment: Double?
 	var isVolume: Bool
@@ -249,9 +249,9 @@ final class PlayerStageHUDView: UIView {
 			displayPreview(input.preview)
 		}
 		displayCommand()
-		if input.fastForward {
+		if let rate = input.fastForward {
 			fastForward = mount(fastForward, PlayerCommandHUDView(), animation: input.animation)
-			fastForward?.configure(.fastForward)
+			fastForward?.configure(.fastForward(rate))
 		} else {
 			retire(fastForward, animation: input.animation)
 			fastForward = nil

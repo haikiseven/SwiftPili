@@ -8,7 +8,7 @@ struct PlayerHUDVisualTests {
 		let stage = PlayerStageHUDView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
 		let first = PlayerGestureDisplay()
 		first.verticalAdjustValue = 0.25
-		var input = PlayerStageHUD(top: 0, muteTop: 0, leading: 0, fastForward: false, isVolume: true,
+		var input = PlayerStageHUD(top: 0, muteTop: 0, leading: 0, fastForward: nil, isVolume: true,
 								   onNotice: { _ in }, animation: nil, controlAnimation: nil,
 								   gesture: .adjust(first))
 		stage.display(input)
@@ -47,7 +47,7 @@ struct PlayerHUDVisualTests {
 	@Test func tapFeedbackMovesBetweenSidesAndClears() throws {
 		let hud = PlayerStageHUDView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
 		var input = PlayerStageHUD(top: 0, muteTop: 0, leading: 0, command: .skip(-3),
-								   fastForward: false, isVolume: false, onNotice: { _ in },
+								   fastForward: nil, isVolume: false, onNotice: { _ in },
 								   animation: nil, controlAnimation: nil)
 		hud.display(input)
 		hud.layoutIfNeeded()
@@ -69,7 +69,7 @@ struct PlayerHUDVisualTests {
 		let owner = PlayerOwnerLease(owner: "video", generation: 1)
 		let lease = PlayerSurfaceLease(ownerLease: owner, token: 1, role: .inline)
 		var input = PlayerStageHUD(
-			top: 0, muteTop: 0, leading: 0, fastForward: false,
+			top: 0, muteTop: 0, leading: 0, fastForward: nil,
 			adjustment: gestures.verticalAdjustValue, isVolume: false, onNotice: { _ in },
 			animation: nil, controlAnimation: nil,
 			playback: .init(gestures: gestures, owner: owner, ended: { false },
@@ -242,7 +242,7 @@ struct PlayerHUDVisualTests {
 		let stage = PlayerStageHUDView(frame: CGRect(x: 0, y: 0, width: 520, height: 300))
 		var actions = 0
 		var input = PlayerStageHUD(
-			top: 24, muteTop: 16, leading: 12, command: .mute(true), fastForward: true,
+			top: 24, muteTop: 16, leading: 12, command: .mute(true), fastForward: 2,
 			banner: .init(text: "Resume", actionTitle: "Play", onAction: {}),
 			adjustment: 0.6, isVolume: true, onUnmute: { actions += 1 },
 			onNotice: { _ in actions += 1 }, animation: nil, controlAnimation: nil
@@ -264,7 +264,7 @@ struct PlayerHUDVisualTests {
 		mute.sendActions(for: .primaryActionTriggered)
 		stage.semanticContentAttribute = .forceRightToLeft
 		input.command = nil
-		input.fastForward = false
+		input.fastForward = nil
 		input.top = 56
 		stage.display(input)
 		stage.layoutIfNeeded()
@@ -288,7 +288,8 @@ struct PlayerHUDVisualTests {
 		let position = try #require(labels.first { $0.text == "0:20 / 1:00" })
 		#expect(delta.font == PlayerHUDCapsule.font(.subheadline, weight: .bold, digits: true))
 		#expect(position.textColor == UIColor.white.withAlphaComponent(0.75))
-		hud.configure(.fastForward)
+		hud.configure(.fastForward(1.75))
+		#expect(delta.text == Float(1.75).formatted() + "×")
 		#expect(pill.stack.spacing == 5 && position.isHidden)
 		#expect(delta.font == PlayerHUDCapsule.font(.subheadline))
 		hud.configure(.mute(true))

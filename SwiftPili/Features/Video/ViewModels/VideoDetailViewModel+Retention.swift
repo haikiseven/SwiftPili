@@ -119,7 +119,7 @@ extension VideoDetailViewModel {
 		return data
 	}
 
-	private func matchesRetainedScreenData(_ data: CompletedScreenDataReceipt) -> Bool {
+	func matchesRetainedScreenData(_ data: CompletedScreenDataReceipt) -> Bool {
 		data.accountSession == AuthManager.shared.sessionGeneration
 			&& metadataAccountSession == data.accountSession
 			&& currentCommentSource?.videoID == data.id
@@ -161,7 +161,11 @@ extension VideoDetailViewModel {
 	}
 
 	func resumeRetainedPlayback(
-		data: CompletedScreenDataReceipt, owner: String, lease retainedLease: PlayerOwnerLease?
+		data: CompletedScreenDataReceipt,
+		owner: String,
+		lease retainedLease: PlayerOwnerLease?,
+		autoPlay: Bool = PlayerPlaybackPreferences.shouldAutoPlayOnOpen(),
+		explicitPosition: TimeInterval? = nil
 	) async -> Bool {
 		guard !Task.isCancelled, matchesRetainedScreenData(data), let info = videoInfo else { return false }
 		let player = PlayerViewModel.shared
@@ -183,12 +187,43 @@ extension VideoDetailViewModel {
 		var succeeded = false
 		defer { finishRetainedPlayback(request, succeeded: succeeded) }
 		let page = info.pages?.first(where: { $0.cid == data.cid })
-		let resumeLookup = await PlayerViewModel.serverResumePoint(
-			aid: data.aid, cid: data.cid,
-			duration: TimeInterval(page?.duration ?? info.duration), ownerLease: lease
-		)
-		guard !Task.isCancelled, ownsRetainedPlayback(request),
-			  case .load(let resumeAt) = resumeLookup.loadDecision() else { return false }
+		if !autoPlay {
+			let resolvedAspectRatioHint = page?.dimension?.effectiveAspectRatio
+				?? info.dimension?.effectiveAspectRatio
+				?? initialAspectRatioHint
+			deferredPlayback = .retained(data: data, owner: owner, lease: lease)
+			player.prepareDeferredStandby(
+				aid: data.aid,
+				cid: data.cid,
+				bvid: info.bvid,
+				source: .ugc,
+				durationSeconds: page?.duration ?? info.duration,
+				portraitHint: page?.dimension?.isPortrait ?? info.dimension?.isPortrait,
+				aspectRatioHint: resolvedAspectRatioHint,
+				coverURL: info.pic,
+				ownerLease: lease,
+				onStart: { [weak self] seekTime in
+					self?.startDeferredPlayback(at: seekTime)
+				}
+			)
+			installNextPartHandler()
+			restoreRetainedSideWork(request)
+			succeeded = true
+			return true
+		}
+		deferredPlayback = nil
+		let resumeAt: TimeInterval?
+		if let explicitPosition {
+			resumeAt = explicitPosition
+		} else {
+			let resumeLookup = await PlayerViewModel.serverResumePoint(
+				aid: data.aid, cid: data.cid,
+				duration: TimeInterval(page?.duration ?? info.duration), ownerLease: lease
+			)
+			guard !Task.isCancelled, ownsRetainedPlayback(request),
+				  case .load(let resolved) = resumeLookup.loadDecision() else { return false }
+			resumeAt = resolved
+		}
 		StartupTrace.mark("resume-point-ready", token: request.traceToken)
 		player.setAmbientCoverURL(info.pic, ownerLease: lease)
 		let resolvedAspectRatioHint = page?.dimension?.effectiveAspectRatio

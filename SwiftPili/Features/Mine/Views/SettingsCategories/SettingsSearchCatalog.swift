@@ -334,6 +334,17 @@ private extension SettingsSearchCatalog {
 			keywords: ["hero", "featured", "推荐", "首张", "大卡片", "大图"]
 		),
 		SettingsSearchEntry(
+			id: "appearance.bottomTabs",
+			category: .appearanceLayout,
+			titleKey: "Customize Bottom Tabs",
+			chineseTitle: "自定义底部导航栏",
+			sectionTitleKey: "Navigation & Haptics",
+			sectionChineseTitle: "导航与触感",
+			symbol: "rectangle.bottomthird.inset.filled",
+			keywords: ["bottom bar", "tab bar", "底栏", "底部栏", "底部导航", "标签栏"],
+			directDetail: .bottomTabs
+		),
+		SettingsSearchEntry(
 			id: "appearance.homeChannels",
 			category: .appearanceLayout,
 			titleKey: "Customize Home Channels",
@@ -479,6 +490,16 @@ private extension SettingsSearchCatalog {
 			keywords: ["rate", "range", "fast", "3x", "快放", "倍速范围", "最大倍速", "倍速上限", "播放速度"]
 		),
 		SettingsSearchEntry(
+			id: "playback.holdSpeed",
+			category: .playbackBehavior,
+			titleKey: "Long-Press Speed",
+			chineseTitle: "长按倍速",
+			sectionTitleKey: "Playback Speed Options",
+			sectionChineseTitle: "倍速选项",
+			symbol: "forward.fill",
+			keywords: ["hold speed", "long press", "长按加速", "长按快进"]
+		),
+		SettingsSearchEntry(
 			id: "playback.reverse",
 			category: .playbackBehavior,
 			titleKey: "Show Reverse Playback",
@@ -537,6 +558,16 @@ private extension SettingsSearchCatalog {
 			sectionChineseTitle: "后台与小窗",
 			symbol: "rectangle.inset.bottomright.filled",
 			keywords: ["mini", "player", "in-app", "floating", "小窗", "迷你播放器", "应用内小窗"]
+		),
+		SettingsSearchEntry(
+			id: "playback.autoPlayOnOpen",
+			category: .playbackBehavior,
+			titleKey: "Auto-Play on Open",
+			chineseTitle: "打开视频自动播放",
+			sectionTitleKey: "Playback Behavior",
+			sectionChineseTitle: "播放行为",
+			symbol: "play.circle",
+			keywords: ["autoplay", "auto-play", "auto play", "open", "play", "wifi", "自动播放", "直接播放", "打开视频", "仅 Wi-Fi"]
 		),
 		SettingsSearchEntry(
 			id: "playback.resume",

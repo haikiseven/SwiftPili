@@ -4185,6 +4185,231 @@ struct PlayerArchitectureTests {
 		#expect(proxyIndex < rawMCDNIndex)
 	}
 
+	@MainActor @Test("CDN cache headers, 302 third-party demotion, same-IP failover order, and Baidu cap")
+	func cdnBehaviorHardeningPolicies() throws {
+		// Cache-hit parsing across vendors and multi-hop Via chains.
+		#expect(CDNHostPolicy.parseCacheHit(headers: ["X-Cache-Lookup": "Cache Hit"]) == true)
+		#expect(CDNHostPolicy.parseCacheHit(headers: ["X-Cache-Lookup": "Cache Miss"]) == false)
+		#expect(CDNHostPolicy.parseCacheHit(headers: ["Eo-Cache-Status": "HIT"]) == true)
+		#expect(CDNHostPolicy.parseCacheHit(headers: ["Eo-Cache-Status": "MISS"]) == false)
+		#expect(CDNHostPolicy.parseCacheHit(headers: ["X-Cache": "MISS TCP_MISS dirn:-2:-2"]) == false)
+		#expect(CDNHostPolicy.parseCacheHit(headers: ["X-Cache-Status": "HIT"]) == true)
+		#expect(CDNHostPolicy.parseCacheHit(headers: [
+			"Cache-Status": "MISS from fj-quanzhou7-ca24, HIT from zj-taizhou3-ca01"
+		]) == false)
+		// Huawei edge MISS followed by upstream HIT must be classified as MISS.
+		#expect(CDNHostPolicy.parseCacheHit(headers: [
+			"Via": "CHN-HA-CACHE20[58],CHN-HA-CACHE7[49,TCP_MISS,53],CHN-BJ-CACHE59[0,TCP_HIT,39]"
+		]) == false)
+		// Huawei edge HIT followed by upstream MISS must be classified as HIT.
+		#expect(CDNHostPolicy.parseCacheHit(headers: [
+			"Via": "CHN-HA-CACHE15[243],CHN-HA-CACHE41[0,TCP_HIT,241],CHN-BJ-CACHE4[208,TCP_MISS,221]"
+		]) == true)
+		#expect(CDNHostPolicy.parseCacheHit(headers: ["Server-Timing": "cdn-cache;desc=hit, edge;dur=74"]) == true)
+		#expect(CDNHostPolicy.parseCacheHit(headers: ["Server": "tencent-cos"]) == nil)
+
+		// 302 third-party redirect detection & demotion.
+		let yirujs = try #require(URL(string: "https://zz12.yirujs.com/upgcxcode/1/2.m4s"))
+		let otherUpos = try #require(URL(string: "https://upos-sz-mirror08ct.bilivideo.com/upgcxcode/1/2.m4s"))
+		#expect(CDNHostPolicy.isThirdPartyRedirect(yirujs, from: "upos-sz-mirrorhw.bilivideo.com"))
+		#expect(!CDNHostPolicy.isThirdPartyRedirect(otherUpos, from: "upos-sz-mirrorhw.bilivideo.com"))
+
+		let prevEnabled = SmartCDNSelector.isEnabled
+		SmartCDNSelector.isEnabled = true
+		defer { SmartCDNSelector.isEnabled = prevEnabled }
+
+		let selector = SmartCDNSelector()
+		let hwNode = SmartCDNSelector.NodeReport(
+			service: .hw, host: "upos-sz-mirrorhw.bilivideo.com", ip: "202.6.202.44",
+			isp: "联通", province: "河南", latencyMs: 12, sameISP: true, sameProvince: true
+		)
+		let aliNode = SmartCDNSelector.NodeReport(
+			service: .ali, host: "upos-sz-mirrorali.bilivideo.com", ip: "113.201.243.168",
+			isp: "联通", province: "河南", latencyMs: 20, sameISP: true, sameProvince: true
+		)
+		let alio1Node = SmartCDNSelector.NodeReport(
+			service: .alio1, host: "upos-sz-mirroralio1.bilivideo.com", ip: "113.201.243.168",
+			isp: "联通", province: "河南", latencyMs: 22, sameISP: true, sameProvince: true
+		)
+		let cosNode = SmartCDNSelector.NodeReport(
+			service: .cos, host: "upos-sz-mirrorcos.bilivideo.com", ip: "101.71.100.142",
+			isp: "联通", province: "北京", latencyMs: 30, sameISP: true, sameProvince: false
+		)
+		selector.installValidatedSweepReports([hwNode, aliNode, alio1Node, cosNode])
+		selector.recordMediaReachable(host: hwNode.host)
+		selector.recordThirdPartyRedirect(host: hwNode.host, targetHost: "zz12.yirujs.com")
+
+		#expect(selector.isThirdPartyRedirectHost(hwNode.host))
+		#expect(!selector.hasSessionReachabilityEvidence(for: hwNode.host))
+		#expect(selector.excludesPrefetchHost(hwNode.host))
+		#expect(selector.best?.service == .ali)
+		// Distinct-IP ordering puts cos ahead of same-IP alio1, and demoted hw always last.
+		let ordered = selector.failoverServices(excluding: nil)
+		#expect(ordered == [.ali, .cos, .alio1, .hw])
+		// Excluding ali skips same-IP alio1 ahead of cos, and keeps demoted hw last.
+		let afterAliFailed = selector.failoverServices(excluding: aliNode.host)
+		#expect(afterAliFailed == [.cos, .alio1, .hw])
+
+		// Per-video probe ranking demotes third-party-redirected hosts below cache misses and denies ramp credit.
+		let redirectedProbe = PlayerViewModel.VideoHostProbe(
+			host: hwNode.host, totalElapsedMs: 120, rampKBps: 20_000, cacheHit: true, ok: true,
+			thirdPartyRedirectHost: "zz12.yirujs.com"
+		)
+		let missProbe = PlayerViewModel.VideoHostProbe(
+			host: cosNode.host, totalElapsedMs: 250, rampKBps: 5_000, cacheHit: false, ok: true
+		)
+		#expect(!redirectedProbe.isEligibleForRamp)
+		let rankedServices = PlayerViewModel.rankFallbackServicesByProbe(
+			[.hw, .cos],
+			probes: [hwNode.host: redirectedProbe, cosNode.host: missProbe]
+		)
+		#expect(rankedServices == [.cos, .hw])
+
+		// Catalog hygiene & Baidu concurrency cap.
+		#expect(!CDNNodeCatalog.overseasServices.contains(.hwov))
+		#expect(!CDNNodeCatalog.mainlandServices.contains(.cnTjCu0102))
+		#expect(!CDNNodeCatalog.mainlandServices.contains(.cnTjCu0103))
+		#expect(CDNProvider.huawei.primaryService == .hw08c)
+		#expect(CDNHostPolicy.maxEdgeConcurrency(forHost: "upos-sz-upcdnbda2.bilivideo.com") == 4)
+		#expect(CDNHostPolicy.maxEdgeConcurrency(forHost: "upos-sz-mirrorbd.bilivideo.com") == 4)
+		#expect(CDNHostPolicy.maxEdgeConcurrency(forHost: "upos-sz-mirrorcos.bilivideo.com") == nil)
+		let baiduURL = try #require(URL(string: "https://upos-sz-upcdnbda2.bilivideo.com/upgcxcode/1.m4s"))
+		#expect(SegmentedDownloadProfile.standardVideo.adapted(for: [baiduURL]).wifiTotalBound == 4)
+
+		// IPv6 public address detection keeps dual-stack mainland location valid.
+		#expect(SmartCDNSelector.isPublicIP("113.201.243.168"))
+		#expect(!SmartCDNSelector.isPublicIP("198.18.0.1"))
+		#expect(!SmartCDNSelector.isPublicIP("224.0.0.1"))
+		#expect(SmartCDNSelector.isPublicIP("2408:8270:827:1270:409d:bf5c:e83d:fde3"))
+		#expect(SmartCDNSelector.isPublicIP("[2409:8a00::1]"))
+		#expect(SmartCDNSelector.isPublicIP("::ffff:113.201.243.168"))
+		#expect(!SmartCDNSelector.isPublicIP("::ffff:192.168.1.1"))
+		#expect(!SmartCDNSelector.isPublicIP("::1"))
+		#expect(!SmartCDNSelector.isPublicIP("fe80::1"))
+		#expect(!SmartCDNSelector.isPublicIP("fe80::1%en0"))
+		#expect(!SmartCDNSelector.isPublicIP("fc00::1"))
+		#expect(!SmartCDNSelector.isPublicIP("fd12:3456::1"))
+		#expect(!SmartCDNSelector.isPublicIP("2001:db8::1"))
+		#expect(!SmartCDNSelector.isPublicIP("ff02::1"))
+		let dualStackClient = SmartCDNSelector.ClientNetwork(
+			ip: "2408:8270:827:1270:409d:bf5c:e83d:fde3",
+			isp: "联通",
+			province: "陕西",
+			country: "中国"
+		)
+		#expect(dualStackClient.isPublicAddress)
+		#expect(dualStackClient.locationKnown)
+		#expect(dualStackClient.isMainland)
+
+		// Sweep-time demotion recorded before installing reports ranks redirected nodes last immediately.
+		let sweepSelector = SmartCDNSelector()
+		sweepSelector.recordThirdPartyRedirect(
+			host: hwNode.host,
+			targetHost: "zz12.yirujs.com",
+			reRank: false
+		)
+		sweepSelector.installValidatedSweepReports([hwNode, cosNode])
+		#expect(sweepSelector.best?.service == .cos)
+		#expect(sweepSelector.ranked.map(\.service) == [.cos, .hw])
+
+		// MultiConnectionConcurrencyController honors per-edge maxSlots cap (Baidu = 4).
+		let policy = MultiConnectionPolicy.make(networkClass: .wifi, preset: .aggressive)
+		var controller = MultiConnectionConcurrencyController(policy: policy, now: 0)
+		let alloc = controller.allocate(
+			edges: [
+				.init(
+					key: "upos-sz-upcdnbda2.bilivideo.com",
+					rate: 8_000_000,
+					samples: 4,
+					maxSlots: CDNHostPolicy.maxEdgeConcurrency(forHost: "upos-sz-upcdnbda2.bilivideo.com")
+				)
+			],
+			now: 1
+		)
+		#expect(alloc.slots["upos-sz-upcdnbda2.bilivideo.com"] == 4)
+
+		// DurlInfo decodes backup_url and GIF/Cast candidate ordering prefers UPOS / sibling-trid / proxy-tf over raw PCDN/MCDN.
+		let durlJSON = Data("""
+		{
+			"quality": 64,
+			"durl": [{
+				"order": 1,
+				"length": 10000,
+				"size": 1024000,
+				"url": "https://xy115x231x41x12xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/57/81/44388648157/44388648157-1-30064.m4s?e=abc&upsig=deadbeef&uparams=e,trid",
+				"backup_url": ["https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/57/81/44388648157/44388648157-1-30064.m4s?e=abc&upsig=deadbeef"]
+			}]
+		}
+		""".utf8)
+		let decodedDurl = try JSONDecoder().decode(PlayURLResult.self, from: durlJSON)
+		#expect(decodedDurl.durl?.first?.allURLs.count == 2)
+		#expect(VideoGIFCreatorEngine.selectDurlURL(from: decodedDurl)?.host == "upos-sz-mirrorcos.bilivideo.com")
+
+		let mcdnOnly = "https://xy115x231x41x12xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/57/81/44388648157/44388648157-1-30106.m4s?e=abc%3D&upsig=3205c241149921f38593043288be689d&uparams=e%2Ctrid&traceid=tr123&sign=7a202c"
+		let tridCore = "deee50f18ed343eb829a6efbf307055u"
+		let recoveredOrder = CDNHostPolicy.orderedVODCandidateURLs([mcdnOnly], sharedMCDNTRID: tridCore, blockPCDN: true)
+		#expect(recoveredOrder.map { $0.host ?? "" } == [
+			"upos-sz-mirrorcos.bilivideo.com",
+			CDNHostPolicy.proxyTFHost,
+			"xy115x231x41x12xy.mcdn.bilivideo.cn",
+		])
+		let noTRIDOrder = CDNHostPolicy.orderedVODCandidateURLs([mcdnOnly], sharedMCDNTRID: nil, blockPCDN: true)
+		#expect(noTRIDOrder.map { $0.host ?? "" } == [
+			CDNHostPolicy.proxyTFHost,
+			"xy115x231x41x12xy.mcdn.bilivideo.cn",
+		])
+		let pcdnOnly = "https://9oi525z.edge.mountaintoys.cn:4483/upgcxcode/57/81/44388648157/44388648157-1-30080.m4s?e=abc&upsig=deadbeef"
+		let pcdnOrder = CDNHostPolicy.orderedVODCandidateURLs([pcdnOnly], blockPCDN: true)
+		#expect(pcdnOrder.map { $0.host ?? "" } == [
+			"upos-sz-mirrorali.bilivideo.com",
+			"upos-sz-mirrorcos.bilivideo.com",
+			"upos-sz-mirror08c.bilivideo.com",
+			"9oi525z.edge.mountaintoys.cn",
+		])
+
+		let redirectedResp = MultiConnectionResponse(
+			status: 206,
+			contentRange: "bytes 0-3/10",
+			contentLength: "4",
+			bodyCount: 4,
+			connection: nil,
+			redirectedToThirdPartyHost: "zz12.yirujs.com"
+		)
+		#expect(redirectedResp.redirectedToThirdPartyHost == "zz12.yirujs.com")
+
+		// IPv4-mapped IPv6 normalization and manual speed-test sample URL MCDN recovery.
+		#expect(SmartCDNSelector.normalizedIPAddress("::ffff:58.19.48.41") == "58.19.48.41")
+		#expect(SmartCDNSelector.normalizedIPAddress("[2408:8670:af0:17d:5e::2]") == "2408:8670:af0:17d:5e::2")
+		#expect(SmartCDNSelector.normalizedIPAddress("113.201.243.168") == "113.201.243.168")
+		let sampleJSON = Data("""
+		{
+			"quality": 80,
+			"dash": {
+				"duration": 120,
+				"video": [{
+					"id": 80,
+					"base_url": "\(mcdnOnly)",
+					"bandwidth": 2000000,
+					"codecs": "avc1.640028",
+					"mime_type": "video/mp4"
+				}],
+				"audio": [{
+					"id": 30280,
+					"base_url": "https://upos-sz-mirrorali.bilivideo.com/upgcxcode/57/81/44388648157/44388648157-1-30280.m4s?trid=\(tridCore)",
+					"bandwidth": 128000,
+					"codecs": "mp4a.40.2",
+					"mime_type": "audio/mp4"
+				}]
+			}
+		}
+		""".utf8)
+		let decodedSample = try JSONDecoder().decode(PlayURLResult.self, from: sampleJSON)
+		let pickedSample = try #require(CDNService.pickSampleVideoURL(from: decodedSample))
+		let pickedSampleURL = try #require(URL(string: pickedSample))
+		#expect(CDNHostPolicy.isUPOSRewriteEligible(pickedSampleURL))
+		#expect(CDNService.ali.safeRewriteURL(pickedSampleURL)?.host == "upos-sz-mirrorali.bilivideo.com")
+	}
+
 	@Test("Danmaku area and speed presets map cleanly onto DanmakuRenderPreferences")
 	func danmakuAreaAndSpeedPresetsMapping() {
 		#expect(DanmakuAreaPreset.matching(0.25) == .quarter)

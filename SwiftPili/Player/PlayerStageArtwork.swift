@@ -187,6 +187,7 @@ final class PlayerMediaStageView: UIView {
 	enum Status {
 		case error(String, PlaybackUnavailability?, Bool, PlayerChromeInsets, () -> Void)
 		case ended(PlayerEndedOverlayView.Configuration)
+		case standby(reduceTransparency: Bool, () -> Void)
 	}
 
 	struct Touch {
@@ -207,6 +208,7 @@ final class PlayerMediaStageView: UIView {
 	private var touchView: PlayerStageTouchView?
 	private var failure: PlayerPlaybackErrorView?
 	private var ended: PlayerEndedOverlayView?
+	private var standby: PlayerDeferredPlayOverlayView?
 	private var onSize: ((CGSize) -> Bool)?
 	private var lastSize: CGSize?
 	private var pendingSize: Task<Void, Never>?
@@ -248,6 +250,7 @@ final class PlayerMediaStageView: UIView {
 		touchView?.frame = bounds
 		failure?.frame = bounds
 		ended?.frame = bounds
+		standby?.frame = bounds
 		scheduleSize()
 	}
 
@@ -394,6 +397,26 @@ final class PlayerMediaStageView: UIView {
 				view.alpha = 0
 			} completion: { _ in remove() }
 		}
+		if case let .standby(reduceTransparency, play) = status {
+			let view = standby ?? PlayerDeferredPlayOverlayView(frame: bounds)
+			view.configure(reduceTransparency: reduceTransparency, onPlay: play)
+			if standby == nil {
+				standby = view
+				addSubview(view)
+			}
+		} else if let view = standby {
+			standby = nil
+			view.isUserInteractionEnabled = false
+			view.accessibilityElementsHidden = true
+			let remove = {
+				view.reset()
+				view.removeFromSuperview()
+			}
+			guard !reduceMotion, window != nil, failure == nil else { remove(); return }
+			UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+				view.alpha = 0
+			} completion: { _ in remove() }
+		}
 	}
 
 	private func removeTouch() {
@@ -435,6 +458,90 @@ final class PlayerMediaStageView: UIView {
 		loading.detach()
 		foreground.detach()
 		backdrop.detach()
+	}
+}
+
+@MainActor
+private final class PlayerDeferredPlayOverlayView: UIControl {
+	private static let buttonDiameter: CGFloat = 64
+	private static let playImage = UIImage(
+		systemName: "play.fill",
+		withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)
+	)
+
+	private let buttonContainer = UIView()
+	private let circle = GlassBackdropSurface()
+	private let glyph = UIImageView(image: playImage)
+	private var onPlay: (() -> Void)?
+
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		backgroundColor = UIColor.black.withAlphaComponent(0.14)
+		isAccessibilityElement = true
+		accessibilityTraits = .button
+		accessibilityLabel = String(localized: "Play")
+
+		buttonContainer.isUserInteractionEnabled = false
+		addSubview(buttonContainer)
+
+		circle.overrideUserInterfaceStyle = .dark
+		circle.isUserInteractionEnabled = false
+		buttonContainer.addSubview(circle)
+
+		glyph.isUserInteractionEnabled = false
+		glyph.tintColor = .white
+		glyph.contentMode = .center
+		buttonContainer.addSubview(glyph)
+
+		addTarget(self, action: #selector(handleTap), for: .touchUpInside)
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) { fatalError() }
+
+	override var isHighlighted: Bool {
+		didSet {
+			let scale: CGFloat = isHighlighted ? 0.92 : 1
+			let alpha: CGFloat = isHighlighted ? 0.88 : 1
+			if UIAccessibility.isReduceMotionEnabled {
+				buttonContainer.transform = CGAffineTransform(scaleX: scale, y: scale)
+				buttonContainer.alpha = alpha
+				return
+			}
+			UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+				self.buttonContainer.transform = CGAffineTransform(scaleX: scale, y: scale)
+				self.buttonContainer.alpha = alpha
+			}
+		}
+	}
+
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		let d = Self.buttonDiameter
+		buttonContainer.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+		buttonContainer.center = CGPoint(x: bounds.midX, y: bounds.midY)
+		circle.frame = buttonContainer.bounds
+		glyph.frame = CGRect(x: 2, y: 0, width: d, height: d)
+	}
+
+	func configure(reduceTransparency: Bool, onPlay: @escaping () -> Void) {
+		self.onPlay = onPlay
+		circle.apply(.init(
+			shape: .capsule,
+			interactive: true,
+			reduceTransparency: reduceTransparency,
+			fallbackBlur: .systemUltraThinMaterialDark,
+			reducedBackground: UIColor.black.withAlphaComponent(0.68),
+			fallbackBorderWidth: 0
+		))
+	}
+
+	func reset() {
+		onPlay = nil
+	}
+
+	@objc private func handleTap() {
+		onPlay?()
 	}
 }
 

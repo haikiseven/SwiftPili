@@ -125,13 +125,20 @@ struct SettingsCategoryPageTests {
 		#expect(page.playbackSections().contains { $0.title == section.title })
 		#expect(Rates.forwardRates(defaults: defaults) == [0.5, 1, 1.5, 2, 2.5, 3])
 		#expect(Rates.rates(defaults: defaults) == [-1, 0.5, 1, 1.5, 2, 2.5, 3])
-		guard section.rows.count == 3, case .menu(let lower) = section.rows[0].control,
+		guard section.rows.count == 4, case .menu(let holds) = section.rows[3].control,
+			  case .menu(let lower) = section.rows[0].control,
 			  case .menu(let upper) = section.rows[1].control,
 			  case .toggle(let enabled, let setReverse) = section.rows[2].control else {
 			Issue.record("Expected minimum and maximum menus and a reverse toggle")
 			return
 		}
 		#expect(enabled)
+		#expect(Rates.holdTarget(current: 1, defaults: defaults) == 2)
+		#expect(Rates.holdTarget(current: 3, defaults: defaults) == nil)
+		holds.first?.select()
+		#expect(Rates.holdTarget(current: 1, defaults: defaults) == nil)
+		holds[3].select()
+		#expect(Rates.holdTarget(current: 1, defaults: defaults) == 1.75)
 		#expect(lower.count == 2 && lower.first?.selected == true)
 		#expect(upper.count == 5 && upper.last?.selected == true)
 		lower.last?.select()

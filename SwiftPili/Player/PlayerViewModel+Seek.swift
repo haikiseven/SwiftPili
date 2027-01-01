@@ -129,6 +129,14 @@ extension PlayerViewModel {
 			settlement?(.failed)
 			return
 		}
+		if !isRestore, currentURL == nil, let deferred = deferredStandbyPlay {
+			deferredStandbyPlay = nil
+			if currentOwnerLease == deferred.lease {
+				deferred.start(max(0, requestedTime))
+				settlement?(.arrived)
+				return
+			}
+		}
 		surfaceStill.reset()
 		if reversePlayback != nil {
 			stopReversePlayback()

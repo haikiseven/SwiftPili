@@ -164,7 +164,8 @@ struct SecondarySettingsPageTests {
 		let page = ColorSettingsPageController(preferences: .init(
 			theme: .blue, scope: .controls, syncIcon: true, supportsIcons: true,
 			saveTheme: { events.append($0.rawValue) }, saveScope: { _ in },
-			saveSync: { events.append(String($0)) }, syncIfEnabled: { events.append($0?.alternateIconName ?? "default") }))
+			saveSync: { events.append(String($0)) }, syncIfEnabled: { events.append($0?.alternateIconName ?? "default") },
+			restoreIcon: { events.append("restore") }))
 		page.loadViewIfNeeded()
 		let previous = try #require(AccentTheme.allCases.firstIndex(of: .blue))
 		let selected = try #require(AccentTheme.allCases.firstIndex(of: .orange))
@@ -177,10 +178,13 @@ struct SecondarySettingsPageTests {
 			sync.isOn = value
 			sync.sendActions(for: .valueChanged)
 		}
-		#expect(events == [AccentTheme.orange.rawValue, "AppIconOrange", "false", "true", "AppIconOrange"])
+		#expect(events == [AccentTheme.orange.rawValue, "AppIconOrange", "false", "restore", "true", "AppIconOrange"])
+		page.tableView(page.tableView, didSelectRowAt: .init(row: 2, section: 1))
+		#expect(!page.preferences.syncIcon && page.preferences.theme == .orange)
+		#expect(events.suffix(2) == ["false", "restore"])
 		page.tearDown()
 		page.tableView(page.tableView, didSelectRowAt: .init(row: previous, section: 0))
-		#expect(events.count == 5)
+		#expect(events.count == 8)
 	}
 
 	@Test("A stale enhancement receipt locks defaults without hiding backend eligibility or device support")

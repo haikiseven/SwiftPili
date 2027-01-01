@@ -7,6 +7,34 @@ import UIKit
 
 @Suite("Route & Navigation Projection")
 struct RouteTests {
+	@MainActor @Test func bottomBarEditingPersistsAndKeepsRequiredTabs() throws {
+		let suite = "tabs.\(UUID())"
+		let defaults = try #require(UserDefaults(suiteName: suite))
+		defer { defaults.removePersistentDomain(forName: suite) }
+		let prefs = BottomTabs(defaults: defaults)
+		let editor = BottomTabsController(preferences: prefs)
+		let table = try #require(editor.tableView)
+		#expect(prefs.visible == BottomTabs.standard)
+		#expect(editor.tableView(table, editingStyleForRowAt: .init(row: 0, section: 0)) == .none)
+		#expect(editor.tableView(table, editingStyleForRowAt: .init(row: 0, section: 1)) == .none)
+		editor.tableView(table, commit: .delete, forRowAt: .init(row: 1, section: 0))
+		editor.tableView(table, commit: .insert, forRowAt: .init(row: 1, section: 1))
+		let favorites = try #require(SidebarDestination.myContent.first { $0.root == .favorites })
+		#expect(prefs.visible.contains(.row(favorites)))
+		editor.tableView(table, moveRowAt: .init(row: 3, section: 0), to: .init(row: 0, section: 0))
+		#expect(BottomTabs(defaults: defaults).visible.first == .row(favorites))
+		prefs.save([.tab(.home), .tab(.mine), .row(favorites)])
+		editor.tableView(table, commit: .delete, forRowAt: .init(row: 2, section: 0))
+		#expect(prefs.visible.count == 3)
+		#expect(prefs.compact(including: .tab(.search)).last == .tab(.search))
+		#expect(!prefs.visible.contains(.tab(.search)))
+		editor.tableView(table, didSelectRowAt: .init(row: 0, section: 2))
+		#expect(BottomTabs(defaults: defaults).visible == BottomTabs.standard)
+		defaults.set(["root-tab.home", "root-tab.mine", "root-tab.mine"], forKey: BottomTabs.key)
+		prefs.reload()
+		#expect(prefs.visible == BottomTabs.standard)
+	}
+
 	@MainActor
 	@Test(arguments: [false, true])
 	func nativeRootTabsRoundTripWithSearch(sidebar: Bool) {

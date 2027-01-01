@@ -3,7 +3,7 @@ import UIKit
 
 enum SettingsDetail: Hashable {
 	case quality(QualityPreference)
-	case gridLayout, duoCoverPlayer, colors, channels, equalizer, enhancement, danmaku, subtitles, sponsorBlock
+	case gridLayout, duoCoverPlayer, colors, bottomTabs, channels, equalizer, enhancement, danmaku, subtitles, sponsorBlock
 	case localFilter, aiFilter, commentCheck, blocked, cdn, reports, experiments, wizard, backup, about, tvCompanion
 }
 

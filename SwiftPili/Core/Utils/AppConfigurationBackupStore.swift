@@ -193,6 +193,8 @@ enum AppConfigurationBackupStore {
 		PlayerAudioBoostPersistence.rememberedLevelKey,
 		PlaybackRateOptions.minimumKey,
 		PlaybackRateOptions.maximumKey,
+		PlaybackRateOptions.holdKey,
+		BottomTabs.key,
 		PlaybackRateOptions.reverseEnabledKey,
 		"anime_skip_op_ed",
 		"background_audio_enabled",
@@ -206,6 +208,7 @@ enum AppConfigurationBackupStore {
 		PlayerPlaybackPreferences.loadingDisplayModeKey,
 		PlayerPlaybackPreferences.speedCapsulePersistenceKey,
 		"show_network_speed",
+		PlayerPlaybackPreferences.autoPlayOnOpenKey,
 		"resume_playback",
 		"preferred_codec",
 		"hardware_decode",
@@ -481,6 +484,7 @@ enum AppConfigurationBackupStore {
 			SubtitleStylePreferences.shared.reloadFromDefaults()
 			PlayerHapticsManager.shared.reloadFromDefaults()
 			HomeChannelPreferences.shared.reloadFromDefaults()
+			BottomTabs.shared.reload()
 			ArticleReaderPreferences.shared.reloadFromDefaults()
 		}
 

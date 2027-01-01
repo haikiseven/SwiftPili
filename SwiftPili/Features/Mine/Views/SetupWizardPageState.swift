@@ -135,7 +135,7 @@ final class SetupWizardPreferences: SetupWizardSettings {
 		get { AppIconSync.isEnabled }
 		set {
 			AppIconSync.isEnabled = newValue
-			if newValue { AppIconSync.syncIfEnabled(for: theme) }
+			if newValue { AppIconSync.syncIfEnabled(for: theme) } else { AppIconSync.restore() }
 		}
 	}
 

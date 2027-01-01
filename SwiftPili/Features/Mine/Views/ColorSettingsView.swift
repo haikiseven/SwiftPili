@@ -11,6 +11,7 @@ struct ColorSettingsPreferences {
 	let saveScope: (AccentScope) -> Void
 	let saveSync: (Bool) -> Void
 	let syncIfEnabled: (AccentTheme?) -> Void
+	var restoreIcon: @MainActor () -> Void = AppIconSync.restore
 
 	static var live: Self {
 		Self(theme: AccentTheme.current, scope: AccentScope.current, syncIcon: AppIconSync.isEnabled,
@@ -50,7 +51,7 @@ final class ColorSettingsPageController: UITableViewController {
 	override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
 		switch section {
 		case 0: AccentTheme.allCases.count
-		case 1: preferences.supportsIcons ? 2 : 1
+		case 1: preferences.supportsIcons ? 3 : 1
 		default: 1
 		}
 	}
@@ -77,14 +78,33 @@ final class ColorSettingsPageController: UITableViewController {
 			cell.configure(title: String(localized: "Apply Color To"), symbol: "paintpalette", tint: .secondaryLabel,
 						   value: selected.label, actions: actions)
 			return cell
-		case 1: return syncCell()
+		case 1 where path.row == 1: return syncCell()
+		case 1:
+			let cell = UITableViewCell()
+			var content = UIListContentConfiguration.cell()
+			content.text = String(localized: "Restore Default App Icon")
+			content.image = UIImage(systemName: "arrow.counterclockwise")
+			content.imageProperties.tintColor = preferences.controlColor
+			cell.contentConfiguration = content
+			cell.accessibilityTraits.insert(.button)
+			return cell
 		default: return ColorSettingsPreviewCell(preferences: preferences)
 		}
 	}
 
 	override func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
 		tableView.deselectRow(at: path, animated: false)
-		guard !retired, path.section == 0, AccentTheme.allCases.indices.contains(path.row) else { return }
+		guard !retired else { return }
+		if path.section == 1, path.row == 2, preferences.supportsIcons {
+			if preferences.syncIcon {
+				preferences.syncIcon = false
+				preferences.saveSync(false)
+				tableView.reloadRows(at: [IndexPath(row: 1, section: 1)], with: .none)
+			}
+			preferences.restoreIcon()
+			return
+		}
+		guard path.section == 0, AccentTheme.allCases.indices.contains(path.row) else { return }
 		let theme = AccentTheme.allCases[path.row]
 		preferences.theme = theme
 		preferences.saveTheme(theme)
@@ -159,7 +179,7 @@ final class ColorSettingsPageController: UITableViewController {
 			guard let self, !retired, let toggle, preferences.supportsIcons else { return }
 			preferences.syncIcon = toggle.isOn
 			preferences.saveSync(toggle.isOn)
-			if toggle.isOn { preferences.syncIfEnabled(preferences.theme) }
+			if toggle.isOn { preferences.syncIfEnabled(preferences.theme) } else { preferences.restoreIcon() }
 		}, for: .valueChanged)
 		cell.accessoryView = toggle
 		return cell

@@ -40,6 +40,7 @@ final class RootShellController: UIViewController {
 	}
 
 	private struct TabsUpdateKey: Equatable {
+		let bottomTabs: [SidebarSelection]
 		let account: UInt64
 		let authGen: UUID
 		let selection: SidebarSelection
@@ -90,6 +91,7 @@ final class RootShellController: UIViewController {
 	}
 
 	private struct Snapshot {
+		let bottomTabs: [SidebarSelection]
 		let account: UInt64
 		let authGen: UUID
 		let shellSelection: SidebarSelection
@@ -346,6 +348,7 @@ final class RootShellController: UIViewController {
 		let liveImmersive = liveFlags.immersive
 		let bangumiShowsNotice = bangumiFlags.showsNotice
 		return Snapshot(
+			bottomTabs: session.bottomTabs.visible,
 			account: account, authGen: authGen, shellSelection: shellSelection,
 			navigationRevision: navigationRevision, shellRevision: shellRevision,
 			scrollTick: scrollTick, refreshTick: refreshTick,
@@ -399,6 +402,7 @@ final class RootShellController: UIViewController {
 			isSceneActive: env.isSceneActive
 		)
 		let tabsKey = TabsUpdateKey(
+			bottomTabs: snapshot.bottomTabs,
 			account: snapshot.account, authGen: snapshot.authGen, selection: snapshot.shellSelection,
 			navigationRevision: snapshot.navigationRevision,
 			scrollTick: snapshot.scrollTick, refreshTick: snapshot.refreshTick,

@@ -124,21 +124,32 @@ struct VideoDetailStageConfiguration {
 			cornerRadius: effectiveCornerRadius,
 			actions: playerPageNavigation()
 		)
-		let configuration = surface == .live ? VideoDetailPlayerConfigurationInput(
-			owner: screenOwner, viewportTarget: viewportTarget,
-			verticalPagingGestureSink: immersivePagingSink(),
-			pageNavigationActions: playerPageNavigation(),
-			inlineViewportSize: viewportSize, inlineCornerRadius: effectiveCornerRadius,
-			isInlinePortraitImmersive: isImmersiveStage,
-			screenLease: viewModel.playerLease, placeholderCoverURL: placeholderCoverURL(),
-			showsLoadingIndicator: viewModel.error == nil && viewModel.unavailability == nil,
-			relatedVideos: viewModel.relatedVideos,
-			onSelectEndedRecommendation: handleSelectEndedRecommendation,
-			appSceneID: playbackSceneID(), playerColorScheme: playbackColorScheme(),
-			stageContrast: playbackContrast(), verticalSizeClass: playbackVerticalSizeClass(),
-			reduceMotion: playbackReduceMotion(), reduceTransparency: commentReduceTransparency(),
-			motion: motion, session: lifecycle.playbackSession
-		).makeConfiguration() : nil
+		let awaitingManualPlay = viewModel.isAwaitingManualPlay
+		let startDeferred: (@MainActor () -> Void)? = awaitingManualPlay ? { @MainActor [weak viewModel] in
+			guard let viewModel else { return }
+			viewModel.startDeferredPlayback()
+		} : nil
+		let configuration: PlayerViewportController.Configuration?
+		if surface == .live {
+			configuration = VideoDetailPlayerConfigurationInput(
+				owner: screenOwner, viewportTarget: viewportTarget,
+				verticalPagingGestureSink: immersivePagingSink(),
+				pageNavigationActions: playerPageNavigation(),
+				inlineViewportSize: viewportSize, inlineCornerRadius: effectiveCornerRadius,
+				isInlinePortraitImmersive: isImmersiveStage,
+				screenLease: viewModel.playerLease, placeholderCoverURL: placeholderCoverURL(),
+				showsLoadingIndicator: !awaitingManualPlay && viewModel.error == nil && viewModel.unavailability == nil,
+				onStartDeferredPlayback: startDeferred,
+				relatedVideos: viewModel.relatedVideos,
+				onSelectEndedRecommendation: handleSelectEndedRecommendation,
+				appSceneID: playbackSceneID(), playerColorScheme: playbackColorScheme(),
+				stageContrast: playbackContrast(), verticalSizeClass: playbackVerticalSizeClass(),
+				reduceMotion: playbackReduceMotion(), reduceTransparency: commentReduceTransparency(),
+				motion: motion, session: lifecycle.playbackSession
+			).makeConfiguration()
+		} else {
+			configuration = nil
+		}
 		return Self(slotWidth: slotWidth, slotHeight: slotHeight,
 					paging: isImmersiveStage ? lifecycle.immersiveDragOffsetBox : nil,
 					session: isImmersiveStage && immersivePagingNeighboursReachable() ? lifecycle.immersiveFeedSession : nil,
@@ -2154,6 +2165,7 @@ private struct VideoDetailPlayerConfigurationInput {
 	let screenLease: PlayerOwnerLease?
 	let placeholderCoverURL: String?
 	let showsLoadingIndicator: Bool
+	let onStartDeferredPlayback: (@MainActor () -> Void)?
 	let relatedVideos: [VideoCard]
 	let onSelectEndedRecommendation: (PlayerEndedRecommendation) -> Void
 	let appSceneID: UUID?
@@ -2190,6 +2202,7 @@ private struct VideoDetailPlayerConfigurationInput {
 			screenLease: screenLease, presentationReceipt: nil, fullscreenHostIdentity: nil,
 			placeholderCoverURL: placeholderCoverURL,
 			showsLoadingIndicator: showsLoadingIndicator,
+			onStartDeferredPlayback: onStartDeferredPlayback,
 			endedRecommendations: endedRecommendations,
 			onSelectEndedRecommendation: onSelectEndedRecommendation,
 			appSceneID: appSceneID, playerColorScheme: playerColorScheme,

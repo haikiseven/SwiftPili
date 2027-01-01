@@ -320,4 +320,117 @@ struct PlayerStageArtworkTests {
 		render(.immersive(source: nil, portrait: false))
 		#expect(view.backgroundColor == .black && view.subviews.isEmpty)
 	}
+
+	@Test func autoPlayOnOpenModeDefaultsAndEvaluatesNetworks() throws {
+		let suiteName = "AutoPlayOnOpenModeTests-\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suiteName))
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+
+		#expect(PlayerPlaybackPreferences.autoPlayOnOpenMode(from: defaults) == .always)
+		#expect(PlayerPlaybackPreferences.shouldAutoPlayOnOpen(defaults: defaults, network: .wifi))
+		#expect(PlayerPlaybackPreferences.shouldAutoPlayOnOpen(defaults: defaults, network: .cellular))
+
+		defaults.set(AutoPlayOnOpenMode.wifiOnly.rawValue, forKey: PlayerPlaybackPreferences.autoPlayOnOpenKey)
+		#expect(PlayerPlaybackPreferences.autoPlayOnOpenMode(from: defaults) == .wifiOnly)
+		#expect(PlayerPlaybackPreferences.shouldAutoPlayOnOpen(defaults: defaults, network: .wifi))
+		#expect(!PlayerPlaybackPreferences.shouldAutoPlayOnOpen(defaults: defaults, network: .cellular))
+
+		defaults.set(AutoPlayOnOpenMode.never.rawValue, forKey: PlayerPlaybackPreferences.autoPlayOnOpenKey)
+		#expect(PlayerPlaybackPreferences.autoPlayOnOpenMode(from: defaults) == .never)
+		#expect(!PlayerPlaybackPreferences.shouldAutoPlayOnOpen(defaults: defaults, network: .wifi))
+		#expect(!PlayerPlaybackPreferences.shouldAutoPlayOnOpen(defaults: defaults, network: .cellular))
+	}
+
+	@Test func deferredStandbyTriggersOnPlayAndSeekAndClearsOnOwnerChange() throws {
+		let player = PlayerViewModel.shared
+		let lease = player.claimOwnerLease(owner: "test-deferred-standby-\(UUID().uuidString)")
+		defer { player.endOwnerPlayback(lease: lease) }
+
+		var receivedSeek: [TimeInterval?] = []
+		player.prepareDeferredStandby(
+			aid: 101,
+			cid: 202,
+			bvid: "BV1deferred",
+			durationSeconds: 180,
+			coverURL: "https://example.com/cover.jpg",
+			ownerLease: lease,
+			onStart: { seekTime in receivedSeek.append(seekTime) }
+		)
+		#expect(player.playbackIntent == .pausedByUser)
+		#expect(!player.isBuffering)
+		#expect(player.currentURL == nil)
+		#expect(player.showControls)
+		#expect(player.duration == 180)
+
+		player.play()
+		#expect(receivedSeek == [nil])
+
+		player.prepareDeferredStandby(
+			aid: 101,
+			cid: 202,
+			bvid: "BV1deferred",
+			durationSeconds: 180,
+			coverURL: "https://example.com/cover.jpg",
+			ownerLease: lease,
+			onStart: { seekTime in receivedSeek.append(seekTime) }
+		)
+		var settled: PlayerViewModel.SeekSettlement?
+		player.seek(to: 42) { settled = $0 }
+		#expect(settled == .arrived)
+		#expect(receivedSeek == [nil, 42])
+
+		player.prepareDeferredStandby(
+			aid: 101,
+			cid: 202,
+			bvid: "BV1deferred",
+			durationSeconds: 180,
+			coverURL: "https://example.com/cover.jpg",
+			ownerLease: lease,
+			onStart: { seekTime in receivedSeek.append(seekTime) }
+		)
+		let otherLease = player.claimOwnerLease(owner: "test-other-owner-\(UUID().uuidString)")
+		defer { player.endOwnerPlayback(lease: otherLease) }
+		player.play()
+		#expect(receivedSeek == [nil, 42])
+	}
+
+	@Test func mediaStageStandbyOverlayMountsAndFiresTapAction() throws {
+		let player = PlayerViewModel.shared
+		let view = PlayerMediaStageView(frame: CGRect(origin: .zero, size: landscape))
+		defer { view.detach() }
+
+		var tapped = 0
+		func makeInput(standby: Bool) -> PlayerMediaStageView.Input {
+			PlayerMediaStageView.Input(
+				player: player,
+				backdrop: .init(
+					lease: nil, immersive: false, portrait: false, inline: true, unified: false,
+					fallbackCoverURL: nil, reduceTransparency: false, increasedContrast: false,
+					reduceMotion: true, animateGround: false
+				),
+				generation: 0,
+				renderLease: nil,
+				cornerRadius: 0,
+				casting: false,
+				active: false,
+				danmakuInset: nil,
+				frame: .firstFrame,
+				cover: PlayerStageCover(url: nil, viewport: landscape, portraitImmersive: false),
+				coverProgress: false,
+				buffering: false,
+				suppressSpinner: false,
+				status: standby ? .standby(reduceTransparency: false) { tapped += 1 } : nil
+			)
+		}
+
+		view.bind(makeInput(standby: true), scale: 2, showNetworkSpeed: false)
+		view.layoutIfNeeded()
+		let overlay = try #require(view.subviews.compactMap { $0 as? UIControl }.first)
+		#expect(overlay.frame == view.bounds)
+		overlay.sendActions(for: .touchUpInside)
+		#expect(tapped == 1)
+
+		view.bind(makeInput(standby: false), scale: 2, showNetworkSpeed: false)
+		#expect(view.subviews.compactMap { $0 as? UIControl }.isEmpty)
+	}
 }

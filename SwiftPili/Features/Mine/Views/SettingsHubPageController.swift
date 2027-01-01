@@ -11,8 +11,9 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 	private var summary = SettingsHubSummary()
 	private var summaries: [SettingsHubPageState.Row: String] = [:]
 	private var cacheTask: Task<Void, Never>?
-	private var entering = false
+	private var defersSummaries = false
 	private var summariesPending = false
+	private var refreshQueued = false
 	private var observing = false
 	private var retired = false
 	private let pages = NSHashTable<SettingsStackPage>.weakObjects()
@@ -42,7 +43,6 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 		tableView.backgroundColor = .systemGroupedBackground
 		tableView.keyboardDismissMode = .onDrag
 		tableView.register(UITableViewCell.self, forCellReuseIdentifier: "setting")
-		SettingsHubMenuCell.register(in: tableView)
 		searchBar.delegate = self
 		searchHeader.frame.size.height = searchHeader.preferredHeight
 		tableView.tableHeaderView = searchHeader
@@ -62,7 +62,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		guard !retired else { return }
-		entering = animated && transitionCoordinator != nil
+		defersSummaries = animated && transitionCoordinator != nil
 		if didRunInitialSummaries {
 			didRunInitialSummaries = false
 		} else {
@@ -73,14 +73,14 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		guard !retired else { return }
-		entering = false
+		defersSummaries = false
 		if summariesPending { refreshSummaries() }
 		refreshCache()
 	}
 
-	override func viewDidDisappear(_ animated: Bool) {
-		super.viewDidDisappear(animated)
-		entering = false
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		defersSummaries = true
 		cacheTask?.cancel()
 	}
 
@@ -98,15 +98,25 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 
 	@objc nonisolated private func defaultsChanged() {
 		Task { @MainActor [weak self] in
-			guard let self, viewIfLoaded?.window != nil else { return }
-			refreshSummaries()
+			self?.scheduleSummaries()
+		}
+	}
+
+	private func scheduleSummaries() {
+		guard !retired, !refreshQueued, viewIfLoaded?.window != nil else { return }
+		guard !defersSummaries else { summariesPending = true; return }
+		refreshQueued = true
+		scheduleMainRunloopTurn { [weak self] in
+			guard let self else { return }
+			refreshQueued = false
+			if viewIfLoaded?.window != nil { refreshSummaries() }
 		}
 	}
 
 	private func refreshSummaries() {
 		guard !retired else { return }
-		summariesPending = entering
-		guard !entering else { return }
+		summariesPending = defersSummaries
+		guard !defersSummaries else { return }
 		let previous = summaries
 		// Only re-arm observation after its one-shot callback, not on every defaults change.
 		if observing {
@@ -119,7 +129,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 				Task { @MainActor in
 					guard let self else { return }
 					self.observing = false
-					if self.viewIfLoaded?.window != nil { self.refreshSummaries() }
+					self.scheduleSummaries()
 				}
 			}
 		}
@@ -204,10 +214,15 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 	override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
 		let row = state.sections[indexPath.section].rows[indexPath.row]
 		let cell = tableView.dequeueReusableCell(withIdentifier: "setting", for: indexPath)
-		var content = UIListContentConfiguration.subtitleCell()
-		content.secondaryTextProperties.font = .preferredFont(forTextStyle: .caption1)
-		content.secondaryTextProperties.color = .secondaryLabel
-		content.secondaryTextProperties.numberOfLines = 1
+		var content: UIListContentConfiguration
+		if case .overlay = row {
+			content = .valueCell()
+		} else {
+			content = .subtitleCell()
+			content.secondaryTextProperties.font = .preferredFont(forTextStyle: .caption1)
+			content.secondaryTextProperties.color = .secondaryLabel
+			content.secondaryTextProperties.numberOfLines = 1
+		}
 		cell.accessoryType = .disclosureIndicator
 		cell.isUserInteractionEnabled = true
 		cell.accessibilityTraits = .button
@@ -219,7 +234,6 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 			content.image = UIImage(systemName: category.symbol)
 			content.imageProperties.tintColor = category.iconTint
 		case .overlay(let shortcut):
-			content = .valueCell()
 			content.text = shortcut.localizedTitle
 			content.secondaryText = summaries[row]
 			content.image = UIImage(systemName: shortcut.symbol)
@@ -292,6 +306,7 @@ extension FeedGridSettingsController: SettingsLeafController {}
 extension DuoCoverPlayerSettingsController: SettingsLeafController {}
 extension SettingsCategoryController: SettingsLeafController {}
 extension ColorSettingsPageController: SettingsLeafController {}
+extension BottomTabsController: SettingsLeafController {}
 extension SponsorBlockSettingsPageController: SettingsLeafController {}
 extension CommentCheckPageController: SettingsLeafController {}
 extension ExperimentalSettingsPageController: SettingsLeafController {}
@@ -468,6 +483,8 @@ private extension SettingsHubPageController {
 		case .quality(let preference):
 			pushCategory(.picker(preference), on: nav)
 			return
+		case .bottomTabs:
+			page = SettingsStackPage(BottomTabsController(), title: String(localized: "Customize Bottom Tabs"))
 		case .colors:
 			page = SettingsStackPage(ColorSettingsPageController(), title: String(localized: "Color"))
 		case .equalizer:

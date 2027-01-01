@@ -317,7 +317,8 @@ extension PlayerViewModel {
 		guard reversePlayback == nil, supportsHoldFastForward, isPlaying, !isHoldFastForwarding,
 			  !isSeekInFlight, pendingSeekTarget == nil else { return }
 		let saved = playbackRate
-		setRate(2.0)
+		guard let target = PlaybackRateOptions.holdTarget(current: saved) else { return }
+		setRate(target)
 		session.rateHold = .init(previousRate: saved, mount: mount)
 	}
 

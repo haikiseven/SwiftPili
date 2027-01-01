@@ -1310,6 +1310,55 @@ struct AppSceneSessionTests {
 		#expect(refreshed == [true, true, false])
 	}
 
+	@Test func editedPhoneTabsRetainNavigationAndCanOpenLibraryRows() throws {
+		guard !DeviceCapability.supportsSidebarNavigation else { return }
+		let suite = "tabs.\(UUID())"
+		let defaults = try #require(UserDefaults(suiteName: suite))
+		defer { defaults.removePersistentDomain(forName: suite) }
+		let prefs = BottomTabs(defaults: defaults)
+		let scene = AppSceneSession(coordinator: AppCoordinator(playbackHookProvider: { nil }), intents: intents,
+									login: login, bottomTabs: prefs, inspect: { _ in }, refresh: { _ in }, loadBlocklist: {}, clearHome: {})
+		scene.attach(account: 1)
+		let tabs = ShellTabController()
+		let stacks = ShellTabSessions()
+		defer { tabs.detach(); scene.detach() }
+		var env = AppServiceEnvironment()
+		let store = try AppStorageContainer.makeInMemoryModelContainer()
+		env.modelContext = store.mainContext
+		func update() {
+			tabs.update(session: scene, account: 1, showsSidebar: false, sessions: stacks,
+						environment: env, motion: .current, bottom: 0)
+		}
+		scene.coordinator.select(.tab(.mine))
+		update()
+		let mine = try #require(tabs.selectedViewController as? UINavigationController)
+		let nested = UIViewController()
+		mine.pushViewController(nested, animated: false)
+		let row = try #require(SidebarDestination.myContent.first { $0.root == .favorites })
+		prefs.save([.tab(.search), .row(row), .tab(.mine), .tab(.home)])
+		update()
+		#expect(tabs.tabs.compactMap(NativeTabCatalog.selection) == prefs.visible)
+		#expect(tabs.selectedViewController === mine && mine.topViewController === nested)
+		let favorite = try #require(NativeTabCatalog.tab(for: .row(row), in: tabs.tabs))
+		#expect(tabs.tabBarController(tabs, shouldSelectTab: favorite))
+		let previous = tabs.selectedTab
+		tabs.selectedTab = favorite
+		tabs.tabBarController(tabs, didSelectTab: favorite, previousTab: previous)
+		update()
+		#expect(scene.coordinator.shellSelection == .row(row))
+		#expect((tabs.selectedViewController as? UINavigationController)?.topViewController is LibraryPageHostController)
+		scene.coordinator.select(.tab(.mine))
+		prefs.save([.tab(.home), .tab(.mine), .row(row)])
+		update()
+		#expect(tabs.selectedViewController === mine && mine.topViewController === nested)
+		scene.coordinator.select(.tab(.search))
+		update()
+		#expect(tabs.selectedTab is UISearchTab)
+		scene.coordinator.select(.tab(.mine))
+		update()
+		#expect(tabs.tabs.count == 3 && tabs.selectedViewController === mine)
+	}
+
 	@Test func shellSelectionRejectsRetiredWindowsAndAccounts() {
 		let scene = session()
 		let old = AppSceneWindowView(session: scene)
@@ -1869,6 +1918,38 @@ struct AppSceneSessionTests {
 		// Without an active custom full-screen pan gesture, UIKit's native pop animator must run.
 		let animator = ShellPopAnimator.make(in: nav, operation: .pop, from: detail, to: root)
 		#expect(animator == nil)
+	}
+
+	@Test func nativeShellPopGestureAttachesOnUnloadedNavigationController() throws {
+		let store = try ModelContainer(for: SearchHistoryItem.self,
+									   configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+		var environment = AppServiceEnvironment()
+		environment.modelContext = store.mainContext
+		environment.horizontalSizeClass = .compact
+		let scene = session()
+		let driver = SidebarStackDriver()
+		let nav = UINavigationController()
+		let selection = SidebarSelection.tab(.search)
+		let history = MineHistorySession()
+		let downloads = DownloadsRouteState()
+		scene.attach(account: 1)
+		defer { driver.detach(); scene.detach() }
+		scene.coordinator.select(selection)
+
+		#expect(!nav.isViewLoaded)
+		let request = scene.shellPathRequest(for: selection, account: 1)
+		driver.bind(nav, session: scene, tab: .search, history: history, request: request,
+					path: request.origin, environment: environment, motion: .current,
+					bottom: 0, downloads: downloads)
+
+		#expect(nav.isViewLoaded)
+		let pop = try #require(nav.interactivePopGestureRecognizer)
+		#expect(pop.isEnabled)
+		#expect(pop.delegate != nil)
+		let hasFullScreenPan = (nav.view.gestureRecognizers ?? []).contains { recognizer in
+			type(of: recognizer) == UIPanGestureRecognizer.self && recognizer.delegate != nil
+		}
+		#expect(hasFullScreenPan)
 	}
 
 	@Test func compactTabBarUsesSetTabBarHiddenInsteadOfHidesBottomBarWhenPushed() throws {

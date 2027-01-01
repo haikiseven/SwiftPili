@@ -243,6 +243,7 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 		if navigation !== nav {
 			navigation = nav
 			nav.delegate = self
+			nav.loadViewIfNeeded()
 			NativeShellPopGesture.attach(to: nav)
 		}
 		if reconciler.deferIfNeeded(in: nav, hasMountedControllers: !nav.viewControllers.isEmpty, action: {
@@ -349,7 +350,7 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 						page.controller.navigationItem.largeTitleDisplayMode = .never
 						if root.tab == .mine {
 							self.mineColumn = WideMineColumn(page: page.controller)
-							self.mineColumn?.loadViewIfNeeded()
+							if root.selected { self.mineColumn?.loadViewIfNeeded() }
 						} else {
 							page.controller.title = NSLocalizedString(root.tab.titleKey, comment: "")
 						}
@@ -554,6 +555,7 @@ final class ShellTabSessions {
 				if #unavailable(iOS 26.0) {
 					LegacyBarAppearance.applyNavigationBar(navigationBar)
 				}
+				NativeShellPopGesture.reassertIfAttached(to: self)
 			}
 
 			override var childForStatusBarHidden: UIViewController? {
@@ -638,7 +640,9 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 	private var lastSelected: SidebarSelection?
 	private var lastSceneActive: Bool?
 	private var boundOrigins: [SidebarSelection: [Route]] = [:]
-	private var pendingSidebarTabs: [UITab]?
+	private var catalog: [UITab] = []
+	private var compactOrder: [SidebarSelection] = []
+	private var expandedOnce = false
 	private var synchronizing = false
 	private var select: ((SidebarSelection) -> Void)?
 	private var bindStack: ((SidebarSelection, ShellTabSessions.Stack) -> Void)?
@@ -702,7 +706,7 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		let supportsSidebar = DeviceCapability.supportsSidebarNavigation || showsSidebar
 		bindStack = { [weak self, weak session, weak profile] selection, stack in
 			guard let self, let session else { return }
-			if case .row = selection, !showsSidebar { return }
+			if case .row = selection, !showsSidebar, !self.compactOrder.contains(selection) { return }
 			let request = session.shellPathRequest(for: selection, account: account)
 			self.boundOrigins[selection] = request.origin
 			let path = supportsSidebar ? NavigationProjection.contentStack(from: request.origin) : request.origin
@@ -723,34 +727,47 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		}
 		let previousMode = sidebarMode
 		sidebarMode = showsSidebar
+		let nextOrder = showsSidebar ? session.bottomTabs.visible : session.bottomTabs.compact(including: session.coordinator.shellSelection)
+		let orderChanged = nextOrder != compactOrder
+		compactOrder = nextOrder
 		if previousMode == nil {
 			mode = supportsSidebar ? .tabSidebar : .tabBar
-			let items = NativeTabCatalog.make(sidebar: supportsSidebar) { [weak self] selection in
+			let make: (SidebarSelection) -> UIViewController = { [weak self, weak session] selection in
 				guard let self, let sessions = self.sessions else { return UIViewController() }
 				let stack = sessions.stack(selection)
-				stack.controller.view.backgroundColor = .systemBackground
-				self.bindStack?(selection, stack)
+				if selection == session?.coordinator.shellSelection || self.boundOrigins[selection] != nil {
+					self.bindStack?(selection, stack)
+				}
 				return stack.controller
 			}
-			let compact = items.filter { tab in
-				if case .tab = NativeTabCatalog.selection(for: tab) { return true }
-				return false
-			}
-			if supportsSidebar { compactTabIdentifiers = compact.map(\.identifier) }
-			// UIKit can mount the first four unfiltered controllers on compact launch.
-			// Add sidebar rows on the first expansion, keeping the original root tabs.
-			if supportsSidebar && !showsSidebar { pendingSidebarTabs = items }
-			setTabs(pendingSidebarTabs == nil ? items : compact, animated: false)
-			if #unavailable(iOS 26.0) {
-				LegacyBarAppearance.applyTabBar(tabBar)
+			catalog = NativeTabCatalog.make(sidebar: supportsSidebar, controller: make)
+			if !supportsSidebar {
+				catalog += SidebarDestination.myContent.map { row in
+					UITab(title: NSLocalizedString(row.titleKey, comment: ""), image: UIImage(systemName: row.systemImage),
+						  identifier: row.id) { _ in make(.row(row)) }
+				}
 			}
 		} else if previousMode != showsSidebar {
 			if !showsSidebar { profile.detach() }
 			sessions.moveLibraryPages(toSidebar: showsSidebar, coordinator: session.coordinator)
-			if showsSidebar, let items = pendingSidebarTabs {
-				pendingSidebarTabs = nil
-				setTabs(items, animated: false)
+		}
+		if orderChanged || previousMode != showsSidebar {
+			let compact = nextOrder.compactMap { NativeTabCatalog.tab(for: $0, in: catalog) }
+			if !supportsSidebar, let search = compact.first(where: { $0 is UISearchTab }) {
+				search.preferredPlacement = compact.last === search ? .automatic : .movable
 			}
+			if supportsSidebar {
+				for tab in catalog {
+					guard case .row(let row) = NativeTabCatalog.selection(for: tab) else { continue }
+					let title = showsSidebar ? "" : NSLocalizedString(row.titleKey, comment: "")
+					if tab.title != title { tab.title = title }
+				}
+				compactTabIdentifiers = compact.map(\.identifier)
+			}
+			expandedOnce = expandedOnce || showsSidebar
+			let next = supportsSidebar && expandedOnce ? catalog : compact
+			if !tabs.elementsEqual(next, by: { $0 === $1 }) { setTabs(next, animated: false) }
+			if #unavailable(iOS 26.0) { LegacyBarAppearance.applyTabBar(tabBar) }
 		}
 		if showsSidebar {
 			profile.update(on: self, perform: { [weak self, weak session] action in
@@ -778,8 +795,12 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 				}
 			}
 		}
-		if let target = NativeTabCatalog.tab(for: session.coordinator.shellSelection, in: tabs),
+		let targetSelection = session.coordinator.shellSelection
+		if let target = NativeTabCatalog.tab(for: targetSelection, in: tabs),
 		   target !== selectedTab {
+			if let stack = sessions.stacks[targetSelection], boundOrigins[targetSelection] == nil {
+				bindStack?(targetSelection, stack)
+			}
 			selectedTab = target
 		}
 		if !focusBinder.isObserving {
@@ -791,6 +812,9 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		}
 		let selection = session.coordinator.shellSelection
 		if let target = NativeTabCatalog.tab(for: selection, in: tabs), target !== selectedTab {
+			if let stack = sessions.stacks[selection], boundOrigins[selection] == nil {
+				bindStack?(selection, stack)
+			}
 			selectedTab = target
 		}
 		let modeChanged = previousMode != nil && previousMode != showsSidebar
@@ -799,8 +823,17 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		let previousSelection = lastSelected
 		lastSelected = selection
 		for (key, stack) in sessions.stacks {
-			if key == selection || key == previousSelection || modeChanged || sceneActivityChanged
-				|| boundOrigins[key] != session.shellPathRequest(for: key, account: account).origin {
+			let bound = boundOrigins[key]
+			let origin = session.shellPathRequest(for: key, account: account).origin
+			let needsBind: Bool
+			if key == selection || key == previousSelection {
+				needsBind = true
+			} else if let bound {
+				needsBind = modeChanged || sceneActivityChanged || bound != origin
+			} else {
+				needsBind = !origin.isEmpty
+			}
+			if needsBind {
 				bindStack?(key, stack)
 			}
 		}
@@ -828,15 +861,30 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		}
 		guard let selected = selectedTab, selected.isHidden,
 			  let fallback = NativeTabCatalog.tab(for: .tab(.mine), in: tabs) else { return }
+		if let sessions, boundOrigins[.tab(.mine)] == nil {
+			bindStack?(.tab(.mine), sessions.stack(.tab(.mine)))
+		}
 		selectedTab = fallback
 		syncSelectedStackTabBar(animated: false)
 		select?(.tab(.mine))
 		if !synchronizing { onSelectionCommitted?() }
 	}
 
+	func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
+		guard !synchronizing, tabBarController === self,
+			  let key = NativeTabCatalog.selection(for: tab),
+			  let sessions, boundOrigins[key] == nil else { return true }
+		let stack = sessions.stack(key)
+		bindStack?(key, stack)
+		return true
+	}
+
 	func tabBarController(_ tabBarController: UITabBarController, didSelectTab tab: UITab, previousTab: UITab?) {
 		guard !synchronizing, tabBarController === self, let key = NativeTabCatalog.selection(for: tab),
 			  NativeTabCatalog.tab(for: key, in: tabs) === tab else { return }
+		if let sessions, boundOrigins[key] == nil {
+			bindStack?(key, sessions.stack(key))
+		}
 		if tab === previousTab,
 		   let stack = sessions?.stacks[key],
 		   stack.driver.consumeRecentUnmanagedPop() {
@@ -851,7 +899,9 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 	func detach() {
 		delegate = nil
 		sidebar.delegate = nil
-		pendingSidebarTabs = nil
+		catalog.removeAll()
+		compactOrder.removeAll()
+		expandedOnce = false
 		lastSelected = nil
 		lastSceneActive = nil
 		boundOrigins.removeAll()

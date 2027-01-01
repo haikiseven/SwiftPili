@@ -2752,6 +2752,16 @@
 
 /* Multi-Connection Concurrency */
 "Throttled" = "限流冷却";
+"Auto-Play on Open" = "打开视频自动播放";
+
+/* Navigation and playback */
+"Customize Bottom Tabs" = "自定义底部导航栏";
+"Visible Tabs" = "已显示的标签页";
+"Available Tabs" = "可添加的标签页";
+"Show 3 to 5 tabs. Home and Mine are required." = "可显示 3 到 5 个标签页，首页和我的需保留。";
+"Long-Press Speed" = "长按倍速";
+"Restore Default App Icon" = "恢复默认应用图标";
+"Could not change the app icon. Please try again." = "无法更改应用图标，请重试。";
 
 /* AI Comment Filter Rules */
 "AI Persona & Prompt Leaks" = "AI 人设与自曝词";

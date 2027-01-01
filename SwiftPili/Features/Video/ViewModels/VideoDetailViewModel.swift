@@ -114,6 +114,11 @@ final class VideoDetailViewModel {
 			self.videoInfo = snapshot.info
 			self.loadedID = snapshot.id
 			self.metadataAccountSession = snapshot.accountSession
+			self.commentMetadataSource = CommentSource(
+				videoID: snapshot.id,
+				aid: snapshot.info.aid,
+				generation: commentSourceGeneration
+			)
 			let resolvedCid = snapshot.cid.flatMap { cid in
 				if let pages = snapshot.info.pages, !pages.isEmpty {
 					return pages.contains(where: { $0.cid == cid }) ? cid : snapshot.info.cid
@@ -380,6 +385,26 @@ final class VideoDetailViewModel {
 		return info.cid
 	}
 
+	struct DeferredFreshPlayback {
+		let id: VideoID
+		let info: VideoInfo
+		let initialCid: Int
+		let initialPage: VideoInfo.VideoPage?
+		let preferredCid: Int?
+		let owner: String
+		let lease: PlayerOwnerLease
+		let request: UInt64
+		let partBaseline: UInt64
+	}
+
+	enum DeferredPlayback {
+		case fresh(DeferredFreshPlayback)
+		case retained(data: CompletedScreenDataReceipt, owner: String, lease: PlayerOwnerLease)
+	}
+
+	var deferredPlayback: DeferredPlayback?
+	var isAwaitingManualPlay: Bool { deferredPlayback != nil }
+
 	@discardableResult
 	func load(
 		id: VideoID,
@@ -387,7 +412,8 @@ final class VideoDetailViewModel {
 		offlineStart: OfflinePlaybackHandoff.Trip? = nil,
 		owner requestedOwner: String? = nil,
 		lease retainedLease: PlayerOwnerLease? = nil,
-		initialAspectRatioHint: CGFloat? = nil
+		initialAspectRatioHint: CGFloat? = nil,
+		autoPlay: Bool = PlayerPlaybackPreferences.shouldAutoPlayOnOpen()
 	) async -> Bool {
 		if loadedID != id || initialAspectRatioHint != nil {
 			self.initialAspectRatioHint = initialAspectRatioHint
@@ -495,8 +521,11 @@ final class VideoDetailViewModel {
 			return true
 		}
 		if decision == .dataRetained, let retainedData {
-			return await resumeRetainedPlayback(data: retainedData, owner: owner, lease: retainedLease)
+			return await resumeRetainedPlayback(
+				data: retainedData, owner: owner, lease: retainedLease, autoPlay: autoPlay
+			)
 		}
+		deferredPlayback = nil
 		let cachedData = initialScreenDataCandidate(for: id)
 		clearInMemoryRetainedScreenData()
 		let request = loadAdmission.begin()
@@ -573,6 +602,7 @@ final class VideoDetailViewModel {
 				if loadAdmission.admits(request) {
 					isLoading = false
 				}
+				_ = ensureCommentSource(for: id)
 				return false
 			}
 			lease = retainedLease
@@ -701,9 +731,13 @@ final class VideoDetailViewModel {
 				&& player.error == nil
 				&& player.unavailability == nil
 				&& !player.terminalOpenFailure
+			let shouldDeferPlayback = offlineStart == nil
+				&& !isLiveMiniPlayerReturn
+				&& !isAlreadyPlayingTargetVOD
+				&& !autoPlay
 			let speculativePlayURL: PlayerViewModel.SpeculativePlayURL?
 			let resumeMetadata: ServerResumeMetadata
-			if offlineStart != nil {
+			if offlineStart != nil || shouldDeferPlayback {
 				speculativePlayURL = nil
 				resumeMetadata = .noHistory
 			} else if isLiveMiniPlayerReturn || isAlreadyPlayingTargetVOD {
@@ -751,7 +785,39 @@ final class VideoDetailViewModel {
 			var effectiveCid = initialCid
 			var effectivePage = initialPage
 			if initialPartStillSelected() {
-				if isAlreadyPlayingTargetVOD {
+				if shouldDeferPlayback {
+					let pending = DeferredFreshPlayback(
+						id: id,
+						info: info,
+						initialCid: initialCid,
+						initialPage: initialPage,
+						preferredCid: preferredCid,
+						owner: lease.owner,
+						lease: lease,
+						request: request,
+						partBaseline: initialPartBaseline
+					)
+					deferredPlayback = .fresh(pending)
+					let resolvedAspectRatioHint = initialPage?.dimension?.effectiveAspectRatio
+						?? info.dimension?.effectiveAspectRatio
+						?? self.initialAspectRatioHint
+					player.prepareDeferredStandby(
+						aid: info.aid,
+						cid: initialCid,
+						bvid: info.bvid,
+						source: .ugc,
+						durationSeconds: partDuration,
+						portraitHint: initialPage?.dimension?.isPortrait ?? info.dimension?.isPortrait,
+						aspectRatioHint: resolvedAspectRatioHint,
+						coverURL: info.pic,
+						ownerLease: lease,
+						onStart: { [weak self] seekTime in
+							self?.startDeferredPlayback(at: seekTime)
+						}
+					)
+					installNextPartHandler()
+					StartupTrace.abort("deferred-manual-play", token: traceToken)
+				} else if isAlreadyPlayingTargetVOD {
 					player.restoreAmbientForReusedVOD(ownerLease: lease)
 					let resolvedAspectRatioHint = initialPage?.dimension?.effectiveAspectRatio
 						?? info.dimension?.effectiveAspectRatio
@@ -916,7 +982,7 @@ final class VideoDetailViewModel {
 				&& self.partAdmission.admits(initialPartBaseline)
 				&& self.currentCid == settledEffectiveCid
 				&& self.partSwitchInFlight == nil
-			if effectivePartStillSelected {
+			if effectivePartStillSelected, !shouldDeferPlayback {
 				let artist: String = if let pages = info.pages, pages.count > 1,
 										let page = effectivePage, !page.part.isEmpty {
 					"P\(page.page) \(page.part)"
@@ -1152,12 +1218,208 @@ final class VideoDetailViewModel {
 		}
 	}
 
+	func startDeferredPlayback(at explicitPosition: TimeInterval? = nil) {
+		guard let pending = deferredPlayback else { return }
+		deferredPlayback = nil
+		let player = PlayerViewModel.shared
+		switch pending {
+		case .fresh(let fresh):
+			guard ownsCurrentLoad(fresh.request, lease: fresh.lease),
+				  partAdmission.admits(fresh.partBaseline),
+				  currentCid == fresh.initialCid,
+				  partSwitchInFlight == nil else { return }
+			player.deferredStandbyPlay = nil
+			player.playbackIntent = .playing
+			player.isBuffering = true
+			Task { @MainActor [weak self] in
+				await self?.performDeferredFreshPlayback(fresh, explicitPosition: explicitPosition)
+			}
+		case .retained(let data, let owner, let lease):
+			guard player.isCurrentOwner(lease), matchesRetainedScreenData(data) else { return }
+			player.deferredStandbyPlay = nil
+			player.playbackIntent = .playing
+			player.isBuffering = true
+			Task { @MainActor [weak self] in
+				_ = await self?.resumeRetainedPlayback(
+					data: data,
+					owner: owner,
+					lease: lease,
+					autoPlay: true,
+					explicitPosition: explicitPosition
+				)
+			}
+		}
+	}
+
+	private func performDeferredFreshPlayback(
+		_ fresh: DeferredFreshPlayback,
+		explicitPosition: TimeInterval?
+	) async {
+		let info = fresh.info
+		let initialCid = fresh.initialCid
+		let initialPage = fresh.initialPage
+		let lease = fresh.lease
+		let request = fresh.request
+		let initialPartBaseline = fresh.partBaseline
+		let partDuration = initialPage?.duration ?? info.duration
+		let stillValid: () -> Bool = {
+			self.ownsCurrentLoad(request, lease: lease)
+				&& self.partAdmission.admits(initialPartBaseline)
+				&& self.currentCid == initialCid
+				&& self.partSwitchInFlight == nil
+		}
+		guard stillValid() else { return }
+		let traceToken = StartupTrace.begin("vod-detail-deferred-play")
+		startupTraceToken = traceToken
+
+		var effectiveCid = initialCid
+		var effectivePage = initialPage
+		var effectiveResumeAt = explicitPosition
+		var resumedPartNumber: Int?
+		if explicitPosition == nil {
+			let resumeMetadata = await PlayerViewModel.serverResumeMetadata(
+				aid: info.aid,
+				cid: initialCid,
+				duration: TimeInterval(partDuration),
+				ownerLease: lease
+			)
+			guard stillValid() else {
+				StartupTrace.abort("deferred-play-withdrawn", token: traceToken)
+				return
+			}
+			guard case .load(let rawResumeAt) = resumeMetadata.lookup.loadDecision() else {
+				StartupTrace.abort("resume-lookup-cancelled", token: traceToken)
+				return
+			}
+			let crossPart = Self.resolveCrossPartResume(
+				info: info,
+				initialCid: initialCid,
+				preferredCid: fresh.preferredCid,
+				hasPendingReturn: false,
+				lastPlayCid: resumeMetadata.lastPlayCid,
+				lastPlayTimeMs: resumeMetadata.lastPlayTimeMs
+			)
+			let interactiveHistory = crossPart == nil
+				? Self.resolveInteractiveHistoryResume(
+					info: info,
+					initialCid: initialCid,
+					preferredCid: fresh.preferredCid,
+					hasPendingReturn: false,
+					resumeMetadata: resumeMetadata
+				)
+				: nil
+			if let crossPart {
+				effectiveCid = crossPart.targetPage.cid
+				effectivePage = crossPart.targetPage
+				self.currentCid = effectiveCid
+				self.onlineCount = nil
+				PlayerViewModel.shared.clearPlayerInfoHandoff(matching: lease)
+				let switchedCid = effectiveCid
+				let crossPartTagRequest = prepareTags(aid: info.aid, cid: switchedCid) { [weak self] in
+					guard let self else { return false }
+					return self.ownsCurrentLoad(request, lease: lease)
+						&& self.partAdmission.admits(initialPartBaseline)
+						&& self.currentCid == switchedCid
+				}
+				loadInitialTags(crossPartTagRequest, cached: nil)
+				cacheIncrementalScreenData()
+				effectiveResumeAt = crossPart.resumeAt
+				resumedPartNumber = crossPart.resumedPartNumber
+			} else if let interactiveHistory {
+				effectiveCid = interactiveHistory.targetCid
+				effectivePage = info.pages?.first(where: { $0.cid == effectiveCid })
+				self.currentCid = effectiveCid
+				self.onlineCount = nil
+				PlayerViewModel.shared.clearPlayerInfoHandoff(matching: lease)
+				let switchedCid = effectiveCid
+				let branchTagRequest = prepareTags(aid: info.aid, cid: switchedCid) { [weak self] in
+					guard let self else { return false }
+					return self.ownsCurrentLoad(request, lease: lease)
+						&& self.partAdmission.admits(initialPartBaseline)
+						&& self.currentCid == switchedCid
+				}
+				loadInitialTags(branchTagRequest, cached: nil)
+				cacheIncrementalScreenData()
+				effectiveResumeAt = interactiveHistory.resumeAt
+				if let graphVersion = resumeMetadata.interactiveGraphVersion, graphVersion > 0 {
+					InteractiveVideoController.shared.bootstrap(
+						aid: info.aid,
+						bvid: info.bvid,
+						cid: switchedCid,
+						graphVersion: graphVersion,
+						historyNode: PlayerV2Info.InteractionInfo.HistoryNode(
+							nodeId: interactiveHistory.edgeId > 0 ? interactiveHistory.edgeId : nil,
+							title: interactiveHistory.title,
+							cid: interactiveHistory.targetCid
+						),
+						ownerLease: lease
+					)
+				}
+			} else {
+				if let lastPlayCid = resumeMetadata.lastPlayCid,
+				   lastPlayCid > 0,
+				   lastPlayCid != initialCid {
+					effectiveResumeAt = nil
+				} else {
+					effectiveResumeAt = rawResumeAt
+				}
+				if let pages = info.pages, pages.count > 1,
+				   let page = initialPage,
+				   fresh.preferredCid != nil,
+				   page.page > 1,
+				   let effectiveResumeAt, effectiveResumeAt > 2 {
+					resumedPartNumber = page.page
+				}
+			}
+		}
+		let targetCid = effectiveCid
+		let resolvedAspectRatioHint = effectivePage?.dimension?.effectiveAspectRatio
+			?? info.dimension?.effectiveAspectRatio
+			?? self.initialAspectRatioHint
+		installInteractiveBranchHandler()
+		StartupTrace.mark("resume-point-ready", token: traceToken)
+		await PlayerViewModel.shared.loadVOD(
+			aid: info.aid, cid: targetCid, bvid: info.bvid,
+			resumeAt: effectiveResumeAt,
+			resumedPartNumber: resumedPartNumber,
+			portraitHint: effectivePage?.dimension?.isPortrait ?? info.dimension?.isPortrait,
+			aspectRatioHint: resolvedAspectRatioHint,
+			owner: lease.owner,
+			ownerLease: lease,
+			startupTraceToken: traceToken,
+			requestAdmission: { [weak self] in
+				guard let self else { return false }
+				return self.ownsCurrentLoad(request, lease: lease)
+					&& self.partAdmission.admits(initialPartBaseline)
+					&& self.currentCid == targetCid
+					&& self.partSwitchInFlight == nil
+			}
+		)
+		guard ownsCurrentLoad(request, lease: lease),
+			  partAdmission.admits(initialPartBaseline),
+			  currentCid == targetCid,
+			  partSwitchInFlight == nil else { return }
+		let artist: String = if let pages = info.pages, pages.count > 1,
+								let page = effectivePage, !page.part.isEmpty {
+			"P\(page.page) \(page.part)"
+		} else {
+			info.owner.name
+		}
+		PlayerViewModel.shared.setNowPlaying(
+			title: info.title,
+			artist: artist,
+			cover: info.pic
+		)
+		installNextPartHandler()
+	}
+
 	func switchPage(_ page: VideoInfo.VideoPage) async {
 		guard let lease = playerLease,
 			  PlayerViewModel.shared.isCurrentOwner(lease),
 			  let info = videoInfo,
 			  loadedID != nil,
 			  page.cid != currentCid else { return }
+		deferredPlayback = nil
 		retireRetainedPlayback(reason: "part-switch")
 		let request = partSwitchRequest(loadRequest: loadAdmission.currentRequest)
 		defer { settlePartSwitch(request) }
@@ -1309,6 +1571,7 @@ final class VideoDetailViewModel {
 	}
 
 	func releasePlayback() {
+		deferredPlayback = nil
 		if let lease = playerLease, PlayerViewModel.shared.isCurrentOwner(lease),
 		   PlayerViewModel.shared.error != nil || PlayerViewModel.shared.unavailability != nil {
 			invalidateRetainedScreenData()
@@ -1328,6 +1591,7 @@ final class VideoDetailViewModel {
 	}
 
 	func revokeLoadForRouteDeparture() {
+		deferredPlayback = nil
 		retireRetainedPlayback(reason: "route-departed")
 		if isLoading {
 			let previousSource = commentMetadataSource
@@ -1655,17 +1919,8 @@ final class VideoDetailViewModel {
 	}
 
 	static var lastLoadedFavAid: Int?
-	static var lastLoadedFavFolderMetadata: [Int: FavoriteFolderResult.FavoriteFolder] = [:]
 
 	var favFolders: [FavFolderListResult.FavFolder] = []
-	var favFolderMetadataByID: [Int: FavoriteFolderResult.FavoriteFolder] = [:]
-
-	private static func fetchOptionalFavoriteFolders(
-		mid: Int?
-	) async -> [FavoriteFolderResult.FavoriteFolder]? {
-		guard let mid, mid > 0 else { return nil }
-		return try? await UserAPI.getFavorites(mid: mid).list
-	}
 
 	func actionStillCurrent(aid: Int) -> @MainActor () -> Bool {
 		let session = AuthManager.shared.sessionGeneration
@@ -1681,22 +1936,14 @@ final class VideoDetailViewModel {
 		guard let aid = videoInfo?.aid else { return }
 		let current = actionStillCurrent(aid: aid)
 		Self.lastLoadedFavAid = aid
-		let mid = AuthManager.shared.dedeUserID.flatMap(Int.init)
-		async let metadataTask = Self.fetchOptionalFavoriteFolders(mid: mid)
 		do {
 			let folders = try await VideoAPI.getFavFolders(aid: aid)
 			guard current() else { return }
 			favFolders = folders
-			PlayerLog.log("[VideoDetailVM] fav folders: \(favFolders.map { "\($0.id) \"\($0.title)\" fav=\($0.containsVideo)" })")
 		} catch {
 			guard current() else { return }
 			favFolders = []
 			PlayerLog.log("[VideoDetailVM] load fav folders failed: \(error)")
-		}
-		if let metaList = await metadataTask, current() {
-			let mapped = VideoActionSheetFolders.metadataByID(metaList)
-			favFolderMetadataByID = mapped
-			Self.lastLoadedFavFolderMetadata = mapped
 		}
 	}
 

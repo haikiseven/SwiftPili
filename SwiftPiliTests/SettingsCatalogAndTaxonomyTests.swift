@@ -93,6 +93,8 @@ struct SettingsCatalogAndTaxonomyTests {
 			("倍速范围", .playbackBehavior, "playback.minimumSpeed"),
 			("倒放", .playbackBehavior, "playback.reverse"),
 			("reverse playback", .playbackBehavior, "playback.reverse"),
+			("自动播放", .playbackBehavior, "playback.autoPlayOnOpen"),
+			("auto-play", .playbackBehavior, "playback.autoPlayOnOpen"),
 			("HTTP/2", .diagnosticsAbout, "diagnostics.experiments"),
 			("http2", .diagnosticsAbout, "diagnostics.experiments"),
 			("硬解", .mediaAudio, "network.hardwareDecode"),

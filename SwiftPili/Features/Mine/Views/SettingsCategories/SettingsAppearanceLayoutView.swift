@@ -21,6 +21,7 @@ extension SettingsCategoryController {
 			String(localized: "Navigation & Haptics"),
 			footer: String(localized: "Full-Screen Swipe Back applies to standard navigation transitions. Zoom transition keeps leading-edge swipe."),
 			[
+				.init(String(localized: "Customize Bottom Tabs"), "rectangle.bottomthird.inset.filled", .link(.bottomTabs)),
 				.menu(String(localized: "Detail Page Transition"), "rectangle.portrait.and.arrow.right",
 					  values: DetailTransitionStyle.allCases, selected: DetailTransitionStyle.current, label: \.label) {
 					DetailTransitionStyle.current = $0

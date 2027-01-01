@@ -201,6 +201,45 @@ struct PlayerSurfaceGestureTests {
 	}
 
 	#if targetEnvironment(simulator)
+	@Test func speedHoldRestoresOnlyItsOwnPlaybackRate() throws {
+		let player = PlayerViewModel.shared
+		let engine = DemandMediaEngineAssembly.makeDemandBringUp()
+		let backend = DemandPacedPlayerBackend(session: engine, byteStore: nil)
+		let prefs = UserDefaults.standard
+		let keys = [PlaybackRateOptions.holdKey, PlaybackRateOptions.maximumKey]
+		let saved = keys.map { prefs.object(forKey: $0) }
+		let original = (player.activeBackend, player.activeBackendKind, player.mode, player.isPlaying,
+						player.playbackRate, player.session.rateHold, player.pendingSeekTarget)
+		defer {
+			(player.activeBackend, player.activeBackendKind, player.mode, player.isPlaying,
+			 player.playbackRate, player.session.rateHold, player.pendingSeekTarget) = original
+			for (key, value) in zip(keys, saved) { prefs.set(value, forKey: key) }
+			backend.stop()
+		}
+		player.activeBackend = backend
+		player.activeBackendKind = .demandPaced
+		player.mode = .offline
+		player.isPlaying = true
+		player.pendingSeekTarget = nil
+		player.session.rateHold = nil
+		prefs.set(3, forKey: PlaybackRateOptions.maximumKey)
+		prefs.set(1.75, forKey: PlaybackRateOptions.holdKey)
+		player.playbackRate = 1.25
+		let surface = UUID()
+		player.beginHoldFastForward(mount: surface)
+		#expect(player.playbackRate == 1.75 && player.isHoldFastForwarding)
+		#expect(!player.endHoldFastForward(mount: UUID()))
+		#expect(player.endHoldFastForward(mount: surface))
+		#expect(player.playbackRate == 1.25)
+		player.playbackRate = 2.5
+		player.beginHoldFastForward(mount: surface)
+		#expect(!player.isHoldFastForwarding && player.playbackRate == 2.5)
+		prefs.set(0, forKey: PlaybackRateOptions.holdKey)
+		player.playbackRate = 1
+		player.beginHoldFastForward(mount: surface)
+		#expect(!player.isHoldFastForwarding && player.playbackRate == 1)
+	}
+
 	@Test(arguments: [false, true])
 	func releasingSeekBarAtEndFinishesWithoutPrimingTheTail(paused: Bool) async throws {
 		let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")

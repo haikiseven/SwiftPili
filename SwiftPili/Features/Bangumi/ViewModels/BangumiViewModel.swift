@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 enum BangumiDetailReactivationPolicy {
 	struct Facts: Equatable, Sendable {
@@ -415,8 +416,19 @@ final class BangumiViewModel {
 		return episodes.first(where: { $0.aid == pending.aid && $0.cid == pending.cid })
 	}
 
+	struct DeferredEpisodePlayback {
+		let episode: PGCSeasonInfo.Episode
+		let cloudFallbackSeconds: TimeInterval?
+		let historyEpisode: BangumiHistoryEpisode?
+		let lease: PlayerOwnerLease
+	}
+
+	var deferredPlayback: DeferredEpisodePlayback?
+	var isAwaitingManualPlay: Bool { deferredPlayback != nil }
+
 	func load(seasonId: Int, historyEpisode: BangumiHistoryEpisode? = nil,
-			  offlineStart: OfflinePlaybackHandoff.Trip? = nil) async {
+			  offlineStart: OfflinePlaybackHandoff.Trip? = nil,
+			  autoPlay: Bool = PlayerPlaybackPreferences.shouldAutoPlayOnOpen()) async {
 		guard !Task.isCancelled else { return }
 		let owner = PlayerViewModel.pgcOwner(seasonId)
 		let initialHistoryEpisode = historyEpisode == acceptedHistoryEpisode ? nil : historyEpisode
@@ -518,6 +530,7 @@ final class BangumiViewModel {
 			resetCommentsForEpisodeChange()
 		}
 		episodePlaybackRequestSerial &+= 1
+		deferredPlayback = nil
 		self.seasonId = seasonId
 		let departures = routeDepartures
 		followRevision = UUID()
@@ -582,10 +595,15 @@ final class BangumiViewModel {
 			if let historySelection {
 				let seasonResume = cloudProgress?.lastEpId == historySelection.episode.id
 					? cloudProgress?.lastTime.map(TimeInterval.init) : nil
-				await play(
-					episode: historySelection.episode,
+				await startOrDeferInitialEpisode(
+					historySelection.episode,
 					cloudFallbackSeconds: seasonResume,
-					historyEpisode: historySelection.hint
+					historyEpisode: historySelection.hint,
+					continueProgress: nil,
+					autoPlay: autoPlay,
+					departures: departures,
+					lease: lease,
+					traceToken: traceToken
 				)
 				return
 			}
@@ -599,7 +617,16 @@ final class BangumiViewModel {
 				}
 				let seasonResume = cloudProgress?.lastEpId == episode.id
 					? cloudProgress?.lastTime.map(TimeInterval.init) : nil
-				await play(episode: episode, cloudFallbackSeconds: seasonResume)
+				await startOrDeferInitialEpisode(
+					episode,
+					cloudFallbackSeconds: seasonResume,
+					historyEpisode: nil,
+					continueProgress: nil,
+					autoPlay: autoPlay,
+					departures: departures,
+					lease: lease,
+					traceToken: traceToken
+				)
 				return
 			}
 			let allEpisodes = info.allEpisodes
@@ -629,7 +656,16 @@ final class BangumiViewModel {
 			}
 
 			if historyEpisode != nil, let selectedEpisode {
-				await play(episode: selectedEpisode)
+				await startOrDeferInitialEpisode(
+					selectedEpisode,
+					cloudFallbackSeconds: nil,
+					historyEpisode: nil,
+					continueProgress: nil,
+					autoPlay: autoPlay,
+					departures: departures,
+					lease: lease,
+					traceToken: traceToken
+				)
 				return
 			}
 
@@ -646,21 +682,40 @@ final class BangumiViewModel {
 
 			if let laterMatch {
 				PlayerLog.log("[BangumiVM] cloud progress at \(laterMatch.indexLabel) — starting E1, offering Continue banner")
-				let initialRequestSerial = episodePlaybackRequestSerial &+ 1
-				await play(episode: initialEpisode)
-				offerInitialContinueBanner(
-					firstEpisode: initialEpisode,
-					progress: (episode: laterMatch, seconds: cloudSeconds),
-					requestSerial: initialRequestSerial,
+				await startOrDeferInitialEpisode(
+					initialEpisode,
+					cloudFallbackSeconds: nil,
+					historyEpisode: nil,
+					continueProgress: (laterMatch, cloudSeconds),
+					autoPlay: autoPlay,
 					departures: departures,
-					lease: lease
+					lease: lease,
+					traceToken: traceToken
 				)
 			} else if let progress = cloudProgress, progress.lastEpId == initialEpisode.id {
 				PlayerLog.log("[BangumiVM] cloud progress on first episode — resuming in place at \(progress.lastTime ?? 0)s")
-				await play(episode: initialEpisode, cloudFallbackSeconds: cloudSeconds)
+				await startOrDeferInitialEpisode(
+					initialEpisode,
+					cloudFallbackSeconds: cloudSeconds,
+					historyEpisode: nil,
+					continueProgress: nil,
+					autoPlay: autoPlay,
+					departures: departures,
+					lease: lease,
+					traceToken: traceToken
+				)
 			} else {
 				PlayerLog.log("[BangumiVM] no season resume — starting at \(initialEpisode.indexLabel)")
-				await play(episode: initialEpisode)
+				await startOrDeferInitialEpisode(
+					initialEpisode,
+					cloudFallbackSeconds: nil,
+					historyEpisode: nil,
+					continueProgress: nil,
+					autoPlay: autoPlay,
+					departures: departures,
+					lease: lease,
+					traceToken: traceToken
+				)
 			}
 		} catch {
 			guard !Task.isCancelled, admitsLoad(departures: departures, lease: lease) else {
@@ -718,11 +773,104 @@ final class BangumiViewModel {
 		}
 	}
 
+	private func startOrDeferInitialEpisode(
+		_ episode: PGCSeasonInfo.Episode,
+		cloudFallbackSeconds: TimeInterval?,
+		historyEpisode: BangumiHistoryEpisode?,
+		continueProgress: (episode: PGCSeasonInfo.Episode, seconds: TimeInterval?)?,
+		autoPlay: Bool,
+		departures: UInt64,
+		lease: PlayerOwnerLease,
+		traceToken: StartupTrace.Token
+	) async {
+		guard !autoPlay, let aid = episode.aid, aid > 0, let cid = episode.cid, cid > 0 else {
+			let initialRequestSerial = episodePlaybackRequestSerial &+ 1
+			await play(
+				episode: episode,
+				cloudFallbackSeconds: cloudFallbackSeconds,
+				historyEpisode: historyEpisode
+			)
+			if let continueProgress {
+				offerInitialContinueBanner(
+					firstEpisode: episode,
+					progress: continueProgress,
+					requestSerial: initialRequestSerial,
+					departures: departures,
+					lease: lease
+				)
+			}
+			return
+		}
+		episodePlaybackRequestSerial &+= 1
+		let requestSerial = episodePlaybackRequestSerial
+		error = nil
+		let didChangeEpisode = selectedEpisodeId != episode.id || currentEpisodeAid != aid
+		if didChangeEpisode {
+			resetCommentsForEpisodeChange()
+		}
+		selectedEpisodeId = episode.id
+		currentEpisodeAid = aid
+		let commentSource = CommentListSource(aid: aid, revision: commentSourceRevision)
+		loadInitialComments(from: commentSource)
+		installBangumiPlaybackQueue(currentEpisodeId: episode.id)
+		deferredPlayback = DeferredEpisodePlayback(
+			episode: episode,
+			cloudFallbackSeconds: cloudFallbackSeconds,
+			historyEpisode: historyEpisode,
+			lease: lease
+		)
+		PlayerViewModel.shared.prepareDeferredStandby(
+			aid: aid,
+			cid: cid,
+			bvid: episode.bvid,
+			source: .pgc(epId: episode.id),
+			durationSeconds: historyEpisode?.duration ?? 0,
+			portraitHint: nil,
+			aspectRatioHint: nil,
+			coverURL: episode.cover ?? season?.cover,
+			ownerLease: lease,
+			onStart: { [weak self] seekTime in
+				self?.startDeferredPlayback(at: seekTime)
+			}
+		)
+		StartupTrace.abort("deferred-manual-play", token: traceToken)
+		if let continueProgress {
+			offerInitialContinueBanner(
+				firstEpisode: episode,
+				progress: continueProgress,
+				requestSerial: requestSerial,
+				departures: departures,
+				lease: lease
+			)
+		}
+	}
+
+	func startDeferredPlayback(at explicitPosition: TimeInterval? = nil) {
+		guard let pending = deferredPlayback else { return }
+		deferredPlayback = nil
+		let player = PlayerViewModel.shared
+		guard player.isCurrentOwner(pending.lease) else { return }
+		player.deferredStandbyPlay = nil
+		player.playbackIntent = .playing
+		player.isBuffering = true
+		Task { @MainActor [weak self] in
+			await self?.play(
+				episode: pending.episode,
+				cloudFallbackSeconds: explicitPosition ?? pending.cloudFallbackSeconds,
+				historyEpisode: explicitPosition == nil ? pending.historyEpisode : nil
+			)
+		}
+	}
+
 	func selectEpisode(
 		_ episode: PGCSeasonInfo.Episode,
 		showSwitchToast: Bool = false
 	) async {
 		guard !Task.isCancelled else { return }
+		if isAwaitingManualPlay, episode.id == selectedEpisodeId {
+			startDeferredPlayback()
+			return
+		}
 		guard let aid = episode.aid, let cid = episode.cid else {
 			await play(episode: episode)
 			return
@@ -790,6 +938,7 @@ final class BangumiViewModel {
 		offlineStart: OfflinePlaybackHandoff.Trip? = nil
 	) async {
 		guard !Task.isCancelled else { return }
+		deferredPlayback = nil
 		let departures = routeDepartures
 		dismissContinueBanner()
 		guard let aid = episode.aid, aid > 0, let cid = episode.cid, cid > 0 else {
@@ -1104,6 +1253,7 @@ final class BangumiViewModel {
 	}
 
 	func revokeLoadForRouteDeparture() {
+		deferredPlayback = nil
 		routeDepartures &+= 1
 		followRevision = UUID()
 		if isUpdatingFollow { followState = nil }
@@ -1118,6 +1268,7 @@ final class BangumiViewModel {
 	}
 
 	func releasePlayback() {
+		deferredPlayback = nil
 		if let lease = playerLease,
 		   PlayerViewModel.shared.endOwnerPlayback(lease: lease) == .leaseRetained {
 			return
@@ -1351,8 +1502,34 @@ final class BangumiViewModel {
 	private(set) var commentListReceipt: CommentListReceipt?
 	let commentComposer = SingleDraftCommentComposer()
 	@ObservationIgnored private var threadStores: [CommentThreadTarget.Identity: CommentThreadStore] = [:]
+	@ObservationIgnored private var threadStoreOrder: [CommentThreadTarget.Identity] = []
 	@ObservationIgnored private var threadStoreKey: (aid: Int?, revision: UInt64, session: UUID)?
+	@ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+	private static let maxThreadStores = 8
 	var commentTotal = 0
+
+	init() {
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.purgeThreadStores()
+			}
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
+	}
+
+	func purgeThreadStores() {
+		threadStores.removeAll()
+		threadStoreOrder.removeAll()
+	}
 
 	func threadStore(for target: CommentThreadTarget) -> CommentThreadStore {
 		let session = AuthManager.shared.sessionGeneration
@@ -1360,12 +1537,26 @@ final class BangumiViewModel {
 			|| threadStoreKey?.revision != commentSourceRevision
 			|| threadStoreKey?.session != session {
 			threadStores.removeAll()
+			threadStoreOrder.removeAll()
 			threadStoreKey = (currentEpisodeAid, commentSourceRevision, session)
 		}
-		if let existing = threadStores[target.id] { return existing }
+		if let existing = threadStores[target.id] {
+			touchThreadStore(target.id)
+			return existing
+		}
 		let store = CommentThreadStore()
 		threadStores[target.id] = store
+		touchThreadStore(target.id)
 		return store
+	}
+
+	private func touchThreadStore(_ id: CommentThreadTarget.Identity) {
+		threadStoreOrder.removeAll { $0 == id }
+		threadStoreOrder.append(id)
+		while threadStoreOrder.count > Self.maxThreadStores {
+			let evicted = threadStoreOrder.removeFirst()
+			threadStores.removeValue(forKey: evicted)
+		}
 	}
 	@ObservationIgnored private(set) var commentDeletionRevision: UInt64 = 0
 
@@ -1557,8 +1748,9 @@ extension BangumiViewModel {
 
 	func retryComments(source: CommentListSource?, receipt: CommentListReceipt?) {
 		guard let active = source ?? currentCommentSource, currentCommentSource == active else { return }
-		startCommentRequest(commentFeedback.failure == .pagination
-			? prepareMoreComments(from: receipt) : prepareCommentRefresh(from: active))
+		let request = (commentFeedback.failure == .pagination ? prepareMoreComments(from: receipt) : nil)
+			?? prepareCommentRefresh(from: active)
+		startCommentRequest(request)
 	}
 
 	func performCommentRequest(_ request: PreparedCommentRequest) async {

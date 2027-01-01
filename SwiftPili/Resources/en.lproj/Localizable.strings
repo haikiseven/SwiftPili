@@ -2750,6 +2750,16 @@
 
 /* Multi-Connection Concurrency */
 "Throttled" = "Throttled";
+"Auto-Play on Open" = "Auto-Play on Open";
+
+/* Navigation and playback */
+"Customize Bottom Tabs" = "Customize Bottom Tabs";
+"Visible Tabs" = "Visible Tabs";
+"Available Tabs" = "Available Tabs";
+"Show 3 to 5 tabs. Home and Mine are required." = "Show 3 to 5 tabs. Home and Mine are required.";
+"Long-Press Speed" = "Long-Press Speed";
+"Restore Default App Icon" = "Restore Default App Icon";
+"Could not change the app icon. Please try again." = "Could not change the app icon. Please try again.";
 
 /* AI Comment Filter Rules */
 "AI Persona & Prompt Leaks" = "AI Persona & Prompt Leaks";

@@ -86,6 +86,10 @@ extension SettingsCategoryController {
 				  .toggle(Rates.reverseEnabled(defaults: defaults)) {
 				defaults.set($0, forKey: Rates.reverseEnabledKey)
 			}),
+			.menu(String(localized: "Long-Press Speed"), "forward.fill", values: Rates.holdChoices,
+				  selected: Rates.hold(defaults: defaults), label: { $0 == 0 ? String(localized: "Off") : label($0) }) {
+				defaults.set($0, forKey: Rates.holdKey)
+			},
 		])
 	}
 
@@ -93,6 +97,10 @@ extension SettingsCategoryController {
 		typealias Prefs = PlayerPlaybackPreferences
 		let currentOrder = PlayerViewModel.existingShared?.playbackOrder ?? Prefs.playbackOrder
 		let behavior = SettingsFormSection(String(localized: "Playback Behavior"), [
+			.menu(String(localized: "Auto-Play on Open"), "play.circle", values: AutoPlayOnOpenMode.allCases,
+				  selected: Prefs.autoPlayOnOpenMode, label: \.localizedTitle) {
+				Prefs.autoPlayOnOpenMode = $0
+			},
 			.menu(String(localized: "When Playback Ends"), "repeat", values: PlaybackOrder.allCases,
 				  selected: currentOrder, label: \.label) { next in
 				Prefs.playbackOrder = next

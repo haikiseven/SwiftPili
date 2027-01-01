@@ -78,7 +78,7 @@ final class PlayerCommandHUDView: UIView {
 		case seek(delta: TimeInterval, target: TimeInterval, duration: TimeInterval)
 		case skip(TimeInterval)
 		case mute(Bool)
-		case fastForward
+		case fastForward(Float)
 		case chapter(title: String, time: TimeInterval, isNext: Bool)
 	}
 
@@ -123,11 +123,11 @@ final class PlayerCommandHUDView: UIView {
 			text.font = PlayerHUDCapsule.font(.subheadline)
 			name = muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
 			text.text = muted ? String(localized: "Muted") : String(localized: "Unmuted")
-		case .fastForward:
+		case .fastForward(let rate):
 			pill.stack.spacing = 5
 			text.font = PlayerHUDCapsule.font(.subheadline)
 			name = "forward.fill"
-			text.text = String(localized: "2x")
+			text.text = rate.formatted() + "×"
 		case let .chapter(title, time, isNext):
 			pill.maximumWidth = 320
 			text.font = PlayerHUDCapsule.font(.subheadline, weight: .semibold)
