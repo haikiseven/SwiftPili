@@ -26,6 +26,8 @@ final class PlaybackMemoryStore {
 	static let rulesKey = "playback_memory_rules_v1"
 	static let qualityKey = "playback_memory_includes_quality"
 	private static let subjectLimit = 400
+	private static let ruleLimit = 500
+	private static let persistQueue = DispatchQueue(label: "com.swiftpili.playbackMemory.persist", qos: .utility)
 
 	struct Subject: Equatable, Hashable, Sendable {
 		let key: String
@@ -96,6 +98,7 @@ final class PlaybackMemoryStore {
 		guard validSpeed != nil || quality != nil else { return }
 		rules[subject.key] = Rule(title: subject.title, speed: validSpeed, quality: includesQuality ? quality : nil,
 								  updatedAt: .now)
+		evictRulesIfNeeded()
 		persist()
 	}
 
@@ -108,6 +111,7 @@ final class PlaybackMemoryStore {
 		rule.updatedAt = .now
 		rules[subject.key] = rule
 		appliedKey = subject.key
+		evictRulesIfNeeded()
 		persist()
 	}
 
@@ -128,8 +132,24 @@ final class PlaybackMemoryStore {
 		return rule(for: subject)?.quality
 	}
 
+	private func evictRulesIfNeeded() {
+		guard rules.count > Self.ruleLimit else { return }
+		let overflow = rules.count - Self.ruleLimit
+		let oldest = rules.sorted { $0.value.updatedAt < $1.value.updatedAt }.prefix(overflow).map(\.key)
+		for key in oldest { rules.removeValue(forKey: key) }
+	}
+
 	private func persist() {
-		if let data = try? JSONEncoder().encode(rules) { defaults.set(data, forKey: Self.rulesKey) }
+		let snapshot = rules
+		if defaults === UserDefaults.standard {
+			Self.persistQueue.async {
+				if let data = try? JSONEncoder().encode(snapshot) {
+					UserDefaults.standard.set(data, forKey: Self.rulesKey)
+				}
+			}
+		} else if let data = try? JSONEncoder().encode(snapshot) {
+			defaults.set(data, forKey: Self.rulesKey)
+		}
 	}
 
 	private func trim(_ table: inout [Int: Subject]) {

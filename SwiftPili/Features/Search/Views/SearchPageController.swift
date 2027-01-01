@@ -72,11 +72,13 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 			view.addSubview(child)
 		}
 		mount(idle, in: body)
+		idle.setTopFadeEnabled(true)
 		stack.translatesAutoresizingMaskIntoConstraints = false
 		body.addSubview(stack)
 		stack.addArrangedSubview(tabs)
 		stack.addArrangedSubview(filters)
 		addChild(results)
+		results.setTopFadeEnabled(true)
 		stack.addArrangedSubview(results.view)
 		results.didMove(toParent: self)
 		empty.translatesAutoresizingMaskIntoConstraints = false
@@ -167,6 +169,8 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 			view.addSubview(search)
 			NSLayoutConstraint.activate(inlineConstraints)
 		}
+		idle.setTopFadeEnabled(!inBar)
+		suggestions?.setTopFadeEnabled(!inBar)
 		if restoreFocus {
 			Task { @MainActor [weak self] in
 				guard let self, visible, !retired, search.window != nil else { return }
@@ -195,9 +199,6 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 		visible = true
 		let isFirstAppear = didLoadInitialView
 		didLoadInitialView = false
-		if !isFirstAppear {
-			reloadHistory()
-		}
 		if submitOnAppearance {
 			submitOnAppearance = false
 			if !model.hasSearched { submit() }
@@ -399,6 +400,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 			let controller = SearchSuggestionsTableViewController()
 			mount(controller, in: body)
 			controller.view.backgroundColor = .systemBackground
+			controller.setTopFadeEnabled(navigationItem.titleView !== search)
 			suggestions = controller
 		}
 		guard let suggestions else { return }
@@ -561,6 +563,8 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 		NotificationCenter.default.removeObserver(self, name: ModelContext.didSave, object: nil)
 		search.delegate = nil
 		sheet.dismiss(animated: false)
+		idle.tearDown()
+		suggestions?.tearDown()
 		results.tearDown()
 		for child in children {
 			child.willMove(toParent: nil)

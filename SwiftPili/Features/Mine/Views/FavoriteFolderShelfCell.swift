@@ -55,7 +55,7 @@ final class UIKitFolderIconView: UIView {
 final class FavoriteFolderHeading: UIStackView {
 	private let name = UILabel()
 	private let metadata = UILabel()
-	private let lock = UIImageView(image: UIImage(systemName: "lock.fill"))
+	private var lock: UIImageView?
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -71,15 +71,7 @@ final class FavoriteFolderHeading: UIStackView {
 			label.adjustsFontForContentSizeCategory = true
 			label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		}
-		lock.tintColor = .secondaryLabel
-		lock.preferredSymbolConfiguration = .init(textStyle: .caption1)
-		lock.setContentCompressionResistancePriority(.required, for: .horizontal)
-		let heading = UIStackView(arrangedSubviews: [name, lock, UIView()])
-		// A symbol image can invalidate its own baseline as the list sizes the row.
-		// Keep the lock out of baseline constraints so layout can settle.
-		heading.alignment = .center
-		heading.spacing = 6
-		addArrangedSubview(heading)
+		addArrangedSubview(name)
 		addArrangedSubview(metadata)
 	}
 
@@ -87,7 +79,21 @@ final class FavoriteFolderHeading: UIStackView {
 
 	func configure(title: String, count: Int?, isPrivate: Bool, kind: String?) {
 		name.text = title
-		lock.isHidden = !isPrivate
+		if isPrivate && lock == nil {
+			let lock = UIImageView(image: UIImage(systemName: "lock.fill"))
+			self.lock = lock
+			name.removeFromSuperview()
+			lock.tintColor = .secondaryLabel
+			lock.preferredSymbolConfiguration = .init(textStyle: .caption1)
+			lock.setContentCompressionResistancePriority(.required, for: .horizontal)
+			let heading = UIStackView(arrangedSubviews: [name, lock, UIView()])
+			// A symbol image can invalidate its own baseline as the list sizes the row.
+			// Keep the lock out of baseline constraints so layout can settle.
+			heading.alignment = .center
+			heading.spacing = 6
+			insertArrangedSubview(heading, at: 0)
+		}
+		lock?.isHidden = !isPrivate
 		let countText = count.map { String(format: String(localized: "%lld items"), $0) }
 		let details = [kind, countText].compactMap { $0 }
 		metadata.text = details.joined(separator: "  ")
@@ -129,11 +135,11 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 	private let heading = FavoriteFolderHeading(frame: .zero)
 	private let divider = UIView()
 	private let chevronView = UIImageView(image: UIImage(systemName: "chevron.forward"))
-	private let statusContainer = UIView()
-	private let statusStack = UIStackView()
-	private let statusIcon = UIImageView()
-	private let statusLabel = UILabel()
-	private let retryButton = UIButton(type: .system)
+	private var statusContainer: UIView?
+	private lazy var statusStack = UIStackView()
+	private lazy var statusIcon = UIImageView()
+	private lazy var statusLabel = UILabel()
+	private lazy var retryButton = UIButton(type: .system)
 
 	private lazy var shelfLayout: UICollectionViewFlowLayout = {
 		let layout = UICollectionViewFlowLayout()
@@ -160,8 +166,6 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 	private var shelfHeightConstraint: NSLayoutConstraint?
 	private var headerLeadingConstraint: NSLayoutConstraint?
 	private var headerTrailingConstraint: NSLayoutConstraint?
-	private var statusLeadingConstraint: NSLayoutConstraint?
-	private var statusTrailingConstraint: NSLayoutConstraint?
 
 	private var shelfItems: [ShelfItem] = []
 	private var cardWidth: CGFloat = 128
@@ -249,14 +253,25 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 	private func setupShelf() {
 		shelfCollectionView.translatesAutoresizingMaskIntoConstraints = false
 		contentView.addSubview(shelfCollectionView)
+	}
 
+	private func installStatusIfNeeded() {
+		guard statusContainer == nil else { return }
+		let statusContainer = UIView()
+		self.statusContainer = statusContainer
 		statusContainer.translatesAutoresizingMaskIntoConstraints = false
 		statusContainer.backgroundColor = .tertiarySystemFill
 		statusContainer.layer.cornerRadius = AppRadius.control
 		statusContainer.layer.cornerCurve = .continuous
 		statusContainer.isHidden = true
 		contentView.addSubview(statusContainer)
-
+		let leading = statusContainer.leadingAnchor.constraint(equalTo: headerButton.leadingAnchor)
+		let trailing = statusContainer.trailingAnchor.constraint(equalTo: headerButton.trailingAnchor)
+		NSLayoutConstraint.activate([
+			leading, trailing,
+			statusContainer.centerYAnchor.constraint(equalTo: shelfCollectionView.centerYAnchor),
+			statusContainer.heightAnchor.constraint(equalToConstant: Self.compactStatusHeight),
+		])
 		statusStack.translatesAutoresizingMaskIntoConstraints = false
 		statusStack.axis = .horizontal
 		statusStack.alignment = .center
@@ -330,12 +345,8 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 		shelfHeightConstraint = shelfHeight
 		let headerLeading = headerButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
 		let headerTrailing = headerButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
-		let statusLeading = statusContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
-		let statusTrailing = statusContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
 		headerLeadingConstraint = headerLeading
 		headerTrailingConstraint = headerTrailing
-		statusLeadingConstraint = statusLeading
-		statusTrailingConstraint = statusTrailing
 
 		NSLayoutConstraint.activate([
 			headerButton.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
@@ -348,11 +359,6 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 			shelfCollectionView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
 			shelfCollectionView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
 			shelfHeight,
-
-			statusLeading,
-			statusTrailing,
-			statusContainer.centerYAnchor.constraint(equalTo: shelfCollectionView.centerYAnchor),
-			statusContainer.heightAnchor.constraint(equalToConstant: Self.compactStatusHeight),
 		])
 	}
 
@@ -387,8 +393,6 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 		if let current = headerLeadingConstraint?.constant, abs(current - margin) > 0.5 {
 			headerLeadingConstraint?.constant = margin
 			headerTrailingConstraint?.constant = -margin
-			statusLeadingConstraint?.constant = margin
-			statusTrailingConstraint?.constant = -margin
 			shelfLayout.sectionInset = UIEdgeInsets(top: 0, left: margin, bottom: 0, right: margin)
 		}
 
@@ -396,6 +400,9 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 		cardWidth = FeedColumnPolicy.shelfCardWidth(availableWidth: availableShelfWidth)
 		cardHeight = coverPresentation.height(forWidth: cardWidth)
 
+		if row.previews.isEmpty && (row.isPreviewFailed || row.isPreviewLoaded || (reservesShelfHeight && folder.mediaCount == 0)) {
+			installStatusIfNeeded()
+		}
 		configureHeaderLabels(traits: traits)
 		configureShelfItems(row: row, traits: traits, reservesHeight: reservesShelfHeight)
 
@@ -417,8 +424,8 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 			coverPresentation: coverPresentation,
 			sizeCategory: traits.preferredContentSizeCategory
 		)
-		guard lastShelfRenderKey != nextRenderKey else { return }
 		let folderChanged = lastBoundFolderID != row.folder.id
+		guard folderChanged || lastShelfRenderKey != nextRenderKey else { return }
 		lastBoundFolderID = row.folder.id
 		lastShelfRenderKey = nextRenderKey
 
@@ -434,6 +441,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 		chevronView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
 			font: UIKitFeedFont.systemFont(textStyle: .caption2, weight: .semibold, traitCollection: traits)
 		)
+		guard statusContainer != nil else { return }
 		statusLabel.font = UIKitFeedFont.systemFont(textStyle: .caption, traitCollection: traits)
 		statusIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
 			font: UIKitFeedFont.systemFont(textStyle: .caption, weight: .medium, traitCollection: traits)
@@ -452,7 +460,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 		let statusHeight = reservesHeight && !knownEmpty ? cardTotalHeight : Self.compactStatusHeight
 
 		if row.isPreviewFailed && row.previews.isEmpty {
-			statusContainer.isHidden = false
+			statusContainer?.isHidden = false
 			statusIcon.image = UIImage(systemName: "exclamationmark.triangle")
 			statusIcon.tintColor = .secondaryLabel
 			statusLabel.text = String(localized: "Failed to load preview")
@@ -462,13 +470,13 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 			updateShelfHeight(statusHeight)
 			shelfItems = []
 		} else if !row.isPreviewLoaded && !knownEmpty {
-			statusContainer.isHidden = true
+			statusContainer?.isHidden = true
 			shelfCollectionView.isHidden = false
 			shelfCollectionView.isUserInteractionEnabled = false
 			updateShelfHeight(cardTotalHeight)
 			shelfItems = (0..<3).map { .skeleton($0) }
 		} else if row.previews.isEmpty {
-			statusContainer.isHidden = false
+			statusContainer?.isHidden = false
 			statusIcon.image = UIImage(systemName: "folder")
 			statusIcon.tintColor = .tertiaryLabel
 			statusLabel.text = String(localized: "Empty Folder")
@@ -478,7 +486,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 			updateShelfHeight(statusHeight)
 			shelfItems = []
 		} else {
-			statusContainer.isHidden = true
+			statusContainer?.isHidden = true
 			shelfCollectionView.isHidden = false
 			shelfCollectionView.isUserInteractionEnabled = true
 			updateShelfHeight(cardTotalHeight)

@@ -132,6 +132,54 @@ final class UIKitPerformanceTests: XCTestCase {
 		}
 	}
 
+	func testSignedInLibraryTransitions() throws {
+		guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip() }
+		continueAfterFailure = false
+		let app = XCUIApplication()
+		app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-clipboard_link_detection_mode", "off"]
+		app.launch()
+		let mine = app.tabBars.buttons["Mine"].firstMatch
+		guard mine.waitForExistence(timeout: 10) else { throw XCTSkip("Requires the phone tab bar") }
+		mine.tap()
+		let favorites = app.buttons["Favorites"].firstMatch
+		guard favorites.waitForExistence(timeout: 5) else { throw XCTSkip("Requires a signed-in library") }
+		let back = {
+			let button = app.navigationBars.buttons.firstMatch
+			XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
+			guard button.frame.midX < app.frame.width * 0.28 else {
+				XCTFail("Expected a leading navigation button")
+				return
+			}
+			button.tap()
+		}
+		let options = XCTMeasureOptions()
+		options.iterationCount = 2
+		measure(metrics: [XCTHitchMetric(application: app)], options: options) {
+			favorites.tap()
+			XCTAssertTrue(app.navigationBars["Favorites"].firstMatch.waitForExistence(timeout: 5))
+			let folder = app.buttons["favoriteFolder.open"].firstMatch
+			if folder.waitForExistence(timeout: 5), folder.isHittable {
+				folder.tap()
+				XCTAssertTrue(app.buttons["favoriteDetail.playAll"].firstMatch.waitForExistence(timeout: 5))
+				back()
+			}
+			back()
+			for name in ["History", "Watch Later", "My Bangumi", "Downloads"] {
+				let item = app.buttons[name].firstMatch
+				XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 5))
+				item.tap()
+				XCTAssertTrue(app.navigationBars[name == "History" ? "Watch History" : name].firstMatch.waitForExistence(timeout: 5))
+				back()
+			}
+			let settings = app.cells.containing(.staticText, identifier: "Settings").firstMatch
+			if !settings.isHittable { app.swipeUp() }
+			settings.tap()
+			XCTAssertTrue(app.navigationBars["Settings"].firstMatch.waitForExistence(timeout: 5))
+			back()
+			if !favorites.isHittable { app.swipeDown() }
+		}
+	}
+
 	func testIdleHome() throws {
 		let app = try home()
 		let options = XCTMeasureOptions()

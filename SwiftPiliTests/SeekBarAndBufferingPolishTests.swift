@@ -514,6 +514,41 @@ struct SeekBarAndBufferingPolishTests {
 	}
 
 	@Test @MainActor
+	func draggingOutsideTheTrackHoldsTheBoundaryUntilReentry() {
+		for edge: CGFloat in [0, 200] {
+			let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+			var values: [Double] = []
+			var commits = 0
+			bar.configure(.init(progress: 0.5, duration: 90, onScrub: { values.append($0) }, onCommit: { commits += 1 }))
+			let direction: CGFloat = edge == 0 ? -1 : 1
+			bar.scrub(to: 100, upward: 0, timestamp: 1)
+			bar.scrub(to: edge + direction * 60, upward: 0, timestamp: 1.05)
+			bar.scrub(to: edge + direction * 25, upward: 0, timestamp: 1.1)
+			bar.finishDrag(at: edge + direction * 10, timestamp: 1.15)
+			#expect(values == [0.5, Double(edge / 200)])
+			#expect(commits == 1)
+			bar.scrub(to: 100, upward: 0, timestamp: 2)
+			bar.scrub(to: edge + direction * 60, upward: 0, timestamp: 2.05)
+			bar.finishDrag(at: edge - direction * 20, timestamp: 2.08)
+			#expect(abs((values.last ?? -1) - (edge == 0 ? 0.1 : 0.9)) < 0.0001)
+			#expect(commits == 2)
+		}
+	}
+
+	@Test @MainActor
+	func fineScrubbingKeepsTravelBeyondTheTrackUntilPlaybackReachesTheEnd() {
+		let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+		var values: [Double] = []
+		bar.configure(.init(progress: 0.5, onScrub: { values.append($0) }))
+		bar.scrub(to: 100, upward: 84)
+		bar.scrub(to: 260, upward: 84)
+		bar.scrub(to: 260, upward: 84)
+		bar.finishDrag(at: 220, upward: 84)
+		#expect(values.count == 3)
+		#expect(abs((values.last ?? 0) - 0.65) < 0.0001)
+	}
+
+	@Test @MainActor
 	func thumbPickupAndFastTravelToBothEnds() {
 		let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 360, height: 24))
 		var values: [Double] = []

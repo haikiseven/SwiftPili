@@ -27,6 +27,8 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 	private var rows: [MyBangumiViewModel.Item] = []
 	private(set) var loadTask: Task<Void, Never>?
 	private var closed = false
+	private var deferRender = false
+	private var pendingRender = false
 	private var bottomInset: CGFloat = 0
 
 	init(model: MyBangumiViewModel, jump: BangumiEpisodeJumpRequest = .shared, navigate: @escaping (Route) -> Void) {
@@ -92,7 +94,19 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
+		deferRender = animated && transitionCoordinator != nil
 		if loadTask == nil { reload(force: false) }
+	}
+
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		deferRender = true
+	}
+
+	override func viewDidAppear(_ animated: Bool) {
+		super.viewDidAppear(animated)
+		deferRender = false
+		if pendingRender { render() }
 	}
 
 	private func makeLayout() -> UICollectionViewLayout {
@@ -208,6 +222,8 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 
 	private func render() {
 		guard !closed, model.isCurrent() else { return }
+		pendingRender = deferRender
+		guard !deferRender else { return }
 		let old = rows
 		let next = model.items
 		let state = next.isEmpty ? MineFeedFooterState.none : footerState
@@ -346,7 +362,11 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 	func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
 		let cell = collectionView.dequeueReusableCell(withReuseIdentifier: MyBangumiCell.reuseID, for: indexPath)
 		let item = rows[indexPath.item]
-		(cell as? MyBangumiCell)?.configure(item, menu: menu(for: item)) { [weak self] in
+		let menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+			guard let self, canUse(item) else { completion([]); return }
+			completion(menuActions(for: item))
+		}])
+		(cell as? MyBangumiCell)?.configure(item, menu: menu) { [weak self] in
 			self?.openSeason(item)
 		}
 		return cell
@@ -367,7 +387,7 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 		navigate(.bangumiDetail(item.seasonId, zoom: zoom))
 	}
 
-	func menu(for item: MyBangumiViewModel.Item) -> UIMenu {
+	func menuActions(for item: MyBangumiViewModel.Item) -> [UIMenuElement] {
 		let actions = BangumiFollowStatus.allCases.map { status in
 			UIAction(title: status.label, image: UIImage(systemName: status.systemImage),
 					 state: status.rawValue == item.followStatus ? .on : .off) { [weak self] _ in
@@ -384,6 +404,6 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 				await model.unfollow(item)
 			}
 		}
-		return UIMenu(children: [UIMenu(options: .displayInline, children: actions), unfollow])
+		return [UIMenu(options: .displayInline, children: actions), unfollow]
 	}
 }

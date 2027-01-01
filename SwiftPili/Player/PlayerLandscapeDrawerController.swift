@@ -164,6 +164,7 @@ final class PlayerLandscapeDrawerController: UIViewController, UIGestureRecogniz
 		case .chapters(let player, _):
 			let page = PlayerChapterListController(player: player, overlay: true)
 			nav = PlayerDrawerNavigation.make(root: page, overlay: true)
+			nav.setNavigationBarHidden(true, animated: false)
 			cleanup = { page.detach() }
 		case .sponsor(let player, _):
 			let page = SponsorBlockPanelController(client: SponsorBlockPanelPlayer(vm: player), overlay: true)
@@ -172,11 +173,19 @@ final class PlayerLandscapeDrawerController: UIViewController, UIGestureRecogniz
 			cleanup = { page.detach() }
 		case .danmakuList(let player, _):
 			let list = DanmakuListController(player: player, overlay: true)
+			let header = list.makeOverlayHeader()
+			settingsHeader = header
+			panel.contentView.addSubview(header)
 			nav = PlayerDrawerNavigation.make(root: list, overlay: true)
+			nav.setNavigationBarHidden(true, animated: false)
 			cleanup = { list.detach() }
 		case .subtitles(let player, _):
 			let form = PlayerSubtitleFormController(player: player, overlay: true)
+			let header = form.makeLandscapeHeader(title: String(localized: "Subtitles"))
+			settingsHeader = header
+			panel.contentView.addSubview(header)
 			nav = PlayerDrawerNavigation.make(root: form, overlay: true)
+			nav.setNavigationBarHidden(true, animated: false)
 			cleanup = { form.detach() }
 		case .enhancement, .equalizer:
 			let form = PlayerSettingsFormController()

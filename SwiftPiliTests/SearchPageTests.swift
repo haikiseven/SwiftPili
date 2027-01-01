@@ -98,6 +98,7 @@ struct SearchPageTests {
 		let field = try #require(page.view.subviews.compactMap { $0 as? UISearchBar }.first)
 		field.text = "draft"
 		let idle = try #require(page.children.compactMap { $0 as? SearchIdleCollectionViewController }.first)
+		let results = try #require(page.children.compactMap { $0 as? SearchResultsCollectionViewController }.first)
 		for inBar in [true, true, false] {
 			page.placeSearchInNavigationBar(inBar)
 			page.view.layoutIfNeeded()
@@ -109,6 +110,13 @@ struct SearchPageTests {
 			let expectedTop = inBar ? safe.minY : field.frame.maxY
 			#expect(abs(frame.minY - expectedTop) < 0.001)
 			#expect(frame.minX == safe.minX && frame.maxX == safe.maxX)
+			let idleFade = idle.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first
+			let resultsFade = results.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first
+			if !UIAccessibility.isReduceTransparencyEnabled {
+				#expect((idleFade != nil) == !inBar)
+				#expect(resultsFade != nil)
+				if let idleFade { #expect(idleFade.frame.height == ScrollTopFade.maxHeight) }
+			}
 		}
 	}
 

@@ -32,6 +32,10 @@ struct OfflinePlayerPageTests {
 		Attachment.record(image, named: "LightWindow-\(split).png")
 		#expect(child.traitCollection.userInterfaceStyle == .dark)
 		#expect(child.collectionView.traitCollection.userInterfaceStyle == .dark)
+		page.update(.playback(stage, data), cinematic: false, reduceTransparency: false)
+		#expect(child.traitCollection.userInterfaceStyle == .light)
+		#expect(child.collectionView.traitCollection.userInterfaceStyle == .light)
+		page.update(.playback(stage, data), cinematic: true, reduceTransparency: false)
 		if split { #expect(child.collectionView.contentInsetAdjustmentBehavior == .never) }
 		let row = try #require(child.collectionView.layoutAttributesForItem(at: .init(item: 0, section: 0)))
 		let list = child.collectionView.convert(row.frame, to: page.view)
@@ -364,7 +368,7 @@ struct OfflinePlayerPageTests {
 		controller.view.layoutIfNeeded()
 		#expect(controller.overrideUserInterfaceStyle == .dark)
 		#expect(controller.traitCollection.userInterfaceStyle == .dark)
-		#expect(controller.page.overrideUserInterfaceStyle == .dark)
+		#expect(controller.page.traitCollection.userInterfaceStyle == .dark)
 
 		let page = OfflinePlayerPageController()
 		let pageWindow = try mountOfflineTestPage(page, size: phone)

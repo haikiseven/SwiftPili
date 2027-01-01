@@ -27,7 +27,7 @@ enum OfflineEpisodes {
 			width: window.traitCollection.horizontalSizeClass,
 			supportsPadForm: DeviceCapability.supportsPadFormSheetPresentation
 		)
-		nav.overrideUserInterfaceStyle = .dark
+		nav.overrideUserInterfaceStyle = host.traitCollection.userInterfaceStyle
 		nav.modalPresentationStyle = regular ? .formSheet : .pageSheet
 		nav.view.tintColor = .biliAccent
 		if !regular { nav.sheetPresentationController?.detents = [.medium(), .large()] }

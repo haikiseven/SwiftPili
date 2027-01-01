@@ -56,10 +56,13 @@ struct FavoriteFolderRowData: Identifiable, Equatable {
 	}
 
 	func hasVisualDifference(from other: Self) -> Bool {
-		folderChanged(from: other)
-			|| isPreviewLoaded != other.isPreviewLoaded
-			|| isPreviewFailed != other.isPreviewFailed
-			|| !previews.elementsEqual(other.previews, by: { FavoritePreviewIdentity($0) == FavoritePreviewIdentity($1) })
+		if folderChanged(from: other) || isPreviewLoaded != other.isPreviewLoaded
+			|| isPreviewFailed != other.isPreviewFailed || previews.count != other.previews.count { return true }
+		// Most shelves share the same immutable array while a neighbour finishes loading.
+		let unchanged = previews.withUnsafeBufferPointer { lhs in
+			other.previews.withUnsafeBufferPointer { rhs in lhs.baseAddress == rhs.baseAddress }
+		}
+		return !unchanged && !previews.elementsEqual(other.previews, by: { FavoritePreviewIdentity($0) == FavoritePreviewIdentity($1) })
 	}
 
 	static func == (lhs: Self, rhs: Self) -> Bool {
@@ -122,8 +125,25 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 	private var onRequestEdit: ((FavoriteFolderResult.FavoriteFolder) -> Void)?
 	private var onRequestUnsubscribe: ((FavoriteFolderResult.FavoriteFolder) -> Void)?
 	private var onRequestDelete: (FavoriteFolderResult.FavoriteFolder) -> Void = { _ in }
+	private var needsGeometryUpdate = false
 	private var geometryTask: Task<Void, Never>?
 	private var previewCheckTask: Task<Void, Never>?
+	private var leaving = false
+
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		leaving = true
+		previewCheckTask?.cancel()
+		previewCheckTask = nil
+	}
+
+	override func viewDidAppear(_ animated: Bool) {
+		super.viewDidAppear(animated)
+		guard leaving else { return }
+		leaving = false
+		if needsGeometryUpdate { scheduleGeometryReconfigure() }
+		for path in collectionView.indexPathsForVisibleItems { willDisplayItem(at: path) }
+	}
 
 	var viewModel: FavoritesViewModel?
 
@@ -218,7 +238,7 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 		let newCard = FeedColumnPolicy.shelfCardWidth(availableWidth: newWidth)
 		guard oldCard != newCard || abs(newWidth - lastReconfiguredWidth) > 1.5 else { return }
 		collectionView.collectionViewLayout.invalidateLayout()
-		scheduleGeometryReconfigure()
+		if !collectionView.indexPathsForVisibleItems.isEmpty { scheduleGeometryReconfigure() }
 	}
 
 	override func traitsDidChange() {
@@ -236,7 +256,7 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 	override func shouldSelectItem(at indexPath: IndexPath) -> Bool { false }
 
 	override func willDisplayItem(at indexPath: IndexPath) {
-		guard let key = dataSource?.itemIdentifier(for: indexPath),
+		guard !leaving, let key = dataSource?.itemIdentifier(for: indexPath),
 			  case .folder(let folderID) = key,
 			  let row = rowByID[folderID] else {
 			return
@@ -362,7 +382,6 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 			}
 		}
 		let previousByID = rowByID
-		let wasSkeleton = rows.isEmpty && placeholderCount > 0
 		rows = incomingRows
 		rowByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
 		rowIndexByID = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
@@ -370,7 +389,6 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 		placeholderLabel = config.placeholderLabel
 		previewGeneration = config.previewGeneration
 		coverPresentation = config.coverPresentation
-		let isSkeletonNow = rows.isEmpty && placeholderCount > 0
 
 		if rows.count != previousCount {
 			resetPaginationGate()
@@ -384,15 +402,10 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 						if previous.hasVisualDifference(from: row) {
 							reconfigure.append(.folder(row.id))
 						}
-					} else {
-						reconfigure.append(.folder(row.id))
 					}
 				}
 			}
 			applySnapshot(reconfigureKeys: reconfigure, reconfigureAll: presentationChanged)
-			if wasSkeleton != isSkeletonNow {
-				collectionView.collectionViewLayout.invalidateLayout()
-			}
 		}
 	}
 
@@ -569,6 +582,7 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 		}
 
 		if reconfigureAll {
+			needsGeometryUpdate = false
 			snapshot.reconfigureItems(snapshot.itemIdentifiers)
 		} else if !reconfigureKeys.isEmpty {
 			let valid = Set(snapshot.itemIdentifiers)
@@ -581,7 +595,7 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 		lastReconfiguredWidth = currentContentWidth
 		if wasPlaceholderOrEmpty && !rows.isEmpty {
 			applyContentRevealTransitionIfNeeded(wasPlaceholderOrEmpty: true, hasContent: true)
-			dataSource.apply(snapshot, animatingDifferences: false)
+			dataSource.applySnapshotUsingReloadData(snapshot)
 		} else {
 			CATransaction.begin()
 			CATransaction.setDisableActions(true)
@@ -594,9 +608,10 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 	}
 
 	private func scheduleVisiblePreviewRequests() {
-		previewCheckTask?.cancel()
+		guard !leaving, !rows.isEmpty, previewCheckTask == nil else { return }
 		previewCheckTask = Task { @MainActor [weak self] in
 			guard let self, !Task.isCancelled else { return }
+			self.previewCheckTask = nil
 			self.requestMissingPreviewsForVisibleItems()
 		}
 	}
@@ -615,9 +630,12 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 	}
 
 	private func scheduleGeometryReconfigure() {
-		geometryTask?.cancel()
+		needsGeometryUpdate = true
+		guard !leaving, geometryTask == nil else { return }
 		geometryTask = Task { @MainActor [weak self] in
 			guard let self, !Task.isCancelled else { return }
+			geometryTask = nil
+			guard !leaving, needsGeometryUpdate else { return }
 			applySnapshot(reconfigureAll: true)
 		}
 	}
@@ -630,11 +648,9 @@ private final class FavoriteFolderSkeletonCell: UICollectionViewListCell {
 	private let countShape = UIView()
 	private let trailingShape = UIView()
 	private let shelfClipContainer = UIView()
-	private let cardsStack = UIStackView()
-	private var cardColumns: [SkeletonCardView] = []
-	private var headerLeadingConstraint: NSLayoutConstraint?
-	private var headerTrailingConstraint: NSLayoutConstraint?
-	private var cardsLeadingConstraint: NSLayoutConstraint?
+	private var cards: [SkeletonCardView] = []
+	private var cover = CGSize.zero
+	private var margin: CGFloat = 16
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -650,83 +666,50 @@ private final class FavoriteFolderSkeletonCell: UICollectionViewListCell {
 		automaticallyUpdatesBackgroundConfiguration = false
 		backgroundConfiguration = .clear()
 
-		iconShape.translatesAutoresizingMaskIntoConstraints = false
 		iconShape.backgroundColor = .secondarySystemFill
 		iconShape.layer.cornerRadius = 7
 		iconShape.layer.cornerCurve = .continuous
 		contentView.addSubview(iconShape)
 
-		titleShape.translatesAutoresizingMaskIntoConstraints = false
 		titleShape.backgroundColor = .secondarySystemFill
 		titleShape.layer.cornerRadius = AppRadius.badge
 		titleShape.layer.cornerCurve = .continuous
 		contentView.addSubview(titleShape)
 
-		countShape.translatesAutoresizingMaskIntoConstraints = false
 		countShape.backgroundColor = .tertiarySystemFill
 		countShape.layer.cornerRadius = 9
 		countShape.layer.cornerCurve = .continuous
 		contentView.addSubview(countShape)
 
-		trailingShape.translatesAutoresizingMaskIntoConstraints = false
 		trailingShape.backgroundColor = .tertiarySystemFill
 		trailingShape.layer.cornerRadius = AppRadius.badge
 		trailingShape.layer.cornerCurve = .continuous
 		contentView.addSubview(trailingShape)
 
-		shelfClipContainer.translatesAutoresizingMaskIntoConstraints = false
 		shelfClipContainer.clipsToBounds = true
 		contentView.addSubview(shelfClipContainer)
+	}
 
-		cardsStack.translatesAutoresizingMaskIntoConstraints = false
-		cardsStack.axis = .horizontal
-		cardsStack.alignment = .top
-		cardsStack.spacing = 12
-		shelfClipContainer.addSubview(cardsStack)
+	override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+		let result = attributes.copy() as! UICollectionViewLayoutAttributes
+		result.size.height = 16 + 36 + 14 + cover.height + 50 + 12
+		return result
+	}
 
-		for _ in 0..<4 {
-			let card = SkeletonCardView()
-			cardColumns.append(card)
-			cardsStack.addArrangedSubview(card)
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		let width = contentView.bounds.width
+		let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+		func x(_ leading: CGFloat, _ w: CGFloat) -> CGFloat { rtl ? width - leading - w : leading }
+		iconShape.frame = CGRect(x: x(margin, 36), y: 16, width: 36, height: 36)
+		titleShape.frame = CGRect(x: x(margin + 48, 118), y: 18, width: 118, height: 14)
+		countShape.frame = CGRect(x: x(margin + 48, 52), y: 40, width: 52, height: 10)
+		trailingShape.frame = CGRect(x: rtl ? margin : width - margin - 10, y: 28, width: 10, height: 12)
+		shelfClipContainer.frame = CGRect(x: 0, y: 66, width: width, height: cover.height + 50)
+		for (index, card) in cards.enumerated() {
+			let leading = margin + CGFloat(index) * (cover.width + 12)
+			card.frame = CGRect(x: x(leading, cover.width), y: 0, width: cover.width, height: cover.height + 50)
 		}
-
-		let headerLeading = iconShape.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
-		let headerTrailing = trailingShape.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
-		let cardsLeading = cardsStack.leadingAnchor.constraint(equalTo: shelfClipContainer.leadingAnchor, constant: 16)
-		headerLeadingConstraint = headerLeading
-		headerTrailingConstraint = headerTrailing
-		cardsLeadingConstraint = cardsLeading
-
-		NSLayoutConstraint.activate([
-			headerLeading,
-			iconShape.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
-			iconShape.widthAnchor.constraint(equalToConstant: 36),
-			iconShape.heightAnchor.constraint(equalToConstant: 36),
-
-			titleShape.leadingAnchor.constraint(equalTo: iconShape.trailingAnchor, constant: 12),
-			titleShape.topAnchor.constraint(equalTo: iconShape.topAnchor, constant: 2),
-			titleShape.widthAnchor.constraint(equalToConstant: 118),
-			titleShape.heightAnchor.constraint(equalToConstant: 14),
-
-			countShape.leadingAnchor.constraint(equalTo: titleShape.leadingAnchor),
-			countShape.bottomAnchor.constraint(equalTo: iconShape.bottomAnchor, constant: -2),
-			countShape.widthAnchor.constraint(equalToConstant: 52),
-			countShape.heightAnchor.constraint(equalToConstant: 10),
-
-			headerTrailing,
-			trailingShape.centerYAnchor.constraint(equalTo: iconShape.centerYAnchor),
-			trailingShape.widthAnchor.constraint(equalToConstant: 10),
-			trailingShape.heightAnchor.constraint(equalToConstant: 12),
-
-			shelfClipContainer.topAnchor.constraint(equalTo: iconShape.bottomAnchor, constant: 14),
-			shelfClipContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			shelfClipContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-			shelfClipContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
-
-			cardsLeading,
-			cardsStack.topAnchor.constraint(equalTo: shelfClipContainer.topAnchor),
-			cardsStack.bottomAnchor.constraint(equalTo: shelfClipContainer.bottomAnchor),
-		])
 	}
 
 	func configure(
@@ -736,16 +719,15 @@ private final class FavoriteFolderSkeletonCell: UICollectionViewListCell {
 	) {
 		let resolvedWidth = containerWidth > 1 ? containerWidth : FeedWidth.fullContainerSeed
 		let margin = FeedColumnPolicy.horizontalMargin(for: resolvedWidth)
-		headerLeadingConstraint?.constant = margin
-		headerTrailingConstraint?.constant = -margin
-		cardsLeadingConstraint?.constant = margin
-
-		let availableShelfWidth = max(240, resolvedWidth - margin * 2)
-		let cardWidth = FeedColumnPolicy.shelfCardWidth(availableWidth: availableShelfWidth)
-		let cardHeight = coverPresentation.height(forWidth: cardWidth)
-		for card in cardColumns {
-			card.configure(width: cardWidth, coverHeight: cardHeight)
+		self.margin = margin
+		let width = FeedColumnPolicy.shelfCardWidth(availableWidth: max(240, resolvedWidth - margin * 2))
+		cover = coverPresentation.size(width: width)
+		while cards.count < 4, margin + CGFloat(cards.count) * (width + 12) < resolvedWidth {
+			let card = SkeletonCardView()
+			cards.append(card)
+			shelfClipContainer.addSubview(card)
 		}
+		setNeedsLayout()
 
 		isAccessibilityElement = accessibilityLabel != nil
 		self.accessibilityLabel = accessibilityLabel
@@ -757,8 +739,6 @@ private final class FavoriteFolderSkeletonCell: UICollectionViewListCell {
 		private let titleOne = UIView()
 		private let titleTwo = UIView()
 		private let metaShape = UIView()
-		private var widthConstraint: NSLayoutConstraint?
-		private var coverHeightConstraint: NSLayoutConstraint?
 
 		override init(frame: CGRect) {
 			super.init(frame: frame)
@@ -770,52 +750,33 @@ private final class FavoriteFolderSkeletonCell: UICollectionViewListCell {
 		}
 
 		private func setup() {
-			translatesAutoresizingMaskIntoConstraints = false
-			coverShape.translatesAutoresizingMaskIntoConstraints = false
 			coverShape.backgroundColor = .secondarySystemFill
 			coverShape.layer.cornerRadius = AppRadius.thumbnail
 			coverShape.layer.cornerCurve = .continuous
 			addSubview(coverShape)
 
 			for shape in [titleOne, titleTwo, metaShape] {
-				shape.translatesAutoresizingMaskIntoConstraints = false
 				shape.backgroundColor = .secondarySystemFill
 				shape.layer.cornerRadius = AppRadius.badge
 				shape.layer.cornerCurve = .continuous
 				addSubview(shape)
 			}
 			metaShape.alpha = 0.65
-
-			let w = widthAnchor.constraint(equalToConstant: 136)
-			let h = coverShape.heightAnchor.constraint(equalToConstant: 78)
-			widthConstraint = w
-			coverHeightConstraint = h
-
-			NSLayoutConstraint.activate([
-				w,
-				coverShape.topAnchor.constraint(equalTo: topAnchor),
-				coverShape.leadingAnchor.constraint(equalTo: leadingAnchor),
-				coverShape.trailingAnchor.constraint(equalTo: trailingAnchor),
-				h,
-				titleOne.topAnchor.constraint(equalTo: coverShape.bottomAnchor, constant: 7),
-				titleOne.leadingAnchor.constraint(equalTo: leadingAnchor),
-				titleOne.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.88),
-				titleOne.heightAnchor.constraint(equalToConstant: 11),
-				titleTwo.topAnchor.constraint(equalTo: titleOne.bottomAnchor, constant: 4),
-				titleTwo.leadingAnchor.constraint(equalTo: leadingAnchor),
-				titleTwo.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.56),
-				titleTwo.heightAnchor.constraint(equalToConstant: 11),
-				metaShape.topAnchor.constraint(equalTo: titleTwo.bottomAnchor, constant: 7),
-				metaShape.leadingAnchor.constraint(equalTo: leadingAnchor),
-				metaShape.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.42),
-				metaShape.heightAnchor.constraint(equalToConstant: 10),
-				metaShape.bottomAnchor.constraint(equalTo: bottomAnchor),
-			])
 		}
 
-		func configure(width: CGFloat, coverHeight: CGFloat) {
-			widthConstraint?.constant = max(1, width)
-			coverHeightConstraint?.constant = max(1, coverHeight)
+		override func layoutSubviews() {
+			super.layoutSubviews()
+			let width = bounds.width
+			let h = bounds.height - 50
+			let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+			func line(_ ratio: CGFloat, _ y: CGFloat, _ height: CGFloat) -> CGRect {
+				let w = width * ratio
+				return CGRect(x: rtl ? width - w : 0, y: h + y, width: w, height: height)
+			}
+			coverShape.frame = CGRect(x: 0, y: 0, width: width, height: h)
+			titleOne.frame = line(0.88, 7, 11)
+			titleTwo.frame = line(0.56, 22, 11)
+			metaShape.frame = line(0.42, 40, 10)
 		}
 	}
 }

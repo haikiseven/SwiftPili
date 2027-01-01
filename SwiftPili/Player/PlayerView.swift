@@ -207,6 +207,7 @@ final class PlayerStageController: UIViewController {
 
 	override func loadView() {
 		view = StageRoot()
+		overrideUserInterfaceStyle = .dark
 		install(media)
 		keyboardBus.isUserInteractionEnabled = false
 		view.addSubview(keyboardBus)
@@ -546,6 +547,7 @@ final class PlayerPanelHost: UIViewController {
 		let player: PlayerViewModel
 		let danmaku: DanmakuPresentation
 		let accent: UIColor
+		var style: UIUserInterfaceStyle = .unspecified
 	}
 
 	private let sheet = PageNavigationSheet()
@@ -564,9 +566,15 @@ final class PlayerPanelHost: UIViewController {
 		self.onClose = onClose
 		request = next
 		if let next, next.id == activeID {
-			sheet.root?.navigationController?.view.tintColor = next.accent
-			if let page = sheet.root?.viewIfLoaded as? DanmakuPanelPage {
-				page.configure(presentation: next.danmaku, accent: next.accent) { [weak self, id = next.id] in
+			if let nav = sheet.root?.navigationController {
+				nav.view.tintColor = next.accent
+				if next.style != .unspecified, nav.overrideUserInterfaceStyle != next.style {
+					nav.overrideUserInterfaceStyle = next.style
+					nav.syncReadingSheetSurface()
+				}
+			}
+			if let controller = sheet.root as? DanmakuPanelSheetController {
+				controller.configure(presentation: next.danmaku, accent: next.accent) { [weak self, id = next.id] in
 					self?.close(id)
 				}
 			}
@@ -664,14 +672,28 @@ final class PlayerPanelHost: UIViewController {
 			root = page
 			cleanup = { page.detach() }
 		case .danmaku:
-			let page = DanmakuPanelPage(presentation: input.danmaku, overlay: false)
+			let page = DanmakuPanelSheetController(presentation: input.danmaku)
 			page.configure(presentation: input.danmaku, accent: input.accent, onClose: close)
-			root = UIViewController()
-			root.view = page
+			root = page
 			cleanup = { page.detach() }
 		}
 		activeID = id
+		let windowStyle = viewIfLoaded?.window?.traitCollection.userInterfaceStyle ?? .unspecified
+		let resolvedStyle: UIUserInterfaceStyle
+		if input.style != .unspecified {
+			resolvedStyle = input.style
+		} else {
+			let rawAppearance = UserDefaults.standard.string(forKey: AppearanceMode.storageKey)
+			let base = PlayerMoreFormController.sheetStyle(
+				rawAppearance.flatMap { AppearanceMode(rawValue: $0) } ?? .system,
+				windowStyle: windowStyle
+			)
+			resolvedStyle = input.player.isFullscreen
+				? base
+				: DetailSurfacePolicy.resolvedInterfaceStyle(windowStyle: base)
+		}
 		let accepted = sheet.present(root, from: self, detents: [.medium(), .large()], configure: { nav, regular in
+			nav.overrideUserInterfaceStyle = resolvedStyle
 			nav.view.tintColor = input.accent
 			Self.configure(nav, sheet: input.sheet, regular: regular)
 		}) { [weak self] in
@@ -695,19 +717,25 @@ final class PlayerPanelHost: UIViewController {
 	static func configure(_ navigation: UINavigationController, sheet: PlayerPanelSelection.Sheet, regular: Bool) {
 		navigation.configureReadingSheet()
 		let danmaku = sheet == .danmaku
-		navigation.setNavigationBarHidden(danmaku, animated: false)
+		navigation.setNavigationBarHidden(false, animated: false)
 		if sheet == .subtitles {
 			PlayerSubtitleFormController.configurePresentation(navigation)
 			return
 		}
 		guard !regular, let presentation = navigation.sheetPresentationController else { return }
 		presentation.prefersScrollingExpandsWhenScrolledToEdge = false
+		presentation.largestUndimmedDetentIdentifier = nil
 		if danmaku {
 			let id = UISheetPresentationController.Detent.Identifier("player.danmaku")
-			presentation.detents = [.custom(identifier: id) { min(352, $0.maximumDetentValue) }]
-			presentation.largestUndimmedDetentIdentifier = id
-		} else {
-			presentation.largestUndimmedDetentIdentifier = .medium
+			presentation.detents = [
+				.custom(identifier: id) { [weak navigation] context in
+					if let controller = navigation?.viewControllers.first as? DanmakuPanelSheetController {
+						return controller.preferredSheetHeight(for: context)
+					}
+					return min(408, context.maximumDetentValue)
+				},
+				.large(),
+			]
 		}
 	}
 
@@ -949,7 +977,8 @@ struct PlayerStageInput {
 						forViewportHeight: resolvedContainerHeight,
 						isFullscreen: isImmersiveStagePresentation
 					 ),
-					 accent: sheet == .danmaku ? UIColor(AccentStore.shared.badgeFill) : .biliAccent)
+					 accent: sheet == .danmaku ? UIColor(AccentStore.shared.badgeFill) : .biliAccent,
+					 style: playerColorScheme == .dark ? .dark : .light)
 	}
 
 	private func syncSettingsHoldIfOwner() {

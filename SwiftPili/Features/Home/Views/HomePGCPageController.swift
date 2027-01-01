@@ -22,6 +22,7 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
 	private var environment = UIKitHostEnvironment(isActive: false, isTabSelected: false)
 	private var observationGeneration = 0
 	private var started = false
+	private var topFadeEnabled = false
 	private var retired = false
 	private(set) var loadTask: Task<Void, Never>?
 	private(set) var catalogTask: Task<Void, Never>?
@@ -131,6 +132,12 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
 		tabHeight.constant = tabs.intrinsicBarHeight(for: .filterChip, verticalInset: 3)
 	}
 
+	func setTopFadeEnabled(_ enabled: Bool) {
+		topFadeEnabled = enabled
+		list.setTopFadeEnabled(enabled)
+		schedule?.setTopFadeEnabled(enabled)
+	}
+
 	private func select(_ next: Tab) {
 		guard active, anime, selectedTab != next else { return }
 		selectedTab = next
@@ -141,6 +148,7 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
 				guard let self, active, selectedTab == .schedule else { return }
 				navigate(route)
 			})
+			page.setTopFadeEnabled(topFadeEnabled)
 			schedule = page
 			addChild(page)
 			pin(page.view, in: view, below: tabs)

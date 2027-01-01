@@ -6,6 +6,7 @@ final class DanmakuPanelPage: UIScrollView {
 	private typealias Toggle = DanmakuPanelState.Toggle
 
 	private let overlay: Bool
+	private let showsHeader: Bool
 	private let defaults: UserDefaults
 	private let insets: UIEdgeInsets
 	private let stack = UIStackView()
@@ -19,24 +20,30 @@ final class DanmakuPanelPage: UIScrollView {
 	private var state: DanmakuPanelState
 	private var accent: UIColor = .biliAccent
 	private var onClose: (() -> Void)?
+	var onStateChange: (() -> Void)?
 	private var detached = false
 
-	init(presentation: DanmakuPresentation, overlay: Bool, defaults: UserDefaults = .standard) {
+	var canReset: Bool { !state.isDefault }
+
+	init(presentation: DanmakuPresentation, overlay: Bool, showsHeader: Bool = true, defaults: UserDefaults = .standard) {
 		self.overlay = overlay
+		self.showsHeader = showsHeader
 		self.defaults = defaults
 		state = DanmakuPanelState(presentation: presentation, defaults: defaults)
 		insets = overlay ? .init(top: 12, left: 14, bottom: 12, right: 14)
-						 : .init(top: 18, left: 18, bottom: 14, right: 18)
+						 : .init(top: showsHeader ? 18 : 10, left: 18, bottom: 14, right: 18)
 		opacity = DanmakuPanelStepper(overlay: overlay, range: Preferences.opacityRange, step: 0.05)
 		font = DanmakuPanelStepper(overlay: overlay, range: Preferences.fontScaleRange, step: 0.1)
 		super.init(frame: .zero)
 		overrideUserInterfaceStyle = overlay ? .dark : .unspecified
-		contentInsetAdjustmentBehavior = .never
+		contentInsetAdjustmentBehavior = showsHeader ? .never : .automatic
 		delaysContentTouches = false
 		stack.axis = .vertical
 		stack.spacing = overlay ? 9 : 12
 		addSubview(stack)
-		stack.addArrangedSubview(makeHeader())
+		if showsHeader {
+			stack.addArrangedSubview(makeHeader())
+		}
 		stack.addArrangedSubview(Controls.row([
 			toggle(.scroll, String(localized: "Scroll"), "arrow.left.and.right"),
 			toggle(.top, String(localized: "Top Position"), "arrow.up"),
@@ -97,10 +104,18 @@ final class DanmakuPanelPage: UIScrollView {
 		detached = true
 		NotificationCenter.default.removeObserver(self)
 		onClose = nil
+		onStateChange = nil
 		opacity.stop()
 		font.stop()
 		opacity.onChange = nil
 		font.onChange = nil
+	}
+
+	func performReset() {
+		guard !detached, !state.isDefault else { return }
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
+		state.reset(in: defaults)
+		refresh()
 	}
 
 	@objc nonisolated private func defaultsChanged() {
@@ -138,12 +153,13 @@ final class DanmakuPanelPage: UIScrollView {
 		return Controls.row([caption, Controls.row(buttons, spacing: 5, equal: true)], spacing: 8)
 	}
 
-	private func makeHeader() -> UIStackView {
+	private func makeHeader() -> UIView {
 		let title = UILabel()
 		title.text = String(localized: "Danmaku Settings")
 		title.accessibilityTraits.insert(.header)
-		title.font = UIKitFeedFont.systemFont(textStyle: overlay ? .subheadline : .headline,
-											 weight: .semibold, traitCollection: traitCollection)
+		title.font = overlay
+			? .preferredFont(forTextStyle: .headline)
+			: UIKitFeedFont.systemFont(textStyle: .headline, weight: .semibold, traitCollection: traitCollection)
 		title.adjustsFontForContentSizeCategory = true
 		title.textColor = overlay ? .white : .label
 		title.numberOfLines = 0
@@ -156,7 +172,16 @@ final class DanmakuPanelPage: UIScrollView {
 
 		NavigationButtonStyle.configureClose(close, overlay: overlay)
 		close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
-		return Controls.row([title, reset, close], spacing: 10)
+		let row = Controls.row([title, reset, close], spacing: 6)
+		guard overlay else { return row }
+		let container = UIStackView(arrangedSubviews: [row])
+		container.axis = .vertical
+		container.spacing = 6
+		let divider = UIView()
+		divider.backgroundColor = .white.withAlphaComponent(0.12)
+		AppDivider.constraint(for: divider).isActive = true
+		container.addArrangedSubview(divider)
+		return container
 	}
 
 	private func render() {
@@ -185,6 +210,7 @@ final class DanmakuPanelPage: UIScrollView {
 		let fontTitle = state.presentation == .fullscreen ? String(localized: "Fullscreen Font Size")
 														 : String(localized: "Font Size")
 		font.update(title: fontTitle, value: state.fontScale, accent: accent)
+		onStateChange?()
 		setNeedsLayout()
 	}
 
@@ -192,7 +218,7 @@ final class DanmakuPanelPage: UIScrollView {
 		view is UIControl || super.touchesShouldCancel(in: view)
 	}
 
-	private func contentHeight(width: CGFloat) -> CGFloat {
+	func contentHeight(width: CGFloat) -> CGFloat {
 		// SwiftUI can probe below the minimum width of the fixed stepper controls.
 		let size = CGSize(width: max(160, width - insets.left - insets.right), height: 0)
 		let fit = stack.systemLayoutSizeFitting(size, withHorizontalFittingPriority: .required,
@@ -212,7 +238,74 @@ final class DanmakuPanelPage: UIScrollView {
 		let size = CGSize(width: bounds.width, height: contentHeight(width: bounds.width))
 		stack.frame = CGRect(origin: .zero, size: size).inset(by: insets)
 		if contentSize != size { contentSize = size }
-		let scroll = size.height > bounds.height
+		let visibleHeight = bounds.height - adjustedContentInset.top - adjustedContentInset.bottom
+		let scroll = size.height > visibleHeight + 0.5
 		if isScrollEnabled != scroll { isScrollEnabled = scroll }
+	}
+}
+
+@MainActor
+final class DanmakuPanelSheetController: UIViewController {
+	let panel: DanmakuPanelPage
+	private var onClose: (() -> Void)?
+	private lazy var resetItem = UIBarButtonItem(
+		title: String(localized: "Reset"),
+		primaryAction: UIAction { [weak self] _ in self?.panel.performReset() }
+	)
+
+	init(presentation: DanmakuPresentation, defaults: UserDefaults = .standard) {
+		panel = DanmakuPanelPage(presentation: presentation, overlay: false, showsHeader: false, defaults: defaults)
+		super.init(nibName: nil, bundle: nil)
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) { fatalError() }
+
+	override func viewDidLoad() {
+		super.viewDidLoad()
+		title = String(localized: "Danmaku Settings")
+		navigationItem.largeTitleDisplayMode = .never
+		view.backgroundColor = UINavigationController.readingSheetBackgroundColor
+		navigationItem.leftBarButtonItem = UIBarButtonItem(
+			systemItem: .close,
+			primaryAction: UIAction { [weak self] _ in self?.onClose?() }
+		)
+		resetItem.accessibilityLabel = String(localized: "Reset")
+		navigationItem.rightBarButtonItem = resetItem
+
+		panel.backgroundColor = .clear
+		panel.translatesAutoresizingMaskIntoConstraints = false
+		view.addSubview(panel)
+		NSLayoutConstraint.activate([
+			panel.topAnchor.constraint(equalTo: view.topAnchor),
+			panel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+			panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+			panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+		])
+		setContentScrollView(panel, for: .top)
+		panel.onStateChange = { [weak self] in self?.syncResetButton() }
+		syncResetButton()
+	}
+
+	func configure(presentation: DanmakuPresentation, accent: UIColor, onClose: @escaping () -> Void) {
+		self.onClose = onClose
+		panel.configure(presentation: presentation, accent: accent, onClose: onClose)
+		syncResetButton()
+	}
+
+	func detach() {
+		onClose = nil
+		panel.detach()
+	}
+
+	func preferredSheetHeight(for context: UISheetPresentationControllerDetentResolutionContext) -> CGFloat {
+		loadViewIfNeeded()
+		let width = view.bounds.width > 160 ? view.bounds.width : (view.window?.bounds.width ?? 390)
+		let navHeight = max(56, navigationController?.navigationBar.bounds.height ?? 56)
+		return min(panel.contentHeight(width: width) + navHeight + 8, context.maximumDetentValue)
+	}
+
+	private func syncResetButton() {
+		resetItem.isEnabled = panel.canReset
 	}
 }

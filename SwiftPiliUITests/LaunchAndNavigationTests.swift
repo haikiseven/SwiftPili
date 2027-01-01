@@ -370,6 +370,49 @@ final class LaunchAndNavigationTests: XCTestCase {
 		}
 	}
 
+	func testCustomBottomBarAndSettings() throws {
+		guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip() }
+		let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off",
+						  "-bottom_tab_order", "(root-tab.search,sidebar.downloads,root-tab.mine,root-tab.home)"])
+		let downloads = tab("Downloads", in: app)
+		XCTAssertTrue(downloads.waitForExistence(timeout: 8))
+		let search = tab("Search", in: app)
+		XCTAssertLessThan(search.frame.midX, downloads.frame.midX)
+		tap(downloads)
+		XCTAssertTrue(app.navigationBars["Downloads"].firstMatch.waitForExistence(timeout: 5))
+		tap(tab("Mine", in: app))
+		tap(app.cells.containing(.staticText, identifier: "Settings").firstMatch)
+		tap(app.cells.containing(.staticText, identifier: "Appearance & Interaction").firstMatch)
+		let editor = app.cells.containing(.staticText, identifier: "Customize Bottom Tabs").firstMatch
+		if !editor.isHittable { app.tables.firstMatch.swipeUp() }
+		tap(editor)
+		XCTAssertTrue(app.cells["bottomTabs.sidebar.downloads"].firstMatch.waitForExistence(timeout: 5))
+		if !downloads.exists {
+			app.cells["bottomTabs.sidebar.downloads"].firstMatch.swipeDown()
+		}
+		if !downloads.exists { tap(tab("Mine", in: app)) }
+		tap(downloads)
+		tap(tab("Mine", in: app))
+		XCTAssertTrue(app.navigationBars["Customize Bottom Tabs"].firstMatch.waitForExistence(timeout: 5))
+	}
+
+	func testHoldRateAndRestoreIconControls() throws {
+		let app = try openSettingsCategory("Playback & Controls")
+		let speed = app.buttons["Long-Press Speed"].firstMatch
+		if !speed.isHittable { app.tables.firstMatch.swipeUp() }
+		let original = try XCTUnwrap(speed.value as? String)
+		tap(speed)
+		XCTAssertTrue(app.buttons["Off"].firstMatch.waitForExistence(timeout: 3))
+		tap(app.buttons["1.75×"].firstMatch)
+		XCTAssertEqual(speed.value as? String, "1.75×")
+		tap(speed)
+		tap(app.buttons[original].firstMatch)
+		tap(app.navigationBars["Playback & Controls"].buttons.firstMatch)
+		tap(app.cells.containing(.staticText, identifier: "Appearance & Interaction").firstMatch)
+		tap(app.cells.containing(.staticText, identifier: "Color").firstMatch)
+		XCTAssertTrue(app.staticTexts["Restore Default App Icon"].firstMatch.waitForExistence(timeout: 4))
+	}
+
 	func testPlaybackAccelerationMenu() throws {
 		let app = try openSettingsCategory("Network & Storage")
 		try exerciseMenu("Acceleration Level", options: ["Aggressive", "Gentle", "Standard"], in: app)

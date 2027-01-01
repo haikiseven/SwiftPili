@@ -101,7 +101,7 @@ enum LibraryPageState: Equatable {
 	func configuration(
 		traits: UITraitCollection, onAction: @escaping () -> Void
 	) -> UIContentUnavailableConfiguration? {
-		var config = UIContentUnavailableConfiguration.empty()
+		lazy var config = UIContentUnavailableConfiguration.empty()
 		switch self {
 		case .content, .skeletons:
 			return nil

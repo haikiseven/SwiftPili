@@ -583,7 +583,13 @@ final class NowPlayingCenter {
 	static let artworkPixelBox = CGSize(width: 1024, height: 1024)
 
 	private static func loadArtwork(from url: URL) async -> UIImage? {
-		guard let result = try? await KingfisherManager.shared.retrieveImage(with: url) else {
+		let options: KingfisherOptionsInfo = [
+			.processor(DownsamplingImageProcessor(size: artworkPixelBox)),
+			.scaleFactor(1),
+			.backgroundDecode,
+			.memoryCacheExpiration(.expired),
+		]
+		guard let result = try? await KingfisherManager.shared.retrieveImage(with: url, options: options) else {
 			return nil
 		}
 		return result.image

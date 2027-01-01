@@ -60,16 +60,14 @@ final class VideoDetailPartsPage {
 		if !summaryAllowed, sheet.root is VideoSummaryPageController { sheet.dismiss() }
 		if let navigation = sheet.root?.navigationController {
 			navigation.overrideUserInterfaceStyle = style
+			navigation.syncReadingSheetSurface()
 			navigation.view.tintColor = sheet.root is PlaylistDrawerController
 				? .biliAccent : AccentStore.shared.contentTint.map { UIColor($0) }
 		}
 	}
 
 	static func configureList(_ nav: UINavigationController, regular: Bool) {
-		nav.configureReadingSheet()
-		guard !regular, let sheet = nav.sheetPresentationController else { return }
-		sheet.largestUndimmedDetentIdentifier = .medium
-		sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+		nav.configureReadingSheetBehavior(regular: regular)
 	}
 
 	func presentPlaylist(player: PlayerViewModel) {
@@ -136,9 +134,9 @@ final class VideoDetailPartsPage {
 		let sharing = page is VideoShareStudioController
 		let sizes = Self.actionDetents(for: type(of: page), fallback: detents)
 		let shown = sheet.present(page, from: host, form: !(page is VideoActionSheetReportController),
-								  detents: sizes, configure: { [style] nav, _ in
+								  detents: sizes, configure: { [style] nav, regular in
 			nav.overrideUserInterfaceStyle = style
-			if !sharing { nav.configureReadingSheet() }
+			if !sharing { nav.configureReadingSheetBehavior(regular: regular) }
 			nav.setNavigationBarHidden(sharing, animated: false)
 			nav.view.tintColor = AccentStore.shared.contentTint.map { UIColor($0) }
 		}, cleanup: cleanup)

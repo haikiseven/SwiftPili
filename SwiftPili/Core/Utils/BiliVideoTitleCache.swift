@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 struct TitleLookupLedger: Sendable {
 	enum Action: Equatable, Sendable {
@@ -8,12 +9,21 @@ struct TitleLookupLedger: Sendable {
 		case giveUp
 	}
 
+	private static let maxTitles = 512
+	private static let maxFailed = 256
+
 	private var titles: [String: String] = [:]
+	private var titleOrder: [String] = []
 	private var inFlight: Set<String> = []
 	private var failed: Set<String> = []
+	private var failedOrder: [String] = []
 
 	mutating func request(_ key: String) -> Action {
-		if let title = titles[key] { return .serve(title) }
+		if let title = titles[key] {
+			titleOrder.removeAll { $0 == key }
+			titleOrder.append(key)
+			return .serve(title)
+		}
 		if inFlight.contains(key) { return .join }
 		if failed.contains(key) { return .giveUp }
 		inFlight.insert(key)
@@ -23,15 +33,36 @@ struct TitleLookupLedger: Sendable {
 	mutating func store(_ title: String, for key: String) {
 		inFlight.remove(key)
 		guard !title.isEmpty else {
-			failed.insert(key)
+			recordFailure(key)
 			return
 		}
 		titles[key] = title
+		titleOrder.removeAll { $0 == key }
+		titleOrder.append(key)
+		while titleOrder.count > Self.maxTitles {
+			titles.removeValue(forKey: titleOrder.removeFirst())
+		}
 	}
 
 	mutating func noteFailure(for key: String) {
 		inFlight.remove(key)
+		recordFailure(key)
+	}
+
+	private mutating func recordFailure(_ key: String) {
 		failed.insert(key)
+		failedOrder.removeAll { $0 == key }
+		failedOrder.append(key)
+		while failedOrder.count > Self.maxFailed {
+			failed.remove(failedOrder.removeFirst())
+		}
+	}
+
+	mutating func clearCached() {
+		titles.removeAll()
+		titleOrder.removeAll()
+		failed.removeAll()
+		failedOrder.removeAll()
 	}
 
 	func cachedTitle(_ key: String) -> String? { titles[key] }
@@ -42,6 +73,27 @@ actor BiliVideoTitleCache {
 
 	private var ledger = TitleLookupLedger()
 	private var tasks: [String: Task<String?, Never>] = [:]
+	private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+
+	init() {
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			Task { await self?.clearCached() }
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
+	}
+
+	func clearCached() {
+		ledger.clearCached()
+	}
 
 	func title(for id: VideoID) async -> String? {
 		let key = id.queryParam

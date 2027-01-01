@@ -356,6 +356,50 @@ struct MusicDetailPageTests {
 		#expect((cover as? UIKitCoverBoxView)?.imageView.layer.cornerRadius == 18)
 	}
 
+	@Test("Sheet mode uses compact 96x54 video rows and translucent cards")
+	func sheetCompactVideoRows() async throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let previous = scene.keyWindow
+		let window = UIWindow(windowScene: scene)
+		window.overrideUserInterfaceStyle = .dark
+		let host = UIViewController()
+		host.view.backgroundColor = UIColor(white: 0.11, alpha: 1)
+		window.rootViewController = host
+		window.makeKeyAndVisible()
+		defer {
+			window.isHidden = true
+			window.rootViewController = nil
+			previous?.makeKey()
+		}
+
+		let dest = try destination()
+		let song = try detail()
+		let videos = try (1...4).map { i in
+			try JSONDecoder().decode(MusicRecommendVideo.self, from: Data("""
+			{"bvid":"BV1test\(i)","aid":\(100 + i),"title":"测试视频标题第 \(i) 条这是一段稍微长一点的视频标题","up_nick_name":"创作者\(i)","cover":"","duration":\(90 + i * 25),"play":\(12000 * i)}
+			""".utf8))
+		}
+		let model = MusicDetailViewModel(reference: dest.reference, fetchDetail: { _ in song }, fetchVideos: { _ in videos })
+		let page = MusicDetailPageController(destination: dest, model: model, navigate: { _ in }, play: { _ in false })
+		page.update(destination: dest, covers: CoverPresentationStore.shared.presentation, onNavigateAway: {}, dismiss: {})
+		let nav = UINavigationController(rootViewController: page)
+		nav.modalPresentationStyle = .pageSheet
+		nav.overrideUserInterfaceStyle = .dark
+		nav.sheetPresentationController?.detents = [.large()]
+		nav.configureReadingSheetBehavior(regular: false)
+		host.present(nav, animated: false)
+		try await Task.sleep(for: .milliseconds(300))
+		defer { host.dismiss(animated: false); page.tearDown() }
+
+		page.view.layoutIfNeeded()
+		page.collectionView.layoutIfNeeded()
+		let rowFrame = try #require(page.collectionView.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))?.frame)
+		#expect(rowFrame.height >= 60 && rowFrame.height <= 90)
+		let rowCell = try #require(page.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)))
+		let cover = try #require(descendants(rowCell).compactMap { $0 as? UIKitCoverBoxView }.first)
+		#expect(cover.bounds.size == CGSize(width: 96, height: 54))
+	}
+
 	private func buttons(_ view: UIView) -> [UIButton] { descendants(view).compactMap { $0 as? UIButton } }
 
 	private func descendants(_ view: UIView) -> [UIView] {

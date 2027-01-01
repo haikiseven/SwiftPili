@@ -28,6 +28,7 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 	private var lists: [HomeVideoFeed: HomeVideoFeedController] = [:]
 	private var selectionTask: Task<Void, Never>?
 	private let headerBinder = ObservationBinder<HeaderState>()
+	private var topFadeEnabled = false
 	private var closed = false
 	private(set) var selected: HomeVideoFeed
 	private static let popularTabs: [HomeVideoFeed] = [.popular, .weekly, .classics]
@@ -233,6 +234,13 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 		updateLists()
 	}
 
+	func setTopFadeEnabled(_ enabled: Bool) {
+		topFadeEnabled = enabled
+		for feed in lists.values {
+			feed.list.setTopFadeEnabled(enabled)
+		}
+	}
+
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
 		update(environment: environment, layout: layout, showsHero: showsHero)
 	}
@@ -240,6 +248,7 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 	private func updateLists() {
 		if active && lists[selected] == nil {
 			let feed = HomeVideoFeedController(feed: selected, model: model, openVideo: openVideo)
+			feed.list.setTopFadeEnabled(topFadeEnabled)
 			lists[selected] = feed
 			addChild(feed.list)
 			let child = feed.list.view!

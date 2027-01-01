@@ -137,6 +137,12 @@ enum NativeShellPopGesture {
 		NavigationPopGestureOwner.owner(for: navigation).adopt(probe: ObjectIdentifier(navigation))
 	}
 
+	static func reassertIfAttached(to navigation: UINavigationController) {
+		guard let owner = NavigationPopGestureOwner.existingOwner(for: navigation),
+			  owner.hasActiveProbes else { return }
+		owner.adopt(probe: ObjectIdentifier(navigation))
+	}
+
 	static func detach(from navigation: UINavigationController) {
 		NavigationPopGestureOwner.owner(for: navigation).relinquish(probe: ObjectIdentifier(navigation))
 	}
@@ -158,6 +164,8 @@ private final class NavigationPopGestureOwner: NSObject, UIGestureRecognizerDele
 	private var loggedCompetitors: Set<String> = []
 	private let fullScreenPan = UIPanGestureRecognizer()
 	private var hasInstalledFullScreenPan = false
+
+	var hasActiveProbes: Bool { !activeProbes.isEmpty }
 
 	var activeFullScreenPan: UIPanGestureRecognizer? {
 		guard fullScreenPan.state == .began || fullScreenPan.state == .changed else { return nil }

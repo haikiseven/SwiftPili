@@ -74,14 +74,17 @@ final class VideoActionSheetFolders {
 	private let fetchFolders: @MainActor (Int) async throws -> [Folder]
 	var reload: Reload?
 
-	convenience init(folders: [Folder], selection: Set<Int>, aid: Int?, initialMetadata: Metadata) {
+	private static var lastMetadata: (session: UUID, revision: UInt64, folders: Metadata)?
+	private var refreshSeed = false
+
+	convenience init(folders: [Folder], selection: Set<Int>, aid: Int?) {
 		let session = AuthManager.shared.sessionGeneration
 		let revision = AccountManager.shared.identityRevision
 		let mid = AuthManager.shared.dedeUserID
-		let resolvedAid = [aid, VideoDetailViewModel.lastLoadedFavAid, PlayerViewModel.shared.currentAid]
+		let resolvedAid = [aid, VideoDetailViewModel.lastLoadedFavAid, PlayerViewModel.existingShared?.currentAid]
 			.compactMap { $0 }.first { $0 > 0 }
-		self.init(folders: folders, selection: selection, aid: resolvedAid,
-				  metadata: initialMetadata.isEmpty ? VideoDetailViewModel.lastLoadedFavFolderMetadata : initialMetadata,
+		let seed = Self.lastMetadata.flatMap { $0.session == session && $0.revision == revision ? $0.folders : nil }
+		self.init(folders: folders, selection: selection, aid: resolvedAid, metadata: seed ?? [:],
 				  defaultFolder: DefaultFavoriteFolderStore.current(for: mid),
 				  saveDefaultFolder: { DefaultFavoriteFolderStore.set($0, for: mid) },
 				  current: { session == AuthManager.shared.sessionGeneration && revision == AccountManager.shared.identityRevision },
@@ -90,9 +93,10 @@ final class VideoActionSheetFolders {
 							let list = try? await UserAPI.getFavorites(mid: mid).list else { return nil }
 					  return Self.metadataByID(list)
 				  },
-				  cache: { VideoDetailViewModel.lastLoadedFavFolderMetadata = $0 },
+				  cache: { Self.lastMetadata = (session, revision, $0) },
 				  create: { try await UserAPI.createFavoriteFolder(title: $0, isPrivate: $1) },
 				  fetchFolders: { try await VideoAPI.getFavFolders(aid: $0) })
+		refreshSeed = seed != nil
 	}
 
 	init(folders: [Folder], selection: Set<Int>, aid: Int?, metadata: Metadata,
@@ -145,7 +149,8 @@ final class VideoActionSheetFolders {
 
 	func refreshMetadataIfNeeded(onChange: @escaping () -> Void) {
 		guard isCurrent, metadataTask == nil, !isCreating,
-			  metadata.isEmpty || folders.contains(where: { metadata[$0.id] == nil }) else { return }
+			  refreshSeed || metadata.isEmpty || folders.contains(where: { metadata[$0.id] == nil }) else { return }
+		refreshSeed = false
 		metadataTask = Task { [weak self, fetchMetadata] in
 			guard !Task.isCancelled, self?.isCurrent == true else { return }
 			let result = await fetchMetadata()

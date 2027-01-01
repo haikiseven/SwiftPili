@@ -31,10 +31,6 @@ enum AppWindowMetrics {
 	private static func recordActiveWindow(_ window: UIWindow) {
 		guard hasValidPositiveBounds(window.bounds) else { return }
 		lastKnownActiveBounds = window.bounds
-		lastKnownActiveFrameInScreen = window.convert(window.bounds, to: nil)
-		if window.safeAreaInsets != .zero || lastKnownActiveSafeAreaInsets == nil {
-			lastKnownActiveSafeAreaInsets = window.safeAreaInsets
-		}
 	}
 
 	private static func resolveActiveWindow() -> UIWindow? {
@@ -52,23 +48,32 @@ enum AppWindowMetrics {
 		}
 		let isActiveScene = window.windowScene?.activationState == .foregroundActive
 		if isActiveScene {
-			recordActiveWindow(window)
-			if window.safeAreaInsets == .zero,
+			let bounds = window.bounds
+			let hasValidBounds = hasValidPositiveBounds(bounds)
+			if hasValidBounds {
+				lastKnownActiveBounds = bounds
+			}
+			let insets = window.safeAreaInsets
+			if hasValidBounds && (insets != .zero || lastKnownActiveSafeAreaInsets == nil) {
+				lastKnownActiveSafeAreaInsets = insets
+			}
+			if insets == .zero,
 			   let cached = lastKnownActiveSafeAreaInsets,
 			   cached != .zero,
 			   let cachedBounds = lastKnownActiveBounds,
-			   hasMatchingBoundsOrOrientation(window.bounds, cachedBounds) {
+			   hasMatchingBoundsOrOrientation(bounds, cachedBounds) {
 				return cached
 			}
-			return window.safeAreaInsets
+			return insets
 		}
 		if let cached = lastKnownActiveSafeAreaInsets,
 		   cached != .zero,
 		   lastKnownActiveBounds.map({ hasMatchingBoundsOrOrientation(window.bounds, $0) }) ?? true {
 			return cached
 		}
-		return window.safeAreaInsets != .zero
-			? window.safeAreaInsets
+		let insets = window.safeAreaInsets
+		return insets != .zero
+			? insets
 			: (lastKnownActiveSafeAreaInsets ?? .zero)
 	}
 
@@ -91,7 +96,9 @@ enum AppWindowMetrics {
 		guard let scene else { return frameInScreen }
 		if let window = window(for: scene), hasValidPositiveBounds(window.bounds) {
 			if scene.activationState == .foregroundActive {
-				return window.convert(window.bounds, to: nil)
+				let frame = window.convert(window.bounds, to: nil)
+				lastKnownActiveFrameInScreen = frame
+				return frame
 			}
 			return lastKnownActiveFrameInScreen ?? window.convert(window.bounds, to: nil)
 		}
@@ -136,7 +143,9 @@ enum AppWindowMetrics {
 
 	static var frameInScreen: CGRect? {
 		if let active = resolveActiveWindow(), hasValidPositiveBounds(active.bounds) {
-			return active.convert(active.bounds, to: nil)
+			let frame = active.convert(active.bounds, to: nil)
+			lastKnownActiveFrameInScreen = frame
+			return frame
 		}
 		if let cached = lastKnownActiveFrameInScreen {
 			return cached

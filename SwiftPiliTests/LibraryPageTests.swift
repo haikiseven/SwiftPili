@@ -37,6 +37,7 @@ struct LibraryPageTests {
 	fileprivate final class IncomingHistory: LibraryPageSource {
 		var items: [MineLibraryCardItem] = []
 		@ObservationIgnored var reads: [Int] = []
+		@ObservationIgnored var loads = 0
 		var page: LibraryPage {
 			reads.append(items.count)
 			return LibraryPage(
@@ -48,6 +49,8 @@ struct LibraryPageTests {
 			)
 		}
 		func loadOnAppearance() async {
+			loads += 1
+			guard items.isEmpty else { return }
 			for i in 1...2 {
 				items.append(.init(id: .string("\(i)"), title: "Item \(i)", sources: .init(widescreen: ""),
 								   duration: 180, subtitle: nil))
@@ -66,21 +69,135 @@ struct LibraryPageTests {
 		let navigation = UINavigationController(rootViewController: root)
 		window.rootViewController = navigation
 		window.makeKeyAndVisible()
+		let deadline = ContinuousClock.now + .seconds(3)
+		while root.viewIfLoaded?.window == nil && ContinuousClock.now < deadline {
+			try await Task.sleep(for: .milliseconds(10))
+		}
 		let source = IncomingHistory()
 		let page = LibraryPageController(source: source)
 		defer { page.tearDown(); window.isHidden = true; previous?.makeKey() }
 		page.applyHostEnvironment(.init())
 		navigation.pushViewController(page, animated: true)
-		for _ in 0..<40 where source.items.count != 2 { await Task.yield() }
+		while source.items.count != 2 && ContinuousClock.now < deadline {
+			try await Task.sleep(for: .milliseconds(5))
+		}
 		#expect(source.items.count == 2)
 		if navigation.transitionCoordinator != nil { #expect(source.reads == [0]) }
 		await waitForFolderTransition(navigation)
-		for _ in 0..<20 where source.reads.last != 2 { await Task.yield() }
+		while source.reads.last != 2 && ContinuousClock.now < deadline {
+			try await Task.sleep(for: .milliseconds(5))
+		}
 		#expect(source.reads == [0, 2])
 		let feed = try #require(page.children.first as? MineLibraryRowFeedController)
 		#expect(feed.collectionView.numberOfItems(inSection: 0) == 2)
 		navigation.popViewController(animated: false)
 		#expect(navigation.topViewController === root)
+	}
+
+	@Test func cancelledPopLeavesCoveredLibraryIdleAndReconcilesIncomingRows() async throws {
+		final class Pop: NSObject, UINavigationControllerDelegate {
+			let interaction = UIPercentDrivenInteractiveTransition()
+			func navigationController(_ nav: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
+									  from: UIViewController, to: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+				operation == .pop ? ShellPopAnimator() : nil
+			}
+			func navigationController(_ nav: UINavigationController, interactionControllerFor animator: UIViewControllerAnimatedTransitioning)
+				-> UIViewControllerInteractiveTransitioning? { interaction }
+		}
+		let scene = try await activeMessageTestScene()
+		let previous = scene.keyWindow
+		let window = UIWindow(windowScene: scene)
+		let parent = IncomingHistory()
+		let child = IncomingHistory()
+		let root = LibraryPageController(source: parent)
+		let detail = LibraryPageController(source: child)
+		let nav = UINavigationController(rootViewController: root)
+		let pop = Pop()
+		window.rootViewController = nav
+		window.makeKeyAndVisible()
+		defer {
+			nav.delegate = nil
+			detail.tearDown()
+			root.tearDown()
+			window.isHidden = true
+			previous?.makeKey()
+		}
+		for _ in 0..<200 where parent.reads.last != 2 { try await Task.sleep(for: .milliseconds(10)) }
+		try #require(parent.loads == 1 && parent.reads.last == 2)
+		nav.pushViewController(detail, animated: false)
+		for _ in 0..<200 where child.reads.last != 2 { try await Task.sleep(for: .milliseconds(10)) }
+		try #require(child.reads.last == 2)
+		let reads = parent.reads
+		nav.delegate = pop
+		nav.popViewController(animated: true)
+		try #require(nav.transitionCoordinator?.isInteractive == true)
+		pop.interaction.update(0.35)
+		// UIKit starts the animator on the next layout pass.
+		for _ in 0..<30 where root.view.window == nil { try await Task.sleep(for: .milliseconds(10)) }
+		try #require(root.view.window === window && nav.transitionCoordinator?.isInteractive == true)
+		child.items.append(.init(id: .string("3"), title: "Later", sources: .init(widescreen: ""), duration: 90, subtitle: nil))
+		try await Task.sleep(for: .milliseconds(80))
+		#expect(child.reads.last == 2)
+		#expect(parent.reads == reads && parent.loads == 1)
+		pop.interaction.cancel()
+		await waitForFolderTransition(nav)
+		for _ in 0..<200 where child.reads.last != 3 { try await Task.sleep(for: .milliseconds(10)) }
+		#expect(nav.topViewController === detail && child.reads.last == 3)
+		#expect(parent.reads == reads && parent.loads == 1)
+		nav.delegate = nil
+		nav.popViewController(animated: true)
+		await waitForFolderTransition(nav)
+		for _ in 0..<200 where parent.loads == 1 { try await Task.sleep(for: .milliseconds(10)) }
+		#expect(nav.topViewController === root && parent.loads == 2)
+	}
+
+	@Test func folderSelectionToolbarFollowsSelectionAndRestoresBottomInset() async throws {
+		let model = FavoriteDetailViewModel(mediaID: 0, title: "Saved")
+		let page = FavoriteDetailPageController(model: model, coordinator: AppCoordinator())
+		page.applyHostEnvironment(.init(bottomSafeAreaInset: 42))
+		defer { page.tearDown() }
+		let stack = try #require(page.view.subviews.compactMap { $0 as? UIStackView }.first)
+		let list = try #require(page.children.first as? LibraryPageController)
+		let feed = try #require(list.children.first as? MineLibraryRowFeedController)
+		#expect(!stack.arrangedSubviews.contains { $0 is FavoriteSelectionBar })
+		for active in [true, false, true, false] {
+			model.isSelecting = active
+			for _ in 0..<50 where stack.arrangedSubviews.contains(where: { $0 is FavoriteSelectionBar }) != active {
+				await Task.yield()
+			}
+			#expect(stack.arrangedSubviews.filter { $0 is FavoriteSelectionBar }.count == (active ? 1 : 0))
+			#expect(feed.additionalSafeAreaInsets.bottom == (active ? 0 : 42))
+		}
+	}
+
+	@Test func favoriteLoadingShelvesFitTheCoverAtDifferentWidths() async throws {
+		let scene = try await activeMessageTestScene()
+		let window = UIWindow(windowScene: scene)
+		let host = UIViewController()
+		window.rootViewController = host
+		window.isHidden = false
+		let page = FavoritesCollectionViewController()
+		host.addChild(page)
+		host.view.addSubview(page.view)
+		page.didMove(toParent: host)
+		defer { page.tearDown(); window.isHidden = true }
+		let presentation = CoverPresentation(aspect: .sixteenByNine, display: .fill)
+		page.update(.init(rows: [], placeholderCount: 4, placeholderLabel: "Loading", isMutating: false,
+						  previewGeneration: 0, coverPresentation: presentation, onNeedPreview: { _ in }, onRetryPreview: nil, onNearEnd: nil,
+						  onOpenFolder: { _ in }, onSelectVideo: { _ in }, onRequestEdit: nil, onRequestUnsubscribe: nil, onRequestDelete: { _ in }))
+		for width: CGFloat in [360, 740, 320] {
+			page.view.frame = CGRect(x: 0, y: 0, width: width, height: 720)
+			page.view.layoutIfNeeded()
+			await Task.yield()
+			page.collectionView.layoutIfNeeded()
+			let cell = try #require(page.collectionView.cellForItem(at: .init(item: 0, section: 0)))
+			let shelf = try #require(cell.contentView.subviews.first { $0.clipsToBounds && !$0.subviews.isEmpty })
+			let cover = try #require(shelf.subviews.first?.subviews.first)
+			#expect(cover.bounds.width > 0)
+			#expect(cover.bounds.height == presentation.height(forWidth: cover.bounds.width))
+			#expect(abs(cell.bounds.height - shelf.frame.maxY - 12) < 1)
+			#expect(cell.accessibilityLabel == "Loading")
+		}
 	}
 
 	@Test func duplicateFoldersAndDelayedSubscriptionPages() async throws {
@@ -779,7 +896,12 @@ struct LibraryPageTests {
 	func favoritesNavigationOwner() throws {
 		let owner = UIViewController()
 		let container = UIViewController()
-		let page = FavoritesPageController(coordinator: AppCoordinator())
+		let coordinator = AppCoordinator()
+		let prepared = LibraryNavigationSearch()
+		_ = prepared.controller.searchBar.searchTextField
+		coordinator.preparedLibrarySearch = prepared
+		let page = FavoritesPageController(coordinator: coordinator)
+		#expect(coordinator.preparedLibrarySearch == nil)
 		owner.addChild(container)
 		owner.view.addSubview(container.view)
 		container.didMove(toParent: owner)
@@ -796,7 +918,8 @@ struct LibraryPageTests {
 		page.beginAppearanceTransition(true, animated: false)
 		page.endAppearanceTransition()
 		#expect(page.navigationItem.searchController == nil)
-		#expect(owner.navigationItem.searchController != nil)
+		#expect(owner.navigationItem.searchController === prepared.controller)
+		#expect(coordinator.takeLibrarySearch().controller !== prepared.controller)
 		#expect(owner.navigationItem.preferredSearchBarPlacement == .stacked)
 		#expect(owner.definesPresentationContext)
 		#expect(owner.navigationItem.rightBarButtonItems?.count == 2)
@@ -1156,13 +1279,14 @@ struct LibraryPageTests {
 	}
 
 	@Test("A preview arrival reconfigures only its own folder and leaves every row in place")
-	func favoritePreviewArrivalTouchesOneFolder() throws {
+	func favoritePreviewArrivalTouchesOneFolder() async throws {
 		let items = try shelfPreviews()
 		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
 		let window = UIWindow(windowScene: scene)
 		window.frame = CGRect(x: 0, y: 0, width: 390, height: 1200)
 		let controller = FavoritesCollectionViewController()
-		window.rootViewController = controller
+		let navigation = UINavigationController(rootViewController: controller)
+		window.rootViewController = navigation
 		window.isHidden = false
 		defer { controller.tearDown(); window.isHidden = true }
 		func update(_ rows: [FavoriteFolderRowData]) {
@@ -1208,6 +1332,24 @@ struct LibraryPageTests {
 			window.layoutIfNeeded()
 			#expect(paths.map { collection.cellForItem(at: $0)?.frame } == frames)
 		}
+
+		await Task.yield()
+		let first = try header(paths[0])
+		let label = folders[0].title
+		navigation.pushViewController(UIViewController(), animated: false)
+		window.layoutIfNeeded()
+		#expect(controller.view.window == nil)
+		first.accessibilityLabel = "covered"
+		controller.traitsDidChange()
+		try await Task.sleep(for: .milliseconds(30))
+		#expect(first.accessibilityLabel == "covered")
+		navigation.popViewController(animated: false)
+		window.layoutIfNeeded()
+		for _ in 0..<50 where first.accessibilityLabel == "covered" {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		let restored = try header(paths[0])
+		#expect(restored.accessibilityLabel?.contains(label) == true)
 	}
 
 	@Test("Swipe-enabled library list keeps pagination footer below items instead of pinning over visible rows")

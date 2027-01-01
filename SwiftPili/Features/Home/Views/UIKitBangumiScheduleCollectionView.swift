@@ -36,6 +36,11 @@ final class BangumiScheduleCollectionController: UIViewController,
 	var onRefresh: (() -> Void)?
 	private var lastColumns = 1
 	private var margins = HomeFeedMargins(width: 0, division: nil)
+	private let topFade = ScrollTopFade()
+
+	func setTopFadeEnabled(_ enabled: Bool) {
+		topFade.setEnabled(enabled)
+	}
 
 	static func scheduleColumns(width: CGFloat, margins: HomeFeedMargins) -> Int {
 		if margins.divided { return 2 }
@@ -79,6 +84,10 @@ final class BangumiScheduleCollectionController: UIViewController,
 		])
 
 		syncAdditionalSafeAreaInsets()
+		topFade.attach(to: view, scrollView: collectionView)
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: BangumiScheduleCollectionController, _) in
+			page.topFade.updateColor()
+		}
 	}
 
 	func endRefreshing() {
@@ -107,6 +116,7 @@ final class BangumiScheduleCollectionController: UIViewController,
 	}
 
 	func tearDown() {
+		topFade.tearDown()
 		onRefresh = nil
 		onSelectEpisode = nil
 		onSelectEpisodeWithZoom = nil
@@ -125,6 +135,7 @@ final class BangumiScheduleCollectionController: UIViewController,
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		topFade.layout()
 		syncAdditionalSafeAreaInsets()
 		let safe = collectionView.safeAreaInsets
 		let width = collectionView.bounds.width - safe.left - safe.right
@@ -136,6 +147,10 @@ final class BangumiScheduleCollectionController: UIViewController,
 			lastColumns = cols
 			collectionView.collectionViewLayout.invalidateLayout()
 		}
+	}
+
+	func scrollViewDidScroll(_ scrollView: UIScrollView) {
+		topFade.updateOpacity(for: scrollView)
 	}
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {

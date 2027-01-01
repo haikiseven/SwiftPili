@@ -799,8 +799,9 @@ private final class PlayerCommandCardSheetController: UIViewController, UISheetP
 		modalPresentationStyle = .pageSheet
 		if let sheet = sheetPresentationController {
 			sheet.prefersGrabberVisible = true
+			let detentID = UISheetPresentationController.Detent.Identifier("commandCard")
 			sheet.detents = [
-				.custom(identifier: .init("commandCard")) { [weak self] context in
+				.custom(identifier: detentID) { [weak self] context in
 					guard let self else { return 220 }
 					let width = max(280, context.containerTraitCollection.horizontalSizeClass == .regular ? 420 : self.view.bounds.width)
 					let size = self.body.systemLayoutSizeFitting(
@@ -811,8 +812,25 @@ private final class PlayerCommandCardSheetController: UIViewController, UISheetP
 					return min(context.maximumDetentValue, max(160, ceil(size.height) + 20))
 				}
 			]
+			sheet.largestUndimmedDetentIdentifier = nil
 			sheet.delegate = self
 		}
+	}
+
+	private func syncSheetMaterial() {
+		guard #available(iOS 26.1, *), !UIAccessibility.isReduceTransparencyEnabled else { return }
+		let resolvedStyle = overrideUserInterfaceStyle != .unspecified
+			? overrideUserInterfaceStyle
+			: traitCollection.userInterfaceStyle
+		if resolvedStyle != .unspecified {
+			presentationController?.traitOverrides.userInterfaceStyle = resolvedStyle
+		}
+		let blurStyle: UIBlurEffect.Style = switch resolvedStyle {
+		case .dark: .systemThickMaterialDark
+		case .light: .systemThickMaterialLight
+		default: .systemThickMaterial
+		}
+		presentationController?.backgroundEffect = UIBlurEffect(style: blurStyle)
 	}
 
 	@available(*, unavailable)
@@ -820,7 +838,11 @@ private final class PlayerCommandCardSheetController: UIViewController, UISheetP
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
-		view.backgroundColor = .systemBackground
+		view.backgroundColor = UINavigationController.readingSheetBackgroundColor
+		syncSheetMaterial()
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: PlayerCommandCardSheetController, _) in
+			controller.syncSheetMaterial()
+		}
 		body.translatesAutoresizingMaskIntoConstraints = false
 		view.addSubview(body)
 		NSLayoutConstraint.activate([

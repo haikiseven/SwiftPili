@@ -307,12 +307,10 @@ final class BangumiEpisodePresenter: NSObject, UIAdaptivePresentationControllerD
 							   width: UIUserInterfaceSizeClass, content: SheetContent = .episodes) {
 		let form = idiom == .pad && width == .regular
 		nav.modalPresentationStyle = form ? .formSheet : .pageSheet
-		nav.configureReadingSheet()
+		nav.configureReadingSheetBehavior(regular: form, undimmedAtMedium: false,
+										  scrollingExpands: content == .downloads)
 		if !form, let sheet = nav.sheetPresentationController {
 			sheet.detents = [.medium(), .large()]
-			sheet.largestUndimmedDetentIdentifier = content == .episodes ? .medium : nil
-			sheet.prefersScrollingExpandsWhenScrolledToEdge = content == .downloads
-			sheet.prefersGrabberVisible = true
 		}
 	}
 
@@ -375,10 +373,10 @@ final class BangumiEpisodePresenter: NSObject, UIAdaptivePresentationControllerD
 			let session = BatchDownloadSession()
 			let nav = session.navigation
 			let traits = window.traitCollection
+			nav.overrideUserInterfaceStyle = host.traitCollection.userInterfaceStyle
 			Self.configureSheet(nav, idiom: traits.userInterfaceIdiom,
 								width: traits.horizontalSizeClass, content: .downloads)
 			nav.presentationController?.delegate = self
-			nav.overrideUserInterfaceStyle = host.traitCollection.userInterfaceStyle
 			navigation = nav
 			download = session
 		}
@@ -407,9 +405,9 @@ final class BangumiEpisodePresenter: NSObject, UIAdaptivePresentationControllerD
 		let nav = UINavigationController(rootViewController: BangumiEpisodePageController())
 		navigation = nav
 		let traits = host.view.window?.traitCollection ?? host.traitCollection
+		nav.overrideUserInterfaceStyle = host.traitCollection.userInterfaceStyle
 		Self.configureSheet(nav, idiom: traits.userInterfaceIdiom, width: traits.horizontalSizeClass)
 		nav.presentationController?.delegate = self
-		nav.overrideUserInterfaceStyle = host.traitCollection.userInterfaceStyle
 		nav.view.tintColor = AccentStore.shared.contentTint.map { UIColor($0) }
 		update(nav, ticket: key)
 		guard navigation === nav else { return }

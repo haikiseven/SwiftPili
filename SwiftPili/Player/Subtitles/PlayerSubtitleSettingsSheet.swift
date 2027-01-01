@@ -13,7 +13,7 @@ final class PlayerSubtitleFormController: PlayerSettingsFormController, UIDocume
 		guard let sheet = nav.sheetPresentationController else { return }
 		sheet.detents = [.medium(), .large()]
 		sheet.prefersGrabberVisible = true
-		sheet.largestUndimmedDetentIdentifier = .medium
+		sheet.largestUndimmedDetentIdentifier = nil
 		sheet.prefersScrollingExpandsWhenScrolledToEdge = false
 	}
 

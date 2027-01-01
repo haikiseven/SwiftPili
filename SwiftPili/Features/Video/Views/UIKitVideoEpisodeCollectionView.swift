@@ -448,8 +448,8 @@ private final class PartListEpisodeCell: UICollectionViewCell {
 		contentView.addSubview(row)
 
 		NSLayoutConstraint.activate([
-			row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
-			row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
+			row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+			row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
 			row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
 			row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
 		])
@@ -487,15 +487,19 @@ private final class PartListEpisodeCell: UICollectionViewCell {
 	) {
 		let isCurrent = item.isCurrent
 		let accent = UIColor.biliAccent
-		contentView.backgroundColor = isCurrent ? accent.withAlphaComponent(0.10) : .clear
+		var background = UIBackgroundConfiguration.clear()
+		background.backgroundInsets = .init(top: 2, leading: 8, bottom: 2, trailing: 8)
+		background.cornerRadius = 12
+		background.backgroundColor = isCurrent ? UIColor.label.withAlphaComponent(0.06) : .clear
+		backgroundConfiguration = background
 
 		badgeLabel.text = badge
-		badgeLabel.textColor = isCurrent ? .white : .secondaryLabel
-		badgeContainer.backgroundColor = isCurrent ? accent : .tertiarySystemFill
+		badgeLabel.textColor = isCurrent ? accent : .secondaryLabel
+		badgeContainer.backgroundColor = isCurrent ? accent.withAlphaComponent(0.14) : .tertiarySystemFill
 
 		let subheadlineSize = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection).pointSize
-		titleLabel.font = .systemFont(ofSize: subheadlineSize, weight: isCurrent ? .semibold : .regular)
-		titleLabel.textColor = .label
+		titleLabel.font = .systemFont(ofSize: subheadlineSize, weight: isCurrent ? .semibold : .medium)
+		titleLabel.textColor = isCurrent ? accent : .label
 		titleLabel.text = title
 
 		durationLabel.text = durationText
@@ -694,8 +698,8 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
 		thumbContainer.addSubview(durationPill)
 
 		NSLayoutConstraint.activate([
-			thumbContainer.widthAnchor.constraint(equalToConstant: 104),
-			thumbContainer.heightAnchor.constraint(equalToConstant: 58),
+			thumbContainer.widthAnchor.constraint(equalToConstant: 96),
+			thumbContainer.heightAnchor.constraint(equalToConstant: 54),
 
 			thumbImageView.topAnchor.constraint(equalTo: thumbContainer.topAnchor),
 			thumbImageView.bottomAnchor.constraint(equalTo: thumbContainer.bottomAnchor),
@@ -728,13 +732,13 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
 		let row = UIStackView(arrangedSubviews: [thumbContainer, textStack, waveformIcon])
 		row.axis = .horizontal
 		row.alignment = .center
-		row.spacing = 14
+		row.spacing = 12
 		row.translatesAutoresizingMaskIntoConstraints = false
 		contentView.addSubview(row)
 
 		NSLayoutConstraint.activate([
-			row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
-			row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
+			row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+			row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
 			row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
 			row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
 		])
@@ -776,12 +780,16 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
 	) {
 		let isCurrent = item.isCurrent
 		let accent = UIColor.biliAccent
-		contentView.backgroundColor = isCurrent ? accent.withAlphaComponent(0.10) : .clear
+		var background = UIBackgroundConfiguration.clear()
+		background.backgroundInsets = .init(top: 2, leading: 8, bottom: 2, trailing: 8)
+		background.cornerRadius = 12
+		background.backgroundColor = isCurrent ? UIColor.label.withAlphaComponent(0.06) : .clear
+		backgroundConfiguration = background
 
 		if let local = item.localCover, local.isFileURL {
 			fallbackBadgeLabel.isHidden = true
 			thumbImageView.kf.setImage(with: local, options: [
-				.processor(DownsamplingImageProcessor(size: CGSize(width: 104, height: 58))),
+				.processor(DownsamplingImageProcessor(size: CGSize(width: 96, height: 54))),
 				.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 				.scaleFactor(traitCollection.displayScale),
 			])
@@ -789,13 +797,13 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
 			fallbackBadgeLabel.isHidden = true
 			let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
 			let resized = coverURL.httpsURL.biliResized(
-				toPixel: CGSize(width: 104 * scale, height: 58 * scale)
+				toPixel: CGSize(width: 96 * scale, height: 54 * scale)
 			)
 			if let url = URL(string: resized) {
 				thumbImageView.kf.setImage(
 					with: url,
 					options: [
-						.processor(DownsamplingImageProcessor(size: CGSize(width: 104, height: 58))),
+						.processor(DownsamplingImageProcessor(size: CGSize(width: 96, height: 54))),
 						.cacheSerializer(UIKitCoverPipeline.CoverSerializer.shared),
 						.scaleFactor(scale),
 						.transition(.fade(0.15)),
@@ -813,7 +821,7 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
 
 		let subSize = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection).pointSize
 		titleLabel.font = .systemFont(ofSize: subSize, weight: isCurrent ? .semibold : .medium)
-		titleLabel.textColor = .label
+		titleLabel.textColor = isCurrent ? accent : .label
 		titleLabel.text = title
 
 		metaLabel.text = metaText

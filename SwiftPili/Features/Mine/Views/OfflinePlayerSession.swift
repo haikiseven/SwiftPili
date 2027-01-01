@@ -561,7 +561,7 @@ final class OfflinePlayerSession {
 				  let live = activeOfflineQueue, live.totalCount > 1 else { return }
 			let drawer = PlaylistDrawerController(player: player)
 			let nav = drawer.makeNavigation(overlay: false)
-			nav.overrideUserInterfaceStyle = .dark
+			nav.overrideUserInterfaceStyle = host.traitCollection.userInterfaceStyle
 			nav.view.tintColor = .biliAccent
 			let regular = PageNavigationSheet.usesRegularSizing(
 				width: host.traitCollection.horizontalSizeClass, supportsPadForm: DeviceCapability.supportsPadFormSheetPresentation

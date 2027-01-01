@@ -7,6 +7,7 @@ struct FavoritesPageState {
 	let authManager: AuthManager
 	let accountManager: AccountManager
 
+	let accent = AccentStore.shared.uiSemanticAccent
 	let selectedTab: FavoritesViewModel.FolderTab
 	let isSearchMode: Bool
 	let activeSearchKeyword: String?
@@ -33,14 +34,14 @@ struct FavoritesPageState {
 		selectedTab = viewModel.selectedTab
 		isSearchMode = viewModel.isSearchMode
 		activeSearchKeyword = viewModel.activeSearchKeyword
-		folderRows = viewModel.needsLogin ? [] : viewModel.folderRows
+		folderRows = isSearchMode || viewModel.needsLogin ? [] : viewModel.folderRows
 		folderState = viewModel.needsLogin ? .loginRequired : .favorites(
 			tab: viewModel.selectedTab,
 			isEmpty: viewModel.activeFolders.isEmpty,
 			initial: viewModel.showsInitialPlaceholder,
 			error: viewModel.activeLoadError
 		)
-		searchSections = viewModel.needsLogin ? [] : Self.makeSearchSections(items: viewModel.searchResults)
+		searchSections = !isSearchMode || viewModel.needsLogin ? [] : Self.makeSearchSections(items: viewModel.searchResults)
 		searchState = viewModel.needsLogin ? .loginRequired : .favoriteSearch(
 			keyword: viewModel.activeSearchKeyword ?? "",
 			isEmpty: viewModel.searchResults.isEmpty,

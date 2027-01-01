@@ -33,6 +33,123 @@ enum CollectionBottomInset {
 }
 
 @MainActor
+final class ScrollTopFade {
+	static let maxHeight: CGFloat = 16
+
+	private weak var hostView: UIView?
+	private weak var scrollView: UIScrollView?
+	private var layer: CAGradientLayer?
+	private var enabled = false
+	private var lastColorTraits: (UIUserInterfaceStyle, UIUserInterfaceLevel, UIAccessibilityContrast)?
+	private var traitRegistration: (any UITraitChangeRegistration)?
+	private nonisolated(unsafe) var reduceTransparencyToken: NSObjectProtocol?
+
+	deinit {
+		if let reduceTransparencyToken {
+			NotificationCenter.default.removeObserver(reduceTransparencyToken)
+		}
+	}
+
+	func attach(to hostView: UIView, scrollView: UIScrollView) {
+		if let oldHost = self.hostView, let traitRegistration {
+			oldHost.unregisterForTraitChanges(traitRegistration)
+			self.traitRegistration = nil
+		}
+		self.hostView = hostView
+		self.scrollView = scrollView
+		traitRegistration = hostView.registerForTraitChanges([
+			UITraitUserInterfaceStyle.self,
+			UITraitUserInterfaceLevel.self,
+			UITraitAccessibilityContrast.self,
+		]) { [weak self] (_: UIView, _) in
+			self?.updateColor()
+		}
+		sync()
+	}
+
+	func setEnabled(_ enabled: Bool) {
+		guard self.enabled != enabled else { return }
+		self.enabled = enabled
+		if enabled {
+			if reduceTransparencyToken == nil {
+				reduceTransparencyToken = NotificationCenter.default.addObserver(
+					forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+					object: nil,
+					queue: .main
+				) { [weak self] _ in
+					MainActor.assumeIsolated { self?.sync() }
+				}
+			}
+		} else if let reduceTransparencyToken {
+			NotificationCenter.default.removeObserver(reduceTransparencyToken)
+			self.reduceTransparencyToken = nil
+		}
+		sync()
+	}
+
+	func layout() {
+		guard let layer, let hostView else { return }
+		let height = min(Self.maxHeight, hostView.bounds.height * 0.08)
+		let frame = CGRect(x: 0, y: 0, width: hostView.bounds.width, height: height)
+		if layer.frame != frame { layer.frame = frame }
+		updateColorIfNeeded()
+		if let scrollView { updateOpacity(for: scrollView) }
+	}
+
+	func updateColor() {
+		lastColorTraits = nil
+		updateColorIfNeeded()
+	}
+
+	private func updateColorIfNeeded() {
+		guard let layer, let hostView else { return }
+		let traits = hostView.traitCollection
+		let key = (traits.userInterfaceStyle, traits.userInterfaceLevel, traits.accessibilityContrast)
+		if let last = lastColorTraits, last == key { return }
+		lastColorTraits = key
+		let color = UIColor.systemBackground.resolvedColor(with: traits)
+		layer.colors = [color.cgColor, color.withAlphaComponent(0).cgColor]
+	}
+
+	func updateOpacity(for scrollView: UIScrollView) {
+		guard let layer, layer.bounds.height > 0 else { return }
+		let offset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+		let opacity = Float(min(1, max(0, offset / layer.bounds.height)))
+		if layer.opacity != opacity { layer.opacity = opacity }
+	}
+
+	func tearDown() {
+		setEnabled(false)
+		if let hostView, let traitRegistration {
+			hostView.unregisterForTraitChanges(traitRegistration)
+		}
+		traitRegistration = nil
+		lastColorTraits = nil
+		hostView = nil
+		scrollView = nil
+	}
+
+	private func sync() {
+		let active = enabled && !UIAccessibility.isReduceTransparencyEnabled
+		guard active, let hostView, let scrollView else {
+			layer?.removeFromSuperlayer()
+			layer = nil
+			lastColorTraits = nil
+			return
+		}
+		if layer == nil {
+			let fade = CAGradientLayer()
+			fade.actions = ["opacity": NSNull(), "bounds": NSNull(), "position": NSNull(), "colors": NSNull()]
+			layer = fade
+			lastColorTraits = nil
+			hostView.layer.insertSublayer(fade, above: scrollView.layer)
+			updateColorIfNeeded()
+		}
+		layout()
+	}
+}
+
+@MainActor
 class UIKitBaseCollectionViewController: UIViewController,
 	UIKitCollectionControllable,
 	UICollectionViewDelegate {
@@ -85,6 +202,11 @@ class UIKitBaseCollectionViewController: UIViewController,
 	private var refreshScrollGeneration: UInt64 = 0
 	private var refreshScrollTask: Task<Void, Never>?
 	private var lastPaginationKey: AnyHashable?
+	private let topFade = ScrollTopFade()
+
+	func setTopFadeEnabled(_ enabled: Bool) {
+		topFade.setEnabled(enabled)
+	}
 
 	var layoutHorizontalInset: CGFloat { UIKitFeedLayoutMetrics.horizontalInset }
 
@@ -114,6 +236,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 
 		refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
 		syncRefreshControlAttachment()
+		topFade.attach(to: view, scrollView: collectionView)
 		registerTraitObservers()
 		view.trackDivisionLayout()
 		_ = UIKitCoverPipeline.resolvedDisplayScale(for: view)
@@ -141,6 +264,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		topFade.layout()
 		syncBottomSafeAreaIfNeeded()
 		let insetWidth = collectionView.bounds.width
 			- collectionView.safeAreaInsets.left
@@ -215,6 +339,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 	}
 
 	@objc dynamic func tearDown() {
+		topFade.tearDown()
 		activeRefreshToken = nil
 		refreshTask?.cancel()
 		refreshTask = nil
@@ -375,6 +500,10 @@ class UIKitBaseCollectionViewController: UIViewController,
 		willDisplayItem(at: indexPath)
 	}
 
+	func scrollViewDidScroll(_ scrollView: UIScrollView) {
+		topFade.updateOpacity(for: scrollView)
+	}
+
 	func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
 								   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
 		prefetchCoordinator.willEndDragging(scrollView, velocity: velocity, target: targetContentOffset.pointee)
@@ -448,17 +577,16 @@ class UIKitBaseCollectionViewController: UIViewController,
 		refreshTask?.cancel()
 		cancelPendingRefreshScrollToTop()
 		let token = UUID()
+		let generation = refreshScrollGeneration
 		activeRefreshToken = token
 		refreshTask = Task { @MainActor [weak self] in
 			guard let self else { return }
 			let didPublishNewTop = await onRefreshHandler()
 			guard !Task.isCancelled, activeRefreshToken == token else { return }
 			activeRefreshToken = nil
-			if didPublishNewTop {
-				refreshControl.endRefreshing()
+			refreshControl.endRefreshing()
+			if didPublishNewTop, generation == refreshScrollGeneration {
 				awaitRefreshCollapse()
-			} else {
-				refreshControl.endRefreshing()
 			}
 		}
 	}
@@ -534,6 +662,9 @@ class UIKitBaseCollectionViewController: UIViewController,
 			self.prefetchCoordinator.cancelAll()
 			self.collectionView.collectionViewLayout.invalidateLayout()
 			self.traitsDidChange()
+		}
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitBaseCollectionViewController, _) in
+			self.topFade.updateColor()
 		}
 	}
 }

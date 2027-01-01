@@ -280,9 +280,22 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 		updatePages()
 	}
 
+	private func syncPagesTopFade() {
+		let topFade = state?.reduceTransparency == false
+		for (key, page) in pages {
+			if key == .recommend {
+				recommendation?.list.setTopFadeEnabled(topFade)
+			} else if let charts = page as? HomeChartsPageController {
+				charts.setTopFadeEnabled(topFade)
+			} else if let pgc = page as? HomePGCPageController {
+				pgc.setTopFadeEnabled(topFade)
+			}
+		}
+	}
+
 	private func renderHeader() {
 		guard !closed, let state else { return }
-		recommendation?.list.setTopFadeEnabled(!state.reduceTransparency)
+		syncPagesTopFade()
 		let regular = state.regular
 		let inset = regular ? AppSpacing.xs : 0
 		tabs.configure(entries: state.visible.map { .init(id: $0, title: $0.title) }, selection: selection.selected,
@@ -440,9 +453,7 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 				child.trailingAnchor.constraint(equalTo: content.trailingAnchor),
 			])
 			page.didMove(toParent: self)
-			if selected == .recommend {
-				recommendation?.list.setTopFadeEnabled(state?.reduceTransparency == false)
-			}
+			syncPagesTopFade()
 		}
 		for (key, page) in pages {
 			var host = environment

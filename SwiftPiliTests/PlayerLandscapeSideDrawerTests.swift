@@ -158,7 +158,7 @@ struct PlayerLandscapeSideDrawerTests {
 		PlayerPanelHost.configure(nav, sheet: .subtitles, regular: true)
 		let sheet = try #require(nav.sheetPresentationController)
 		#expect(sheet.detents.map(\.identifier) == [.medium, .large])
-		#expect(sheet.largestUndimmedDetentIdentifier == .medium)
+		#expect(sheet.largestUndimmedDetentIdentifier == nil)
 		#expect(!sheet.prefersScrollingExpandsWhenScrolledToEdge)
 	}
 
@@ -173,14 +173,50 @@ struct PlayerLandscapeSideDrawerTests {
 		let nav = UINavigationController()
 		PlayerPanelHost.configure(nav, sheet: .danmaku, regular: false)
 		let sheet = try #require(nav.sheetPresentationController)
-		#expect(nav.isNavigationBarHidden && sheet.detents.count == 1)
-		#expect(sheet.largestUndimmedDetentIdentifier == sheet.detents[0].identifier)
+		#expect(!nav.isNavigationBarHidden && sheet.detents.count == 2)
+		#expect(sheet.detents.last?.identifier == .large)
+		#expect(sheet.largestUndimmedDetentIdentifier == nil)
 		#expect(!sheet.prefersScrollingExpandsWhenScrolledToEdge)
 		let list = UINavigationController()
 		PlayerPanelHost.configure(list, sheet: .playlist, regular: false)
 		#expect(!list.isNavigationBarHidden)
-		#expect(list.sheetPresentationController?.largestUndimmedDetentIdentifier == .medium)
+		#expect(list.sheetPresentationController?.largestUndimmedDetentIdentifier == nil)
 		#expect(list.sheetPresentationController?.prefersScrollingExpandsWhenScrolledToEdge == false)
+	}
+
+	@Test func landscapeDrawersHideSystemNavigationBarUniformly() throws {
+		let host = PlayerLandscapeDrawerController()
+		defer { host.detach() }
+		let pages: [PlayerLandscapeDrawerPage] = [
+			.subtitles(player: .shared),
+			.chapters(player: .shared),
+			.danmakuList(player: .shared),
+			.sponsor(player: .shared),
+			.playlist(player: .shared),
+		]
+		for page in pages {
+			host.bind(page, chrome: .zero, reduced: true, opaque: true, dismiss: {})
+			let nav = try #require(host.children.first as? UINavigationController)
+			#expect(nav.isNavigationBarHidden)
+		}
+	}
+
+	@Test func portraitDanmakuListPlacesCloseOnLeftAndOptionsOnRight() throws {
+		let controller = DanmakuListController(player: .shared, overlay: false)
+		defer { controller.detach() }
+		controller.loadViewIfNeeded()
+		#expect(controller.navigationItem.leftBarButtonItem != nil)
+		#expect(controller.navigationItem.rightBarButtonItem?.menu != nil)
+		#expect(controller.navigationItem.rightBarButtonItems?.count == 1)
+	}
+
+	@Test func landscapeDanmakuListPinsSearchBarInsideHeaderInsteadOfTable() throws {
+		let controller = DanmakuListController(player: .shared, overlay: true)
+		defer { controller.detach() }
+		let header = controller.makeOverlayHeader()
+		controller.loadViewIfNeeded()
+		#expect(controller.tableView.tableHeaderView == nil)
+		#expect(header.arrangedSubviews.contains { $0 is UISearchBar })
 	}
 
 	@Test func nativePanelReplacementKeepsNewSelection() async throws {

@@ -37,6 +37,17 @@ enum DanmakuSymbolIcon {
 	}
 }
 
+@MainActor
+private enum PlayerChromeAppearance {
+	static let blurEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+	static let disclosureImage = UIImage(
+		systemName: "chevron.down",
+		withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+	)
+	static let subheadlineMetrics = UIFontMetrics(forTextStyle: .subheadline)
+	static let caption1Metrics = UIFontMetrics(forTextStyle: .caption1)
+}
+
 final class PortraitDanmakuDockView: UIView {
 	private let compose = UIButton(type: .system)
 	private let toggle = UIButton(type: .system)
@@ -71,7 +82,7 @@ final class PortraitDanmakuDockView: UIView {
 		let visibleDraft = online && loggedIn ? draft : nil
 		var config = UIButton.Configuration.plain()
 		config.cornerStyle = .capsule
-		config.background.visualEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+		config.background.visualEffect = PlayerChromeAppearance.blurEffect
 		config.background.backgroundColor = .black.withAlphaComponent(0.28)
 		config.background.strokeWidth = 0.5
 		config.background.strokeColor = .white.withAlphaComponent(0.16)
@@ -89,7 +100,7 @@ final class PortraitDanmakuDockView: UIView {
 		config.titleLineBreakMode = .byTruncatingTail
 		config.titleTextAttributesTransformer = .init { incoming in
 			var result = incoming
-			result.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15), maximumPointSize: 22)
+			result.font = PlayerChromeAppearance.subheadlineMetrics.scaledFont(for: .systemFont(ofSize: 15), maximumPointSize: 22)
 			return result
 		}
 		config.background.backgroundInsets = .init(top: 3, leading: 0, bottom: 3, trailing: 0)
@@ -162,7 +173,7 @@ final class SponsorSkipButton: UIButton {
 		config.title = title
 		config.titleTextAttributesTransformer = .init { incoming in
 			var result = incoming
-			result.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
+			result.font = PlayerChromeAppearance.subheadlineMetrics.scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
 			return result
 		}
 		config.titleLineBreakMode = .byWordWrapping
@@ -172,7 +183,7 @@ final class SponsorSkipButton: UIButton {
 		config.imagePadding = 6
 		config.contentInsets = .init(top: 9, leading: 29, bottom: 9, trailing: 14)
 		config.cornerStyle = .capsule
-		config.background.visualEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+		config.background.visualEffect = PlayerChromeAppearance.blurEffect
 		configuration = config
 	}
 
@@ -259,8 +270,20 @@ struct PlayerChromeItem {
 
 @MainActor
 private final class PlayerChromeButton: UIButton {
+	private struct VisualKey: Equatable {
+		let style: PlayerChromeItem.Style
+		let title: String?
+		let symbol: String?
+		let color: UIColor
+		let enabled: Bool
+		let compact: Bool
+		let contentSizeCategory: UIContentSizeCategory
+		let displayScale: CGFloat
+	}
+
 	private var item: PlayerChromeItem?
 	private var compact = false
+	private var visualKey: VisualKey?
 	private var disclosure: UIImageView?
 
 	override init(frame: CGRect) {
@@ -279,11 +302,14 @@ private final class PlayerChromeButton: UIButton {
 
 	func clear() {
 		item = nil
+		compact = false
+		visualKey = nil
 		menu = nil
 		isEnabled = false
 	}
 
-	func apply(_ next: PlayerChromeItem) {
+	@discardableResult
+	func apply(_ next: PlayerChromeItem) -> Bool {
 		item = next
 		accessibilityIdentifier = next.id
 		accessibilityLabel = next.label
@@ -303,12 +329,29 @@ private final class PlayerChromeButton: UIButton {
 			menu = nil
 			showsMenuAsPrimaryAction = false
 		}
-		render(compact: false)
+		if visualKey == makeVisualKey(for: next, compact: compact) {
+			return false
+		}
+		return render(compact: false)
 	}
 
 	func setCompact(_ flag: Bool) {
 		guard compact != flag else { return }
-		render(compact: flag)
+		_ = render(compact: flag)
+	}
+
+	private func makeVisualKey(for item: PlayerChromeItem, compact: Bool) -> VisualKey {
+		let traits = traitCollection
+		return VisualKey(
+			style: item.style,
+			title: item.title,
+			symbol: item.symbol,
+			color: item.color,
+			enabled: item.enabled,
+			compact: compact,
+			contentSizeCategory: traits.preferredContentSizeCategory,
+			displayScale: traits.displayScale
+		)
 	}
 
 	override func layoutSubviews() {
@@ -324,8 +367,12 @@ private final class PlayerChromeButton: UIButton {
 	private static let portraitTitleScale: CGFloat = 0.85
 	private(set) var titleShrinkAllowance: CGFloat = 0
 
-	private func render(compact: Bool) {
-		guard let item else { return }
+	private func render(compact: Bool) -> Bool {
+		guard let item else { return false }
+		let traits = traitCollection
+		let nextKey = makeVisualKey(for: item, compact: compact)
+		guard visualKey != nextKey else { return false }
+		visualKey = nextKey
 		self.compact = compact
 		var config = UIButton.Configuration.plain()
 		let style = item.style
@@ -335,9 +382,7 @@ private final class PlayerChromeButton: UIButton {
 		// Offline speed and the fallback menu already use the leading image slot.
 		if style == .playbackMenu && !compact {
 			if disclosure == nil {
-				let image = UIImage(systemName: "chevron.down", withConfiguration:
-					UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
-				let view = UIImageView(image: image)
+				let view = UIImageView(image: PlayerChromeAppearance.disclosureImage)
 				view.isAccessibilityElement = false
 				addSubview(view)
 				disclosure = view
@@ -356,8 +401,9 @@ private final class PlayerChromeButton: UIButton {
 			let caption = digits || style == .portraitMode
 			let base: UIFont = digits ? .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
 				: .systemFont(ofSize: caption ? 12 : 15, weight: .semibold)
-			let font = UIFontMetrics(forTextStyle: caption ? .caption1 : .subheadline).scaledFont(
-				for: base, maximumPointSize: caption ? 18 : 21, compatibleWith: traitCollection)
+			let metrics = caption ? PlayerChromeAppearance.caption1Metrics : PlayerChromeAppearance.subheadlineMetrics
+			let font = metrics.scaledFont(
+				for: base, maximumPointSize: caption ? 18 : 21, compatibleWith: traits)
 			config.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: font]))
 			if style == .portraitMode {
 				let width = (title as NSString).size(withAttributes: [.font: font]).width
@@ -368,7 +414,7 @@ private final class PlayerChromeButton: UIButton {
 			config.image = UIImage(systemName: "rectangle.on.rectangle")
 			config.preferredSymbolConfigurationForImage = .init(pointSize: 15, weight: .semibold)
 		} else if item.symbol != nil, style != .compose || compact {
-			config.image = item.icon(pointSize: style.symbolSize, scale: traitCollection.displayScale)
+			config.image = item.icon(pointSize: style.symbolSize, scale: traits.displayScale)
 			if style == .danmaku {
 				config.preferredSymbolConfigurationForImage = .init(scale: .medium)
 			} else {
@@ -387,7 +433,7 @@ private final class PlayerChromeButton: UIButton {
 		}
 		if style != .navigation && style != .transport && style != .episode {
 			config.cornerStyle = .capsule
-			config.background.visualEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+			config.background.visualEffect = PlayerChromeAppearance.blurEffect
 			let inset: CGFloat = style.isPortrait ? 4 : 7
 			let side: CGFloat = style == .portraitBack ? 4 : 0
 			config.background.backgroundInsets = .init(top: inset, leading: side, bottom: inset, trailing: side)
@@ -400,6 +446,7 @@ private final class PlayerChromeButton: UIButton {
 		configuration = config
 		titleLabel?.adjustsFontSizeToFitWidth = style == .portraitMode
 		titleLabel?.minimumScaleFactor = style == .portraitMode ? Self.portraitTitleScale : 1
+		return true
 	}
 }
 
@@ -443,32 +490,50 @@ final class PlayerChromeButtonRow: UIView {
 
 	func configure(leading: [PlayerChromeItem], trailing: [PlayerChromeItem], spacing: CGFloat = 4,
 				   reservedLeading: CGFloat = 0, showsStatus: Bool = false) {
+		let oldItems = self.leading + self.trailing
+		let newItems = leading + trailing
+		let layoutChanged = oldItems.map(\.id) != newItems.map(\.id)
+			|| oldItems.map(\.canCollapse) != newItems.map(\.canCollapse)
+			|| self.spacing != spacing
+			|| self.reservedLeading != reservedLeading
+			|| self.showsStatus != showsStatus
 		self.leading = leading
 		self.trailing = trailing
 		self.spacing = spacing
 		self.reservedLeading = reservedLeading
 		self.showsStatus = showsStatus
-		let ids = Set((leading + trailing).map(\.id))
+		let ids = Set(newItems.map(\.id))
 		for id in buttons.keys.filter({ !ids.contains($0) }) {
 			let button = buttons.removeValue(forKey: id)
 			button?.clear()
 			button?.removeFromSuperview()
 			preferredWidths[id] = nil
 		}
-		refreshButtons()
+		refreshButtons(forceLayout: layoutChanged)
 	}
 
-	private func refreshButtons() {
+	private func refreshButtons(forceLayout: Bool = false) {
+		var needsLayout = forceLayout
 		for item in leading + trailing {
 			let button = buttons[item.id] ?? PlayerChromeButton(frame: .zero)
-			if button.superview == nil { addSubview(button) }
+			let isNew = button.superview == nil
+			if isNew { addSubview(button) }
 			buttons[item.id] = button
-			button.apply(item)
-			let needsContentWidth = item.title != nil || item.style == .playbackMenu
-			preferredWidths[item.id] = needsContentWidth ? max(44, ceil(button.intrinsicContentSize.width)) : 44
+			let visualChanged = button.apply(item)
+			if visualChanged { needsLayout = true }
+			if isNew || visualChanged || preferredWidths[item.id] == nil {
+				let needsContentWidth = item.title != nil || item.style == .playbackMenu
+				let nextWidth: CGFloat = needsContentWidth ? max(44, ceil(button.intrinsicContentSize.width)) : 44
+				if preferredWidths[item.id] != nextWidth {
+					preferredWidths[item.id] = nextWidth
+					needsLayout = true
+				}
+			}
 		}
-		collapsedIDs = []
-		setNeedsLayout()
+		if needsLayout {
+			collapsedIDs = []
+			setNeedsLayout()
+		}
 	}
 
 	func reset() {

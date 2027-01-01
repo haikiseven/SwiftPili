@@ -321,7 +321,8 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
 		}
 	}
 
-	func scrollViewDidScroll(_ scrollView: UIScrollView) {
+	override func scrollViewDidScroll(_ scrollView: UIScrollView) {
+		super.scrollViewDidScroll(scrollView)
 		guard !isUpdatingHeaderExpansion else { return }
 		let passed = scrollView.contentOffset.y + scrollView.adjustedContentInset.top > 88
 		guard passed != lastInlineTitleVisible else { return }

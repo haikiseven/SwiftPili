@@ -63,7 +63,6 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
 		startup = Task { [weak self, weak window] in
 			do {
 				let container = try await AppStorageBootstrap.shared.container()
-				await AppProcessBootstrap.cookiesReady.value
 				await PerformanceFixture.prepareLaunchIfNeeded()
 				guard let self, let window, self.window === window, !Task.isCancelled else { return }
 				self.startup = nil
@@ -164,7 +163,7 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
 }
 
 @MainActor
-private enum AppProcessBootstrap {
+enum AppProcessBootstrap {
 	// HTTPCookieStorage's first synchronous write waits on a system service.
 	// Use a utility queue so neither UIKit nor a cooperative executor is blocked.
 	static let cookiesReady = Task<Void, Never> {
@@ -214,7 +213,7 @@ private enum AppProcessBootstrap {
 		let allowDecoderPrewarm = ExperimentalSettingsPolicy.isAllowed(.decoderPrewarm)
 		Task.detached(priority: .utility) {
 			try? await Task.sleep(for: .milliseconds(600))
-			CacheManager.cleanExpiredDiskCache()
+			CacheManager.scheduleDeferredDiskCleanup()
 			if allowDecoderPrewarm {
 				VideoHardwareCapabilities.prewarm()
 			}

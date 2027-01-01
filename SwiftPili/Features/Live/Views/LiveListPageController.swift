@@ -231,6 +231,7 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 		}
 		let feed = feeds[section] ?? LiveFeedCollectionViewController()
 		if feed.parent == nil {
+			feed.setTopFadeEnabled(true)
 			feeds[section] = feed
 			addChild(feed)
 			let content = feed.view!

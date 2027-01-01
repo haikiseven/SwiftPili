@@ -853,6 +853,13 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		if parent != nil { toolbar.install(on: libraryChromeOwner) }
 	}
 
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		routeBinder.defersChanges = animated
+		tasksBinder.defersChanges = animated
+		exportBinder.defersChanges = animated
+	}
+
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		if suspended {
@@ -872,6 +879,9 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		guard acceptsActions else { return }
+		routeBinder.defersChanges = false
+		tasksBinder.defersChanges = false
+		exportBinder.defersChanges = false
 		toolbar.install(on: libraryChromeOwner)
 		guard !visible else { return }
 		visible = true
@@ -907,7 +917,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		active.configure(tasks, presentation: presentation, accent: accent)
 		let hasCompletedLibrary = (metrics?.completedCount ?? 0) > 0
 		mode.isHidden = !hasCompletedLibrary
-		mode.select(browseMode)
+		if hasCompletedLibrary { mode.select(browseMode) }
 		let hasExports = exports.status != nil || !exports.artifacts.isEmpty
 		exporting.isHidden = !hasExports
 		exportProgress.view.isHidden = !hasExports
@@ -1159,6 +1169,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		libraryBar.onSelectSort = nil
 		active.detach()
 		exportProgress.saveToFiles = { _ in }
+		guard isViewLoaded else { return }
 		exportProgress.willMove(toParent: nil)
 		exportProgress.view.removeFromSuperview()
 		exportProgress.removeFromParent()

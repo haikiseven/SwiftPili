@@ -6,12 +6,12 @@ struct PortraitDetailsPageState {
 	typealias Source = VideoDetailViewModel.TagSource
 
 	enum Row: Equatable {
-		case title, creator, staff, chapters, parts, season, description, tags, related
+		case title, creator, staff, parts, season, description, tags, related
 	}
 
 	enum Action {
 		case done, standardView, summary, follow, parts, season
-		case copyID(String), copyDescription(String), user(Int), chapter(VideoChapter)
+		case copyID(String), copyDescription(String), user(Int)
 		case url(URL), search(String), music(VideoTag, Source), related(VideoCard)
 	}
 
@@ -57,7 +57,6 @@ struct PortraitDetailsPageState {
 	let following: Bool?
 	let followPending: Bool
 	let showFollowPlaceholder: Bool
-	let chapters: [VideoChapter]
 	let parts: Bar?
 	let season: Bar?
 	let collection: VideoCollectionSummary?
@@ -66,7 +65,7 @@ struct PortraitDetailsPageState {
 	let cover: CoverPresentation
 	let rows: [Row]
 
-	init(info: VideoInfo, model: VideoDetailViewModel, chapters: [VideoChapter],
+	init(info: VideoInfo, model: VideoDetailViewModel,
 		 summaryCount: Int?, followPending: Bool, pickedCid: Int?) {
 		self.info = info
 		self.summaryCount = summaryCount
@@ -75,7 +74,6 @@ struct PortraitDetailsPageState {
 		self.followPending = followPending
 		showFollowPlaceholder = following == nil && AuthManager.shared.isLoggedIn && info.owner.mid > 0
 			&& String(info.owner.mid) != AuthManager.shared.dedeUserID
-		self.chapters = chapters
 		let activeCid = pickedCid ?? model.currentCid
 		parts = Self.partsBar(info.pages ?? [], cid: activeCid)
 		season = info.ugcSeason.flatMap { Self.seasonBar($0, aid: info.aid, cid: activeCid) }
@@ -86,7 +84,6 @@ struct PortraitDetailsPageState {
 
 		var result: [Row] = [.title, .creator]
 		if (info.staff?.count ?? 0) >= 2 { result.append(.staff) }
-		if !chapters.isEmpty { result.append(.chapters) }
 		if parts != nil { result.append(.parts) }
 		if !info.desc.isEmpty, info.desc != "-" { result.append(.description) }
 		if !tags.music.isEmpty || !tags.normal.isEmpty { result.append(.tags) }
@@ -104,19 +101,12 @@ struct PortraitDetailsPageState {
 			info.owner.mid != old.info.owner.mid || info.owner.name != old.info.owner.name || info.owner.face != old.info.owner.face
 				|| following != old.following || followPending != old.followPending || showFollowPlaceholder != old.showFollowPlaceholder
 		case .staff: info.staff != old.info.staff
-		case .chapters: chapters != old.chapters
 		case .parts: parts != old.parts
 		case .season: season != old.season
 		case .description: info.desc != old.info.desc || info.descLinks != old.info.descLinks
 		case .tags: !tags.matches(old.tags)
 		case .related: videos.count != old.videos.count
 		}
-	}
-
-	static func ownedChapters(lease: PlayerOwnerLease?, current: PlayerOwnerLease?,
-							  chapters: @autoclosure () -> [VideoChapter]) -> [VideoChapter] {
-		guard let lease, lease == current else { return [] }
-		return chapters()
 	}
 
 	static func partsBar(_ pages: [VideoInfo.VideoPage], cid: Int?) -> Bar? {

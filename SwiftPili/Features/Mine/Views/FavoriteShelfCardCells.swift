@@ -5,13 +5,11 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 	static let titleGap: CGFloat = 8
 	static let metaGap: CGFloat = 4
 	private let coverBox = UIKitCoverBoxView()
-	private let unavailableBadge = UIKitMediaBadgeView()
+	private var unavailableBadge: UIKitMediaBadgeView?
 	private let durationBadge = UIKitDurationBadge()
-	private let titleSlotView = UIView()
 	private let titleLabel = UILabel()
 	private let authorLabel = UILabel()
-	private var coverHeightConstraint: NSLayoutConstraint?
-	private var titleSlotHeightConstraint: NSLayoutConstraint?
+	private var coverHeight: CGFloat = 80
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -26,62 +24,42 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 		isAccessibilityElement = true
 		accessibilityTraits = .button
 
-		coverBox.translatesAutoresizingMaskIntoConstraints = false
 		coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
 		contentView.addSubview(coverBox)
-
-		unavailableBadge.translatesAutoresizingMaskIntoConstraints = false
-		unavailableBadge.isHidden = true
-		coverBox.addSubview(unavailableBadge)
 
 		durationBadge.translatesAutoresizingMaskIntoConstraints = false
 		coverBox.addSubview(durationBadge)
 
-		titleSlotView.translatesAutoresizingMaskIntoConstraints = false
-		contentView.addSubview(titleSlotView)
-
-		titleLabel.translatesAutoresizingMaskIntoConstraints = false
 		titleLabel.numberOfLines = 2
 		titleLabel.lineBreakMode = .byTruncatingTail
 		titleLabel.textColor = .label
 		titleLabel.adjustsFontForContentSizeCategory = true
-		titleSlotView.addSubview(titleLabel)
+		contentView.addSubview(titleLabel)
 
-		authorLabel.translatesAutoresizingMaskIntoConstraints = false
 		authorLabel.numberOfLines = 1
 		authorLabel.lineBreakMode = .byTruncatingTail
 		authorLabel.textColor = .secondaryLabel
 		authorLabel.adjustsFontForContentSizeCategory = true
 		contentView.addSubview(authorLabel)
 
-		let coverH = coverBox.heightAnchor.constraint(equalToConstant: 80)
-		let titleH = titleSlotView.heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
-		coverHeightConstraint = coverH
-		titleSlotHeightConstraint = titleH
-
 		NSLayoutConstraint.activate([
-			coverBox.topAnchor.constraint(equalTo: contentView.topAnchor),
-			coverBox.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			coverBox.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-			coverH,
-			unavailableBadge.topAnchor.constraint(equalTo: coverBox.topAnchor, constant: 4),
-			unavailableBadge.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor, constant: 4),
-			unavailableBadge.trailingAnchor.constraint(lessThanOrEqualTo: coverBox.trailingAnchor, constant: -4),
 			durationBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -4),
 			durationBadge.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -4),
-			titleSlotView.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: Self.titleGap),
-			titleSlotView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			titleSlotView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-			titleH,
-			titleLabel.topAnchor.constraint(equalTo: titleSlotView.topAnchor),
-			titleLabel.leadingAnchor.constraint(equalTo: titleSlotView.leadingAnchor),
-			titleLabel.trailingAnchor.constraint(equalTo: titleSlotView.trailingAnchor),
-			titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: titleSlotView.bottomAnchor),
-			authorLabel.topAnchor.constraint(equalTo: titleSlotView.bottomAnchor, constant: Self.metaGap),
-			authorLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			authorLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-			authorLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
 		])
+	}
+
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		let width = contentView.bounds.width
+		coverBox.frame = CGRect(x: 0, y: 0, width: width, height: coverHeight)
+		let y = coverHeight + Self.titleGap
+		let slot = ceil(titleLabel.font.lineHeight * 2)
+		let title = titleLabel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+		let height = max(slot, title.height)
+		titleLabel.frame = CGRect(x: 0, y: y, width: width, height: title.height)
+		let authorY = y + height + Self.metaGap
+		authorLabel.frame = CGRect(x: 0, y: authorY, width: width,
+								   height: min(ceil(authorLabel.font.lineHeight), max(0, contentView.bounds.height - authorY)))
 	}
 
 	func configure(
@@ -91,7 +69,8 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 		coverPresentation: CoverPresentation
 	) {
 		let traits = traitCollection
-		coverHeightConstraint?.constant = max(1, cardHeight)
+		coverHeight = max(1, cardHeight)
+		setNeedsLayout()
 		let request = UIKitCoverPipeline.request(
 			sources: VideoCoverSources(widescreen: item.cover ?? ""),
 			drawnBox: CGSize(width: cardWidth, height: cardHeight),
@@ -104,7 +83,6 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 		let titleFont = UIKitFeedFont.font(for: .shelfCardTitle, weight: .semibold, traitCollection: traits)
 		titleLabel.text = item.title
 		titleLabel.font = titleFont
-		titleSlotHeightConstraint?.constant = ceil(titleFont.lineHeight * 2)
 
 		let upper = item.upper?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 		authorLabel.isHidden = upper.isEmpty
@@ -117,9 +95,20 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 		coverBox.imageView.alpha = dimAlpha
 		titleLabel.textColor = isPlayable ? .label : .secondaryLabel
 		if isPlayable {
-			unavailableBadge.isHidden = true
+			unavailableBadge?.isHidden = true
 		} else {
-			unavailableBadge.configurePill(
+			if unavailableBadge == nil {
+				let badge = UIKitMediaBadgeView()
+				badge.translatesAutoresizingMaskIntoConstraints = false
+				coverBox.insertSubview(badge, belowSubview: durationBadge)
+				NSLayoutConstraint.activate([
+					badge.topAnchor.constraint(equalTo: coverBox.topAnchor, constant: 4),
+					badge.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor, constant: 4),
+					badge.trailingAnchor.constraint(lessThanOrEqualTo: coverBox.trailingAnchor, constant: -4),
+				])
+				unavailableBadge = badge
+			}
+			unavailableBadge?.configurePill(
 				text: String(localized: "Unavailable"),
 				backgroundColor: UIColor.systemRed.withAlphaComponent(0.84),
 				textColor: .white,
@@ -139,7 +128,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 		coverBox.resetCover()
 		coverBox.imageView.alpha = 1.0
 		titleLabel.textColor = .label
-		unavailableBadge.isHidden = true
+		unavailableBadge?.isHidden = true
 		titleLabel.text = nil
 		authorLabel.text = nil
 		accessibilityLabel = nil
@@ -152,7 +141,7 @@ final class FavoriteShelfSkeletonCardCell: UICollectionViewCell {
 	private let titleShapeOne = UIView()
 	private let titleShapeTwo = UIView()
 	private let metaShape = UIView()
-	private var coverHeightConstraint: NSLayoutConstraint?
+	private var coverHeight: CGFloat = 80
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -167,45 +156,37 @@ final class FavoriteShelfSkeletonCardCell: UICollectionViewCell {
 		isUserInteractionEnabled = false
 		isAccessibilityElement = false
 
-		coverShape.translatesAutoresizingMaskIntoConstraints = false
 		coverShape.backgroundColor = .secondarySystemFill
 		coverShape.layer.cornerRadius = AppRadius.thumbnail
 		coverShape.layer.cornerCurve = .continuous
 		contentView.addSubview(coverShape)
 
 		for shape in [titleShapeOne, titleShapeTwo, metaShape] {
-			shape.translatesAutoresizingMaskIntoConstraints = false
 			shape.backgroundColor = .secondarySystemFill
 			shape.layer.cornerRadius = AppRadius.badge
 			shape.layer.cornerCurve = .continuous
 			contentView.addSubview(shape)
 		}
 		metaShape.alpha = 0.65
-
-		let coverH = coverShape.heightAnchor.constraint(equalToConstant: 80)
-		coverHeightConstraint = coverH
-		NSLayoutConstraint.activate([
-			coverShape.topAnchor.constraint(equalTo: contentView.topAnchor),
-			coverShape.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			coverShape.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-			coverH,
-			titleShapeOne.topAnchor.constraint(equalTo: coverShape.bottomAnchor, constant: 7),
-			titleShapeOne.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			titleShapeOne.widthAnchor.constraint(equalTo: contentView.widthAnchor, multiplier: 0.88),
-			titleShapeOne.heightAnchor.constraint(equalToConstant: 11),
-			titleShapeTwo.topAnchor.constraint(equalTo: titleShapeOne.bottomAnchor, constant: 4),
-			titleShapeTwo.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			titleShapeTwo.widthAnchor.constraint(equalTo: contentView.widthAnchor, multiplier: 0.56),
-			titleShapeTwo.heightAnchor.constraint(equalToConstant: 11),
-			metaShape.topAnchor.constraint(equalTo: titleShapeTwo.bottomAnchor, constant: 8),
-			metaShape.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			metaShape.widthAnchor.constraint(equalTo: contentView.widthAnchor, multiplier: 0.42),
-			metaShape.heightAnchor.constraint(equalToConstant: 10),
-		])
 	}
 
 	func configure(cardWidth: CGFloat, cardHeight: CGFloat) {
-		coverHeightConstraint?.constant = max(1, cardHeight)
+		coverHeight = max(1, cardHeight)
+		setNeedsLayout()
+	}
+
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		let width = contentView.bounds.width
+		let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+		func line(_ ratio: CGFloat, _ y: CGFloat, _ height: CGFloat) -> CGRect {
+			let w = width * ratio
+			return CGRect(x: rtl ? width - w : 0, y: coverHeight + y, width: w, height: height)
+		}
+		coverShape.frame = CGRect(x: 0, y: 0, width: width, height: coverHeight)
+		titleShapeOne.frame = line(0.88, 7, 11)
+		titleShapeTwo.frame = line(0.56, 22, 11)
+		metaShape.frame = line(0.42, 41, 10)
 	}
 }
 

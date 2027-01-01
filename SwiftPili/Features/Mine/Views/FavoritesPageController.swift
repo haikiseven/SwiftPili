@@ -7,8 +7,8 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 	private lazy var tabsHeight = tabs.heightAnchor.constraint(equalToConstant: 44)
 	private let content = UIView()
 	private let feedback = LibraryPageFeedbackView()
-	private let toast = NativeToastView()
-	private let navigationSearch = LibraryNavigationSearch()
+	private var toast: NativeToastView?
+	private let navigationSearch: LibraryNavigationSearch
 	private var search: UISearchController { navigationSearch.controller }
 	private let addItem = UIBarButtonItem(
 		image: UIImage(systemName: "plus"),
@@ -47,6 +47,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 	private var lastPresentedError: String?
 
 	init(coordinator: AppCoordinator, authManager: AuthManager = .shared, accountManager: AccountManager = .shared) {
+		navigationSearch = coordinator.takeLibrarySearch()
 		self.coordinator = coordinator
 		self.authManager = authManager
 		self.accountManager = accountManager
@@ -62,22 +63,15 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		content.translatesAutoresizingMaskIntoConstraints = false
 		tabs.translatesAutoresizingMaskIntoConstraints = false
 		feedback.translatesAutoresizingMaskIntoConstraints = false
-		toast.translatesAutoresizingMaskIntoConstraints = false
 		view.addSubview(content)
 		view.addSubview(tabs)
 		view.addSubview(feedback)
-		view.addSubview(toast)
 
 		let safe = view.safeAreaLayoutGuide
 		let belowTabs = content.topAnchor.constraint(equalTo: tabs.bottomAnchor)
 		let topSafe = content.topAnchor.constraint(equalTo: safe.topAnchor)
-		let toastBottom = toast.bottomAnchor.constraint(
-			equalTo: safe.bottomAnchor,
-			constant: -(16 + hostEnvironment.bottomSafeAreaInset)
-		)
 		contentTopBelowTabs = belowTabs
 		contentTopSafe = topSafe
-		toastBottomConstraint = toastBottom
 		NSLayoutConstraint.activate([
 			tabs.topAnchor.constraint(equalTo: safe.topAnchor),
 			tabs.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
@@ -91,10 +85,6 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 			feedback.leadingAnchor.constraint(equalTo: content.leadingAnchor),
 			feedback.trailingAnchor.constraint(equalTo: content.trailingAnchor),
 			feedback.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-			toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-			toast.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
-			toast.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
-			toastBottom,
 		])
 
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: FavoritesPageController, _) in
@@ -103,7 +93,6 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		configureSearch()
 		configureToolbar()
 		feedback.isHidden = true
-		toast.isHidden = true
 		syncObservation()
 	}
 
@@ -117,26 +106,27 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		super.viewWillAppear(animated)
 		installNavigationChrome()
 		guard !closed else { return }
-		if covered {
-			covered = false
-			syncObservation()
-			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
-				guard let self, ctx.isCancelled, !self.closed else { return }
-				self.covered = true
-				self.syncObservation()
-			}
-		}
 		binder.defersChanges = animated && transitionCoordinator != nil
-		tasks.appear(model.loadInitial)
+		// An interactive return can expose this view without ever completing.
+		if !covered { tasks.appear(model.loadInitial) }
+	}
+
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		binder.defersChanges = animated && transitionCoordinator != nil
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
+		guard !closed else { return }
 		binder.defersChanges = false
+		if covered {
+			covered = false
+			syncObservation()
+			tasks.appear(model.loadInitial)
+		}
 		installNavigationChrome()
-		guard !closed, view.window != nil else { return }
 		visible = true
-		tasks.appear(model.loadInitial)
 		updateCollectedTask()
 		presentErrorIfNeeded(model.errorText)
 	}
@@ -200,11 +190,10 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		if !binder.isActive {
 			binder.start(initiallySuspended: !canObserve, derive: { [model, coordinator, authManager, accountManager] in
 				_ = CoverPresentationStore.shared.presentation
-				_ = AccentStore.shared.semanticAccent
 				return FavoritesPageState(viewModel: model, coordinator: coordinator,
 										  authManager: authManager, accountManager: accountManager)
-			}, apply: { [weak self] state, _ in
-				self?.render(state)
+			}, apply: { [weak self] state, previous in
+				self?.render(state, previous: previous)
 			})
 		} else if canObserve {
 			binder.resume(forceApply: true)
@@ -223,16 +212,17 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		tabsHeight.constant = max(1, tabs.libraryHeight(in: traitCollection))
 	}
 
-	private func render(_ state: FavoritesPageState) {
+	private func render(_ state: FavoritesPageState, previous: FavoritesPageState?) {
 		updateCollectedTask()
 		tasks.updateNotice(state.notice?.id) { [model] id in
 			if model.notice?.id == id { model.notice = nil }
 		}
-		installNavigationChrome()
-		addItem.isEnabled = !state.isMutating && !model.needsLogin
-		manageItem.isEnabled = !state.isMutating && !model.needsLogin
-
-		configureTabs()
+		let enabled = !state.isMutating && !model.needsLogin
+		if addItem.isEnabled != enabled { addItem.isEnabled = enabled }
+		if manageItem.isEnabled != enabled { manageItem.isEnabled = enabled }
+		if previous?.selectedTab != state.selectedTab || previous?.accent != state.accent {
+			configureTabs()
+		}
 
 		let showTabs = !state.isSearchMode
 		if showTabs != showsTabsBar {
@@ -245,7 +235,6 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		if state.isSearchMode {
 			let controller = installSearchControllerIfNeeded()
 			switchTo(controller)
-			applyContentEnvironment()
 			controller.update(
 				config: state.makeSearchConfig(),
 				state: state.searchState,
@@ -258,12 +247,10 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 				if model.needsLogin { coordinator.presentLogin(); return }
 				Task { await model.retrySearch() }
 			}
-			feedback.isHidden = state.searchState.configuration(traits: traitCollection, onAction: {}) == nil
 		} else {
 			let controller = folderController ?? installFolderController()
 			switchTo(controller)
 			controller.viewModel = state.viewModel
-			applyContentEnvironment()
 			controller.update(state.makeFolderConfig(
 				onEdit: { [weak self] folder in self?.presentEditor(.edit(folder)) },
 				onUnsubscribe: { [weak self] folder in self?.confirmUnsubscribe(folder) },
@@ -275,11 +262,16 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 				if model.needsLogin { coordinator.presentLogin(); return }
 				Task { await model.retryActiveTab() }
 			}
-			feedback.isHidden = state.folderState.configuration(traits: traitCollection, onAction: {}) == nil
 		}
 
-		toast.configure(state.notice)
-		toast.isHidden = state.notice == nil
+		if state.notice != nil, toast == nil {
+			let banner = NativeToastView()
+			toastBottomConstraint = banner.mountLibraryNotice(in: view, safe: view.safeAreaLayoutGuide,
+															inset: hostEnvironment.bottomSafeAreaInset)
+			toast = banner
+		}
+		toast?.configure(state.notice)
+		toast?.isHidden = state.notice == nil
 		presentErrorIfNeeded(state.errorText)
 		didFinishHostUpdate()
 	}
@@ -377,6 +369,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		activeContent?.view.isHidden = true
 		controller.view.isHidden = false
 		activeContent = controller
+		applyContentEnvironment()
 	}
 
 	private func presentManageFolders() {

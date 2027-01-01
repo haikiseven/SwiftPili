@@ -10,12 +10,16 @@ struct VideoDetailPartsPageTests {
 		let nav = UINavigationController()
 		nav.modalPresentationStyle = .pageSheet
 		VideoDetailPartsPage.configureList(nav, regular: false)
-		for style in [UIUserInterfaceStyle.dark, .light] {
-			let color = try #require(nav.view.backgroundColor)
-			#expect(color.resolvedColor(with: .init(userInterfaceStyle: style)).cgColor.alpha == 1)
-		}
-		if #available(iOS 26.1, *) {
-			#expect(nav.presentationController?.backgroundEffect is UIBlurEffect)
+		if UINavigationController.usesTranslucentReadingSheet {
+			#expect(nav.view.backgroundColor == .clear)
+			if #available(iOS 26.1, *) {
+				#expect(nav.presentationController?.backgroundEffect is UIBlurEffect)
+			}
+		} else {
+			for style in [UIUserInterfaceStyle.dark, .light] {
+				let color = try #require(nav.view.backgroundColor)
+				#expect(color.resolvedColor(with: .init(userInterfaceStyle: style)).cgColor.alpha == 1)
+			}
 		}
 		let standard = UITraitCollection(preferredContentSizeCategory: .large)
 		let large = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraLarge)
@@ -24,17 +28,90 @@ struct VideoDetailPartsPageTests {
 		#expect(VideoEpisodeCollectionViewController.readableColumns(preferred: 3, width: 540, traits: large) == 1)
 	}
 
+	@Test func darkReadingSheetStaysDarkOverLightHostWindow() async throws {
+		guard UINavigationController.usesTranslucentReadingSheet else { return }
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let previous = scene.keyWindow
+		let window = UIWindow(windowScene: scene)
+		window.overrideUserInterfaceStyle = .light
+		let host = UIViewController()
+		host.view.backgroundColor = UIColor(white: 0.11, alpha: 1)
+		window.rootViewController = host
+		window.makeKeyAndVisible()
+		defer {
+			window.isHidden = true
+			window.rootViewController = nil
+			previous?.makeKey()
+		}
+
+		let page = VideoDetailPartsPageController()
+		let sampleSeason = VideoInfo.UGCSeason(
+			id: 99, title: "FSD 专辑", cover: nil, intro: nil, epCount: 4,
+			sections: [.init(id: 1, title: "正片", episodes: [
+				.init(id: 1, aid: 10, cid: 101, title: "原来我们升的不是满血版 FSD？2分钟看懂 AI4+ 与 AI5"),
+				.init(id: 2, aid: 11, cid: 102, title: "特斯拉 FSDV15 首发震撼来袭"),
+				.init(id: 3, aid: 12, cid: 103, title: "特斯拉 FSD 演化史 从车道线到实景"),
+			])]
+		)
+		page.update(
+			source: .season(sampleSeason, currentAid: 11, currentCid: 102, owner: "评测室"),
+			mode: .list, onMode: { _ in }, onFinish: { _ in }
+		)
+		let nav = UINavigationController(rootViewController: page)
+		nav.modalPresentationStyle = .pageSheet
+		nav.overrideUserInterfaceStyle = .dark
+		nav.sheetPresentationController?.detents = [.medium(), .large()]
+		VideoDetailPartsPage.configureList(nav, regular: false)
+		host.present(nav, animated: false)
+		try await Task.sleep(for: .milliseconds(250))
+		defer { host.dismiss(animated: false) }
+
+		#expect(nav.presentationController?.traitOverrides.userInterfaceStyle == .dark)
+		let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+		let snapshot = renderer.image { _ in
+			window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+		}
+		let cgImage = try #require(snapshot.cgImage)
+		// Sample the center of the presented sheet (lower half of screen)
+		let sampleX = cgImage.width / 2
+		let sampleY = Int(Double(cgImage.height) * 0.78)
+		let crop = try #require(cgImage.cropping(to: CGRect(x: sampleX, y: sampleY, width: 1, height: 1)))
+		var pixel = [UInt8](repeating: 0, count: 4)
+		let context = try #require(CGContext(
+			data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+			space: CGColorSpaceCreateDeviceRGB(),
+			bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+		))
+		context.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+		let luminance = (0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])) / 255.0
+		#expect(luminance < 0.35, "Expected dark sheet surface over light host window, got luminance \(luminance)")
+	}
+
 	@Test func nativeDetailSheetsPreserveCompactScrollingAndFavoritesHeight() throws {
 		let nav = UINavigationController()
 		nav.modalPresentationStyle = .pageSheet
 		VideoDetailPartsPage.configureList(nav, regular: false)
 		let sheet = try #require(nav.sheetPresentationController)
-		#expect(sheet.largestUndimmedDetentIdentifier == .medium)
+		#expect(sheet.largestUndimmedDetentIdentifier == nil)
 		#expect(!sheet.prefersScrollingExpandsWhenScrolledToEdge)
 		let favorites = VideoDetailPartsPage.actionDetents(for: VideoActionSheetFavoritesController.self, fallback: [.large()])
 		let report = VideoDetailPartsPage.actionDetents(for: VideoActionSheetReportController.self, fallback: [.large()])
 		#expect(favorites.map(\.identifier) == [.medium])
 		#expect(report.map(\.identifier) == [.large])
+	}
+
+	@Test func detailSurfacePolicyUsesLightStandardOnlyWhenLightAndAmbientOff() {
+		let lightNoAmbient = DetailSurfacePolicy.resolve(windowColorScheme: .light, ambientEnabled: false)
+		#expect(lightNoAmbient.surface == .standard && lightNoAmbient.colorScheme == .light)
+		let lightWithAmbient = DetailSurfacePolicy.resolve(windowColorScheme: .light, ambientEnabled: true)
+		#expect(lightWithAmbient.surface == .cinematic && lightWithAmbient.colorScheme == .dark)
+		let darkNoAmbient = DetailSurfacePolicy.resolve(windowColorScheme: .dark, ambientEnabled: false)
+		#expect(darkNoAmbient.surface == .cinematic && darkNoAmbient.colorScheme == .dark)
+		let darkWithAmbient = DetailSurfacePolicy.resolve(windowColorScheme: .dark, ambientEnabled: true)
+		#expect(darkWithAmbient.surface == .cinematic && darkWithAmbient.colorScheme == .dark)
+		#expect(DetailSurfacePolicy.resolvedInterfaceStyle(windowStyle: .light, ambientEnabled: false) == .light)
+		#expect(DetailSurfacePolicy.resolvedInterfaceStyle(windowStyle: .light, ambientEnabled: true) == .dark)
+		#expect(DetailSurfacePolicy.resolvedInterfaceStyle(windowStyle: .dark, ambientEnabled: false) == .dark)
 	}
 
 	private typealias State = VideoDetailPartsPageState

@@ -1,20 +1,55 @@
 import Foundation
 import Observation
+import UIKit
 
 /// Collection subscription state shared by the episode drawer and creator pages.
 @MainActor
 @Observable
 final class SeasonSubscriptionStore {
 	static let shared = SeasonSubscriptionStore()
+	private static let maxCachedStates = 512
 
 	typealias AccountSource = BlocklistManager.AccountSource
 
 	private(set) var states: [Int: Bool] = [:]
 	private(set) var pending: Set<Int> = []
+	@ObservationIgnored private var stateOrder: [Int] = []
 	@ObservationIgnored private var resolving: Set<Int> = []
 	@ObservationIgnored private var source: AccountSource?
+	@ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 
-	init() {}
+	init() {
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.purgeCachedStates()
+			}
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
+	}
+
+	func purgeCachedStates() {
+		guard !states.isEmpty else { return }
+		states.removeAll()
+		stateOrder.removeAll()
+	}
+
+	private func storeState(_ subscribed: Bool, for seasonId: Int) {
+		states[seasonId] = subscribed
+		stateOrder.removeAll { $0 == seasonId }
+		stateOrder.append(seasonId)
+		while stateOrder.count > Self.maxCachedStates {
+			states.removeValue(forKey: stateOrder.removeFirst())
+		}
+	}
 
 	/// Pure read; safe inside `ObservationBinder.derive`.
 	func isSubscribed(_ seasonId: Int) -> Bool? {
@@ -36,7 +71,7 @@ final class SeasonSubscriptionStore {
 			guard let self else { return }
 			self.resolving.remove(seasonId)
 			guard self.currentSource() == source, let subscribed = result?.seasonFav else { return }
-			self.states[seasonId] = subscribed
+			self.storeState(subscribed, for: seasonId)
 		}
 	}
 
@@ -59,7 +94,7 @@ final class SeasonSubscriptionStore {
 				try await UserAPI.uncollectFavoriteSeason(seasonId: seasonId)
 			}
 			guard currentSource() == source else { return nil }
-			states[seasonId] = target
+			storeState(target, for: seasonId)
 			AppNoticeCenter.shared.show(
 				target ? String(localized: "Collection subscribed") : String(localized: "Unsubscribed"),
 				style: .success
@@ -75,7 +110,7 @@ final class SeasonSubscriptionStore {
 	func record(seasonId: Int, subscribed: Bool) {
 		syncAccount()
 		guard source != nil else { return }
-		states[seasonId] = subscribed
+		storeState(subscribed, for: seasonId)
 	}
 
 	private func currentSource() -> AccountSource? {
@@ -87,6 +122,7 @@ final class SeasonSubscriptionStore {
 		guard current != source else { return }
 		source = current
 		resolving.removeAll()
+		stateOrder.removeAll()
 		if !states.isEmpty { states.removeAll() }
 	}
 }

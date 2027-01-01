@@ -113,6 +113,29 @@ struct DownloadsCompletedTests {
 		#expect(request.targets(in: [a, b], broken: [], locked: { _ in false }).map(\.id) == [b.id])
 	}
 
+	@Test func reuseBetweenGroupAndVideoRestoresLayout() throws {
+		let a = video(1), b = video(2)
+		let single = try #require(list([a]).rows.first)
+		let group = try #require(list([a, b], mode: .byUploader).rows.first)
+		let card = DownloadsCompletedCard()
+		func render(_ row: DownloadsCompletedRow) -> CGFloat {
+			card.configure(row, presentation: presentation, accent: .systemPink)
+			let size = card.sizeThatFits(CGSize(width: 360, height: CGFloat.greatestFiniteMagnitude))
+			card.frame = CGRect(origin: .zero, size: size)
+			card.layoutIfNeeded()
+			return size.height
+		}
+		let normal = render(single)
+		let grouped = render(group)
+		#expect(normal > 0 && grouped > 0)
+		let disclosure = card.disclosure
+		#expect(render(single) == normal)
+		#expect(card.hitTest(CGPoint(x: 18, y: normal / 2), with: nil) === card.primary)
+		card.detach()
+		#expect(render(group) == grouped)
+		#expect(card.disclosure === disclosure && !disclosure.isHidden)
+	}
+
 	@Test func cardReuseRemovesMenusAndRebindsActions() throws {
 		let a = video(1), b = video(2)
 		let card = DownloadsCompletedCard()

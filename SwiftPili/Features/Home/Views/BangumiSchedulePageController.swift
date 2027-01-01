@@ -101,6 +101,10 @@ final class BangumiSchedulePageController: UIViewController, UIKitCollectionCont
 		header.setFeedMargins(inset)
 	}
 
+	func setTopFadeEnabled(_ enabled: Bool) {
+		list.setTopFadeEnabled(enabled)
+	}
+
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
 		guard !closed else { return }
 		list.applyHostEnvironment(environment)

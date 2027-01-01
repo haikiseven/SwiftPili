@@ -49,9 +49,10 @@ final class VideoSummaryPageController: UIViewController {
 		navigationItem.largeTitleDisplayMode = .never
 		navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close,
 															target: self, action: #selector(done))
-		view.backgroundColor = .systemBackground
+		view.backgroundColor = UINavigationController.readingSheetBackgroundColor
 		scroll.translatesAutoresizingMaskIntoConstraints = false
 		view.addSubview(scroll)
+		setContentScrollView(scroll, for: .top)
 		stack.axis = .vertical
 		stack.spacing = 16
 		stack.translatesAutoresizingMaskIntoConstraints = false

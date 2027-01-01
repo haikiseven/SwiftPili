@@ -87,6 +87,12 @@ struct LiveListPageTests {
 		let page = LiveListPageController(model: model, isLoggedIn: { false }) { rooms.append($0) }
 		page.applyHostEnvironment(.init())
 		let recommended = try current(page)
+		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+		page.view.layoutIfNeeded()
+		if !UIAccessibility.isReduceTransparencyEnabled {
+			let fade = try #require(recommended.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
+			#expect(fade.frame.height == ScrollTopFade.maxHeight && fade.opacity == 0)
+		}
 		#expect(recommended.collectionView.refreshControl != nil)
 		page.select(area(1))
 		let first = try current(page)

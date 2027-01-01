@@ -9,7 +9,7 @@ final class SponsorBlockPanelController: UIViewController, UITableViewDataSource
 	var onClose: (() -> Void)?
 
 	let table = UITableView(frame: .zero, style: .insetGrouped)
-	let done = ContentActionButton(type: .custom)
+	private(set) var done = ContentActionButton(type: .custom)
 	let start = SponsorBlockPanelMarkCell(title: String(localized: "Start"))
 	let end = SponsorBlockPanelMarkCell(title: String(localized: "End"))
 	let category = UIButton(type: .system)
@@ -53,9 +53,11 @@ final class SponsorBlockPanelController: UIViewController, UITableViewDataSource
 		if overlay {
 			overrideUserInterfaceStyle = .dark
 			table.backgroundColor = .clear
+			table.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 8))
 			addHeader(to: stack)
 		} else {
-			view.backgroundColor = .systemGroupedBackground
+			view.backgroundColor = UINavigationController.readingSheetGroupedBackgroundColor
+			table.backgroundColor = .clear
 			navigationItem.leftBarButtonItem = UIBarButtonItem(
 				barButtonSystemItem: .close, target: self, action: #selector(close)
 			)
@@ -73,24 +75,11 @@ final class SponsorBlockPanelController: UIViewController, UITableViewDataSource
 	}
 
 	private func addHeader(to stack: UIStackView) {
-		let heading = UILabel()
-		heading.text = title
-		heading.font = .preferredFont(forTextStyle: .headline)
-		heading.adjustsFontForContentSizeCategory = true
-		heading.textColor = .white
-		heading.accessibilityTraits.insert(.header)
-		NavigationButtonStyle.configureClose(done, overlay: true)
-		done.addTarget(self, action: #selector(close), for: .touchUpInside)
-		let header = UIStackView(arrangedSubviews: [heading, done])
-		header.alignment = .center
-		header.isLayoutMarginsRelativeArrangement = true
-		header.directionalLayoutMargins = .init(top: 0, leading: 16, bottom: 0, trailing: 16)
-		header.heightAnchor.constraint(equalTo: heading.heightAnchor, constant: 24).isActive = true
-		let divider = UIView()
-		divider.backgroundColor = .white.withAlphaComponent(0.12)
-		AppDivider.constraint(for: divider).isActive = true
-		stack.addArrangedSubview(header)
-		stack.addArrangedSubview(divider)
+		let header = PlayerDrawerNavigation.makeOverlayHeader(title: title) { [weak self] in
+			self?.close()
+		}
+		done = header.closeButton
+		stack.addArrangedSubview(header.container)
 	}
 
 	private func configureForm() {

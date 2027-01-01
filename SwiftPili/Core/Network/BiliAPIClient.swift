@@ -228,6 +228,7 @@ final class BiliAPIClient: Sendable {
 		cookiePolicy: CookiePolicy = .shared
 	) async throws(BiliError) -> RequestResult {
 		if cookiePolicy != .anonymousApp {
+			await AppProcessBootstrap.cookiesReady.value
 			await AuthManager.shared.ensureCookiesReady()
 		}
 		let maxAttempts = BiliAPIRetryPolicy.maxAttempts(for: endpoint.method)

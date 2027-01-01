@@ -216,10 +216,13 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 	}
 	private var displayedStage: Stage?
 	private let backdrop = PlayerAmbientArtworkView()
+	private let topSafeAreaBar = UIView()
 	private var observingBackdrop = false
 	private var previousNavigationBarHidden: Bool?
 	private var pendingInteractiveAppearance = false
 	private var statusBarHidden = false
+	private var usesDarkStatusBar = false
+	private var showsBlackTopSafeArea = false
 
 	init(session: OfflinePlayerSession, target: PlayerViewportTarget? = nil) {
 		self.session = session
@@ -331,6 +334,7 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 			_ = session.offlineHasSubtitles
 			_ = session.deleteAfterWatchingIDs
 			_ = DownloadExportCoordinator.shared.hasActiveOperation
+			_ = ExperimentalSettingsStore.shared.ambientModeEnabled
 			return Stage(session, danmakuEnabled: PlayerStagePreferences.shared.snapshot.danmaku)
 		} onChange: { [weak self] in
 			Task { @MainActor [weak self] in
@@ -366,15 +370,27 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 		updatePlayback(stage)
 		let immersive = stage.layout.isImmersive
 		let valid = session.item != nil && session.page.assetValid
-		let cinematic = valid && !immersive
+		let resolved = resolvedSurface()
+		let isLight = resolved.colorScheme == .light && valid && !immersive
+		let cinematic = valid && !immersive && resolved.surface == .cinematic
+		overrideUserInterfaceStyle = isLight ? .light : .dark
+		showsBlackTopSafeArea = isLight && !stage.layout.isSplit && !session.player.isFullscreen
+		topSafeAreaBar.isHidden = !showsBlackTopSafeArea || view.safeAreaInsets.top <= 0
+		if !topSafeAreaBar.isHidden {
+			topSafeAreaBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: view.safeAreaInsets.top)
+		}
 		refreshBackdrop()
 		let hidden = session.player.isFullscreen || immersive
-		if statusBarHidden != hidden {
+		let nextDarkStatus = isLight && stage.layout.isSplit && !hidden
+		if statusBarHidden != hidden || usesDarkStatusBar != nextDarkStatus {
 			statusBarHidden = hidden
+			usesDarkStatusBar = nextDarkStatus
 			setNeedsStatusBarAppearanceUpdate()
 		}
 		animate { [self] in
-			view.backgroundColor = valid && immersive ? .black : PlayerAmbientPolicy.groundColor
+			view.backgroundColor = valid && immersive
+				? .black
+				: (isLight ? .systemBackground : PlayerAmbientPolicy.groundColor)
 			backdrop.alpha = cinematic ? 1 : 0
 		}
 		page.view.isUserInteractionEnabled = !immersive
@@ -389,7 +405,7 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 			}
 			content = .playback(layout, data)
 		}
-		page.update(content, reduceTransparency: reduced, motion: session.motion, animate: animate)
+		page.update(content, cinematic: cinematic, reduceTransparency: reduced, motion: session.motion, animate: animate)
 		renderSlot(stage, animate: animate)
 		let showsNeighbours = immersive && (stage.previous != nil || stage.next != nil)
 		covers.isHidden = !showsNeighbours
@@ -543,6 +559,10 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
 		DuoAdaptiveStatusBarController.shared.refresh(host: self)
+		topSafeAreaBar.isHidden = !showsBlackTopSafeArea || view.safeAreaInsets.top <= 0
+		if !topSafeAreaBar.isHidden {
+			topSafeAreaBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: view.safeAreaInsets.top)
+		}
 		if let stage = displayedStage { layoutTranslationHost(stage) }
 		let region = view.activeDivision
 		let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: view.playerSafeInsets,
@@ -650,6 +670,11 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 		page.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 		view.addSubview(page.view)
 		page.didMove(toParent: self)
+		topSafeAreaBar.backgroundColor = .black
+		topSafeAreaBar.isUserInteractionEnabled = false
+		topSafeAreaBar.accessibilityElementsHidden = true
+		topSafeAreaBar.isHidden = true
+		view.addSubview(topSafeAreaBar)
 		covers.frame = view.bounds
 		covers.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 		covers.isUserInteractionEnabled = false
@@ -658,6 +683,7 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 		covers.isHidden = true
 		view.addSubview(covers)
 		slot.isHidden = true
+		slot.overrideUserInterfaceStyle = .dark
 		slot.layer.cornerCurve = .continuous
 		view.addSubview(slot)
 		addChild(viewport)
@@ -822,13 +848,26 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 		).sourceForDisplay
 	}
 
+	private func resolvedSurface() -> (surface: AppSurface, colorScheme: ColorScheme) {
+		let base: ColorScheme
+		if let playbackEnvironment {
+			base = playbackEnvironment.colorScheme
+		} else if let windowStyle = viewIfLoaded?.window?.traitCollection.userInterfaceStyle, windowStyle != .unspecified {
+			base = windowStyle == .dark ? .dark : .light
+		} else {
+			base = .dark
+		}
+		return DetailSurfacePolicy.resolve(windowColorScheme: base)
+	}
+
 	private func updatePlayback(_ stage: Stage) {
 		var environment = playbackEnvironment ?? AppServiceEnvironment()
 		if playbackEnvironment == nil {
 			environment.applyUIKitTraits(traitCollection)
 		}
-		environment.colorScheme = .dark
-		environment.appSurface = .cinematic
+		let resolved = resolvedSurface()
+		environment.colorScheme = resolved.colorScheme
+		environment.appSurface = resolved.surface
 		let configuration = applyPlayback(stage, environment: environment)
 		isModalInPresentation = configuration?.ownsTouch == true
 		if let presentation = session.presentationContext {
@@ -891,7 +930,7 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
 	}
 
 	override var preferredStatusBarStyle: UIStatusBarStyle {
-		DuoAdaptiveStatusBarController.shared.style(for: self)
+		usesDarkStatusBar ? .darkContent : DuoAdaptiveStatusBarController.shared.style(for: self)
 	}
 	override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
 

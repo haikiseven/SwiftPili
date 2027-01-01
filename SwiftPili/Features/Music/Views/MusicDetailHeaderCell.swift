@@ -32,10 +32,11 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
 		let song: Song?
 		let feedback: Feedback?
 		let heroGap: CGFloat?
+		let isSheet: Bool
 		var showsVideos: Bool
 
 		@MainActor
-		init(destination: MusicDestination, model: MusicDetailViewModel, heroGap: CGFloat?) {
+		init(destination: MusicDestination, model: MusicDetailViewModel, heroGap: CGFloat?, isSheet: Bool = false) {
 			let song = model.detail.map { Song($0) }
 			self.destination = destination
 			self.song = song
@@ -45,6 +46,7 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
 				feedback = !model.hasAttemptedLoad || model.loadTask != nil ? .loading : .failed(model.failure)
 			}
 			self.heroGap = heroGap
+			self.isSheet = isSheet
 			showsVideos = song != nil && !model.recommendedVideos.isEmpty
 		}
 	}
@@ -96,9 +98,9 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
 	}
 
 	func configure(destination: MusicDestination, model: MusicDetailViewModel, copied: Bool, heroGap: CGFloat? = nil,
-				   send: @escaping (Action) -> Void) {
+				   isSheet: Bool = false, send: @escaping (Action) -> Void) {
 		self.send = send
-		let next = Content(destination: destination, model: model, heroGap: heroGap)
+		let next = Content(destination: destination, model: model, heroGap: heroGap, isSheet: isSheet)
 		let detail = model.detail
 		let seed = nonblank(destination.cleanedTitleSeed)
 		let title = nonblank(detail?.cleanTitle) ?? seed ?? String(localized: "Music")
@@ -152,7 +154,7 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
 			let heading = sectionTitle(String(localized: "Artists"))
 			content.addArrangedSubview(heading)
 			content.setCustomSpacing(8, after: heading)
-			content.addArrangedSubview(card(artists.map { artistRow($0) }, dividerInset: 64))
+			content.addArrangedSubview(card(artists.map { artistRow($0) }, dividerInset: 64, isSheet: isSheet))
 		}
 		var metadata: [UIView] = []
 		if let album = nonblank(detail.album) {
@@ -161,7 +163,7 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
 		if let source = nonblank(detail.musicSource) {
 			metadata.append(metadataRow(String(localized: "Music Source"), value: source, icon: "waveform"))
 		}
-		if !metadata.isEmpty { content.addArrangedSubview(card(metadata, dividerInset: 44)) }
+		if !metadata.isEmpty { content.addArrangedSubview(card(metadata, dividerInset: 44, isSheet: isSheet)) }
 		setVideosHeading(next.showsVideos, search: search)
 	}
 
@@ -222,9 +224,14 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
 		badges.alignment = .center
 		if let rank = detail.cleanRank {
 			let badge = label(rank, style: .caption2, weight: .semibold, color: .biliAccent)
+			badge.numberOfLines = 1
+			badge.setContentHuggingPriority(.required, for: .horizontal)
+			badge.setContentCompressionResistancePriority(.required, for: .horizontal)
 			let pill = UIStackView(arrangedSubviews: [badge])
 			pill.isLayoutMarginsRelativeArrangement = true
+			pill.insetsLayoutMarginsFromSafeArea = false
 			pill.directionalLayoutMargins = .init(top: 3, leading: 8, bottom: 3, trailing: 8)
+			pill.setContentHuggingPriority(.required, for: .horizontal)
 			pill.backgroundColor = UIColor.biliAccent.withAlphaComponent(0.12)
 			pill.layer.cornerRadius = ceil(badge.font.lineHeight / 2) + 3
 			badges.addArrangedSubview(pill)
@@ -232,6 +239,8 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
 		if let count = detail.listenPv, count > 0 {
 			let text = String(format: String(localized: "%@ uses"), FormatUtils.viewCount(count))
 			let uses = label(text, style: .footnote, color: .secondaryLabel)
+			uses.numberOfLines = 1
+			uses.setContentHuggingPriority(.required, for: .horizontal)
 			uses.font = UIKitFeedFont.systemFont(textStyle: .footnote, monospacedDigit: true, traitCollection: traitCollection)
 			badges.addArrangedSubview(uses)
 		}
@@ -440,14 +449,19 @@ private extension MusicDetailHeaderCell {
 		return row
 	}
 
-	func card(_ rows: [UIView], dividerInset: CGFloat) -> UIView {
+	func card(_ rows: [UIView], dividerInset: CGFloat, isSheet: Bool) -> UIView {
 		let stack = UIStackView()
 		stack.axis = .vertical
-		stack.backgroundColor = .secondarySystemBackground
+		let dark = traitCollection.userInterfaceStyle == .dark
+		if isSheet && UINavigationController.usesTranslucentReadingSheet {
+			stack.backgroundColor = UIColor.label.withAlphaComponent(dark ? 0.07 : 0.05)
+		} else {
+			stack.backgroundColor = .secondarySystemBackground
+		}
 		stack.layer.cornerRadius = AppRadius.card
 		stack.layer.cornerCurve = .continuous
 		stack.layer.borderWidth = AppStroke.hairlineWidth
-		stack.layer.borderColor = UIColor.label.withAlphaComponent(traitCollection.userInterfaceStyle == .dark ? 0.09 : 0.07)
+		stack.layer.borderColor = UIColor.label.withAlphaComponent(dark ? 0.09 : 0.07)
 			.resolvedColor(with: traitCollection).cgColor
 		for (index, row) in rows.enumerated() {
 			if index > 0 {

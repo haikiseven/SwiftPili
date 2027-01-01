@@ -43,43 +43,6 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 	var onSelectVideo: (VideoRouteTarget) -> Void = { _ in }
 
 	private var geometryTask: Task<Void, Never>?
-	private var topFade: CAGradientLayer?
-
-	func setTopFadeEnabled(_ enabled: Bool) {
-		guard enabled != (topFade != nil) else { return }
-		guard enabled else {
-			topFade?.removeFromSuperlayer()
-			topFade = nil
-			return
-		}
-		let fade = CAGradientLayer()
-		fade.actions = ["opacity": NSNull(), "bounds": NSNull(), "position": NSNull(), "colors": NSNull()]
-		topFade = fade
-		view.layer.addSublayer(fade)
-		updateTopFadeColor()
-		layoutTopFade()
-	}
-
-	private func layoutTopFade() {
-		guard let topFade else { return }
-		let height = min(24, view.bounds.height * 0.08)
-		let frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: height)
-		if topFade.frame != frame { topFade.frame = frame }
-		scrollViewDidScroll(collectionView)
-	}
-
-	private func updateTopFadeColor() {
-		guard let topFade else { return }
-		let color = UIColor.systemBackground.resolvedColor(with: traitCollection)
-		topFade.colors = [color.cgColor, color.withAlphaComponent(0).cgColor]
-	}
-
-	func scrollViewDidScroll(_ scrollView: UIScrollView) {
-		guard let topFade, topFade.bounds.height > 0 else { return }
-		let offset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-		let opacity = Float(min(1, max(0, offset / topFade.bounds.height)))
-		if topFade.opacity != opacity { topFade.opacity = opacity }
-	}
 
 	private struct ReadingAnchor {
 		let id: HomeFeedItemIdentifier
@@ -176,7 +139,6 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
-		layoutTopFade()
 		let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: layoutHorizontalInset)
 		guard margins != next else { return }
 		captureReadingPosition()
@@ -210,9 +172,6 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
-		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: HomeFeedCollectionViewController, _) in
-			page.updateTopFadeColor()
-		}
 		collectionView.accessibilityIdentifier = "home.feedCollection"
 		configureDataSource()
 		gridInteraction.install(on: collectionView, source: dataSource, options: { [weak self] in
@@ -371,7 +330,6 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController,
 	}
 
 	override func tearDown() {
-		setTopFadeEnabled(false)
 		gridInteraction.tearDown()
 		geometryTask?.cancel()
 		geometryTask = nil

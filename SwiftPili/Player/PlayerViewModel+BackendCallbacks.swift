@@ -406,11 +406,8 @@ extension PlayerViewModel {
 						self.applyVideoGeometry(size)
 						self.cachedResolutionSize = size
 					}
+					self.sampleAmbientLiveFrameIfNeeded(at: now)
 				}
-			}
-			// Ambient has its own wall-clock throttle independent of the controls' display tick.
-			if !backgroundAudioOnly {
-				self.sampleAmbientLiveFrameIfNeeded(at: now)
 			}
 			self.lastOnPlayAt = now
 		}

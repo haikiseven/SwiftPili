@@ -43,6 +43,7 @@ final class AppCoordinator {
 	let offlineHandoff = OfflinePlaybackHandoff()
 	@ObservationIgnored var rootLinkContext: ContentLinkContext?
 	@ObservationIgnored var activeCoverLinkContext: ContentLinkContext?
+	@ObservationIgnored var preparedLibrarySearch: LibraryNavigationSearch?
 	@ObservationIgnored var searchFocusRevision: UInt64?
 	var contentLinkNavigationRevision: UInt64 = 0
 
@@ -520,6 +521,7 @@ final class AppCoordinator {
 	}
 
 	func resetForAccountChange() {
+		preparedLibrarySearch = nil
 		searchFocusRevision = nil
 		contentLinks.cancel()
 		videoNavigationAdmission.cancel()

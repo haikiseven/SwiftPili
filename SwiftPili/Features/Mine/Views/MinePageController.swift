@@ -118,6 +118,9 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	private var history: [HistoryResult.HistoryItem] = []
 	private var historyAccount: BlocklistManager.AccountSource?
 	private var load: Task<Void, Never>?
+	private var finishedInitialLoad = false
+	private var searchPreparation: Task<Void, Never>?
+	private var preparedSearch = false
 	private var lastReloadAt: Date?
 	private static let automaticReloadTTL: TimeInterval = 60
 	private var scrollTick: Int?
@@ -202,11 +205,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	private func refreshForTraitChange() {
 		lastProfileCellState = nil
 		guard current, configured else { return }
-		render()
-		tableView.reloadData()
-		if !secondary.isHidden {
-			secondary.reloadData()
-		}
+		render(reloadTables: true)
 	}
 
 	func configure(signedIn: Bool, hasAccounts: Bool, sidebar: Bool) {
@@ -228,6 +227,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		if loginChanged {
 			cancelLoad()
 			lastReloadAt = nil
+			finishedInitialLoad = false
 			dismissPresentations()
 			if appeared { reload(force: true) }
 		}
@@ -240,20 +240,46 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		navigationVisible = true
-		if stateBinder.isSuspended { stateBinder.resume(forceApply: true) }
 		installNavigation()
+		if !stateBinder.isSuspended || !animated || transitionCoordinator == nil { resumeContent() }
+	}
+
+	private func resumeContent() {
+		if stateBinder.isSuspended { stateBinder.resume(forceApply: true) }
 		if load == nil, sheet.root == nil { reload() }
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		appeared = true
+		prepareLibrarySearch()
+		if stateBinder.isSuspended { resumeContent() }
 		installNavigation()
 		showExpiredSession()
 	}
 
+	private func prepareLibrarySearch() {
+		guard signedIn, !sidebar, selected, appeared, !preparedSearch, searchPreparation == nil else { return }
+		searchPreparation = Task { [weak self] in
+			do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+			guard let self else { return }
+			searchPreparation = nil
+			guard canPresent, signedIn, !sidebar, !tableView.isTracking, !tableView.isDecelerating,
+				  view.window?.windowScene?.activationState == .foregroundActive else { return }
+			preparedSearch = true
+			// Keep one untouched search field for the first library push in this scene.
+			if coordinator.preparedLibrarySearch == nil {
+				let search = LibraryNavigationSearch()
+				_ = search.controller.searchBar.searchTextField
+				coordinator.preparedLibrarySearch = search
+			}
+		}
+	}
+
 	override func viewWillDisappear(_ animated: Bool) {
 		super.viewWillDisappear(animated)
+		searchPreparation?.cancel()
+		searchPreparation = nil
 		appeared = false
 		navigationVisible = false
 		if sheet.root == nil { stateBinder.suspend() }
@@ -351,6 +377,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 			guard let self, !Task.isCancelled, self.current else { return }
 			self.refreshControl?.endRefreshing()
 			self.load = nil
+			self.finishedInitialLoad = true
 			self.lastReloadAt = self.profile != nil ? Date() : nil
 			if !self.stateBinder.isSuspended { self.render() }
 		}
@@ -410,13 +437,13 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 				accessible: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
 			)
 		}
-		if model.isLoading || load != nil {
+		if !finishedInitialLoad || model.isLoading || load != nil {
 			return .loading
 		}
 		return .retry
 	}
 
-	private func render() {
+	private func render(reloadTables: Bool = false) {
 		guard current, configured else { return }
 		installNavigation()
 		if let editor = sheet.root as? MineProfileEditorController {
@@ -429,8 +456,9 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		showExpiredSession()
 		history = signedIn ? Array(model.history.prefix(3)) : []
 		historyAccount = model.historyAccount
+		let awaitingHistory = !finishedInitialLoad && historyAccount == nil
 		let all = Self.sections(signedIn: signedIn, hasAccounts: hasAccounts, sidebar: sidebar,
-							 accessible: traitCollection.preferredContentSizeCategory.isAccessibilityCategory, historyCount: history.count)
+							 accessible: traitCollection.preferredContentSizeCategory.isAccessibilityCategory, historyCount: awaitingHistory ? 3 : history.count)
 		let nextRows: [[Row]]
 		let nextSecondaryRows: [[Row]]
 		if separateHistory, signedIn {
@@ -442,8 +470,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 			nextRows = Array(all.prefix(split))
 			nextSecondaryRows = Array(all.dropFirst(split))
 		}
-		let primaryStructureChanged = rows != nextRows
-		let secondaryStructureChanged = secondaryRows != nextSecondaryRows
+		let previous = rows
+		let previousSecondary = secondaryRows
 		rows = nextRows
 		secondaryRows = nextSecondaryRows
 
@@ -463,47 +491,34 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		let historyChanged = lastHistorySignature != historySignature
 		lastHistorySignature = historySignature
 
-		if primaryStructureChanged || appearanceChanged {
-			tableView.reloadData()
-		} else {
-			var pathsToReconfigure: [IndexPath] = []
-			if profileChanged, let sectionIndex = rows.firstIndex(where: { $0 == [.profile] }) {
-				let path = IndexPath(row: 0, section: sectionIndex)
-				if let cell = tableView.cellForRow(at: path) as? MineProfileCell {
-					configureProfileCell(cell, state: profileState)
-					UIView.performWithoutAnimation {
-						tableView.beginUpdates()
-						tableView.endUpdates()
-					}
-				} else {
-					pathsToReconfigure.append(path)
-				}
+		func update(_ table: UITableView, from old: [[Row]], to new: [[Row]]) {
+			if reloadTables || appearanceChanged || old.count != new.count {
+				table.reloadData()
+				return
 			}
-			if historyChanged, let sectionIndex = rows.firstIndex(where: { $0.first == .history(0) }) {
-				for rowIdx in rows[sectionIndex].indices {
-					let path = IndexPath(row: rowIdx, section: sectionIndex)
-					if let cell = tableView.cellForRow(at: path) as? MineHistoryCell, history.indices.contains(rowIdx) {
-						cell.configure(history[rowIdx])
-					}
-				}
+			let historySection = new.firstIndex { $0.first == .history(0) || $0.first == .emptyHistory }
+			let changed = new.indices.filter { old[$0] != new[$0] }
+			if !changed.isEmpty && (changed.count != 1 || changed.first != historySection) {
+				table.reloadData()
+				return
 			}
-			if !pathsToReconfigure.isEmpty {
-				tableView.reconfigureRows(at: pathsToReconfigure)
+			var paths: [IndexPath] = []
+			if profileChanged, let section = new.firstIndex(of: [.profile]) {
+				paths.append(IndexPath(row: 0, section: section))
+			}
+			if historyChanged, changed.isEmpty, let section = historySection {
+				paths += new[section].indices.map { IndexPath(row: $0, section: section) }
+			}
+			guard !paths.isEmpty || !changed.isEmpty else { return }
+			UIView.performWithoutAnimation {
+				if let section = changed.first {
+					table.reloadSections(IndexSet(integer: section), with: .none)
+				}
+				if !paths.isEmpty { table.reconfigureRows(at: paths) }
 			}
 		}
-
-		if !secondary.isHidden {
-			if secondaryStructureChanged || appearanceChanged {
-				secondary.reloadData()
-			} else if historyChanged, let sectionIndex = secondaryRows.firstIndex(where: { $0.first == .history(0) }) {
-				for rowIdx in secondaryRows[sectionIndex].indices {
-					let path = IndexPath(row: rowIdx, section: sectionIndex)
-					if let cell = secondary.cellForRow(at: path) as? MineHistoryCell, history.indices.contains(rowIdx) {
-						cell.configure(history[rowIdx])
-					}
-				}
-			}
-		}
+		update(tableView, from: previous, to: rows)
+		if !secondary.isHidden { update(secondary, from: previousSecondary, to: secondaryRows) }
 	}
 
 	private func configureProfileCell(_ cell: MineProfileCell, state: MineProfileCell.State) {
@@ -582,8 +597,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		switch row {
 		case .history(let index):
 			let dequeued = tableView.dequeueReusableCell(withIdentifier: "history", for: path)
-			guard let cell = dequeued as? MineHistoryCell, history.indices.contains(index) else { return dequeued }
-			cell.configure(history[index])
+			guard let cell = dequeued as? MineHistoryCell else { return dequeued }
+			cell.configure(history.indices.contains(index) ? history[index] : nil)
 			return cell
 		case .profile:
 			let dequeued = tableView.dequeueReusableCell(withIdentifier: "profile", for: path)
@@ -717,11 +732,14 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		updateBottomInset()
 		tableView.scrollsToTop = selected
 		if !selected {
+			searchPreparation?.cancel()
+			searchPreparation = nil
 			historySession?.cancelPending()
 			cancelLoad()
 			removeEditItem()
 			dismissPresentations()
 		} else if navigationVisible {
+			if !wasSelected { prepareLibrarySearch() }
 			if !wasSelected && load == nil { reload() }
 			installNavigation()
 			showExpiredSession()
@@ -737,6 +755,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	func tearDown() {
 		guard !retired else { return }
 		retired = true
+		searchPreparation?.cancel()
+		searchPreparation = nil
 		stateBinder.stop()
 		if isViewLoaded { tableView.scrollsToTop = false }
 		cancelLoad()

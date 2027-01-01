@@ -1006,6 +1006,7 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
 		completion: (() -> Void)? = nil
 	) {
 		viewControllerToPresent.overrideUserInterfaceStyle = resolvedPresentedSheetInterfaceStyle()
+		(viewControllerToPresent as? UINavigationController)?.syncReadingSheetSurface()
 		super.present(viewControllerToPresent, animated: flag, completion: completion)
 	}
 

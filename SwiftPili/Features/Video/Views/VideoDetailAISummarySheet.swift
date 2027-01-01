@@ -31,9 +31,10 @@ extension VideoDetailPartsPage {
 			}
 		)
 		let shown = sheet.present(page, from: host, form: false, detents: [.medium(), .large()],
-								  configure: { [style] nav, _ in
+								  configure: { [style] nav, regular in
 			nav.overrideUserInterfaceStyle = style
 			nav.view.tintColor = AccentStore.shared.contentTint.map { UIColor($0) }
+			Self.configureList(nav, regular: regular)
 		}, cleanup: { session.tearDown() })
 		if !shown { session.tearDown() }
 	}

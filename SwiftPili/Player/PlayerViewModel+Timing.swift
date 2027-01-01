@@ -247,7 +247,18 @@ extension PlayerViewModel {
 			loadGeneration: loadGeneration, ownerLeaseGeneration: ownerLeaseGeneration,
 			sampledAt: now, rawEndpoint: rawValue, display: sample
 		) : nil
-		clock.mutateBufferedTime {
+		let previousEnd = bufferedTimeProjection.publishedRange?.end
+		let nextEnd = range?.end
+		let endChanged: Bool = switch (previousEnd, nextEnd) {
+		case (nil, nil): false
+		case (let a?, let b?): b < a || abs(b - a) >= 0.25
+		default: true
+		}
+		if endChanged {
+			clock.mutateBufferedTime {
+				bufferedTimeProjection.ingest(range: range)
+			}
+		} else {
 			bufferedTimeProjection.ingest(range: range)
 		}
 	}

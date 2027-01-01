@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 import os
 
 enum LiveSection: Equatable, Hashable {
@@ -36,6 +37,21 @@ final class LiveListViewModel {
 		 fetchAreas: @escaping @MainActor () async throws -> [LiveParentArea] = { try await LiveAPI.getAreaList() }) {
 		self.fetchPage = fetchPage
 		self.fetchAreas = fetchAreas
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.purgeInactiveSectionStates()
+			}
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
 	}
 
 	@MainActor
@@ -78,17 +94,44 @@ final class LiveListViewModel {
 	@ObservationIgnored private var sectionStates: [LiveSection: SectionState] = [
 		.recommended: SectionState(),
 	]
+	@ObservationIgnored private var areaSectionOrder: [LiveSection] = []
 	@ObservationIgnored private var warmTasks: [LiveSection: (id: UUID, task: Task<Void, Never>)] = [:]
+	@ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+	private static let maxCachedAreaSections = 5
 
 	var paginationAdmissionCursor: String { "page:\(state(for: section).page)" }
 
 	func state(for target: LiveSection) -> SectionState {
 		if let existing = sectionStates[target] {
+			touchAreaSection(target)
 			return existing
 		}
 		let created = SectionState()
 		sectionStates[target] = created
+		touchAreaSection(target)
 		return created
+	}
+
+	private func touchAreaSection(_ target: LiveSection) {
+		guard case .area = target else { return }
+		areaSectionOrder.removeAll { $0 == target }
+		areaSectionOrder.append(target)
+		while areaSectionOrder.count > Self.maxCachedAreaSections {
+			let evicted = areaSectionOrder.removeFirst()
+			if evicted != section {
+				warmTasks.removeValue(forKey: evicted)?.task.cancel()
+				sectionStates.removeValue(forKey: evicted)
+			}
+		}
+	}
+
+	func purgeInactiveSectionStates() {
+		let inactive = sectionStates.keys.filter { $0 != section && $0 != .recommended && $0 != .follows }
+		for key in inactive {
+			warmTasks.removeValue(forKey: key)?.task.cancel()
+			sectionStates.removeValue(forKey: key)
+		}
+		areaSectionOrder.removeAll { $0 != section }
 	}
 
 	/// Returns true only when the page controller needs to start a new first-page request.
@@ -367,6 +410,11 @@ final class LiveRoomGeometryCache {
 	private static let storageKey = "live_room_geometry_cache_v1"
 	private static let maxEntries = 64
 
+	private static let persistQueue = DispatchQueue(
+		label: "com.swiftpili.live-room-geometry-persist",
+		qos: .utility
+	)
+
 	private var entries: [Int: Entry] = [:]
 	private var loaded = false
 
@@ -398,15 +446,20 @@ final class LiveRoomGeometryCache {
 			let sorted = entries.sorted { $0.value.updatedAt > $1.value.updatedAt }
 			entries = Dictionary(uniqueKeysWithValues: sorted.prefix(Self.maxEntries).map { ($0.key, $0.value) })
 		}
-		if let data = try? JSONEncoder().encode(entries) {
-			UserDefaults.standard.set(data, forKey: Self.storageKey)
+		let snapshot = entries
+		Self.persistQueue.async {
+			if let data = try? JSONEncoder().encode(snapshot) {
+				UserDefaults.standard.set(data, forKey: Self.storageKey)
+			}
 		}
 	}
 
 	func clear() {
 		loaded = true
 		entries.removeAll()
-		UserDefaults.standard.removeObject(forKey: Self.storageKey)
+		Self.persistQueue.async {
+			UserDefaults.standard.removeObject(forKey: Self.storageKey)
+		}
 	}
 }
 

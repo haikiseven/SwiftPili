@@ -35,15 +35,16 @@ final class PortraitDetailsPageController: UIViewController, UICollectionViewDat
 			self?.send?(.done)
 		})
 
-		view.backgroundColor = .systemBackground
+		view.backgroundColor = UINavigationController.readingSheetBackgroundColor
 		list.backgroundColor = .clear
+		setContentScrollView(list, for: .top)
 		list.alwaysBounceVertical = true
 		list.registerUnavailableCell()
 		list.dataSource = self
 		list.delegate = self
 		list.contentInset = .init(top: 14, left: 0, bottom: 36, right: 0)
 		let cells: [UICollectionViewCell.Type] = [PortraitDetailsPageCell.self, PortraitDetailsPageDescriptionCell.self,
-			PortraitDetailsPageChaptersCell.self, UIKitVideoJointCreatorsCell.self, UIKitVideoDescriptionCell.self,
+			UIKitVideoJointCreatorsCell.self, UIKitVideoDescriptionCell.self,
 			VideoEpisodeCardCell.self, UIKitGridVideoCell.self]
 		for type in cells { list.register(type, forCellWithReuseIdentifier: String(describing: type)) }
 		toast.alpha = 0
@@ -250,11 +251,6 @@ final class PortraitDetailsPageController: UIViewController, UICollectionViewDat
 			cell.configure(staff: state.info.staff ?? [], horizontalInset: 16) { mid in
 				if mid > 0 { action(.user(mid)) }
 			}
-			return cell
-		case .chapters:
-			let cell = dequeue(PortraitDetailsPageChaptersCell.self)
-			cell.send = action
-			cell.configure(state.chapters, accent: accent)
 			return cell
 		case .parts, .season:
 			let cell = dequeue(VideoEpisodeCardCell.self)

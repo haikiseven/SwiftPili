@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// Minimal course support: course episodes are presented through the regular video detail page.
 /// The catalog maps course archives to their season so metadata and play URLs come from the
@@ -6,6 +7,7 @@ import Foundation
 @MainActor
 final class CourseCatalog {
 	static let shared = CourseCatalog()
+	private static let maxCachedSeasons = 16
 
 	struct Entry: Equatable {
 		let seasonID: Int
@@ -14,15 +16,46 @@ final class CourseCatalog {
 
 	private var entries: [Int: Entry] = [:]
 	private var seasons: [Int: PUGVSeason] = [:]
+	private var seasonOrder: [Int] = []
+	private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 
-	init() {}
+	init() {
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.clear()
+			}
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
+	}
+
+	func clear() {
+		entries.removeAll()
+		seasons.removeAll()
+		seasonOrder.removeAll()
+	}
 
 	func entry(forAid aid: Int) -> Entry? { entries[aid] }
 
 	func register(_ season: PUGVSeason) {
 		seasons[season.seasonId] = season
+		seasonOrder.removeAll { $0 == season.seasonId }
+		seasonOrder.append(season.seasonId)
 		for episode in season.playableEpisodes {
 			entries[episode.aid] = Entry(seasonID: season.seasonId, episodeID: episode.id)
+		}
+		while seasonOrder.count > Self.maxCachedSeasons {
+			let evicted = seasonOrder.removeFirst()
+			seasons.removeValue(forKey: evicted)
+			entries = entries.filter { $0.value.seasonID != evicted }
 		}
 	}
 

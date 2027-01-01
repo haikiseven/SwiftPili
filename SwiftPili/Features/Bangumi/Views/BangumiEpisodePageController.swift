@@ -25,7 +25,7 @@ final class BangumiEpisodePageController: UIViewController, UISearchResultsUpdat
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
-		view.backgroundColor = .systemBackground
+		view.backgroundColor = UINavigationController.readingSheetBackgroundColor
 		definesPresentationContext = true
 		navigationItem.largeTitleDisplayMode = .never
 		toggle.accessibilityIdentifier = "bangumi.episodes.displayMode"

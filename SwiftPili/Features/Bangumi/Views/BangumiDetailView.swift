@@ -137,6 +137,7 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 	private let source = PlayerViewportTarget.Source()
 	private let chrome = PlayerDetailChromeController()
 	private let backdrop = PlayerAmbientArtworkView()
+	private let topSafeAreaBar = UIView()
 	private let handoff = NativeShellHandoff()
 	private let translation = SystemTranslationHostController()
 	private var input: NativeRouteInput?
@@ -144,6 +145,8 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 	private var applyGeneration = 0
 	private var active = true
 	private var fullscreen = false
+	private var usesDarkStatusBar = false
+	private var showsBlackTopSafeArea = false
 	private var picks = 0
 
 	private struct RouteSnapshot {
@@ -174,7 +177,7 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 		fullscreen || DuoAdaptiveStatusBarController.shared.hidesStatus(for: self)
 	}
 	override var preferredStatusBarStyle: UIStatusBarStyle {
-		DuoAdaptiveStatusBarController.shared.style(for: self)
+		usesDarkStatusBar ? .darkContent : DuoAdaptiveStatusBarController.shared.style(for: self)
 	}
 	override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
 
@@ -185,6 +188,11 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 		view.backgroundColor = .black
 		backdrop.isUserInteractionEnabled = false
 		view.addSubview(backdrop)
+		topSafeAreaBar.backgroundColor = .black
+		topSafeAreaBar.isUserInteractionEnabled = false
+		topSafeAreaBar.accessibilityElementsHidden = true
+		topSafeAreaBar.isHidden = true
+		view.addSubview(topSafeAreaBar)
 		translation.view.isUserInteractionEnabled = false
 		translation.view.accessibilityElementsHidden = true
 		for child: UIViewController in [column, lifecycle, translation] {
@@ -205,6 +213,10 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 		let top = fullscreen ? 0 : view.safeAreaInsets.top
 		let pane = fullscreen ? nil : VideoDetailLayoutMetrics.singlePane(in: view, division: view.activeDivision)
 		let frame = pane ?? view.bounds
+		topSafeAreaBar.isHidden = !showsBlackTopSafeArea || top <= 0
+		if !topSafeAreaBar.isHidden {
+			topSafeAreaBar.frame = CGRect(x: frame.minX, y: 0, width: frame.width, height: top)
+		}
 		column.view.frame = frame.inset(by: UIEdgeInsets(top: top, left: 0, bottom: 0, right: 0))
 		lifecycle.view.frame = frame
 		column.view.clipsToBounds = pane != nil
@@ -290,8 +302,9 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 	private func deriveRouteSnapshot() -> RouteSnapshot? {
 		guard let input else { return nil }
 		var env = input.environment
-		env.colorScheme = .dark
-		env.appSurface = .cinematic
+		let resolvedSurface = DetailSurfacePolicy.resolve(windowColorScheme: env.colorScheme)
+		env.colorScheme = resolvedSurface.colorScheme
+		env.appSurface = resolvedSurface.surface
 		let coordinator = input.coordinator
 		let motion = input.motion
 		let player = PlayerViewModel.shared
@@ -349,9 +362,16 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 		let animate = snapshot.animate
 		let covered = snapshot.covered
 		let isSceneFullscreen = snapshot.isSceneFullscreen
+		let isLight = env.colorScheme == .light
+		let cinematic = env.appSurface == .cinematic
+		let wide = detail.state.presentation != nil
+		overrideUserInterfaceStyle = isLight ? .light : .dark
+		view.backgroundColor = isLight ? .systemBackground : .black
+		showsBlackTopSafeArea = isLight && !wide && !isSceneFullscreen
+		topSafeAreaBar.isHidden = !showsBlackTopSafeArea || isSceneFullscreen || view.safeAreaInsets.top <= 0
 		column.update(detail.state, viewport: detail.viewport, actions: detail.actions,
 					  target: detail.target, mode: detail.mode, navigation: detail.navigation,
-					  style: .dark, cinematic: true, reduced: env.effectiveReduceTransparency,
+					  style: isLight ? .light : .dark, cinematic: cinematic, reduced: env.effectiveReduceTransparency,
 					  animated: animate, duration: animate ? 0.2 : 0)
 		if let stage = snapshot.stage {
 			page.bindStage(source, stage: stage, environment: env, animated: animate,
@@ -380,8 +400,10 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 		column.view.accessibilityElementsHidden = covered
 		lifecycle.view.isUserInteractionEnabled = !covered
 		lifecycle.view.accessibilityElementsHidden = covered
-		if fullscreen != isSceneFullscreen {
+		let nextDarkStatus = isLight && wide && !isSceneFullscreen
+		if fullscreen != isSceneFullscreen || usesDarkStatusBar != nextDarkStatus {
 			fullscreen = isSceneFullscreen
+			usesDarkStatusBar = nextDarkStatus
 			setNeedsStatusBarAppearanceUpdate()
 			view.setNeedsLayout()
 		}
@@ -391,7 +413,8 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 								fullscreen: fullscreen, presentationActive: covered,
 								actions: actions))
 		} else { chrome.detach() }
-		backdrop.showBackdrop(source: snapshot.backdropSource,
+		backdrop.isHidden = !cinematic || snapshot.backdropSource == nil
+		backdrop.showBackdrop(source: cinematic ? snapshot.backdropSource : nil,
 			style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: layout.size.height),
 			animateChanges: animate, reduceTransparency: env.effectiveReduceTransparency,
 			increasedContrast: env.effectiveColorSchemeContrast == .increased, reduceMotion: env.effectiveReduceMotion)
@@ -462,11 +485,23 @@ private extension BangumiStageOverlay {
 			host.updateCompactComments(top: drawerTop, stack: stack, reduceMotion: reduceMotion)
 		}
 		view.showToast(model.visibleToast, reduceMotion: reduceMotion)
+		let bannerVisible = episode != nil
+		let nextPanel = BangumiRouteLifecycle.Host.PanelLayoutKey(
+			width: geometry.panelWidth, visible: panelVisible, docked: docked
+		)
+		let panelChanged = host.lastPanelLayout != nextPanel
+		let bannerChanged = host.lastBannerVisible != bannerVisible
+		guard panelChanged || bannerChanged else { return }
+		host.lastPanelLayout = nextPanel
+		host.lastBannerVisible = bannerVisible
 		view.setNeedsLayout()
 		if view.window != nil {
 			view.layoutIfNeeded()
 		}
-		view.transitionBanner(visible: episode != nil, reduceMotion: reduceMotion)
+		if bannerChanged {
+			view.transitionBanner(visible: bannerVisible, reduceMotion: reduceMotion)
+		}
+		guard panelChanged else { return }
 		let duration: TimeInterval = (reduceMotion || view.window == nil) ? 0 : 0.22
 		if duration > 0 {
 			UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) { [self] in
@@ -667,16 +702,7 @@ private struct BangumiPageConfiguration {
 			onToggleSynopsis: { pageState.isDescExpanded.toggle() },
 			onFollow: { episodePresenter.perform(.follow, season: season, source: viewModel) },
 			onStatus: { episodePresenter.perform(.status($0), season: season, source: viewModel) },
-			onUnfollow: { episodePresenter.perform(.unfollow, season: season, source: viewModel) },
-			onSelectChapter: { chapter in
-				guard isActiveBangumiRoute,
-					  let aid = state.chapterAid,
-					  let cid = state.chapterCid,
-					  player.currentOwnerLease == viewModel.playerLease,
-					  player.currentAid == aid,
-					  player.currentCid == cid else { return }
-				player.jumpToChapter(chapter)
-			}
+			onUnfollow: { episodePresenter.perform(.unfollow, season: season, source: viewModel) }
 		)
 		let radius = layout.radius
 		let size = layout.size
@@ -1082,7 +1108,15 @@ struct BangumiRouteLifecycle {
 			)
 		}
 
+		struct PanelLayoutKey: Equatable {
+			let width: CGFloat
+			let visible: Bool
+			let docked: Bool
+		}
+
 		let stage = BangumiStageOverlayView()
+		var lastPanelLayout: PanelLayoutKey?
+		var lastBannerVisible: Bool?
 		private var linkPage: ContentLinkFeedbackController?
 
 		func updateLinkFeedback(_ feedback: ContentLinkFeedback?) {

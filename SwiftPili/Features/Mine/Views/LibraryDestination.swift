@@ -1,6 +1,13 @@
 import Observation
 import UIKit
 
+extension AppCoordinator {
+	func takeLibrarySearch() -> LibraryNavigationSearch {
+		defer { preparedLibrarySearch = nil }
+		return preparedLibrarySearch ?? LibraryNavigationSearch()
+	}
+}
+
 @MainActor
 final class LibraryNavigationSearch {
 	let controller = UISearchController(searchResultsController: nil)
@@ -159,9 +166,9 @@ final class LibraryPageSession {
 				coordinator: navigation
 			)
 		case .history:
-			controller = LibraryPageController(source: FullHistoryPage(coordinator: navigation))
+			controller = LibraryPageController(source: FullHistoryPage(coordinator: navigation), search: navigation.takeLibrarySearch())
 		case .watchLater:
-			controller = LibraryPageController(source: WatchLaterPage(coordinator: navigation))
+			controller = LibraryPageController(source: WatchLaterPage(coordinator: navigation), search: navigation.takeLibrarySearch())
 		case .favorites:
 			controller = FavoritesPageController(coordinator: navigation, authManager: auth, accountManager: accounts)
 		case let .detail(mediaID, title, isSeason):

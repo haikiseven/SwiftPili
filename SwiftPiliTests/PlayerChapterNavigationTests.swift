@@ -311,16 +311,20 @@ struct PlayerChapterNavigationTests {
 		controller.loadViewIfNeeded()
 		controller.view.frame = CGRect(x: 0, y: 0, width: 348, height: 500)
 		controller.view.layoutIfNeeded()
+		#expect(controller.navigationItem.leftBarButtonItem != nil)
+		#expect(controller.title == "\(String(localized: "Chapters")) (2/3)")
 		let table = try #require(controller.view.subviews.compactMap { $0 as? UITableView }.first)
 		#expect(table.numberOfRows(inSection: 0) == 3)
-		let buttons = controller.view.subviews.compactMap { $0 as? UIStackView }.flatMap(\.arrangedSubviews)
-		let next = try #require(buttons.first { $0.accessibilityIdentifier == "player.chapters.next" } as? UIButton)
-		let previous = try #require(buttons.first { $0.accessibilityIdentifier == "player.chapters.previous" } as? UIButton)
-		next.sendActions(for: .touchUpInside)
+		let barItems = try #require(controller.navigationItem.rightBarButtonItems)
+		let next = try #require(barItems.first { $0.accessibilityIdentifier == "player.chapters.next" })
+		let previous = try #require(barItems.first { $0.accessibilityIdentifier == "player.chapters.previous" })
+		next.primaryAction?.performWithSender(next, target: nil)
 		#expect(player.lastSeekRequest == 120)
 		#expect(!next.isEnabled)
-		previous.sendActions(for: .touchUpInside)
+		#expect(controller.title == "\(String(localized: "Chapters")) (3/3)")
+		previous.primaryAction?.performWithSender(previous, target: nil)
 		#expect(player.lastSeekRequest == 50)
+		#expect(controller.title == "\(String(localized: "Chapters")) (2/3)")
 		#expect(closes == 0)
 		controller.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
 		controller.tableView(table, didSelectRowAt: IndexPath(row: 2, section: 0))
@@ -424,37 +428,5 @@ struct PlayerChapterNavigationTests {
 		_ = controller.perform(back)
 		#expect(player.lastSeekRequest == 50)
 		#expect(player.playbackIntent == .pausedByUser)
-	}
-
-	@Test("VideoChaptersRailView builds chapter buttons and triggers selection")
-	func detailChaptersRailSelection() {
-		let rail = VideoChaptersRailView(frame: CGRect(x: 0, y: 0, width: 360, height: 80))
-		var selected: VideoChapter?
-		rail.configure(
-			chapters: sampleChapters,
-			horizontalInset: 16,
-			accent: .systemPink,
-			isPlaybackOwner: { false },
-			onSelect: { selected = $0 }
-		)
-		rail.layoutIfNeeded()
-
-		let fit = rail.sizeThatFits(CGSize(width: 360, height: CGFloat.greatestFiniteMagnitude))
-		#expect(fit.height > 40)
-
-		func findButtons(in view: UIView) -> [UIButton] {
-			var result: [UIButton] = []
-			for sub in view.subviews {
-				if let button = sub as? UIButton { result.append(button) }
-				result.append(contentsOf: findButtons(in: sub))
-			}
-			return result
-		}
-
-		let buttons = findButtons(in: rail)
-		#expect(buttons.count == 3)
-		buttons[1].sendActions(for: .touchUpInside)
-		#expect(selected?.id == "c1")
-		rail.reset()
 	}
 }

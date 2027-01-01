@@ -216,8 +216,7 @@ final class UIKitRowSkeletonCell: UICollectionViewCell {
 	private let titleShapeOne = UIView()
 	private let titleShapeTwo = UIView()
 	private let metaShape = UIView()
-	private var coverWidthConstraint: NSLayoutConstraint?
-	private var coverHeightConstraint: NSLayoutConstraint?
+	private var coverSize = CGSize.zero
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -233,48 +232,38 @@ final class UIKitRowSkeletonCell: UICollectionViewCell {
 		contentView.backgroundColor = .clear
 		isUserInteractionEnabled = false
 
-		coverShape.translatesAutoresizingMaskIntoConstraints = false
 		coverShape.backgroundColor = .secondarySystemFill
 		coverShape.layer.cornerRadius = VideoCardMetrics.cornerRadius
 		coverShape.layer.cornerCurve = .continuous
 		contentView.addSubview(coverShape)
 
 		for shape in [titleShapeOne, titleShapeTwo, metaShape] {
-			shape.translatesAutoresizingMaskIntoConstraints = false
 			shape.backgroundColor = .secondarySystemFill
 			shape.layer.cornerRadius = AppRadius.badge
 			shape.layer.cornerCurve = .continuous
 			contentView.addSubview(shape)
 		}
 		metaShape.alpha = 0.65
+	}
 
-		let coverWidth = coverShape.widthAnchor.constraint(equalToConstant: RowCardMetrics.compactCoverWidth)
-		let coverHeight = coverShape.heightAnchor.constraint(equalToConstant: 90)
-		coverWidthConstraint = coverWidth
-		coverHeightConstraint = coverHeight
+	override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+		let result = attributes.copy() as! UICollectionViewLayoutAttributes
+		result.size.height = coverSize.height
+		return result
+	}
 
-		NSLayoutConstraint.activate([
-			coverShape.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			coverShape.topAnchor.constraint(equalTo: contentView.topAnchor),
-			coverShape.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-			coverWidth,
-			coverHeight,
-			titleShapeOne.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-			titleShapeOne.leadingAnchor.constraint(
-				equalTo: coverShape.trailingAnchor,
-				constant: RowGeometry.coverToTextSpacing
-			),
-			titleShapeOne.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-			titleShapeOne.heightAnchor.constraint(equalToConstant: 15),
-			titleShapeTwo.topAnchor.constraint(equalTo: titleShapeOne.bottomAnchor, constant: 8),
-			titleShapeTwo.leadingAnchor.constraint(equalTo: titleShapeOne.leadingAnchor),
-			titleShapeTwo.widthAnchor.constraint(equalToConstant: 140),
-			titleShapeTwo.heightAnchor.constraint(equalToConstant: 15),
-			metaShape.leadingAnchor.constraint(equalTo: titleShapeOne.leadingAnchor),
-			metaShape.widthAnchor.constraint(equalToConstant: 96),
-			metaShape.heightAnchor.constraint(equalToConstant: 12),
-			metaShape.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
-		])
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+		let width = contentView.bounds.width
+		let leading = coverSize.width + RowGeometry.coverToTextSpacing
+		func text(_ w: CGFloat, _ y: CGFloat, _ height: CGFloat) -> CGRect {
+			CGRect(x: rtl ? width - leading - w : leading, y: y, width: w, height: height)
+		}
+		coverShape.frame = CGRect(origin: CGPoint(x: rtl ? width - coverSize.width : 0, y: 0), size: coverSize)
+		titleShapeOne.frame = text(max(0, width - leading), 6, 15)
+		titleShapeTwo.frame = text(140, 29, 15)
+		metaShape.frame = text(96, coverSize.height - 18, 12)
 	}
 
 	func configure(
@@ -289,8 +278,8 @@ final class UIKitRowSkeletonCell: UICollectionViewCell {
 			: LibraryRowMetrics.coverWidth(columnWidth: columnWidth, isRegularWidth: isRegularWidth)
 		let size = coverPresentation.size(width: max(1, coverWidth))
 		coverShape.layer.cornerRadius = style.coverRadius
-		coverWidthConstraint?.constant = max(1, size.width)
-		coverHeightConstraint?.constant = max(1, size.height)
+		coverSize = size
+		setNeedsLayout()
 		isAccessibilityElement = accessibilityLabel != nil
 		self.accessibilityLabel = accessibilityLabel
 	}

@@ -119,6 +119,32 @@ struct VideoActionSheetTests {
 		#expect(dismissals == 1)
 	}
 
+	@Test func selectingBeforeMetadataArrivesKeepsSelectionAndUpdatesVisiblePrivacy() async throws {
+		let scene = try await activeMessageTestScene()
+		let window = UIWindow(windowScene: scene)
+		let (started, signal) = AsyncStream<Void>.makeStream()
+		var pending: CheckedContinuation<Metadata?, Never>?
+		let state = model(folders: [folder(1, "Saved")], fetchMetadata: {
+			await withCheckedContinuation { pending = $0; signal.yield(()) }
+		})
+		let page = VideoActionSheetFavoritesController(model: state)
+		window.rootViewController = UINavigationController(rootViewController: page)
+		window.isHidden = false
+		defer { page.tearDown(); window.isHidden = true }
+		window.layoutIfNeeded()
+		for await _ in started { break }
+		let path = IndexPath(row: 0, section: 1)
+		page.tableView(page.tableView, didSelectRowAt: path)
+		#expect(state.selection == [1])
+		let task = state.metadataTask
+		pending?.resume(returning: [1: .init(id: 1, title: "Saved", attr: 1)])
+		await task?.value
+		page.tableView.layoutIfNeeded()
+		let cell = try #require(page.tableView.cellForRow(at: path))
+		#expect(cell.accessibilityLabel?.contains(String(localized: "Private Folder")) == true)
+		#expect(cell.accessibilityTraits.contains(.selected))
+	}
+
 	@Test("Private, default, count and checkmark semantics do not leak across reused folder cells")
 	func rowReuse() throws {
 		let cell = VideoActionSheetFolderCell(style: .default, reuseIdentifier: nil)

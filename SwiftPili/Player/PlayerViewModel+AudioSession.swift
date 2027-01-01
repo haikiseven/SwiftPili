@@ -105,6 +105,15 @@ extension PlayerViewModel {
 		}
 	}
 
+	func evictInactiveBackends() {
+		let inactiveKinds = backendInstances.keys.filter { $0 != activeBackendKind }
+		for kind in inactiveKinds {
+			if let instance = backendInstances.removeValue(forKey: kind), instance !== activeBackend {
+				detachResetBackend(instance)
+			}
+		}
+	}
+
 	private func detachResetBackend(_ instance: PlayerBackend) {
 		instance.revokeAudioMaintenancePermission()
 		instance.audioMaintenanceAdmission = nil

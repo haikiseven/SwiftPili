@@ -631,6 +631,7 @@ final class LiveRoomStageController: UIViewController, UIScrollViewDelegate {
 		let radius = outer.standard?.wide == true ? DetailStageLayout.playerCornerRadius : 0
 		if viewport.parent == nil {
 			scroll.insertSubview(slot, belowSubview: surface)
+			slot.overrideUserInterfaceStyle = .dark
 			slot.layer.cornerCurve = .continuous
 			addChild(viewport)
 			slot.addSubview(viewport.view)

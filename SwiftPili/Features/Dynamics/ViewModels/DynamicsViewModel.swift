@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 @MainActor
 enum DynamicFeedSelection: Hashable {
@@ -114,6 +115,9 @@ final class DynamicsViewModel {
 	@ObservationIgnored private var hasMore = true
 	@ObservationIgnored private var admission = FeedLoadAdmission()
 	@ObservationIgnored private var cachedFeeds: [DynamicFeedSelection: CachedFeed] = [:]
+	@ObservationIgnored private var peopleCacheOrder: [DynamicFeedSelection] = []
+	@ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+	private static let maxCachedPeopleFeeds = 6
 
 	init() {
 		LocalContentFilterStore.shared.addObserver(self) { viewModel in
@@ -122,6 +126,38 @@ final class DynamicsViewModel {
 		MomentDeletionSyncCenter.shared.addObserver(self) { viewModel, deletedId in
 			viewModel.removeDeletedMoment(id: deletedId)
 		}
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.purgeInactiveCachedFeeds()
+			}
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
+	}
+
+	private func touchCachedFeed(_ key: DynamicFeedSelection) {
+		guard key.isPeopleMode else { return }
+		peopleCacheOrder.removeAll { $0 == key }
+		peopleCacheOrder.append(key)
+		while peopleCacheOrder.count > Self.maxCachedPeopleFeeds {
+			let evicted = peopleCacheOrder.removeFirst()
+			if evicted != selection {
+				cachedFeeds.removeValue(forKey: evicted)
+			}
+		}
+	}
+
+	func purgeInactiveCachedFeeds() {
+		cachedFeeds = cachedFeeds.filter { $0.key == selection }
+		peopleCacheOrder.removeAll { $0 != selection }
 	}
 
 	func removeDeletedMoment(id: String) {
@@ -265,12 +301,14 @@ final class DynamicsViewModel {
 				hasMore: hasMore,
 				hasLoaded: hasLoaded
 			)
+			touchCachedFeed(selection)
 		}
 		admission.supersede()
 		syncLoadingState()
 		selection = newSelection
 		errorMessage = nil
 		if let cached = cachedFeeds[newSelection] {
+			touchCachedFeed(newSelection)
 			replaceFeed(with: cached.rawItems)
 			offset = cached.offset
 			hasMore = cached.hasMore

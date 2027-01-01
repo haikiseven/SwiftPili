@@ -302,6 +302,9 @@ final class DanmakuRenderController: DanmakuTimelineSink {
 		guard Self.animationIsLive(progress: item.progress, lifetime: lifetime, at: clockMediaTime) else {
 			return
 		}
+		if !item.isSelfSent, live.count + pending.count >= Self.poolCapacity {
+			return
+		}
 		guard let admissionTicket = claimRaster(for: item) else { return }
 		let key = DanmakuTextRasterizer.Key(
 			text: item.content,

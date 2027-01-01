@@ -274,11 +274,16 @@ final class CompactSeekBar: UIView {
 		return bounds.contains(point)
 	}
 
+	private var lastAccessibilityPercent: Int?
+
 	private static func fraction(_ raw: Double) -> Double { raw.isFinite ? min(max(raw, 0), 1) : 0 }
 
 	private func updateAccessibilityValue() {
 		let progress = drag?.progress ?? config.progress
-		accessibilityValue = "\(Int((progress * 100).rounded()))%"
+		let percent = Int((progress * 100).rounded())
+		guard percent != lastAccessibilityPercent else { return }
+		lastAccessibilityPercent = percent
+		accessibilityValue = "\(percent)%"
 	}
 
 	override func accessibilityIncrement() { adjust(by: 0.05) }
@@ -317,9 +322,9 @@ final class CompactSeekBar: UIView {
 
 	func scrub(to x: CGFloat, upward: CGFloat, timestamp: TimeInterval = CACurrentMediaTime(), origin: CGFloat? = nil) {
 		guard isUserInteractionEnabled, bounds.width > 0, x.isFinite else { return }
-		setNeedsLayout()
 		let speed = PlayerFineScrubbingPolicy.speedMultiplier(forUpwardOffset: upward)
 		guard let previous = drag else {
+			setNeedsLayout()
 			let touch = origin ?? x
 			let nearThumb = abs(touch - config.progress * bounds.width) <= 22
 			let start = nearThumb ? config.progress : Self.fraction(touch / bounds.width)
@@ -336,7 +341,15 @@ final class CompactSeekBar: UIView {
 			config.onScrub?(start)
 			return
 		}
-		let dx = x - previous.lastX
+		let dx: CGFloat
+		if previous.progress == 1 {
+			dx = min(x, bounds.width) - min(previous.lastX, bounds.width)
+		} else if previous.progress == 0 {
+			dx = max(0, x) - max(0, previous.lastX)
+		} else {
+			dx = x - previous.lastX
+		}
+		guard dx != 0 || speed != previous.speed else { return }
 		let elapsed = timestamp - previous.timestamp
 		let gain = PlayerFineScrubbingPolicy.dragScale(duration: config.duration, width: bounds.width,
 													 velocity: elapsed > 0 ? dx / elapsed : 0,
@@ -385,6 +398,8 @@ final class CompactSeekBar: UIView {
 		}
 		drag = Drag(progress: progress, lastX: x, timestamp: timestamp, resistance: previous.resistance, speed: speed,
 					haptics: haptics)
+		guard progress != previous.progress else { return }
+		setNeedsLayout()
 		updateAccessibilityValue()
 		config.onScrub?(progress)
 	}

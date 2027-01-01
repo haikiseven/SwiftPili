@@ -90,11 +90,15 @@ final class DanmakuPanelPill: UIButton {
 		if overlay {
 			text.textColor = .white.withAlphaComponent(active ? 1 : 0.72)
 			backgroundColor = active ? accent : .white.withAlphaComponent(0.10)
+			layer.borderWidth = 0.8
 			layer.borderColor = UIColor.white.withAlphaComponent(active ? 0.26 : 0.14).cgColor
 		} else {
 			text.textColor = active ? accent : .secondaryLabel
 			backgroundColor = active ? accent.withAlphaComponent(0.15) : .tertiarySystemFill
-			layer.borderColor = active ? accent.resolvedColor(with: traitCollection).withAlphaComponent(0.55).cgColor : nil
+			layer.borderWidth = active ? 0.8 : 0
+			layer.borderColor = active
+				? accent.resolvedColor(with: traitCollection).withAlphaComponent(0.55).cgColor
+				: UIColor.clear.cgColor
 		}
 		icon.tintColor = text.textColor
 	}

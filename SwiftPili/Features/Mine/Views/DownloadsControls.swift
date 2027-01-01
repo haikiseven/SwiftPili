@@ -36,9 +36,9 @@ final class DownloadsLibraryHeaderBar: UIView {
 		addSubview(playAllButton)
 		addSubview(sortButton)
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) {
-			(view: DownloadsLibraryHeaderBar, _) in view.updateStyle()
+			(view: DownloadsLibraryHeaderBar, _) in
+			if view.lastCount != nil { view.updateStyle() }
 		}
-		updateStyle()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -176,17 +176,16 @@ struct DownloadsBatchSummary: Equatable {
 }
 
 final class DownloadsBatchView: UIView {
-	let play = UIButton(type: .system)
-	let delete = UIButton(type: .system)
-	private let backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-	private let buttons = UIStackView()
+	lazy var play = UIButton(type: .system)
+	lazy var delete = UIButton(type: .system)
+	private lazy var backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+	private lazy var buttons = UIStackView()
 	private var summary: DownloadsBatchSummary?
 	private var accent: UIColor?
 	var onPlay: (() -> Void)?
 	var onDelete: (() -> Void)?
 
-	override init(frame: CGRect) {
-		super.init(frame: frame)
+	private func installButtons() {
 		layer.shadowColor = UIColor.black.cgColor
 		layer.shadowOpacity = 0.14
 		layer.shadowRadius = 14
@@ -209,10 +208,9 @@ final class DownloadsBatchView: UIView {
 		}
 	}
 
-	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
 	func configure(_ summary: DownloadsBatchSummary, accent: UIColor) {
 		guard self.summary != summary || self.accent != accent else { return }
+		if self.summary == nil { installButtons() }
 		self.summary = summary
 		self.accent = accent
 		updateStyle()
@@ -271,6 +269,7 @@ final class DownloadsBatchView: UIView {
 
 	override func layoutSubviews() {
 		super.layoutSubviews()
+		guard summary != nil else { return }
 		backdrop.frame = bounds
 		layer.shadowPath = bounds.isEmpty
 			? nil

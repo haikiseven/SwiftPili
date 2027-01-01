@@ -5,6 +5,89 @@ import UIKit
 @MainActor
 @Suite("Native Mine page")
 struct MinePageTests {
+	@Test func coldProfileKeepsShortcutsInPlace() async throws {
+		let model = MineViewModel()
+		let page = MinePageController(model: model, coordinator: AppCoordinator())
+		page.applyHostEnvironment(.init(isTabSelected: false))
+		page.configure(signedIn: true, hasAccounts: true, sidebar: false)
+		let window = UIWindow(windowScene: try await activeMessageTestScene())
+		window.rootViewController = page
+		window.isHidden = false
+		defer { page.tearDown(); window.isHidden = true; window.rootViewController = nil }
+		window.layoutIfNeeded()
+		let table = page.tableView
+		let path = IndexPath(row: 0, section: 1)
+		table.layoutIfNeeded()
+		let shortcuts = try #require(table.cellForRow(at: path))
+		let profile = try #require(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+		let spinner = try #require(profile.contentView.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+		#expect(spinner.isAnimating)
+		let initial = table.rectForRow(at: path).minY - table.contentOffset.y
+		model.isLoading = true
+		try await Task.sleep(for: .milliseconds(50))
+		table.layoutIfNeeded()
+		#expect(abs(table.rectForRow(at: path).minY - table.contentOffset.y - initial) < 1)
+		let mid = Int(AuthManager.shared.dedeUserID ?? "") ?? 42
+		let data = try JSONSerialization.data(withJSONObject: ["mid": mid, "name": "Alice", "face": "", "sign": "Hello"])
+		model.userInfo = try JSONDecoder().decode(UserInfo.self, from: data)
+		model.isLoading = false
+		for _ in 0..<50 where spinner.isAnimating {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		table.layoutIfNeeded()
+		#expect(!spinner.isAnimating)
+		#expect(table.cellForRow(at: path) === shortcuts)
+		let loaded = table.rectForRow(at: path).minY - table.contentOffset.y
+		#expect(abs(loaded - initial) < 1, "Shortcuts moved from \(initial) to \(loaded)")
+	}
+
+
+	@Test func pendingHistoryReservesTheLoadedRowAndHidesReusedContent() throws {
+		let cell = MineHistoryCell(style: .default, reuseIdentifier: "history")
+		func height() -> CGFloat {
+			cell.contentView.systemLayoutSizeFitting(CGSize(width: 340, height: 0),
+				withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+		}
+		cell.configure(nil)
+		let reserved = height()
+		#expect(!cell.isUserInteractionEnabled && cell.accessibilityElementsHidden)
+		let data = Data(#"{"kid":1,"title":"Episode","duration":100,"progress":30,"history":{"business":"archive","bvid":"BV1xx411c7mD"}}"#.utf8)
+		let item = try JSONDecoder().decode(HistoryResult.HistoryItem.self, from: data)
+		cell.configure(item)
+		#expect(abs(height() - reserved) < 1)
+		#expect(!cell.accessibilityElementsHidden && cell.cover.superview != nil)
+		cell.prepareForReuse()
+		cell.configure(nil)
+		#expect(cell.accessibilityValue == nil && cell.accessibilityElementsHidden)
+		cell.configure(item)
+		#expect(cell.contentView.alpha == 1 && !cell.accessibilityElementsHidden)
+	}
+
+	@Test func unresolvedProfileEndsWithRetryAndEmptyHistory() async throws {
+		guard !AuthManager.shared.isLoggedIn else { return }
+		let page = MinePageController(model: MineViewModel(), coordinator: AppCoordinator())
+		page.loadViewIfNeeded()
+		page.configure(signedIn: true, hasAccounts: true, sidebar: false)
+		let window = UIWindow(windowScene: try await activeMessageTestScene())
+		window.rootViewController = page
+		window.isHidden = false
+		defer { page.tearDown(); window.isHidden = true; window.rootViewController = nil }
+		window.layoutIfNeeded()
+		let table = page.tableView
+		let historyTable = page.view.subviews.compactMap { $0 as? UITableView }.first { $0 !== table && !$0.isHidden } ?? table
+		let historySection = historyTable === table ? 2 : 0
+		for _ in 0..<50 where historyTable.numberOfRows(inSection: historySection) != 1 {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		table.layoutIfNeeded()
+		let cell = try #require(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+		#expect(cell.accessoryType == .disclosureIndicator)
+		#expect(historyTable.numberOfRows(inSection: historySection) == 1)
+		page.configure(signedIn: false, hasAccounts: true, sidebar: false)
+		table.layoutIfNeeded()
+		#expect(!(table.cellForRow(at: IndexPath(row: 0, section: 0)) is MineProfileCell))
+	}
+
 	@Test func settingsPreserveSidebarPreference() async throws {
 		let scene = try await activeMessageTestScene()
 		guard scene.traitCollection.userInterfaceIdiom == .pad else { return }

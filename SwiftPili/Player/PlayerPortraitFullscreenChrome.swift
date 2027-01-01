@@ -222,7 +222,7 @@ private struct PortraitChromeInputs {
 		guard current(), admit(), let context else { return nil }
 		switch route {
 		case .coin:
-			return PortraitChromeSheetCoordinator.coinAlert { count in
+			return PortraitChromeSheetCoordinator.coinAlert(canGiveTwo: context.canGiveTwoCoins) { count in
 				guard current() else { return }
 				close()
 				guard let count, admit(), count == 1 || context.canGiveTwoCoins else { return }
@@ -230,7 +230,7 @@ private struct PortraitChromeInputs {
 			}
 		case .favorite:
 			let model = VideoActionSheetFolders(folders: sheets.favoriteSheetFolders, selection: sheets.favoriteSheetInitialSelection,
-												aid: context.aid, initialMetadata: [:])
+												aid: context.aid)
 			let page = VideoActionSheetFavoritesController(model: model)
 			let navigation = UINavigationController(rootViewController: page)
 			navigation.view.tintColor = AccentStore.shared.contentTint.map { UIColor($0) }
@@ -440,7 +440,7 @@ private struct PortraitChromeInputs {
 		if sheets.canStart(.coin), context.onGiveCoin != nil {
 			data.onCoin = {
 				guard admit(), sheets.canStart(.coin) else { return }
-				if context.canGiveTwoCoins { sheets.present(.coin) } else { sheets.giveCoin(1, context: context, admit: admit) }
+				sheets.present(.coin)
 			}
 		}
 		if sheets.canStart(.favorite), context.onRequestFavoriteSheet != nil {
@@ -761,10 +761,12 @@ final class PortraitChromeSheetCoordinator {
 		}
 	}
 
-	static func coinAlert(select: @escaping (Int?) -> Void) -> UIAlertController {
+	static func coinAlert(canGiveTwo: Bool = true, select: @escaping (Int?) -> Void) -> UIAlertController {
 		let alert = UIAlertController(title: String(localized: "Coin this video"), message: nil, preferredStyle: .actionSheet)
 		alert.addAction(UIAlertAction(title: String(localized: "Give 1 Coin"), style: .default) { _ in select(1) })
-		alert.addAction(UIAlertAction(title: String(localized: "Give 2 Coins"), style: .default) { _ in select(2) })
+		if canGiveTwo {
+			alert.addAction(UIAlertAction(title: String(localized: "Give 2 Coins"), style: .default) { _ in select(2) })
+		}
 		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { _ in select(nil) })
 		return alert
 	}
@@ -1174,6 +1176,9 @@ final class PlayerPortraitChromeController: UIViewController, UIAdaptivePresenta
 			width: window.traitCollection.horizontalSizeClass,
 			supportsPadForm: DeviceCapability.supportsPadFormSheetPresentation)
 		navigation.modalPresentationStyle = regular ? .formSheet : .pageSheet
+		if let nav = navigation as? UINavigationController, route != .share {
+			nav.configureReadingSheet()
+		}
 		if let sheet = navigation.sheetPresentationController {
 			sheet.prefersGrabberVisible = true
 			if !regular {
@@ -1186,8 +1191,8 @@ final class PlayerPortraitChromeController: UIViewController, UIAdaptivePresenta
 					sheet.detents = [.medium()]
 				case .coin: break
 				}
-				if route == .playlist {
-					sheet.largestUndimmedDetentIdentifier = .medium
+				if route == .playlist || route == .details {
+					sheet.largestUndimmedDetentIdentifier = nil
 					sheet.prefersScrollingExpandsWhenScrolledToEdge = false
 				}
 			}
@@ -1254,13 +1259,27 @@ final class PortraitChromeEffectsView: UIView {
 		shading.layer.addSublayer(top)
 		shading.layer.addSublayer(bottom)
 		addSubview(indicator)
-		indicator.bounds.size = CGSize(width: 54, height: 54)
-		indicator.layer.cornerRadius = 27
-		indicator.backgroundColor = .black.withAlphaComponent(0.38)
+		indicator.bounds.size = CGSize(width: 64, height: 64)
+		indicator.backgroundColor = .clear
 		indicator.alpha = 0
-		let play = UIImageView(image: UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(textStyle: .title2)))
-		play.tintColor = .white.withAlphaComponent(0.92)
-		play.center = CGPoint(x: 29, y: 27)
+		let backdrop = GlassBackdropSurface(frame: indicator.bounds)
+		backdrop.overrideUserInterfaceStyle = .dark
+		backdrop.apply(.init(
+			shape: .capsule,
+			interactive: false,
+			reduceTransparency: UIAccessibility.isReduceTransparencyEnabled,
+			fallbackBlur: .systemUltraThinMaterialDark,
+			reducedBackground: UIColor.black.withAlphaComponent(0.68),
+			fallbackBorderWidth: 0
+		))
+		indicator.addSubview(backdrop)
+		let play = UIImageView(image: UIImage(
+			systemName: "play.fill",
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)
+		))
+		play.tintColor = .white
+		play.contentMode = .center
+		play.frame = CGRect(x: 2, y: 0, width: 64, height: 64)
 		indicator.addSubview(play)
 		addSubview(burst)
 		burst.image = UIImage(systemName: ContentActionKind.like.symbol(active: true), withConfiguration: UIImage.SymbolConfiguration(pointSize: 56, weight: .bold))
@@ -1724,13 +1743,17 @@ private extension PortraitChromeInputs {
 		else { return { _ in nil } }
 		let duration = player.duration
 		let rate = Double(player.playbackRate)
-		let minInterval = ProcessInfo.processInfo.isLowPowerModeEnabled
-			? BufferedTimeUIProjection.defaultCadence : (1.0 / 15)
+		let process = ProcessInfo.processInfo
+		let conserve = process.isLowPowerModeEnabled
+			|| process.thermalState == .serious
+			|| process.thermalState == .critical
+		let minInterval: TimeInterval = conserve ? 0.5 : (1.0 / 15)
+		let capInterval: TimeInterval = conserve ? 0.5 : BufferedTimeUIProjection.defaultCadence
 		return { width in
 			guard width.isFinite, width > 0 else { return nil }
 			if seeking { return BufferedTimeUIProjection.defaultCadence }
 			let interval = duration / Double(width) / rate
-			return min(max(interval, minInterval), BufferedTimeUIProjection.defaultCadence)
+			return min(max(interval, minInterval), capInterval)
 		}
 	}
 }

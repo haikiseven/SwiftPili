@@ -196,4 +196,25 @@ struct DanmakuPanelPageTests {
 			#expect(calls == 1)
 		}
 	}
+
+	@Test func sheetControllerUsesNativeNavigationBarWithLeftCloseAndTrailingReset() throws {
+		try withDefaults { defaults in
+			let controller = DanmakuPanelSheetController(presentation: .inline, defaults: defaults)
+			var closes = 0
+			controller.loadViewIfNeeded()
+			controller.configure(presentation: .inline, accent: .orange) { closes += 1 }
+			let close = try #require(controller.navigationItem.leftBarButtonItem)
+			let reset = try #require(controller.navigationItem.rightBarButtonItem)
+			#expect(controller.title == String(localized: "Danmaku Settings"))
+			#expect(!reset.isEnabled)
+			let scroll = try button(controller.panel, String(localized: "Scroll"))
+			scroll.sendActions(for: .touchUpInside)
+			#expect(reset.isEnabled)
+			reset.primaryAction?.performWithSender(reset, target: nil)
+			#expect(!reset.isEnabled)
+			close.primaryAction?.performWithSender(close, target: nil)
+			#expect(closes == 1)
+			controller.detach()
+		}
+	}
 }

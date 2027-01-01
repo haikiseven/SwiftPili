@@ -28,7 +28,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	private var onClearAction: (() -> Void)?
 	private var onRemoveWatchedAction: (() -> Void)?
 	private var onSearch: ((String) -> Void)?
-	private let toast = NativeToastView()
+	private var toast: NativeToastView?
 	private var toastBottom: NSLayoutConstraint?
 	private var actionError: String?
 	private var clearError: (() -> Void)?
@@ -40,9 +40,10 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	private var canObserve: Bool { source != nil && !covered && hostEnvironment.isActive && hostEnvironment.isTabSelected }
 	private var source: (any LibraryPageSource)?
 
-	init(source: (any LibraryPageSource)? = nil) {
+	init(source: (any LibraryPageSource)? = nil, search: LibraryNavigationSearch? = nil) {
 		self.source = source
 		super.init(nibName: nil, bundle: nil)
+		if let search { navigationSearch = search }
 	}
 
 	func zoomSource(for id: MineRowID) -> RouteZoomSource {
@@ -62,17 +63,8 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 		feed.didMove(toParent: self)
 		feedback.translatesAutoresizingMaskIntoConstraints = false
 		view.addSubview(feedback)
-		toast.isHidden = true
-		toast.translatesAutoresizingMaskIntoConstraints = false
-		view.addSubview(toast)
-		let bottom = toast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)
-		toastBottom = bottom
 		let safe = feed.view.safeAreaLayoutGuide
 		NSLayoutConstraint.activate([
-			toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-			toast.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
-			toast.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
-			bottom,
 			stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
 			stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
 			stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
@@ -132,21 +124,19 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		installNavigation()
-		if covered {
-			covered = false
-			syncObservation()
-			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
-				guard let self, ctx.isCancelled else { return }
-				self.covered = true
-				self.syncObservation()
-			}
-		}
-		if source != nil {
-			binder.defersChanges = animated && transitionCoordinator != nil
-			tasks.appear { [weak self] in
-				await self?.source?.loadOnAppearance()
-			}
-		}
+		binder.defersChanges = animated && transitionCoordinator != nil
+		// An interactive return can expose this view without ever completing.
+		if !covered { startLoading() }
+	}
+
+	private func startLoading() {
+		guard source != nil else { return }
+		tasks.appear { [weak self] in await self?.source?.loadOnAppearance() }
+	}
+
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		binder.defersChanges = animated && transitionCoordinator != nil
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
@@ -162,6 +152,11 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		binder.defersChanges = false
+		if covered {
+			covered = false
+			syncObservation()
+			startLoading()
+		}
 		installNavigation()
 		presentErrorIfNeeded()
 	}
@@ -219,17 +214,25 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 			onClearAction = clear
 			signature = .watchLater(canPlay: canPlay, canManage: canManage, hasWatched: hasWatched)
 			if lastToolbarSignature != signature {
+				let previous = lastToolbarSignature
 				lastToolbarSignature = signature
-				search.searchBar.placeholder = String(localized: "Search Watch Later")
-				primary.primaryAction = UIAction(image: UIImage(systemName: "play.fill")) {
-					[weak self] _ in self?.onPrimaryAction?()
+				let oldWatched: Bool?
+				if case .watchLater(_, _, let watched) = previous {
+					oldWatched = watched
+				} else {
+					oldWatched = nil
+					search.searchBar.placeholder = String(localized: "Search Watch Later")
+					primary.primaryAction = UIAction(image: UIImage(systemName: "play.fill")) {
+						[weak self] _ in self?.onPrimaryAction?()
+					}
+					primary.accessibilityIdentifier = "watchLater.playAll"
+					primary.accessibilityLabel = String(localized: "Play All")
+					secondary.image = UIImage(systemName: NavigationButtonStyle.more)
+					secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
 				}
-				primary.accessibilityIdentifier = "watchLater.playAll"
-				primary.accessibilityLabel = String(localized: "Play All")
 				primary.isEnabled = canPlay
-				secondary.image = UIImage(systemName: NavigationButtonStyle.more)
-				secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
 				secondary.isEnabled = canManage
+				if oldWatched == hasWatched { break }
 				secondary.menu = UIMenu(children: [
 					UIAction(title: String(localized: "Remove Watched"), image: UIImage(systemName: "checkmark.circle"),
 							 attributes: hasWatched ? [] : .disabled) { [weak self] action in
@@ -253,8 +256,14 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	}
 
 	func configureFeedback(notice: ToastMessage?, error: String?, clearError: @escaping () -> Void) {
-		toast.configure(notice)
-		toast.isHidden = notice == nil
+		if notice != nil, toast == nil {
+			let banner = NativeToastView()
+			toastBottom = banner.mountLibraryNotice(in: view, safe: feed.view.safeAreaLayoutGuide,
+												  inset: hostEnvironment.bottomSafeAreaInset)
+			toast = banner
+		}
+		toast?.configure(notice)
+		toast?.isHidden = notice == nil
 		actionError = error
 		self.clearError = clearError
 		presentErrorIfNeeded()
@@ -278,8 +287,8 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	}
 
 	private func removeNavigation() {
-		navigationSearch.remove()
 		guard let item = owner?.navigationItem else { return }
+		navigationSearch.remove()
 		item.rightBarButtonItems?.removeAll { $0 === primary || $0 === secondary }
 		owner = nil
 	}
@@ -338,7 +347,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 		binder.stop()
 		tasks.cancel()
 		source = nil
-		search.searchBar.delegate = nil
+		if onSearch != nil { search.searchBar.delegate = nil }
 		lastToolbarSignature = nil
 		onPrimaryAction = nil
 		onClearAction = nil
@@ -347,6 +356,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 		clearError = nil
 		removeNavigation()
 		feed.tearDown()
+		guard viewIfLoaded?.window != nil else { return }
 		feed.willMove(toParent: nil)
 		feed.view.removeFromSuperview()
 		feed.removeFromParent()
@@ -376,10 +386,7 @@ final class LibraryPageFeedbackView: UIScrollView {
 	func configure(_ state: LibraryPageState, accent: UIColor, onAction: @escaping () -> Void) {
 		tintColor = accent
 		self.onAction = onAction
-		guard self.state != state else {
-			isHidden = state.configuration(traits: traitCollection, onAction: {}) == nil
-			return
-		}
+		guard self.state != state else { return }
 		self.state = state
 		content?.removeFromSuperview()
 		content = nil
@@ -417,5 +424,21 @@ final class LibraryPageFeedbackView: UIScrollView {
 			target = view.superview
 		}
 		return nil
+	}
+}
+
+
+extension NativeToastView {
+	func mountLibraryNotice(in host: UIView, safe: UILayoutGuide, inset: CGFloat) -> NSLayoutConstraint {
+		translatesAutoresizingMaskIntoConstraints = false
+		host.addSubview(self)
+		let bottom = bottomAnchor.constraint(equalTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -(16 + inset))
+		NSLayoutConstraint.activate([
+			centerXAnchor.constraint(equalTo: host.centerXAnchor),
+			leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
+			trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
+			bottom,
+		])
+		return bottom
 	}
 }

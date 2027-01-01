@@ -838,9 +838,12 @@ final class PlayerHapticsManager {
 	}
 
 	private func shouldRunVideoHaptics(for player: PlayerViewModel) -> Bool {
+		let process = ProcessInfo.processInfo
 		guard hardwareSupportsHaptics,
 			  isAppActive,
-			  !ProcessInfo.processInfo.isLowPowerModeEnabled,
+			  !process.isLowPowerModeEnabled,
+			  process.thermalState != .serious,
+			  process.thermalState != .critical,
 			  player.mode != .live,
 			  player.isPlaying,
 			  !player.isBuffering,
@@ -1187,6 +1190,26 @@ final class PlayerHapticsManager {
 				guard let self else { return }
 				self.isAppActive = true
 				self.refreshVideoHapticsState()
+			}
+		})
+
+		observerBox.store(center.addObserver(
+			forName: .NSProcessInfoPowerStateDidChange,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			Task { @MainActor [weak self] in
+				self?.refreshVideoHapticsState()
+			}
+		})
+
+		observerBox.store(center.addObserver(
+			forName: ProcessInfo.thermalStateDidChangeNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			Task { @MainActor [weak self] in
+				self?.refreshVideoHapticsState()
 			}
 		})
 

@@ -48,10 +48,11 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
-		view.backgroundColor = .systemBackground
+		syncSheetSurface()
 		view.tintColor = .biliAccent
+		setContentScrollView(collectionView, for: .top)
 		collectionView.register(MusicDetailHeaderCell.self, forCellWithReuseIdentifier: "header")
-		collectionView.register(UIKitRowVideoCell.self, forCellWithReuseIdentifier: "video")
+		collectionView.register(MusicVideoRowCell.self, forCellWithReuseIdentifier: "video")
 		collectionView.dataSource = self
 		model.onChange = { [weak self] in self?.modelDidChange() }
 		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: MusicDetailPageController, _) in
@@ -66,13 +67,22 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
 		let menuChanged = changed || (self.onNavigateAway == nil) != (onNavigateAway == nil)
 		self.destination = destination
 		self.onNavigateAway = onNavigateAway
+		let sheetChanged = (dismissSheet != nil) != (dismiss != nil)
 		dismissSheet = dismiss
+		syncSheetSurface()
 		if menuChanged { more.menu = moreMenu() }
-		if changed || self.covers != covers {
+		if changed || sheetChanged || self.covers != covers {
 			self.covers = covers
 			if isViewLoaded { collectionView.reloadData() }
 		}
 		installNavigation()
+	}
+
+	private func syncSheetSurface() {
+		guard isViewLoaded else { return }
+		view.backgroundColor = dismissSheet != nil
+			? UINavigationController.readingSheetBackgroundColor
+			: .systemBackground
 	}
 
 	private func installNavigation() {
@@ -222,17 +232,17 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
 		UICollectionViewCompositionalLayout { _, environment in
 			let width = environment.container.effectiveContentSize.width
 			let inset = max(AppSpacing.inset, (width - 620) / 2)
-			let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(128))
+			let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(72))
 			let item = NSCollectionLayoutItem(layoutSize: size)
 			let section = NSCollectionLayoutSection(group: .vertical(layoutSize: size, subitems: [item]))
 			section.contentInsets = .init(top: 12, leading: inset, bottom: 28, trailing: inset)
-			section.interGroupSpacing = 12
+			section.interGroupSpacing = 8
 			return section
 		}
 	}
 
 	private func modelDidChange() {
-		let content = MusicDetailHeaderCell.Content(destination: destination, model: model, heroGap: heroGap)
+		let content = MusicDetailHeaderCell.Content(destination: destination, model: model, heroGap: heroGap, isSheet: dismissSheet != nil)
 		let old = shownVideos, videos = model.recommendedVideos
 		let headerChanged = content != shownHeader
 		guard headerChanged || videos != old else { return }
@@ -266,17 +276,15 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
 		let isHeader = indexPath.item == 0
 		let cell = collectionView.dequeueReusableCell(withReuseIdentifier: isHeader ? "header" : "video", for: indexPath)
 		if let header = cell as? MusicDetailHeaderCell {
-			shownHeader = MusicDetailHeaderCell.Content(destination: destination, model: model, heroGap: heroGap)
-			header.configure(destination: destination, model: model, copied: feedbackTask != nil, heroGap: heroGap) { [weak self, destination] in
+			let isSheet = dismissSheet != nil
+			shownHeader = MusicDetailHeaderCell.Content(destination: destination, model: model, heroGap: heroGap, isSheet: isSheet)
+			header.configure(destination: destination, model: model, copied: feedbackTask != nil, heroGap: heroGap, isSheet: isSheet) { [weak self, destination] in
 				guard self?.destination == destination else { return }
 				self?.perform($0)
 			}
-		} else if let video = cell as? UIKitRowVideoCell {
+		} else if let video = cell as? MusicVideoRowCell {
 			let item = model.recommendedVideos[indexPath.item - 1]
-			video.configure(.init(title: item.cleanTitle, sources: .init(widescreen: item.coverURL),
-								  duration: item.duration ?? 0,
-								  subtitle: .metaLine(ownerName: item.cleanOwnerName, viewCount: item.play ?? 0),
-								  columnWidth: min(620, currentContentWidth), coverPresentation: covers))
+			video.configure(item: item)
 		}
 		return cell
 	}
@@ -290,5 +298,123 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
 		guard let id = item.videoID else { return }
 		perform(.video(.init(videoID: id, preview: .init(title: item.cleanTitle, coverURL: item.coverURL,
 														ownerName: item.cleanOwnerName))))
+	}
+}
+
+@MainActor
+private final class MusicVideoRowCell: UICollectionViewCell {
+	private static let coverSize = CGSize(width: 96, height: 54)
+
+	private let coverBox = UIKitCoverBoxView()
+	private let durationBadge = UIKitDurationBadge()
+	private let titleLabel = UILabel()
+	private let metaLine = UIKitMetaLineView()
+
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		backgroundColor = .clear
+		contentView.backgroundColor = .clear
+		isAccessibilityElement = true
+		accessibilityTraits = .button
+
+		coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .cardBottom, showsBorder: true)
+		coverBox.translatesAutoresizingMaskIntoConstraints = false
+		durationBadge.translatesAutoresizingMaskIntoConstraints = false
+		coverBox.addSubview(durationBadge)
+
+		titleLabel.numberOfLines = 2
+		titleLabel.lineBreakMode = .byTruncatingTail
+		titleLabel.textColor = .label
+		titleLabel.adjustsFontForContentSizeCategory = true
+		titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+
+		let textStack = UIStackView(arrangedSubviews: [titleLabel, metaLine])
+		textStack.axis = .vertical
+		textStack.alignment = .fill
+		textStack.spacing = 4
+		textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+		let row = UIStackView(arrangedSubviews: [coverBox, textStack])
+		row.axis = .horizontal
+		row.alignment = .center
+		row.spacing = 12
+		row.translatesAutoresizingMaskIntoConstraints = false
+		contentView.addSubview(row)
+
+		NSLayoutConstraint.activate([
+			coverBox.widthAnchor.constraint(equalToConstant: Self.coverSize.width),
+			coverBox.heightAnchor.constraint(equalToConstant: Self.coverSize.height),
+			durationBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -4),
+			durationBadge.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -4),
+			row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+			row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+			row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+			row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+		])
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) { fatalError() }
+
+	override var isHighlighted: Bool {
+		didSet {
+			let alpha: CGFloat = isHighlighted ? 0.65 : 1
+			if UIAccessibility.isReduceMotionEnabled {
+				contentView.alpha = alpha
+			} else {
+				UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+					self.contentView.alpha = alpha
+				}
+			}
+		}
+	}
+
+	override func prepareForReuse() {
+		super.prepareForReuse()
+		contentView.layer.removeAllAnimations()
+		contentView.alpha = 1
+		coverBox.resetCover()
+	}
+
+	func configure(item: MusicRecommendVideo) {
+		titleLabel.font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .medium, traitCollection: traitCollection)
+		titleLabel.text = item.cleanTitle
+		let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traitCollection)
+		metaLine.configure(ownerName: item.cleanOwnerName, viewCount: item.play ?? 0, font: metaFont, color: .secondaryLabel)
+		let duration = item.duration ?? 0
+		if duration > 0 {
+			durationBadge.configure(text: FormatUtils.duration(duration), traits: traitCollection)
+			durationBadge.isHidden = false
+		} else {
+			durationBadge.isHidden = true
+		}
+		if !item.coverURL.isEmpty {
+			coverBox.setCover(request: UIKitCoverPipeline.request(
+				urlString: item.coverURL.httpsURL,
+				drawnBox: Self.coverSize,
+				requestsServerCrop: true,
+				scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
+			))
+		} else {
+			coverBox.resetCover()
+		}
+		var parts = [item.cleanTitle]
+		if !item.cleanOwnerName.isEmpty { parts.append(item.cleanOwnerName) }
+		if let play = item.play { parts.append(FormatUtils.viewCount(play)) }
+		if duration > 0 { parts.append(FormatUtils.duration(duration)) }
+		accessibilityLabel = parts.joined(separator: ", ")
+	}
+
+	override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+		let width = layoutAttributes.size.width
+		guard width.isFinite, width > 1 else { return layoutAttributes }
+		let size = contentView.systemLayoutSizeFitting(
+			CGSize(width: width, height: 0),
+			withHorizontalFittingPriority: .required,
+			verticalFittingPriority: .fittingSizeLevel
+		)
+		guard size.height.isFinite, size.height > 0 else { return layoutAttributes }
+		layoutAttributes.size.height = ceil(size.height)
+		return layoutAttributes
 	}
 }

@@ -15,6 +15,40 @@ struct LiveRoomUIKitTests {
 		client.resumeFromBackground()
 	}
 
+	@Test func readingLiveHistorySurvivesColumnResizing() throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let host = UIViewController()
+		window.rootViewController = host
+		window.isHidden = false
+		defer { window.isHidden = true }
+		let mode = LiveChatMode.standard(isWide: false)
+		let model = LiveRoomViewModel()
+		model.chatMessages = (0..<180).map { ChatMessage(uname: "Viewer", text: String(repeating: "hello ", count: 10 + $0 % 20)) }
+		let chat = LiveChatTableViewController(mode: mode)
+		host.addChild(chat)
+		chat.view.frame = CGRect(x: 0, y: 0, width: 320, height: 400)
+		host.view.addSubview(chat.view)
+		chat.didMove(toParent: host)
+		chat.bind(model, mode: mode) { _ in }
+		defer { chat.unbind() }
+		window.layoutIfNeeded()
+		let list = try #require(chat.view.subviews.flatMap(\.subviews).compactMap { $0 as? UITableView }.first)
+		list.layoutIfNeeded()
+		chat.scrollViewDidScrollToTop(list)
+		let row = IndexPath(row: 80, section: 0)
+		list.scrollToRow(at: row, at: .top, animated: false)
+		list.layoutIfNeeded()
+		let start = list.rectForRow(at: row).minY - list.contentOffset.y
+		for width: CGFloat in [580, 360, 320] {
+			chat.view.frame.size.width = width
+			chat.view.layoutIfNeeded()
+			list.layoutIfNeeded()
+			let offset = list.rectForRow(at: row).minY - list.contentOffset.y
+			#expect(abs(offset - start) < 1, "width=\(width), offset=\(offset), start=\(start)")
+		}
+	}
+
 	@Test func followingSurvivesAnEntireMessageWindowReplacement() async throws {
 		let model = LiveRoomViewModel()
 		let chat = LiveChatTableViewController(mode: .immersive)

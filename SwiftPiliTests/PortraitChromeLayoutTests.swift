@@ -292,6 +292,9 @@ struct PortraitChromeLayoutTests {
 	}
 
 	@Test func coinAlertPreservesChoicesAndCancel() {
+		let single = PortraitChromeSheetCoordinator.coinAlert(canGiveTwo: false) { _ in Issue.record("Unexpected selection") }
+		#expect(single.actions.compactMap(\.title) == [String(localized: "Give 1 Coin"), String(localized: "Cancel")])
+		#expect(single.actions.last?.style == .cancel)
 		let alert = PortraitChromeSheetCoordinator.coinAlert { _ in Issue.record("Unexpected selection") }
 		#expect(alert.preferredStyle == .actionSheet)
 		#expect(alert.title == String(localized: "Coin this video"))

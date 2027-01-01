@@ -551,13 +551,20 @@ struct DownloadsPageTests {
 		var running = task(.downloadingVideo)
 		let queued = task(.queued, id: "queued")
 		section.configure([running, queued], presentation: presentation, accent: .systemBlue)
-		let card = try #require(section.subviews.compactMap { $0 as? DownloadsTaskCard }.first)
-		#expect(card.isHidden)
+		#expect(!section.subviews.contains { $0 is DownloadsTaskCard })
 		running.fraction = 0.5
 		_ = section.updateProgress([running, queued])
-		#expect(card.progress.progress == 0.25)
+		#expect(!section.subviews.contains { $0 is DownloadsTaskCard })
 		section.setExpanded(true)
+		let card = try #require(section.subviews.compactMap { $0 as? DownloadsTaskCard }.first)
 		#expect(!card.isHidden)
 		#expect(card.progress.progress == 0.5)
+		section.setExpanded(false)
+		running.fraction = 0.75
+		_ = section.updateProgress([running, queued])
+		#expect(card.isHidden && card.progress.progress == 0.5)
+		section.configure([running], presentation: presentation, accent: .systemBlue)
+		#expect(!card.isHidden && card.progress.progress == 0.75)
+		#expect(section.summaryCard.isHidden)
 	}
 }

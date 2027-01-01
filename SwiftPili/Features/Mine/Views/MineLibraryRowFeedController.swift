@@ -217,9 +217,28 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 	private var onSwipeDelete: ((MineRowID) -> Void)?
 	private var geometryTask: Task<Void, Never>?
 	private var pendingFooterLayoutInvalidation = false
+	private var leaving = false
+	private var pendingPagination = false
+
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		leaving = true
+	}
+
+	override func viewDidAppear(_ animated: Bool) {
+		super.viewDidAppear(animated)
+		leaving = false
+		if pendingFooterLayoutInvalidation { invalidateLayoutForFooterIfIdle() }
+		if pendingPagination {
+			pendingPagination = false
+			if let last = collectionView.indexPathsForVisibleItems.max() { willDisplayItem(at: last) }
+		}
+	}
+	private var lastReconfiguredColumnWidth: CGFloat = 0
+	private var lastReconfiguredColumnCount: Int = 0
 
 	private func invalidateLayoutForFooterIfIdle() {
-		if collectionView.isDragging || collectionView.isDecelerating {
+		if leaving || collectionView.isDragging || collectionView.isDecelerating {
 			pendingFooterLayoutInvalidation = true
 			return
 		}
@@ -283,11 +302,9 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 	}
 
 	private var activeColumnWidth: CGFloat {
-		FeedColumnPolicy.columnWidth(
-			availableWidth: currentContentWidth,
-			count: activeColumnCount,
-			spacing: currentRows.gap
-		)
+		let rows = currentRows
+		let count = rows.columns ?? max(1, adaptiveColumns(.videoRow, width: currentContentWidth))
+		return FeedColumnPolicy.columnWidth(availableWidth: currentContentWidth, count: count, spacing: rows.gap)
 	}
 
 	override func makeCollectionLayout() -> UICollectionViewLayout {
@@ -331,13 +348,27 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 	}
 
 	override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
-		let oldCols = adaptiveColumns(.videoRow, width: oldWidth)
+		let newCols = activeColumnCount
+		let colsChanged = lastReconfiguredColumnCount > 0 ? newCols != lastReconfiguredColumnCount : adaptiveColumns(.videoRow, width: oldWidth) != newCols
 		let widthChanged = abs(newWidth - lastReconfiguredWidth) > 1.5
-		guard oldCols != activeColumnCount || widthChanged else { return }
+		guard colsChanged || widthChanged else { return }
+
+		let isRegular = traitCollection.horizontalSizeClass == .regular
+		let oldCoverWidth = LibraryRowMetrics.coverWidth(columnWidth: lastReconfiguredColumnWidth, isRegularWidth: isRegular)
+		let newCoverWidth = LibraryRowMetrics.coverWidth(columnWidth: activeColumnWidth, isRegularWidth: isRegular)
+		let needsReconfigure = colsChanged
+			|| lastReconfiguredColumnWidth <= 1
+			|| abs(oldCoverWidth - newCoverWidth) > 0.5
 
 		prefetchCoordinator.cancelAll()
 		collectionView.collectionViewLayout.invalidateLayout()
-		scheduleGeometryReconfigure()
+		if needsReconfigure, !collectionView.indexPathsForVisibleItems.isEmpty {
+			scheduleGeometryReconfigure()
+		} else {
+			lastReconfiguredWidth = newWidth
+			lastReconfiguredColumnWidth = activeColumnWidth
+			lastReconfiguredColumnCount = newCols
+		}
 	}
 
 	override func traitsDidChange() {
@@ -529,14 +560,17 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 		if isViewLoaded {
 			var reconfigureIDs: [MineRowCellKey] = []
 			if !presentationChanged {
-				for item in flatItems where previousByID[item.id] != item {
-					reconfigureIDs.append(.item(item.id))
+				for item in flatItems {
+					if let previous = previousByID[item.id], previous != item {
+						reconfigureIDs.append(.item(item.id))
+					}
 				}
 			}
 			applySnapshot(reconfigureKeys: reconfigureIDs, reconfigureAll: presentationChanged)
-			if structuralLayoutChanged || presentationChanged {
+			let hadItems = previousCount > 0
+			if hadItems && (presentationChanged || structuralLayoutChanged) {
 				collectionView.collectionViewLayout.invalidateLayout()
-			} else if hadFooter != hasFooter {
+			} else if hadItems && hadFooter != hasFooter {
 				invalidateLayoutForFooterIfIdle()
 			}
 			if headerTextChanged {
@@ -568,6 +602,7 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
 	}
 
 	override func willDisplayItem(at indexPath: IndexPath) {
+		guard !leaving else { pendingPagination = true; return }
 		guard let onNearEndAppear,
 			  let item = rowItem(at: indexPath),
 			  let index = itemIndexByID[item.id] else {
@@ -769,10 +804,17 @@ private extension MineLibraryRowFeedController {
 				spacing: rows.gap
 			)
 			let isRegular = DeviceCapability.isExpandedRegularCanvas(for: layoutEnvironment.traitCollection)
+			let isAccessibility = layoutEnvironment.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
 			let coverHeight = coverPresentation.height(
 				forWidth: LibraryRowMetrics.coverWidth(columnWidth: colWidth, isRegularWidth: isRegular)
 			)
-			let estimatedHeight = max(84, coverHeight)
+			let titleFont = UIKitFeedFont.font(for: .libraryRowTitle, weight: .semibold, traitCollection: layoutEnvironment.traitCollection)
+			let metaFont = UIKitFeedFont.font(for: .libraryRowMeta, traitCollection: layoutEnvironment.traitCollection)
+			let estimatedHeight: CGFloat = if isAccessibility {
+				ceil(coverHeight + 10 + titleFont.lineHeight * 2 + 6 + metaFont.lineHeight)
+			} else {
+				max(84, ceil(max(coverHeight, 2 + titleFont.lineHeight * 2 + 6 + metaFont.lineHeight + 2)))
+			}
 
 			let itemSize = NSCollectionLayoutSize(
 				widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
@@ -841,6 +883,9 @@ private extension MineLibraryRowFeedController {
 				snapshot.appendSections([.skeletons])
 				snapshot.appendItems((0..<placeholderCount).map { .skeleton($0) }, toSection: .skeletons)
 			}
+		} else if sections.count == 1, flatItems.count == sections[0].items.count {
+			snapshot.appendSections([.section(sections[0].id)])
+			snapshot.appendItems(flatItems.map { .item($0.id) })
 		} else {
 			var seen = Set<MineRowID>()
 			for section in sections {
@@ -866,11 +911,17 @@ private extension MineLibraryRowFeedController {
 		let wasPlaceholderOrEmpty = currentSections.isEmpty || currentSections == [.skeletons]
 		currentSections = snapshot.sectionIdentifiers
 		lastReconfiguredWidth = currentContentWidth
+		lastReconfiguredColumnWidth = activeColumnWidth
+		lastReconfiguredColumnCount = activeColumnCount
 		applyContentRevealTransitionIfNeeded(
 			wasPlaceholderOrEmpty: wasPlaceholderOrEmpty,
 			hasContent: !flatItems.isEmpty
 		)
-		dataSource.apply(snapshot, animatingDifferences: false)
+		if wasPlaceholderOrEmpty, !flatItems.isEmpty {
+			dataSource.applySnapshotUsingReloadData(snapshot)
+		} else {
+			dataSource.apply(snapshot, animatingDifferences: false)
+		}
 	}
 
 	func updateVisibleHeaders() {

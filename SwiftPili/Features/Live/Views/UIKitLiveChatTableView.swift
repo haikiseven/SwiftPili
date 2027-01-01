@@ -62,8 +62,14 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 	private var rowHeights: [UUID: CGFloat] = [:]
 	private var onSelectUser: ((Int) -> Void)?
 
-	private var isPinnedToBottom = true
+	private var isPinnedToBottom = true {
+		didSet {
+			if !isPinnedToBottom { tableView.followPasses = 0 }
+		}
+	}
 	private var hasPerformedInitialScroll = false
+	private typealias ReadingAnchor = (id: UUID, offsetY: CGFloat)
+	private var widthChangeAnchor: ReadingAnchor?
 	private var lastTableBoundsWidth: CGFloat = 0
 	private var lastTableBoundsHeight: CGFloat = 0
 	private var lastSignature: (count: Int, firstID: UUID?, lastID: UUID?) = (0, nil, nil)
@@ -120,17 +126,40 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 			UITraitPreferredContentSizeCategory.self,
 			UITraitUserInterfaceStyle.self,
 		]) { (self: Self, _) in
-			self.rowHeights.removeAll(keepingCapacity: true)
 			self.emptyStateView.refreshFonts()
-			UIView.performWithoutAnimation {
-				self.tableView.reloadData()
-				if self.isPinnedToBottom {
-					self.scrollToBottomIfNeeded()
-				}
-			}
+			self.reloadLayout(anchor: self.readingAnchor())
 		}
 
 		applyModeStyling()
+	}
+
+	private func readingAnchor() -> ReadingAnchor? {
+		guard !isPinnedToBottom, !messages.isEmpty else { return nil }
+		let top = tableView.contentOffset.y + tableView.adjustedContentInset.top
+		let probe = top + 0.5 / max(1, traitCollection.displayScale)
+		guard let paths = tableView.indexPathsForVisibleRows,
+			  let path = paths.last(where: { tableView.rectForRow(at: $0).minY <= probe }) ?? paths.first,
+			  messages.indices.contains(path.row) else { return nil }
+		return (messages[path.row].id, tableView.rectForRow(at: path).minY - tableView.contentOffset.y)
+	}
+
+	private func reloadLayout(anchor: ReadingAnchor?) {
+		rowHeights.removeAll(keepingCapacity: true)
+		UIView.performWithoutAnimation {
+			tableView.reloadData()
+			if isPinnedToBottom {
+				scrollToBottomIfNeeded()
+			} else if let anchor, let row = messages.firstIndex(where: { $0.id == anchor.id }) {
+				restoreAnchor(row: row, offsetY: anchor.offsetY)
+			}
+		}
+	}
+
+	override func viewWillLayoutSubviews() {
+		super.viewWillLayoutSubviews()
+		let width = tableView.bounds.width
+		guard width > 0, view.bounds.width > 0, abs(view.bounds.width - width) > 0.5 else { return }
+		widthChangeAnchor = readingAnchor()
 	}
 
 	override func viewDidLayoutSubviews() {
@@ -147,19 +176,15 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 			lastTableBoundsHeight = currentHeight
 		}
 
-		if boundsWidthChanged, !messages.isEmpty {
-			rowHeights.removeAll(keepingCapacity: true)
-			UIView.performWithoutAnimation {
-				tableView.reloadData()
-				if isPinnedToBottom {
-					scrollToBottomIfNeeded()
-				}
-			}
+		let anchor = widthChangeAnchor
+		widthChangeAnchor = nil
+		if boundsWidthChanged || anchor != nil, currentWidth > 0, !messages.isEmpty {
+			reloadLayout(anchor: anchor ?? readingAnchor())
 			return
 		}
 
 		if !messages.isEmpty, currentHeight > 0 {
-			if !hasPerformedInitialScroll {
+			if !hasPerformedInitialScroll, isPinnedToBottom {
 				hasPerformedInitialScroll = true
 				scrollToBottomIfNeeded()
 			} else if boundsHeightChanged, isPinnedToBottom {
@@ -204,32 +229,29 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 
 	private func observeMessages(mode: LiveChatMode, id: UInt64, coalesce: Bool = false) {
 		guard id == observationID, let source else { return }
-		// Always re-arm first so no change is missed while a flush is pending.
-		let messages = withObservationTracking {
-			source.chatMessages
-		} onChange: { [weak self] in
-			Task { @MainActor in self?.observeMessages(mode: mode, id: id, coalesce: true) }
-		}
 		if coalesce, let last = lastFlush {
 			let elapsed = ContinuousClock.now - last
 			let previous = self.messages.last?.id
+			let messages = source.chatMessages
 			let burst = messages.count > 24 && !messages.suffix(24).contains { $0.id == previous }
 			let interval = burst ? Self.messageFlushInterval * 2 : Self.messageFlushInterval
 			if elapsed < interval {
-				guard pendingFlush == nil else { return }
 				let delay = interval - elapsed
 				pendingFlush = Task { @MainActor [weak self] in
 					do { try await Task.sleep(for: delay) } catch { return }
 					guard !Task.isCancelled, let self, id == self.observationID else { return }
 					self.pendingFlush = nil
-					guard let source = self.source else { return }
-					self.lastFlush = .now
-					self.render(source.chatMessages, mode: mode)
+					self.observeMessages(mode: mode, id: id, coalesce: true)
 				}
 				return
 			}
 		}
-		cancelPendingFlush()
+		// Re-arm only when consuming the latest snapshot, once per flush.
+		let messages = withObservationTracking {
+			source.chatMessages
+		} onChange: { [weak self] in
+			Task { @MainActor in self?.observeMessages(mode: mode, id: id, coalesce: true) }
+		}
 		// Binding is not a burst. The first message after it renders at once.
 		lastFlush = coalesce ? .now : nil
 		render(messages, mode: mode, incoming: coalesce)
@@ -269,14 +291,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 
 		guard dataChanged || modeChanged else { return }
 
-		let preservedAnchor: (id: UUID, offsetY: CGFloat)? = {
-			guard !isPinnedToBottom, !self.messages.isEmpty,
-				  let topIndex = tableView.indexPathsForVisibleRows?.first,
-				  topIndex.row < self.messages.count
-			else { return nil }
-			let rowRect = tableView.rectForRow(at: topIndex)
-			return (self.messages[topIndex.row].id, rowRect.minY - tableView.contentOffset.y)
-		}()
+		let preservedAnchor = readingAnchor()
 
 		if rowHeights.count > max(128, messages.count * 2) {
 			let retained = Set(messages.map(\.id))
@@ -386,9 +401,17 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 
 	private func restoreAnchor(row: Int, offsetY: CGFloat) {
 		tableView.layoutIfNeeded()
-		let newRect = tableView.rectForRow(at: IndexPath(row: row, section: 0))
-		let targetY = max(-tableView.adjustedContentInset.top, newRect.minY - offsetY)
-		tableView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+		let path = IndexPath(row: row, section: 0)
+		if tableView.cellForRow(at: path) == nil {
+			tableView.scrollToRow(at: path, at: .top, animated: false)
+			tableView.layoutIfNeeded()
+		}
+		let bottom = tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height
+		let target = tableView.rectForRow(at: path).minY - offsetY
+		let y = max(-tableView.adjustedContentInset.top, min(bottom, target))
+		if abs(y - tableView.contentOffset.y) > 0.5 {
+			tableView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+		}
 	}
 
 	private func applyModeStyling() {

@@ -12,11 +12,14 @@ extension PlayerViewModel {
 }
 
 @MainActor
-final class DanmakuListController: UITableViewController, UISearchResultsUpdating {
+final class DanmakuListController: UITableViewController, UISearchResultsUpdating, UISearchBarDelegate {
 	private let player: PlayerViewModel
 	private let model: DanmakuListModel
 	private let overlay: Bool
 	private let search = UISearchController(searchResultsController: nil)
+	private var overlaySearchBar: UISearchBar?
+	private var overlayTitleLabel: UILabel?
+	private var overlayOptionsButton: UIButton?
 	private let rowsBinder = ObservationBinder<RowsSnapshot>()
 	private let clockBinder = ObservationBinder<Int>()
 	private var rows: [DanmakuElem] = []
@@ -56,21 +59,25 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 		super.viewDidLoad()
 		title = String(localized: "Danmaku List")
 		navigationItem.largeTitleDisplayMode = .never
-		tableView.backgroundColor = overlay ? .clear : .systemBackground
+		tableView.backgroundColor = overlay ? .clear : UINavigationController.readingSheetBackgroundColor
 		tableView.rowHeight = UITableView.automaticDimension
 		tableView.estimatedRowHeight = 52
 		tableView.keyboardDismissMode = .onDrag
 		tableView.register(DanmakuListCell.self, forCellReuseIdentifier: DanmakuListCell.reuseIdentifier)
 		tableView.accessibilityIdentifier = "danmaku.list"
-		search.obscuresBackgroundDuringPresentation = false
-		search.hidesNavigationBarDuringPresentation = false
-		search.searchBar.placeholder = String(localized: "Search danmaku")
-		search.searchResultsUpdater = self
-		navigationItem.searchController = search
-		navigationItem.preferredSearchBarPlacement = .stacked
-		navigationItem.hidesSearchBarWhenScrolling = false
-		let close = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
-		navigationItem.rightBarButtonItems = [close, optionsItem()]
+		if overlay {
+			overrideUserInterfaceStyle = .dark
+		} else {
+			search.obscuresBackgroundDuringPresentation = false
+			search.hidesNavigationBarDuringPresentation = false
+			search.searchBar.placeholder = String(localized: "Search danmaku")
+			search.searchResultsUpdater = self
+			navigationItem.searchController = search
+			navigationItem.preferredSearchBarPlacement = .stacked
+			navigationItem.hidesSearchBarWhenScrolling = false
+			navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
+			navigationItem.rightBarButtonItem = optionsItem()
+		}
 		rowsBinder.start(derive: { [model] in
 			RowsSnapshot(rowsRevision: model.rowsRevision, totalCount: model.totalCount, phase: model.phase,
 						 historyDate: model.historyDate, loadingHistory: model.isLoadingHistory,
@@ -119,6 +126,55 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 		clockBinder.suspend()
 	}
 
+	func makeOverlayHeader() -> UIStackView {
+		let options = UIButton(type: .system)
+		options.tintColor = .white
+		options.showsMenuAsPrimaryAction = true
+		options.accessibilityLabel = String(localized: "Danmaku List Options")
+		options.translatesAutoresizingMaskIntoConstraints = false
+		NSLayoutConstraint.activate([
+			options.widthAnchor.constraint(equalToConstant: NavigationButtonStyle.hitSize),
+			options.heightAnchor.constraint(equalToConstant: NavigationButtonStyle.hitSize),
+		])
+		overlayOptionsButton = options
+		let header = PlayerDrawerNavigation.makeOverlayHeader(
+			title: title ?? String(localized: "Danmaku List"),
+			trailing: [options],
+			showsDivider: false,
+			onClose: { [weak self] in self?.close() }
+		)
+		header.container.directionalLayoutMargins = .init(top: 10, leading: 16, bottom: 4, trailing: 16)
+		overlayTitleLabel = header.titleLabel
+
+		let bar = UISearchBar()
+		bar.searchBarStyle = .minimal
+		bar.overrideUserInterfaceStyle = .dark
+		bar.placeholder = String(localized: "Search danmaku")
+		bar.delegate = self
+		bar.directionalLayoutMargins = .init(top: 0, leading: 8, bottom: 0, trailing: 8)
+		bar.searchTextField.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+		overlaySearchBar = bar
+
+		let divider = UIView()
+		divider.backgroundColor = .white.withAlphaComponent(0.12)
+		AppDivider.constraint(for: divider).isActive = true
+
+		let container = UIStackView(arrangedSubviews: [header.container, bar, divider])
+		container.axis = .vertical
+		container.spacing = 4
+		container.setCustomSpacing(6, after: bar)
+		syncOverlayHeaderControls()
+		return container
+	}
+
+	private func syncOverlayHeaderControls() {
+		overlayTitleLabel?.text = title
+		guard let overlayOptionsButton else { return }
+		let item = optionsItem()
+		overlayOptionsButton.setImage(item.image, for: .normal)
+		overlayOptionsButton.menu = item.menu
+	}
+
 	func detach() {
 		closed = true
 		followTask?.cancel()
@@ -132,6 +188,7 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 		model.cancel()
 		search.searchResultsUpdater = nil
 		if search.isActive { search.isActive = false }
+		overlaySearchBar?.delegate = nil
 	}
 
 	private func close() {
@@ -144,6 +201,15 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 	func updateSearchResults(for searchController: UISearchController) {
 		guard !closed, searchController.searchBar.searchTextField.markedTextRange == nil else { return }
 		model.query = searchController.searchBar.text ?? ""
+	}
+
+	func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+		guard !closed, searchBar.searchTextField.markedTextRange == nil else { return }
+		model.query = searchText
+	}
+
+	func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+		searchBar.resignFirstResponder()
 	}
 
 	// MARK: - Rendering
@@ -161,7 +227,9 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 		}
 		if snapshot.historyDate != previous?.historyDate || snapshot.loadingHistory != previous?.loadingHistory
 			|| snapshot.showsBlocked != previous?.showsBlocked {
-			navigationItem.rightBarButtonItems = [navigationItem.rightBarButtonItems?.first, optionsItem()].compactMap { $0 }
+			if !overlay {
+				navigationItem.rightBarButtonItem = optionsItem()
+			}
 		}
 		let count = snapshot.totalCount
 		if let date = snapshot.historyDate {
@@ -170,6 +238,7 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 		} else {
 			title = count > 0 ? String(localized: "Danmaku List (\(count))") : String(localized: "Danmaku List")
 		}
+		if overlay { syncOverlayHeaderControls() }
 		updateFeedback(snapshot)
 	}
 
@@ -221,7 +290,11 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 					 state: followsPlayback ? .on : .off) { [weak self] _ in
 				guard let self else { return }
 				followsPlayback.toggle()
-				navigationItem.rightBarButtonItems = [navigationItem.rightBarButtonItems?.first, optionsItem()].compactMap { $0 }
+				if overlay {
+					syncOverlayHeaderControls()
+				} else {
+					navigationItem.rightBarButtonItem = optionsItem()
+				}
 				if followsPlayback { follow(player.displayTime) }
 			},
 			UIAction(title: String(localized: "Show Blocked Danmaku"), image: UIImage(systemName: "eye.slash"),
@@ -258,6 +331,7 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 		let nav = UINavigationController(rootViewController: picker)
 		nav.modalPresentationStyle = .formSheet
 		nav.overrideUserInterfaceStyle = overlay ? .dark : .unspecified
+		nav.configureReadingSheet()
 		if let sheet = nav.sheetPresentationController {
 			sheet.detents = [.medium(), .large()]
 			sheet.prefersGrabberVisible = true
@@ -280,19 +354,23 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 			guard let cell = tableView.cellForRow(at: path) as? DanmakuListCell else { continue }
 			cell.setActive(path.row == index)
 		}
-		guard followsPlayback, !userScrolling, !search.isActive, index < rows.count else { return }
+		guard followsPlayback, !userScrolling, !search.isActive,
+			  overlaySearchBar?.isFirstResponder != true, index < rows.count else { return }
 		let target = IndexPath(row: index, section: 0)
 		let now = CACurrentMediaTime()
-		if animated, tableView.cellForRow(at: target) != nil {
-			let visible = tableView.bounds.insetBy(dx: 0, dy: tableView.bounds.height * 0.2)
-			if visible.contains(tableView.rectForRow(at: target)) { return }
-			if now - lastAutoScrollAt < 1.5 { return }
-		}
 		let farJump: Bool
 		if let visibleRows = tableView.indexPathsForVisibleRows, let first = visibleRows.first?.row, let last = visibleRows.last?.row {
 			farJump = index < first - 20 || index > last + 20
 		} else {
 			farJump = false
+		}
+		if animated {
+			if tableView.cellForRow(at: target) != nil {
+				let visible = tableView.bounds.insetBy(dx: 0, dy: tableView.bounds.height * 0.2)
+				if visible.contains(tableView.rectForRow(at: target)) { return }
+			}
+			let cooldown: TimeInterval = ProcessInfo.processInfo.isLowPowerModeEnabled ? 3.0 : 1.5
+			if !farJump, now - lastAutoScrollAt < cooldown { return }
 		}
 		lastAutoScrollAt = now
 		tableView.scrollToRow(at: target, at: .middle,
@@ -593,7 +671,7 @@ final class DanmakuHistoryPickerController: UIViewController, UICalendarViewDele
 	override func viewDidLoad() {
 		super.viewDidLoad()
 		title = String(localized: "History Danmaku")
-		view.backgroundColor = .systemBackground
+		view.backgroundColor = UINavigationController.readingSheetBackgroundColor
 		navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
 			self?.dismiss(animated: true)
 		})

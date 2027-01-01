@@ -12,28 +12,29 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 	private let libraryContent = UIView()
 	private lazy var libraryLayout = UIKitVideoRowLayout(in: libraryContent)
 	private var configuredWidth: CGFloat?
-	private let avatar = UIImageView()
-	private let initial = UILabel()
-	private let avatarButton = UIButton(type: .custom)
-	private let stackBack = UIView()
-	private let episodeIcon = UIImageView()
+	private var installedDetails = false
+	private lazy var avatar = UIImageView()
+	private lazy var initial = UILabel()
+	private lazy var avatarButton = UIButton(type: .custom)
+	private lazy var stackBack = UIView()
+	private lazy var episodeIcon = UIImageView()
 	private var avatarRequest: UIKitCoverPipeline.CoverRequest?
-	private let cover = UIKitCoverBoxView()
-	private let duration = UIKitDurationBadge()
-	private let seriesBadge = UIButton(type: .custom)
-	private let progress = UIKitWatchProgressBar()
-	private let episodeProgress = UIProgressView(progressViewStyle: .default)
-	private let progressRow = UIStackView()
-	private let heading = UIStackView()
-	let disclosure = UIImageView()
-	private let title = UILabel()
-	private let subtitle = UILabel()
-	let metadata = UILabel()
-	let missing = UILabel()
-	private let badge = UIKitMediaBadgeView()
-	private let details = UIStackView()
-	private let footer = UIStackView()
-	private let footerLine = UIStackView()
+	private lazy var cover = UIKitCoverBoxView()
+	private lazy var duration = UIKitDurationBadge()
+	private lazy var seriesBadge = UIButton(type: .custom)
+	private lazy var progress = UIKitWatchProgressBar()
+	private lazy var episodeProgress = UIProgressView(progressViewStyle: .default)
+	private lazy var progressRow = UIStackView()
+	private lazy var heading = UIStackView()
+	private(set) lazy var disclosure = UIImageView()
+	private lazy var title = UILabel()
+	private lazy var subtitle = UILabel()
+	private(set) lazy var metadata = UILabel()
+	private(set) lazy var missing = UILabel()
+	private var badge: UIKitMediaBadgeView?
+	private lazy var details = UIStackView()
+	private lazy var footer = UIStackView()
+	private lazy var footerLine = UIStackView()
 	private var row: DownloadsCompletedRow?
 	private var presentation: CoverPresentation?
 	private var accent: UIColor = .systemBlue
@@ -42,17 +43,45 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
+		libraryContent.isUserInteractionEnabled = false
+		libraryContent.accessibilityElementsHidden = true
+		libraryContent.isHidden = true
+		addSubview(libraryContent)
+		redownload.setImage(UIImage(systemName: "arrow.clockwise"), for: .normal)
+		redownload.accessibilityLabel = String(localized: "Re-download")
+		redownload.accessibilityIdentifier = "downloads.inlineRedownload"
+		for view in [primary, check, more, redownload] { addSubview(view) }
+		redownload.isHidden = true
+		more.setImage(NavigationButtonStyle.moreImage, for: .normal)
+		more.tintColor = .secondaryLabel
+		more.showsMenuAsPrimaryAction = true
+		more.accessibilityLabel = String(localized: "Download actions")
+		primary.addAction(UIAction { [weak self] _ in
+			guard let self, let row else { return }
+			switch row.kind {
+			case .video: send(row.selection == nil ? .open : .select)
+			case .group: send(.expand)
+			case .archive: send(.archive)
+			}
+		}, for: .touchUpInside)
+		check.addAction(UIAction { [weak self] _ in self?.send(.select) }, for: .touchUpInside)
+		redownload.addAction(UIAction { [weak self] _ in self?.send(.redownload) }, for: .touchUpInside)
+		addInteraction(UIContextMenuInteraction(delegate: self))
+		registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
+								 UITraitHorizontalSizeClass.self]) { (view: DownloadsCompletedCard, _) in
+			if let row = view.row { view.updateStyle(row) }
+		}
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+	private func installDetails() {
+		installedDetails = true
 		stackBack.backgroundColor = .tertiarySystemFill
 		stackBack.layer.cornerRadius = AppRadius.thumbnail
 		stackBack.layer.cornerCurve = .continuous
 		episodeIcon.contentMode = .scaleAspectFit
 		episodeIcon.isAccessibilityElement = false
-		libraryContent.isUserInteractionEnabled = false
-		libraryContent.accessibilityElementsHidden = true
-		libraryContent.isHidden = true
-		addSubview(libraryContent)
-		addSubview(stackBack)
-		addSubview(episodeIcon)
 		cover.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
 		cover.addSubview(progress)
 		cover.addSubview(duration)
@@ -101,35 +130,14 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 			label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		}
 		for view in [heading, subtitle, footerLine, progressRow] { details.addArrangedSubview(view) }
-		redownload.setImage(UIImage(systemName: "arrow.clockwise"), for: .normal)
-		redownload.accessibilityLabel = String(localized: "Re-download")
-		redownload.accessibilityIdentifier = "downloads.inlineRedownload"
-		for view in [cover, avatar, initial, details, primary, check, avatarButton, more, redownload] { addSubview(view) }
-		for view in [cover, avatar, initial, details] { view.accessibilityElementsHidden = true }
-		more.setImage(NavigationButtonStyle.moreImage, for: .normal)
-		more.tintColor = .secondaryLabel
-		more.showsMenuAsPrimaryAction = true
-		more.accessibilityLabel = String(localized: "Download actions")
-		avatarButton.accessibilityLabel = String(localized: "View Personal Space")
-		primary.addAction(UIAction { [weak self] _ in
-			guard let self, let row else { return }
-			switch row.kind {
-			case .video: send(row.selection == nil ? .open : .select)
-			case .group: send(.expand)
-			case .archive: send(.archive)
-			}
-		}, for: .touchUpInside)
-		check.addAction(UIAction { [weak self] _ in self?.send(.select) }, for: .touchUpInside)
-		avatarButton.addAction(UIAction { [weak self] _ in self?.send(.space) }, for: .touchUpInside)
-		redownload.addAction(UIAction { [weak self] _ in self?.send(.redownload) }, for: .touchUpInside)
-		addInteraction(UIContextMenuInteraction(delegate: self))
-		registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
-								 UITraitHorizontalSizeClass.self]) { (view: DownloadsCompletedCard, _) in
-			if let row = view.row { view.updateStyle(row) }
+		for view in [stackBack, episodeIcon, cover, avatar, initial, details] {
+			insertSubview(view, belowSubview: primary)
+			view.accessibilityElementsHidden = true
 		}
+		insertSubview(avatarButton, belowSubview: more)
+		avatarButton.accessibilityLabel = String(localized: "View Personal Space")
+		avatarButton.addAction(UIAction { [weak self] _ in self?.send(.space) }, for: .touchUpInside)
 	}
-
-	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
 	func configure(_ row: DownloadsCompletedRow, presentation: CoverPresentation, accent: UIColor) {
 		guard self.row != row || self.presentation != presentation || self.accent != accent else { return }
@@ -138,7 +146,50 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 		self.presentation = presentation
 		self.accent = accent
 		let archive = row.kind == .archive
-		cachedLibraryHeight = nil
+		let time = row.cover == nil && row.duration > 0 ? FormatUtils.duration(row.duration) : nil
+		let meta = [time, DownloadsView.byteString(row.bytes)].compactMap { $0 }.joined(separator: "  ")
+		let warning = row.missing == 0 ? nil : String(localized: "Missing files") + (row.isGroup ? ": \(row.missing)" : "")
+		let standard = !row.isGroup && !archive && !row.isChild && row.missing == 0
+		if !standard {
+			if !libraryContent.isHidden { libraryLayout.reset() }
+			if !installedDetails { installDetails() }
+			details.isHidden = false
+			configureDetails(row, archive: archive, meta: meta, accent: accent)
+		} else if installedDetails && libraryContent.isHidden {
+			for view in [stackBack, episodeIcon, cover, avatar, initial, details, avatarButton] { view.isHidden = true }
+			avatarButton.isAccessibilityElement = false
+			cover.resetCover()
+			UIKitCoverPipeline.cancel(on: avatar, activeRequest: &avatarRequest)
+		}
+		libraryContent.isHidden = !standard
+		check.isHidden = row.selection == nil
+		if let selected = row.selection {
+			check.setImage(UIImage(systemName: selected ? "checkmark.circle.fill" : "circle",
+								   withConfiguration: UIImage.SymbolConfiguration(textStyle: .title3)), for: .normal)
+		}
+		check.tintColor = row.selection == true ? accent : .tertiaryLabel
+		check.isAccessibilityElement = row.isGroup
+		check.accessibilityLabel = row.selection == true ? String(localized: "Deselect All") : String(localized: "Select All")
+		check.accessibilityValue = row.title
+		primary.accessibilityTraits = row.selection == true ? [.button, .selected] : .button
+		let toggle = row.expanded ? String(localized: "Collapse") : String(localized: "Expand")
+		primary.accessibilityLabel = [row.title, row.subtitle, row.quality, meta, warning,
+									  row.cover != nil && row.duration > 0 ? FormatUtils.duration(row.duration) : nil,
+									  UIKitWatchProgressBar.spokenProgress(row.progress), row.isGroup ? toggle : nil].compactMap { $0 }.joined(separator: ", ")
+		switch row.kind {
+		case .video(let file, _): primary.accessibilityIdentifier = "downloads.video.\(file.id)"
+		case .group(.series(let id), _): primary.accessibilityIdentifier = "downloads.series.\(id)"
+		case .group(.uploader(let id), _): primary.accessibilityIdentifier = "downloads.uploader.\(id)"
+		case .archive: primary.accessibilityIdentifier = "downloads.bangumiArchiveEntry"
+		}
+		let showInlineRedownload = !row.isGroup && !archive && row.missing > 0 && row.selection == nil
+		redownload.isHidden = !showInlineRedownload
+		more.menu = row.selection == nil && !archive ? menu(for: row) : nil
+		more.isHidden = more.menu == nil
+		updateStyle(row)
+	}
+
+	private func configureDetails(_ row: DownloadsCompletedRow, archive: Bool, meta: String, accent: UIColor) {
 		let hasSpace = row.selection == nil && (row.mid ?? 0) > 0
 		title.text = row.title
 		title.textColor = row.missing > 0 && row.isChild ? .secondaryLabel : .label
@@ -150,15 +201,17 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 		stackBack.isHidden = !row.isGroup || row.cover == nil
 		cover.alpha = row.missing > 0 && !row.isGroup ? 0.55 : 1.0
 		episodeIcon.isHidden = !row.isChild || row.cover != nil || row.selection != nil
-		episodeIcon.image = UIImage(systemName: row.missing > 0 ? "exclamationmark.triangle.fill" : "play.circle.fill")
+		if !episodeIcon.isHidden {
+			episodeIcon.image = UIImage(systemName: row.missing > 0 ? "exclamationmark.triangle.fill" : "play.circle.fill")
+		}
 		episodeIcon.tintColor = row.missing > 0 ? .systemRed : accent
-		let time = row.cover == nil && row.duration > 0 ? FormatUtils.duration(row.duration) : nil
-		metadata.text = [time, DownloadsView.byteString(row.bytes)].compactMap { $0 }.joined(separator: "  ")
-		let warning = row.missing == 0 ? nil : String(localized: "Missing files") + (row.isGroup ? ": \(row.missing)" : "")
+		metadata.text = meta
 		missing.isHidden = row.missing == 0
 		disclosure.isHidden = !row.isGroup && !archive
 		heading.setCustomSpacing(disclosure.isHidden ? 0 : AppSpacing.s, after: title)
-		disclosure.image = UIImage(systemName: archive ? "chevron.forward" : row.expanded ? "chevron.up" : "chevron.down")
+		if !disclosure.isHidden {
+			disclosure.image = UIImage(systemName: archive ? "chevron.forward" : row.expanded ? "chevron.up" : "chevron.down")
+		}
 		footerLine.isHidden = compact && missing.isHidden
 		cover.isHidden = row.cover == nil
 		if cover.isHidden { cover.resetCover() }
@@ -179,43 +232,12 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 		UIKitCoverPipeline.cancel(on: avatar, activeRequest: &avatarRequest)
 		avatar.image = archive ? UIImage(systemName: "tv.and.mediabox") : nil
 		avatar.contentMode = archive ? .center : .scaleAspectFill
-		check.isHidden = row.selection == nil
-		check.setImage(UIImage(systemName: row.selection == true ? "checkmark.circle.fill" : "circle",
-							   withConfiguration: UIImage.SymbolConfiguration(textStyle: .title3)), for: .normal)
-		check.tintColor = row.selection == true ? accent : .tertiaryLabel
-		check.isAccessibilityElement = row.isGroup
-		check.accessibilityLabel = row.selection == true ? String(localized: "Deselect All") : String(localized: "Select All")
-		check.accessibilityValue = row.title
-		primary.accessibilityTraits = row.selection == true ? [.button, .selected] : .button
-		let toggle = row.expanded ? String(localized: "Collapse") : String(localized: "Expand")
-		primary.accessibilityLabel = [row.title, row.subtitle, row.quality, metadata.text, warning,
-									  row.cover != nil && row.duration > 0 ? FormatUtils.duration(row.duration) : nil,
-									  UIKitWatchProgressBar.spokenProgress(row.progress), row.isGroup ? toggle : nil].compactMap { $0 }.joined(separator: ", ")
-		switch row.kind {
-		case .video(let file, _): primary.accessibilityIdentifier = "downloads.video.\(file.id)"
-		case .group(.series(let id), _): primary.accessibilityIdentifier = "downloads.series.\(id)"
-		case .group(.uploader(let id), _): primary.accessibilityIdentifier = "downloads.uploader.\(id)"
-		case .archive: primary.accessibilityIdentifier = "downloads.bangumiArchiveEntry"
-		}
-		let showInlineRedownload = !row.isGroup && !archive && row.missing > 0 && row.selection == nil
-		redownload.isHidden = !showInlineRedownload
-		more.menu = row.selection == nil && !archive ? menu(for: row) : nil
-		more.isHidden = more.menu == nil
-		let standard = !row.isGroup && !archive && !row.isChild && row.missing == 0
-		if !libraryContent.isHidden && !standard { libraryLayout.reset() }
-		libraryContent.isHidden = !standard
-		details.isHidden = standard
-		if standard {
-			cover.isHidden = true
-			cover.resetCover()
-		}
-		updateStyle(row)
-		setNeedsLayout()
 	}
 
 	private func updateStyle(_ row: DownloadsCompletedRow) {
 		backgroundColor = row.selection == true ? accent.withAlphaComponent(0.12) : .clear
 		configuredWidth = nil
+		cachedLibraryHeight = nil
 		if !libraryContent.isHidden {
 			setNeedsLayout()
 			return
@@ -247,11 +269,16 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 			missing.attributedText = text
 		} else { missing.attributedText = nil }
 		if let quality = row.quality, !quality.isEmpty {
-			if badge.superview == nil { footer.insertArrangedSubview(badge, at: 0) }
-			badge.configurePill(text: quality, backgroundColor: .tertiarySystemFill,
+			if badge == nil {
+				let pill = UIKitMediaBadgeView()
+				footer.insertArrangedSubview(pill, at: 0)
+				badge = pill
+			}
+			badge?.configurePill(text: quality, backgroundColor: .tertiarySystemFill,
 								textColor: .label, traitCollection: traitCollection)
 		} else {
-			badge.removeFromSuperview()
+			badge?.removeFromSuperview()
+			badge = nil
 		}
 		let font = UIKitFeedFont.font(for: .overlayBadge, weight: .semibold, monospacedDigit: true, traitCollection: traitCollection)
 		duration.configure(duration: row.duration, traits: traitCollection)
@@ -341,6 +368,7 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 		row = nil
 		more.menu = nil
 		onAction = nil
+		guard installedDetails else { return }
 		cover.resetCover()
 		UIKitCoverPipeline.cancel(on: avatar, activeRequest: &avatarRequest)
 	}
@@ -360,7 +388,7 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 		func frame(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
 			CGRect(x: rtl ? width - x - w : x, y: y, width: w, height: h)
 		}
-		let start: CGFloat = check.isHidden ? (episodeIcon.isHidden ? (row.isChild ? 24 : 0) : 38) : 44
+		let start: CGFloat = check.isHidden ? (row.isChild ? (episodeIcon.isHidden ? 24 : 38) : 0) : 44
 		if !libraryContent.isHidden {
 			let column = max(1, width - start)
 			if configuredWidth != column {
@@ -380,15 +408,13 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 			if let cached = cachedLibraryHeight, abs(cached.width - column) < 0.5 {
 				height = cached.height
 			} else {
-				let measured = ceil(libraryContent.systemLayoutSizeFitting(
-					CGSize(width: column, height: 0), withHorizontalFittingPriority: .required,
-					verticalFittingPriority: .fittingSizeLevel
-				).height)
+				let measured = libraryLayout.fittedHeight(for: column)
 				cachedLibraryHeight = (column, measured)
 				height = measured
 			}
 			if apply {
 				libraryContent.frame = frame(start, inset, column, height)
+				libraryLayout.layout(in: CGRect(origin: .zero, size: CGSize(width: column, height: height)))
 				check.frame = frame(0, inset, 44, height)
 				more.frame = frame(width - 44, inset, 44, 44)
 				primary.frame = frame(0, 0, width, height + inset * 2)
@@ -414,7 +440,7 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 		let textWidth = max(1, available - offset)
 		heading.directionalLayoutMargins = .init(top: 0, leading: 0, bottom: 0,
 			trailing: vertical ? 0 : menuWidth)
-		let badgeWidth = badge.superview == nil ? 0 : badge.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width + footer.spacing
+		let badgeWidth = badge.map { $0.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width + footer.spacing } ?? 0
 		let unbounded = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
 		let metaWidth = footer.isHidden ? 0 : badgeWidth + ceil(metadata.sizeThatFits(unbounded).width)
 		let wrap = badgeWidth > 0 && metaWidth > textWidth

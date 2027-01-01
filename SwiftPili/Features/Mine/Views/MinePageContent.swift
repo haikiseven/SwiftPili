@@ -380,9 +380,15 @@ final class MineProfileCell: UITableViewCell {
 		retryRow.addArrangedSubview(retryIcon)
 		retryRow.addArrangedSubview(retryLabel)
 
-		let root = UIStackView(arrangedSubviews: [profileContainer, spinner, retryRow])
+		let root = UIStackView(arrangedSubviews: [profileContainer, retryRow])
 		root.axis = .vertical
 		installMineContent(root)
+		spinner.translatesAutoresizingMaskIntoConstraints = false
+		contentView.addSubview(spinner)
+		NSLayoutConstraint.activate([
+			spinner.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+			spinner.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+		])
 	}
 
 	func configure(
@@ -406,6 +412,10 @@ final class MineProfileCell: UITableViewCell {
 		appliedState = state
 		appliedTraits = traitKey
 
+		let loading = state == .loading
+		profileContainer.alpha = loading ? 0 : 1
+		profileContainer.accessibilityElementsHidden = loading
+		profileContainer.isUserInteractionEnabled = !loading
 		switch state {
 		case let .user(_, name, face, level, vipText, coins, sign, following, follower, dynamicCount, showsEdit, accessible):
 			accessoryType = .none
@@ -489,7 +499,7 @@ final class MineProfileCell: UITableViewCell {
 			accessoryType = .none
 			selectionStyle = .none
 			isAccessibilityElement = false
-			profileContainer.isHidden = true
+			profileContainer.isHidden = false
 			retryRow.isHidden = true
 			spinner.isHidden = false
 			spinner.startAnimating()
@@ -529,20 +539,20 @@ private final class MineShortcutButton: UIButton {
 		title.minimumScaleFactor = 0.8
 		title.textAlignment = .center
 		title.numberOfLines = 2
-		let column = UIStackView(arrangedSubviews: [icon, title])
-		column.isUserInteractionEnabled = false
-		column.axis = .vertical
-		column.alignment = .center
-		column.spacing = 6
-		column.translatesAutoresizingMaskIntoConstraints = false
-		addSubview(column)
+		for view in [icon, title] {
+			view.translatesAutoresizingMaskIntoConstraints = false
+			view.isUserInteractionEnabled = false
+			addSubview(view)
+		}
 		NSLayoutConstraint.activate([
 			icon.widthAnchor.constraint(equalToConstant: 38),
 			icon.heightAnchor.constraint(equalToConstant: 38),
-			column.leadingAnchor.constraint(equalTo: leadingAnchor),
-			column.trailingAnchor.constraint(equalTo: trailingAnchor),
-			column.topAnchor.constraint(equalTo: topAnchor),
-			column.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+			icon.topAnchor.constraint(equalTo: topAnchor),
+			icon.centerXAnchor.constraint(equalTo: centerXAnchor),
+			title.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 6),
+			title.centerXAnchor.constraint(equalTo: centerXAnchor),
+			title.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+			title.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
 			heightAnchor.constraint(greaterThanOrEqualToConstant: 58),
 		])
 	}
@@ -556,15 +566,23 @@ private final class MineShortcutButton: UIButton {
 }
 
 final class MineHistoryCell: UITableViewCell {
-	let cover = UIKitCoverBoxView()
-	private let progress = UIKitWatchProgressBar()
-	private let duration = UIKitDurationBadge()
-	private let title = UILabel()
-	private let meta = UILabel()
+	private(set) lazy var cover = UIKitCoverBoxView()
+	private lazy var progress = UIKitWatchProgressBar()
+	private lazy var duration = UIKitDurationBadge()
+	private lazy var title = UILabel()
+	private lazy var meta = UILabel()
+	private var installed = false
+	private var reservedHeight: NSLayoutConstraint?
 	private lazy var height = cover.heightAnchor.constraint(equalToConstant: 63)
 
 	override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
 		super.init(style: style, reuseIdentifier: reuseIdentifier)
+	}
+
+	private func installContent() {
+		installed = true
+		reservedHeight?.isActive = false
+		reservedHeight = nil
 		cover.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .cardBottom, showsBorder: true)
 		for child in [progress, duration] {
 			child.translatesAutoresizingMaskIntoConstraints = false
@@ -610,17 +628,41 @@ final class MineHistoryCell: UITableViewCell {
 
 	override func prepareForReuse() {
 		super.prepareForReuse()
+		guard installed else { return }
 		cover.resetCover()
 		title.text = nil
 		meta.text = nil
 	}
 
-	func configure(_ item: HistoryResult.HistoryItem) {
-		applyFonts()
+	func configure(_ item: HistoryResult.HistoryItem?) {
 		let presentation = CoverPresentationStore.shared.presentation
 		let targetHeight = presentation.height(forWidth: 112)
+		if !installed, item == nil {
+			if reservedHeight == nil {
+				let constraint = contentView.layoutMarginsGuide.heightAnchor.constraint(equalToConstant: targetHeight)
+				constraint.priority = .init(999)
+				constraint.isActive = true
+				reservedHeight = constraint
+			}
+			reservedHeight?.constant = targetHeight
+			accessibilityElementsHidden = true
+			isUserInteractionEnabled = false
+			return
+		}
+		if !installed { installContent() }
+		applyFonts()
 		if abs(height.constant - targetHeight) > 0.5 {
 			height.constant = targetHeight
+		}
+		contentView.alpha = item == nil ? 0 : 1
+		accessibilityElementsHidden = item == nil
+		guard let item else {
+			isUserInteractionEnabled = false
+			accessibilityValue = nil
+			title.text = nil
+			meta.text = nil
+			cover.resetCover()
+			return
 		}
 		cover.setCover(request: UIKitCoverPipeline.request(sources: HistoryItemRouting.coverSources(for: item),
 			drawnBox: CGSize(width: 112, height: targetHeight), presentation: presentation,

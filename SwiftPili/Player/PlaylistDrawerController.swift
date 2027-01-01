@@ -19,6 +19,8 @@ final class PlaylistDrawerController: UITableViewController {
 	private var needsInitialScroll = true
 	private var closed = false
 	private weak var overlayHeader: UIStackView?
+	private var overlayExitAction: UIAction?
+	private var overlayOrderItem: UIBarButtonItem?
 	var onClose: (() -> Void)?
 	var embeddedInPanel = false
 	private var displayedOrder: OfflinePlaylistOrderOption?
@@ -33,6 +35,8 @@ final class PlaylistDrawerController: UITableViewController {
 	override func viewDidLoad() {
 		super.viewDidLoad()
 		tableView.backgroundColor = .clear
+		tableView.separatorStyle = .none
+		tableView.contentInset = UIEdgeInsets(top: 4, left: 0, bottom: 16, right: 0)
 		tableView.rowHeight = UITableView.automaticDimension
 		tableView.estimatedRowHeight = 76
 		tableView.register(PlaylistDrawerCell.self, forCellReuseIdentifier: "item")
@@ -112,22 +116,32 @@ final class PlaylistDrawerController: UITableViewController {
 		let header = UIStackView()
 		header.spacing = 8
 		header.alignment = .center
+		header.isLayoutMarginsRelativeArrangement = true
+		header.insetsLayoutMarginsFromSafeArea = false
+		header.directionalLayoutMargins = .init(top: 12, leading: 16, bottom: 12, trailing: 16)
+		let divider = UIView()
+		divider.backgroundColor = .white.withAlphaComponent(0.12)
+		divider.translatesAutoresizingMaskIntoConstraints = false
 		container.addChild(self)
 		loadViewIfNeeded()
 		tableView.separatorStyle = .none
 		overlayHeader = header
 		updateOverlayHeader(header)
 		let list = view!
-		for item in [header, list] {
+		for item in [header, divider, list] {
 			item.translatesAutoresizingMaskIntoConstraints = false
 			container.view.addSubview(item)
 		}
 		let bounds = container.view!
 		NSLayoutConstraint.activate([
-			header.leadingAnchor.constraint(equalTo: bounds.leadingAnchor, constant: 16),
-			header.trailingAnchor.constraint(equalTo: bounds.trailingAnchor, constant: -16),
-			header.topAnchor.constraint(equalTo: bounds.topAnchor, constant: 6),
-			list.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
+			header.leadingAnchor.constraint(equalTo: bounds.leadingAnchor),
+			header.trailingAnchor.constraint(equalTo: bounds.trailingAnchor),
+			header.topAnchor.constraint(equalTo: bounds.topAnchor),
+			divider.leadingAnchor.constraint(equalTo: bounds.leadingAnchor),
+			divider.trailingAnchor.constraint(equalTo: bounds.trailingAnchor),
+			divider.topAnchor.constraint(equalTo: header.bottomAnchor),
+			AppDivider.constraint(for: divider),
+			list.topAnchor.constraint(equalTo: divider.bottomAnchor),
 			list.leadingAnchor.constraint(equalTo: bounds.leadingAnchor),
 			list.trailingAnchor.constraint(equalTo: bounds.trailingAnchor),
 			list.bottomAnchor.constraint(equalTo: bounds.bottomAnchor)
@@ -138,8 +152,8 @@ final class PlaylistDrawerController: UITableViewController {
 
 	private func updateOverlayHeader(_ header: UIStackView) {
 		header.arrangedSubviews.forEach { $0.removeFromSuperview() }
-		let font = UIFontMetrics(forTextStyle: .subheadline)
-			.scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
+		header.spacing = 0
+		let font = UIFont.preferredFont(forTextStyle: .headline)
 		let label = UILabel()
 		label.text = title
 		label.textColor = .white
@@ -150,17 +164,20 @@ final class PlaylistDrawerController: UITableViewController {
 		label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		label.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		header.addArrangedSubview(label)
-		if let item = navigationItem.rightBarButtonItems?.last, let menu = item.menu {
+		header.setCustomSpacing(8, after: label)
+		if let item = overlayOrderItem, let menu = item.menu {
 			let order = UIButton(type: .system)
 			order.setImage(item.image, for: .normal)
+			order.tintColor = .white
 			order.menu = menu
 			order.showsMenuAsPrimaryAction = true
 			order.accessibilityLabel = item.accessibilityLabel
 			order.accessibilityValue = item.accessibilityValue
 			header.addArrangedSubview(order)
 		}
-		if let action = navigationItem.leftBarButtonItem?.primaryAction {
+		if let action = overlayExitAction {
 			let exit = UIButton(type: .system, primaryAction: action)
+			exit.setImage(nil, for: .normal)
 			exit.setTitle(String(localized: "Exit Playlist"), for: .normal)
 			exit.tintColor = .systemRed
 			exit.titleLabel?.font = UIFontMetrics(forTextStyle: .caption1)
@@ -168,6 +185,7 @@ final class PlaylistDrawerController: UITableViewController {
 			exit.titleLabel?.adjustsFontForContentSizeCategory = true
 			exit.accessibilityIdentifier = "playlistDrawer.exit"
 			header.addArrangedSubview(exit)
+			header.setCustomSpacing(4, after: exit)
 		}
 		let finish = ContentActionButton(type: .custom)
 		if isEditing {
@@ -204,22 +222,34 @@ final class PlaylistDrawerController: UITableViewController {
 	private func updateNavigation() {
 		defer { if let overlayHeader { updateOverlayHeader(overlayHeader) } }
 		title = queue.map { "\($0.drawerTitle) (\($0.displayIndex)/\($0.totalCount))" } ?? String(localized: "Episodes")
+		navigationItem.largeTitleDisplayMode = .never
 		let done = UIBarButtonItem(barButtonSystemItem: isEditing ? .done : .close, target: self, action: #selector(done))
-		navigationItem.leftBarButtonItem = nil
-		navigationItem.rightBarButtonItems = embeddedInPanel && !isEditing ? [] : [done]
+		overlayExitAction = nil
+		overlayOrderItem = nil
+		if embeddedInPanel {
+			navigationItem.leftBarButtonItem = nil
+			navigationItem.rightBarButtonItems = isEditing ? [done] : []
+		} else if isEditing {
+			navigationItem.leftBarButtonItem = nil
+			navigationItem.rightBarButtonItems = [done]
+		} else {
+			navigationItem.leftBarButtonItem = done
+			navigationItem.rightBarButtonItems = []
+		}
 		guard let queue, queue.isMutableQueue else { return }
 		let identity = MenuIdentity(queue)
-		if queue.isPlaylist {
-			let exit = UIBarButtonItem(title: String(localized: "Exit Playlist"), primaryAction: UIAction { [weak self] _ in
-				guard let self, !self.closed, identity.matches(self.currentQueue) else { return }
-				UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-				self.player.exitPlaylistMode()
-				self.close()
-			})
-			exit.tintColor = .systemRed
-			exit.accessibilityIdentifier = "playlistDrawer.exit"
-			navigationItem.leftBarButtonItem = exit
-		}
+		let exitAction: UIAction? = queue.isPlaylist ? UIAction(
+			title: String(localized: "Exit Playlist"),
+			image: UIImage(systemName: "rectangle.portrait.and.arrow.right"),
+			attributes: .destructive
+		) { [weak self] _ in
+			guard let self, !self.closed, identity.matches(self.currentQueue) else { return }
+			UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+			self.player.exitPlaylistMode()
+			self.close()
+		} : nil
+		exitAction?.accessibilityIdentifier = "playlistDrawer.exit"
+		overlayExitAction = exitAction
 		let modes: [UIAction]
 		if let displayedOrder, queue.isOfflineQueue {
 			modes = OfflinePlaylistOrderOption.allCases.map { option in
@@ -251,11 +281,34 @@ final class PlaylistDrawerController: UITableViewController {
 			self.setEditing(!self.isEditing, animated: true)
 		}
 		reorder.accessibilityIdentifier = "playlistDrawer.reorder"
-		let menu = UIMenu(children: [UIMenu(options: [.displayInline, .singleSelection], children: modes), reorder])
-		let order = UIBarButtonItem(image: UIImage(systemName: displayedOrder?.systemImage ?? queue.playlistOrderMode.systemImage), menu: menu)
-		order.accessibilityLabel = String(localized: "Playback Order")
-		order.accessibilityValue = displayedOrder?.label ?? queue.playlistOrderMode.label
-		navigationItem.rightBarButtonItems = embeddedInPanel && !isEditing ? [order] : [done, order]
+		let orderModesMenu = UIMenu(options: [.displayInline, .singleSelection], children: modes)
+		let combinedOrderItem = UIBarButtonItem(
+			image: UIImage(systemName: displayedOrder?.systemImage ?? queue.playlistOrderMode.systemImage),
+			menu: UIMenu(children: [orderModesMenu, reorder])
+		)
+		combinedOrderItem.accessibilityLabel = String(localized: "Playback Order")
+		combinedOrderItem.accessibilityValue = displayedOrder?.label ?? queue.playlistOrderMode.label
+		overlayOrderItem = combinedOrderItem
+		if embeddedInPanel {
+			navigationItem.rightBarButtonItems = isEditing ? [done, combinedOrderItem] : [combinedOrderItem]
+		} else if isEditing {
+			navigationItem.rightBarButtonItems = [done]
+		} else if let exitAction {
+			let orderOnly = UIBarButtonItem(
+				image: UIImage(systemName: displayedOrder?.systemImage ?? queue.playlistOrderMode.systemImage),
+				menu: UIMenu(options: .singleSelection, children: modes)
+			)
+			orderOnly.accessibilityLabel = String(localized: "Playback Order")
+			orderOnly.accessibilityValue = displayedOrder?.label ?? queue.playlistOrderMode.label
+			let more = UIBarButtonItem(
+				image: UIImage(systemName: "ellipsis.circle"),
+				menu: UIMenu(children: [reorder, UIMenu(options: .displayInline, children: [exitAction])])
+			)
+			more.accessibilityLabel = NavigationButtonStyle.moreLabel
+			navigationItem.rightBarButtonItems = [more, orderOnly]
+		} else {
+			navigationItem.rightBarButtonItems = [combinedOrderItem]
+		}
 	}
 
 	override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -277,7 +330,8 @@ final class PlaylistDrawerController: UITableViewController {
 	private func configure(_ cell: UITableViewCell, at path: IndexPath) {
 		guard let queue, queue.items.indices.contains(path.row) else { return }
 		(cell as? PlaylistDrawerCell)?.configure(queue: queue, index: path.row, playing: playing,
-												overlay: overlayHeader != nil)
+												overlay: overlayHeader != nil, horizontalInset: 16,
+												roundedHighlight: true)
 	}
 
 	private func displayedItem(at path: IndexPath) -> PlaybackQueueItem? {
@@ -391,7 +445,7 @@ final class PlaylistDrawerCell: UITableViewCell {
 		labels.alignment = .leading
 		labels.spacing = 4
 		for view in [number, cover, labels] as [UIView] { row.addArrangedSubview(view) }
-		row.spacing = 10
+		row.spacing = 12
 		row.alignment = .center
 		row.isLayoutMarginsRelativeArrangement = true
 		row.insetsLayoutMarginsFromSafeArea = false
@@ -408,8 +462,8 @@ final class PlaylistDrawerCell: UITableViewCell {
 			number.widthAnchor.constraint(equalToConstant: 24),
 			waveform.centerXAnchor.constraint(equalTo: number.centerXAnchor),
 			waveform.centerYAnchor.constraint(equalTo: number.centerYAnchor),
-			cover.widthAnchor.constraint(equalToConstant: 88),
-			cover.heightAnchor.constraint(equalToConstant: 50),
+			cover.widthAnchor.constraint(equalToConstant: 96),
+			cover.heightAnchor.constraint(equalToConstant: 54),
 			placeholder.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
 			placeholder.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
 			duration.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -4),
@@ -462,7 +516,7 @@ final class PlaylistDrawerCell: UITableViewCell {
 			cover.resetCover()
 		} else {
 			cover.setCover(request: UIKitCoverPipeline.request(
-				urlString: source, drawnBox: CGSize(width: 88, height: 50),
+				urlString: source, drawnBox: CGSize(width: 96, height: 54),
 				scale: UIKitCoverPipeline.resolvedDisplayScale(for: cover)
 			))
 		}
@@ -485,7 +539,7 @@ final class PlaylistDrawerCell: UITableViewCell {
 			name.text = item.title
 			subtitle.text = item.artist
 		}
-		name.font = UIKitFeedFont.font(for: .libraryRowTitle, traitCollection: traitCollection)
+		name.font = UIKitFeedFont.font(for: .libraryRowTitle, weight: active ? .semibold : .medium, traitCollection: traitCollection)
 		subtitle.isHidden = subtitle.text?.isEmpty != false
 		partRow.isHidden = item.partBadge == nil
 		badge.text = item.partBadge.map { "  \($0)  " }
@@ -525,11 +579,14 @@ final class PlaylistDrawerCell: UITableViewCell {
 			let inset = max(8, horizontalInset - 8)
 			background.backgroundInsets = .init(top: 2, leading: inset, bottom: 2, trailing: inset)
 			background.cornerRadius = 12
-			background.backgroundColor = active ? accent.withAlphaComponent(0.14) : .clear
+			let activeFill: UIColor = overlay
+				? UIColor.white.withAlphaComponent(0.10)
+				: UIColor.label.withAlphaComponent(0.06)
+			background.backgroundColor = active ? activeFill : .clear
 			backgroundConfiguration = background
 		} else {
 			backgroundConfiguration = nil
-			backgroundColor = active ? accent.withAlphaComponent(0.1) : .clear
+			backgroundColor = active ? UIColor.label.withAlphaComponent(0.06) : .clear
 		}
 	}
 }

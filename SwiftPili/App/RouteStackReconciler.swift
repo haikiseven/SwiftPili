@@ -30,12 +30,28 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		let didAnimate: Bool
 	}
 
+	private struct AppliedBarState: Equatable {
+		let controllerID: ObjectIdentifier
+		let navBarHidden: Bool
+		let tabBarHidden: Bool?
+		let isPlayer: Bool
+	}
+
+	private struct StatusBarState: Equatable {
+		let isPlayer: Bool
+		let prefersHidden: Bool
+		let preferredStyle: UIStatusBarStyle
+		let prefersHomeIndicatorAutoHidden: Bool
+	}
+
 	private(set) var entries: [Entry] = []
 	private(set) var returning: ReturnToken?
 	private var deferred: (() -> Void)?
 	private(set) var isApplying = false
 	private(set) var isTransitioningFromPlayerPage = false
 	private(set) var holdingTabBarHiddenForPop = false
+	private var lastAppliedBarState: AppliedBarState?
+	private var lastStatusBarState: StatusBarState?
 	var onPlayerTransitionStateChanged: (() -> Void)?
 
 	var isReturning: Bool { returning != nil }
@@ -102,6 +118,10 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 	func moveEntries(to target: RouteStackReconciler, from navigation: UINavigationController,
 					 prefix: UIViewController?) {
 		deferred = nil
+		lastAppliedBarState = nil
+		lastStatusBarState = nil
+		target.lastAppliedBarState = nil
+		target.lastStatusBarState = nil
 		target.detachAll(inReverse: true)
 		applyControllers(prefix.map { [$0] } ?? [], in: navigation, animated: false)
 		target.entries = entries
@@ -224,6 +244,30 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		navigation.setViewControllers(controllers, animated: animated)
 	}
 
+	private func desiredBarState(
+		for controller: UIViewController,
+		in navigation: UINavigationController,
+		prefixController: UIViewController?,
+		hidesRootBar: Bool,
+		managesTabBar: Bool
+	) -> AppliedBarState {
+		let entry = entries.first(where: { $0.controller === controller })
+		// A page that already left `entries` keeps the bar policy of its type.
+		let isPlayer = entry.map { NativeRouteChrome.isPlayer($0.route) }
+			?? NativeRouteChrome.isPlayerPage(controller)
+		let isPrefix = prefixController != nil && controller === prefixController
+		let hidden = isPlayer || (hidesRootBar && isPrefix)
+		let tabHidden: Bool? = managesTabBar
+			? effectiveTabBarHidden(in: navigation, hidden: holdingTabBarHiddenForPop || hidesTabBar(for: controller))
+			: nil
+		return AppliedBarState(
+			controllerID: ObjectIdentifier(controller),
+			navBarHidden: hidden,
+			tabBarHidden: tabHidden,
+			isPlayer: isPlayer
+		)
+	}
+
 	func updateNavigationBar(
 		in navigation: UINavigationController,
 		showing controller: UIViewController,
@@ -233,22 +277,42 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		updatesStatusBar: Bool,
 		managesTabBar: Bool = false
 	) {
-		let entry = entries.first(where: { $0.controller === controller })
-		// A page that already left `entries` keeps the bar policy of its type.
-		let isPlayer = entry.map { NativeRouteChrome.isPlayer($0.route) }
-			?? NativeRouteChrome.isPlayerPage(controller)
-		let isPrefix = prefixController != nil && controller === prefixController
-		let hidden = isPlayer || (hidesRootBar && isPrefix)
-		if navigation.isNavigationBarHidden != hidden {
-			navigation.setNavigationBarHidden(hidden, animated: animated)
+		let state = desiredBarState(
+			for: controller,
+			in: navigation,
+			prefixController: prefixController,
+			hidesRootBar: hidesRootBar,
+			managesTabBar: managesTabBar
+		)
+		if navigation.isNavigationBarHidden != state.navBarHidden {
+			navigation.setNavigationBarHidden(state.navBarHidden, animated: animated)
 		}
-		if managesTabBar {
-			let hideTabBar = holdingTabBarHiddenForPop || hidesTabBar(for: controller)
-			syncTabBarVisibility(in: navigation, hidden: hideTabBar, animated: animated)
+		if let effectiveHidden = state.tabBarHidden,
+		   let tabs = navigation.tabBarController,
+		   tabs.isTabBarHidden != effectiveHidden {
+			tabs.setTabBarHidden(effectiveHidden, animated: animated)
 		}
+		lastAppliedBarState = state
 		if updatesStatusBar {
-			navigation.setNeedsStatusBarAppearanceUpdate()
+			let statusState = StatusBarState(
+				isPlayer: state.isPlayer,
+				prefersHidden: controller.prefersStatusBarHidden,
+				preferredStyle: controller.preferredStatusBarStyle,
+				prefersHomeIndicatorAutoHidden: controller.prefersHomeIndicatorAutoHidden
+			)
+			if state.isPlayer || lastStatusBarState?.isPlayer == true || statusState != lastStatusBarState {
+				lastStatusBarState = statusState
+				navigation.setNeedsStatusBarAppearanceUpdate()
+			}
 		}
+	}
+
+	private func effectiveTabBarHidden(in navigation: UINavigationController, hidden: Bool) -> Bool? {
+		guard let tabs = navigation.tabBarController,
+			  tabs.selectedViewController === navigation else { return nil }
+		let isSidebarRegular = tabs.mode == .tabSidebar
+			&& tabs.traitCollection.horizontalSizeClass == .regular
+		return hidden && !isSidebarRegular
 	}
 
 	private func syncTabBarVisibility(
@@ -256,11 +320,8 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		hidden: Bool,
 		animated: Bool
 	) {
-		guard let tabs = navigation.tabBarController,
-			  tabs.selectedViewController === navigation else { return }
-		let isSidebarRegular = tabs.mode == .tabSidebar
-			&& tabs.traitCollection.horizontalSizeClass == .regular
-		let effectiveHidden = hidden && !isSidebarRegular
+		guard let effectiveHidden = effectiveTabBarHidden(in: navigation, hidden: hidden),
+			  let tabs = navigation.tabBarController else { return }
 		if tabs.isTabBarHidden != effectiveHidden {
 			tabs.setTabBarHidden(effectiveHidden, animated: animated)
 		}
@@ -392,15 +453,25 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 	) {
 		guard !isApplying else { return }
 		holdingTabBarHiddenForPop = false
-		updateNavigationBar(
+		let desired = desiredBarState(
+			for: controller,
 			in: navigation,
-			showing: controller,
-			animated: false,
 			prefixController: prefixController,
 			hidesRootBar: hidesRootBar,
-			updatesStatusBar: updatesStatusBar,
 			managesTabBar: managesTabBar
 		)
+		let tabBarMatches = desired.tabBarHidden.map { navigation.tabBarController?.isTabBarHidden == $0 } ?? true
+		if lastAppliedBarState != desired || navigation.isNavigationBarHidden != desired.navBarHidden || !tabBarMatches {
+			updateNavigationBar(
+				in: navigation,
+				showing: controller,
+				animated: false,
+				prefixController: prefixController,
+				hidesRootBar: hidesRootBar,
+				updatesStatusBar: updatesStatusBar,
+				managesTabBar: managesTabBar
+			)
+		}
 		guard controller === navigation.topViewController else { return }
 		defer {
 			returning = nil
@@ -442,6 +513,8 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		returning = nil
 		isApplying = false
 		holdingTabBarHiddenForPop = false
+		lastAppliedBarState = nil
+		lastStatusBarState = nil
 		setTransitioningFromPlayerPage(false)
 		if inReverse {
 			entries.reversed().forEach { $0.page.detach() }

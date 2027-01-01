@@ -88,7 +88,13 @@ final class LiveRoomSuperChatStrip: UIView {
 					self.refresh(at: .now)
 					continue
 				}
-				do { try await Task.sleep(for: .seconds(1)) } catch { return }
+				let sleepSeconds: TimeInterval = {
+					guard ProcessInfo.processInfo.isLowPowerModeEnabled, let self else { return 1 }
+					let now = Date.now
+					let soonest = self.events.map { $0.remainingSeconds(at: now) }.min() ?? 0
+					return soonest > 10 ? 2 : 1
+				}()
+				do { try await Task.sleep(for: .seconds(sleepSeconds)) } catch { return }
 				guard let self, !Task.isCancelled else { return }
 				guard UIApplication.shared.applicationState == .active else { continue }
 				self.refresh(at: .now)
@@ -101,11 +107,14 @@ final class LiveRoomSuperChatStrip: UIView {
 			render(at: now)
 			return
 		}
+		var anyWidthChanged = false
 		for event in events {
-			pills[event.id]?.updateTime(event, at: now)
+			if pills[event.id]?.updateTime(event, at: now) == true {
+				anyWidthChanged = true
+			}
 			if expandedID == event.id { card.updateTime(event, at: now) }
 		}
-		setNeedsLayout()
+		if anyWidthChanged { setNeedsLayout() }
 		updateClock()
 	}
 
@@ -239,12 +248,25 @@ final class LiveRoomSuperChatPill: UIControl {
 		updateTime(event, at: now)
 	}
 
-	func updateTime(_ event: LiveSuperChatEvent, at now: Date) {
-		remaining.text = "\(event.remainingSeconds(at: now))s"
+	private var lastRemainingLength = 0
+
+	override var accessibilityLabel: String? {
+		get { [price.text, name.text, remaining.text].compactMap { $0 }.joined(separator: ", ") }
+		set { super.accessibilityLabel = newValue }
+	}
+
+	@discardableResult
+	func updateTime(_ event: LiveSuperChatEvent, at now: Date) -> Bool {
+		let nextText = "\(event.remainingSeconds(at: now))s"
+		let lengthChanged = nextText.count != lastRemainingLength
+		if remaining.text != nextText { remaining.text = nextText }
 		progress = CGFloat(event.remainingProgress(at: now))
-		accessibilityLabel = [price.text, name.text, remaining.text].compactMap { $0 }.joined(separator: ", ")
-		invalidateIntrinsicContentSize()
+		if lengthChanged {
+			lastRemainingLength = nextText.count
+			invalidateIntrinsicContentSize()
+		}
 		setNeedsLayout()
+		return lengthChanged
 	}
 
 	override var intrinsicContentSize: CGSize {

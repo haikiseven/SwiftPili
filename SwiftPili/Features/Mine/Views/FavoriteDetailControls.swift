@@ -4,6 +4,9 @@ import UIKit
 final class FavoritePartitionBar: UIScrollView {
 	private let stack = UIStackView()
 	private var partitions: [FavoritePartitionCount] = []
+	private var previousSelection: Int?
+	private var previousSize: UIContentSizeCategory?
+	private var previousAccent: UIColor?
 	var onSelect: ((Int) -> Void)?
 
 	override init(frame: CGRect) {
@@ -34,7 +37,16 @@ final class FavoritePartitionBar: UIScrollView {
 		// Keep the all-partitions escape hatch if the last item in the active partition was removed.
 		let all = FavoritePartitionCount(tid: 0, name: String(localized: "All Partitions"), count: 0)
 		let next = [all] + values.filter { $0.tid != 0 }
-		if next != partitions {
+		let accent = UIColor.biliAccent
+		let size = traitCollection.preferredContentSizeCategory
+		let rebuild = next != partitions
+		let restyle = rebuild || previousAccent != accent || previousSize != size
+		defer {
+			previousSelection = selected
+			previousAccent = accent
+			previousSize = size
+		}
+		if rebuild {
 			partitions = next
 			stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 			for value in next {
@@ -49,7 +61,9 @@ final class FavoritePartitionBar: UIScrollView {
 		}
 		for (value, view) in zip(partitions, stack.arrangedSubviews) {
 			guard let button = view as? UIButton else { continue }
+			if button.isEnabled != enabled { button.isEnabled = enabled }
 			let active = value.tid == selected
+			guard restyle || active != (value.tid == previousSelection) else { continue }
 			var config: UIButton.Configuration = active ? .tinted() : .plain()
 			config.cornerStyle = .capsule
 			config.contentInsets = .init(top: 9, leading: 12, bottom: 9, trailing: 12)
@@ -64,7 +78,6 @@ final class FavoritePartitionBar: UIScrollView {
 				return result
 			}
 			button.configuration = config
-			button.isEnabled = enabled
 			button.accessibilityTraits = active ? [.button, .selected] : .button
 		}
 	}

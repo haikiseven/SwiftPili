@@ -178,9 +178,6 @@ final class DanmakuListModel {
 		if !missing.isEmpty {
 			enqueueSegments(missing, center: nil, isInitialWindow: false, windowCount: missing.count)
 		}
-		if isAutomaticBackfillAllowed() {
-			ensureFullPoolLoaded(force: false)
-		}
 	}
 
 	func ensureFullPoolLoaded(force: Bool = false) {
@@ -370,14 +367,18 @@ final class DanmakuListModel {
 		}
 	}
 
-	func isBlocked(_ elem: DanmakuElem, preferences: DanmakuRenderPreferences = .load()) -> Bool {
-		preferences.blocks(elem.listText) || preferences.blocksSender(elem.midHash)
+	private var cachedPreferences: DanmakuRenderPreferences = .load()
+
+	func isBlocked(_ elem: DanmakuElem, preferences: DanmakuRenderPreferences? = nil) -> Bool {
+		let resolved = preferences ?? cachedPreferences
+		return resolved.blocks(elem.listText) || resolved.blocksSender(elem.midHash)
 	}
 
 	func rebuild() {
 		let base = historyDate == nil ? liveElements : historyElements
 		let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
 		let preferences = DanmakuRenderPreferences.load()
+		cachedPreferences = preferences
 		filterTask?.cancel()
 		filterTask = nil
 		let includeBlocked = showsBlocked

@@ -894,6 +894,33 @@ struct VideoDetailColumnTests {
 		#expect(heroOpened == 1)
 	}
 
+	@Test func singleCoinTapWaitsForConfirmationAndDismissalDoesNotSpend() async throws {
+		let window = UIWindow(windowScene: try await activeMessageTestScene())
+		let page = VideoDetailCollectionViewController()
+		window.rootViewController = page
+		window.isHidden = false
+		defer { page.detach(); window.isHidden = true }
+		var spent = 0
+		let callbacks = UIKitVideoDetailActions(onToggleDescription: {}, onOpenAISummary: { _, _ in }, onOpenUser: { _ in },
+			onToggleFollow: {}, onToggleLike: {}, onTripleCombo: {}, onCoin: { spent += $0 }, onPresentFavorite: {},
+			onShare: { _ in }, onToggleWatchLater: {}, onOpenURL: { _ in }, onSelectMusic: { _ in },
+			onSelectTag: { _ in }, onOpenPartsSheet: {}, onOpenSeasonSheet: {}, onOpenComments: {}, onRetry: {})
+		page.update(presentation: nil, onHeroHeight: { _ in }, topInset: 0, fadeTopInset: 0,
+					bottomSpacer: 0, horizontalInset: 16, scrollToTopTrigger: 0,
+					headerRows: [.creatorActions(creator(nil))], headerPayload: payload, relatedState: .empty,
+					coverPresentation: .init(aspect: .sixteenByNine, display: .fill),
+					onScrollOffset: { _ in }, onSelectVideo: nil, actions: callbacks)
+		window.layoutIfNeeded()
+		page.presentCoinConfirmation(from: page.view)
+		let alert = try #require(page.presentedViewController as? UIAlertController)
+		#expect(spent == 0)
+		#expect(alert.actions.map(\.style) == [.default, .cancel])
+		#expect(alert.actions.first?.title == String(localized: "Give 1 Coin"))
+		for _ in 0..<80 where alert.transitionCoordinator != nil { try await Task.sleep(for: .milliseconds(10)) }
+		alert.dismiss(animated: false)
+		#expect(spent == 0)
+	}
+
 	private var actions: UIKitVideoDetailActions {
 		UIKitVideoDetailActions(onToggleDescription: {}, onOpenAISummary: { _, _ in }, onOpenUser: { _ in },
 			onToggleFollow: {}, onToggleLike: {}, onTripleCombo: {}, onCoin: { _ in }, onPresentFavorite: {},
@@ -1309,6 +1336,38 @@ struct VideoDetailColumnTests {
 			}
 		}
 		#expect(resizedAtAccessibilitySize)
+	}
+
+	@Test func draggingDuringDescriptionExpansionKeepsControlOfTheList() async throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let page = VideoDetailCollectionViewController()
+		window.rootViewController = page
+		window.isHidden = false
+		defer { page.detach(); window.isHidden = true }
+		let list = try #require(page.collectionView)
+		var offsets: [CGFloat] = []
+		func show(expanded: Bool) {
+			var rows: [UIKitVideoDetailHeaderRow] = [.creatorActions(creator(nil))]
+			if expanded {
+				rows.append(.description(descSignature: "Details", descLinks: [:], musicTags: [], tags: [], horizontalInset: 16))
+			}
+			page.update(presentation: nil, onHeroHeight: { _ in }, topInset: 300, fadeTopInset: 300,
+						bottomSpacer: 0, horizontalInset: 16, scrollToTopTrigger: 0,
+						headerRows: rows, headerPayload: payload, relatedState: .placeholder(count: 30),
+						coverPresentation: .init(aspect: .sixteenByNine, display: .fill),
+						onScrollOffset: { offsets.append($0) }, onSelectVideo: { _ in }, actions: actions)
+		}
+		show(expanded: false)
+		window.layoutIfNeeded()
+		show(expanded: true)
+		page.scrollViewWillBeginDragging(list)
+		list.contentOffset.y = 120 - list.contentInset.top
+		page.scrollViewDidScroll(list)
+		#expect(offsets.last == -120)
+		page.scrollViewDidEndDragging(list, willDecelerate: false)
+		try await Task.sleep(for: .milliseconds(500))
+		#expect(abs(list.contentOffset.y + list.contentInset.top - 120) < 1)
 	}
 
 	@Test func lateSummaryAboveTheViewportKeepsVisibleCardsStill() throws {

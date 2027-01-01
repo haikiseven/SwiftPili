@@ -8,7 +8,8 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 	private let coordinator: AppCoordinator
 	private let page = LibraryPageController()
 	private let partitions = FavoritePartitionBar()
-	private let selection = FavoriteSelectionBar()
+	private let stack = UIStackView()
+	private var selection: FavoriteSelectionBar?
 	private let navigationSearch = LibraryNavigationSearch()
 	private var search: UISearchController { navigationSearch.controller }
 	private let more = UIBarButtonItem()
@@ -52,7 +53,8 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		super.viewDidLoad()
 		view.backgroundColor = .systemBackground
 		addChild(page)
-		let stack = UIStackView(arrangedSubviews: [partitions, page.view, selection])
+		stack.addArrangedSubview(partitions)
+		stack.addArrangedSubview(page.view)
 		stack.axis = .vertical
 		stack.translatesAutoresizingMaskIntoConstraints = false
 		view.addSubview(stack)
@@ -68,7 +70,6 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 			guard let self, model.activeActionID == nil else { return }
 			model.selectPartition(tid)
 		}
-		selection.onCommand = { [weak self] command, button in self?.perform(command, source: button) }
 		search.obscuresBackgroundDuringPresentation = false
 		search.hidesNavigationBarDuringPresentation = false
 		search.searchBar.placeholder = String(localized: "Search in folder")
@@ -97,27 +98,31 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		super.viewWillAppear(animated)
 		installNavigation()
 		guard !closed else { return }
-		if covered {
-			covered = false
-			syncObservation()
-			transitionCoordinator?.notifyWhenInteractionChanges { [weak self] ctx in
-				guard let self, ctx.isCancelled, !self.closed else { return }
-				self.covered = true
-				self.syncObservation()
-			}
-		}
-		tasks.appear(model.loadInitial)
+		binder.defersChanges = animated && transitionCoordinator != nil
+		// An interactive return can expose this view without ever completing.
+		if !covered { tasks.appear(model.loadInitial) }
+	}
+
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		binder.defersChanges = animated && transitionCoordinator != nil
 	}
 
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
+		guard !closed else { return }
+		binder.defersChanges = false
+		if covered {
+			covered = false
+			syncObservation()
+			tasks.appear(model.loadInitial)
+		}
 		installNavigation()
-		guard !closed, view.window != nil else { return }
-		tasks.appear(model.loadInitial)
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		defer { binder.defersChanges = false }
 		if presentedViewController == nil {
 			covered = true
 			syncObservation()
@@ -144,7 +149,7 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 	private func updateInsets() {
 		guard !closed, bottom != nil else { return }
 		var feedEnvironment = environment
-		if !selection.isHidden {
+		if selection != nil {
 			bottom?.constant = -max(view.safeAreaInsets.bottom, environment.bottomSafeAreaInset)
 			feedEnvironment.bottomSafeAreaInset = 0
 		} else {
@@ -163,6 +168,7 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		search.searchBar.delegate = nil
 		removeNavigation()
 		page.tearDown()
+		guard viewIfLoaded?.window != nil else { return }
 		page.willMove(toParent: nil)
 		page.view.removeFromSuperview()
 		page.removeFromParent()
@@ -172,7 +178,6 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		guard !closed else { binder.stop(); return }
 		if !binder.isActive {
 			binder.start(initiallySuspended: !canObserve, derive: { [model] in
-				_ = model.displayedItems
 				_ = model.activeActionID
 				_ = model.isCurrentAccount
 				_ = model.isSelecting
@@ -213,8 +218,16 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		let items = model.displayedItems
 		let busy = model.activeActionID != nil || !model.isCurrentAccount
 		let selecting = model.isSelecting
-		if selection.isHidden != !selecting {
-			selection.isHidden = !selecting
+		if selecting != (selection != nil) {
+			if selecting {
+				let bar = FavoriteSelectionBar()
+				bar.onCommand = { [weak self] command, button in self?.perform(command, source: button) }
+				stack.addArrangedSubview(bar)
+				selection = bar
+			} else {
+				selection?.removeFromSuperview()
+				selection = nil
+			}
 			updateInsets()
 		}
 		partitions.configure(model.partitions, selected: model.selectedTid, enabled: !busy)
@@ -259,13 +272,13 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 
 	private func updateToolbar(_ items: [Media], busy: Bool) {
 		search.searchBar.searchTextField.isEnabled = !busy
-		let total = items.count(where: \.isVideo)
 		if model.isSelecting {
+			let total = items.count(where: \.isVideo)
 			let selected = model.selectedItems
 			toggle.title = total > 0 && selected.count == total ? String(localized: "Deselect All") : String(localized: "Select All")
 			toggle.isEnabled = !busy && total > 0
 			done.isEnabled = !busy
-			selection.update(total: total, selected: selected.count, hasPlayable: selected.contains(where: \.isPlayableVideo), busy: busy)
+			selection?.update(total: total, selected: selected.count, hasPlayable: selected.contains(where: \.isPlayableVideo), busy: busy)
 		} else {
 			play.isEnabled = !busy && items.contains(where: \.isPlayableVideo)
 			sort.isEnabled = !busy
@@ -281,15 +294,17 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 			let moreKey = MoreMenuKey(
 				canUnsubscribe: model.canUnsubscribe,
 				ownsFolder: model.ownsFolder,
-				canSelect: total > 0,
+				canSelect: items.contains(where: \.isVideo),
 				canEdit: model.canEditFolder,
 				title: model.displayTitle
 			)
 			if more.menu == nil || lastMoreMenuKey != moreKey {
 				lastMoreMenuKey = moreKey
-				let actions = folderActions(canSelect: total > 0)
-				lastMoreMenuHasActions = !actions.isEmpty
-				more.menu = UIMenu(children: actions)
+				lastMoreMenuHasActions = moreKey.canUnsubscribe || moreKey.ownsFolder
+				more.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+					guard let self, !closed, model.isCurrentAccount else { completion([]); return }
+					completion(folderActions(canSelect: moreKey.canSelect))
+				}])
 			}
 			more.isEnabled = !busy && lastMoreMenuHasActions
 		}

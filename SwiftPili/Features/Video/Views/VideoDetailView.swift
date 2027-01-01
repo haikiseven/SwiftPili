@@ -171,6 +171,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 	private var appeared = false
 	private var hostActive = true
 	private var hidesStatus = false
+	private var usesDarkStatusBar = false
 	private var previous: Geometry?
 	private var resolved: VideoDetailView?
 	private var refreshing = false
@@ -204,7 +205,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		hidesStatus || DuoAdaptiveStatusBarController.shared.hidesStatus(for: self)
 	}
 	override var preferredStatusBarStyle: UIStatusBarStyle {
-		DuoAdaptiveStatusBarController.shared.style(for: self)
+		usesDarkStatusBar ? .darkContent : DuoAdaptiveStatusBarController.shared.style(for: self)
 	}
 	override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
 
@@ -401,8 +402,9 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 				  let current = self.binding, current.isActiveVideoRoute else { return }
 			current.dismissRoute()
 		}
-		detail.environment.colorScheme = .dark
-		detail.environment.appSurface = .cinematic
+		let resolvedSurface = DetailSurfacePolicy.resolve(windowColorScheme: detail.environment.colorScheme)
+		detail.environment.colorScheme = resolvedSurface.colorScheme
+		detail.environment.appSurface = resolvedSurface.surface
 		let traits = traitCollection
 		if traits.horizontalSizeClass != .unspecified {
 			detail.environment.horizontalSizeClass = traits.horizontalSizeClass == .regular ? .regular : .compact
@@ -443,6 +445,9 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 	private func applyRouteSnapshot(_ snapshot: RouteSnapshot) {
 		guard let layout else { return }
 		let detail = snapshot.detail
+		let isStandardLight = detail.environment.colorScheme == .light && !snapshot.state.immersive
+		overrideUserInterfaceStyle = isStandardLight ? .light : .dark
+		view.backgroundColor = isStandardLight ? .systemBackground : .black
 		// Apply imperative UI updates outside withObservationTracking so child views
 		// (player seek bar, transport time, artwork, comments) cannot leak high-frequency
 		// observable reads or synchronous mutations back into the route's observation scope.
@@ -452,8 +457,10 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		isModalInPresentation = snapshot.state.stage.configuration?.ownsTouch == true
 		dismissal.setHeld(snapshot.state.comments.active, policy: .videoDetailBrowsing)
 		let hidden = snapshot.isSceneFullscreen || snapshot.state.immersive
-		if hidesStatus != hidden {
+		let nextDarkStatus = isStandardLight && detail.isWideLayout && !hidden
+		if hidesStatus != hidden || usesDarkStatusBar != nextDarkStatus {
 			hidesStatus = hidden
+			usesDarkStatusBar = nextDarkStatus
 			setNeedsStatusBarAppearanceUpdate()
 			navigationController?.setNeedsStatusBarAppearanceUpdate()
 		}
@@ -581,12 +588,14 @@ private final class VideoDetailLayoutController: UIViewController {
 	}
 
 	private let stage = VideoDetailStageController()
+	private let topSafeAreaBar = UIView()
 	private let column = VideoDetailColumnController()
 	private let backdrop = PlayerAmbientArtworkView()
 	private let measurement = PlayerDetailMeasurement.Probe()
 	private var translation: SystemTranslationHostController?
 	private var wideComments: VideoWideCommentsController?
 	private var wide = false
+	private var showsBlackTopSafeArea = false
 	private let playlist = VideoDetailPlaylistView(frame: .zero)
 	private let composerScrim = VideoDetailComposerDismissScrimView(frame: .zero)
 	private let drawerArea = Canvas()
@@ -619,8 +628,14 @@ private final class VideoDetailLayoutController: UIViewController {
 		addChild(column)
 		view.addSubview(column.view)
 		column.didMove(toParent: self)
+		topSafeAreaBar.backgroundColor = .black
+		topSafeAreaBar.isUserInteractionEnabled = false
+		topSafeAreaBar.accessibilityElementsHidden = true
+		topSafeAreaBar.isHidden = true
+		view.addSubview(topSafeAreaBar)
 		drawerArea.clipsToBounds = true
 		view.addSubview(drawerArea)
+		stage.overrideUserInterfaceStyle = .dark
 		addChild(stage)
 		view.addSubview(stage.view)
 		stage.didMove(toParent: self)
@@ -644,6 +659,10 @@ private final class VideoDetailLayoutController: UIViewController {
 		wideComments?.updatePanelPosition()
 		let top = wide ? view.safeAreaInsets.top : 0
 		column.view.frame = view.bounds.inset(by: UIEdgeInsets(top: top, left: 0, bottom: 0, right: 0))
+		topSafeAreaBar.isHidden = !showsBlackTopSafeArea
+		if showsBlackTopSafeArea {
+			topSafeAreaBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: view.safeAreaInsets.top)
+		}
 		composerScrim.frame = view.bounds
 		let safe = view.safeAreaLayoutGuide.layoutFrame
 		let size = playlist.sizeThatFits(CGSize(width: safe.width, height: safe.height))
@@ -707,6 +726,8 @@ private final class VideoDetailLayoutController: UIViewController {
 			}
 		))
 		updateBackdrop(page, context: context)
+		let isLightStandard = context.environment.colorScheme == .light && !page.immersive
+		showsBlackTopSafeArea = isLightStandard && !wide
 		column.overrideUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
 		page.configureColumn(column)
 		column.setHasTranslucentBackdrop(!backdrop.isHidden)
@@ -774,9 +795,10 @@ private final class VideoDetailLayoutController: UIViewController {
 	}
 
 	private func updateBackdrop(_ page: VideoDetailStageState, context: VideoStageUpdate) {
-		backdrop.isHidden = page.immersive || page.backdropSource == nil
 		let env = context.environment
-		backdrop.showBackdrop(source: page.backdropSource,
+		let showBackdrop = env.appSurface == .cinematic && !page.immersive && page.backdropSource != nil
+		backdrop.isHidden = !showBackdrop
+		backdrop.showBackdrop(source: showBackdrop ? page.backdropSource : nil,
 			style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: page.backdropHeight),
 			animateChanges: page.comments.active && !context.disablesAnimations,
 			reduceTransparency: env.effectiveReduceTransparency,
@@ -1237,10 +1259,14 @@ private struct VideoDetailStageState {
 		let coveredByFullscreen = player.matchesScene(detail.playbackSceneID) && player.isFullscreenPresentationActive
 		let artwork = CinematicBackdrop(coverURL: detail.placeholderCoverURL, player: player,
 			ownerLease: detail.viewModel.playerLease, isRouteActive: comments.active && !coveredByFullscreen)
-		backdropSource = (isImmersiveStage || coveredByFullscreen) ? nil : artwork.sourceForDisplay
+		backdropSource = (isImmersiveStage || coveredByFullscreen || detail.environment.appSurface != .cinematic)
+			? nil : artwork.sourceForDisplay
 		configureColumn = detail.columnUpdate(immersive: isImmersiveStage)
 		let compact = detail.isWideLayout ? nil : detail.compactCommentsOverlayConfiguration
-		drawer = compact?.drawer(reducesMotion: detail.motion.reducesGeometry, interfaceStyle: .dark)
+		drawer = compact?.drawer(
+			reducesMotion: detail.motion.reducesGeometry,
+			interfaceStyle: detail.environment.colorScheme == .dark ? .dark : .light
+		)
 		drawerTop = (compact?.topInset ?? 0) + detail.lifecycle.canvas.top
 		drawerContent = compact?.presentation.isPresented == true ? compact?.destination() : nil
 		stage = detail.stageConfiguration(immersive: isImmersiveStage, cornerRadius: cornerRadius)
@@ -2968,11 +2994,6 @@ struct VideoDetailView {
 			))
 		}
 
-		let chapters = PlayerChapterStore.shared.chapters(aid: info.aid, cid: cid)
-		if !chapters.isEmpty {
-			rows.append(.chapters(chapters, horizontalInset: horizontalInset))
-		}
-
 		if presentation == nil, !viewModel.commentsClosed {
 			let rawComments: [CommentResult.CommentItem] = if !viewModel.hotCommentPreviews.isEmpty {
 				viewModel.hotCommentPreviews
@@ -3134,14 +3155,6 @@ struct VideoDetailView {
 					guard case .episode(let episode) = selection else { return }
 					switchToSeasonEpisodeInline(episode, season: season, fallbackOwnerName: info.owner.name)
 				}
-			},
-			onSelectChapter: { chapter in
-				guard isActiveVideoRoute,
-					  let info = snapshot.payload.info,
-					  player.currentOwnerLease == viewModel.playerLease,
-					  player.currentAid == info.aid,
-					  player.currentCid == snapshot.payload.cid else { return }
-				player.jumpToChapter(chapter)
 			},
 			onOpenComments: openComments,
 			onRetry: retryDetail

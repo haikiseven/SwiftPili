@@ -62,7 +62,6 @@ enum UIKitVideoDetailHeaderRow: Equatable {
 		tags: [TagSignature],
 		horizontalInset: CGFloat
 	)
-	case chapters([VideoChapter], horizontalInset: CGFloat)
 	case partsBar(VideoEpisodeCardCell.Model)
 	case seasonBar(VideoEpisodeCardCell.Model)
 	case hotComments(UIKitVideoHotCommentsCardCell.Model)
@@ -128,6 +127,8 @@ final class VideoDetailCollectionViewController: UIViewController,
 	private var lastAppliedRelatedWidth: CGFloat = 0
 	private var lastReportedOffset: CGFloat = .nan
 	private var isApplyingBatchUpdate = false
+	private var batchRevision: UInt64 = 0
+
 	private var hasAppliedInitialTopInset = false
 	private struct ReadingPosition {
 		let aid: Int
@@ -170,10 +171,6 @@ final class VideoDetailCollectionViewController: UIViewController,
 		collectionView.register(
 			UIKitVideoDescriptionCell.self,
 			forCellWithReuseIdentifier: UIKitVideoDescriptionCell.reuseIdentifier
-		)
-		collectionView.register(
-			UIKitVideoChaptersCell.self,
-			forCellWithReuseIdentifier: UIKitVideoChaptersCell.reuseIdentifier
 		)
 		collectionView.register(
 			VideoEpisodeCardCell.self,
@@ -233,6 +230,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 	}
 
 	func detach() {
+		interruptBatchUpdate()
 		readingPosition = nil
 		prefetchCoordinator.endScrolling()
 		prefetchCoordinator.cancelAll()
@@ -522,6 +520,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 		}
 
 		if scrollToTopTrigger != lastScrollToTopTrigger {
+			interruptBatchUpdate()
 			readingPosition = nil
 			lastScrollToTopTrigger = scrollToTopTrigger
 			collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.contentInset.top), animated: false)
@@ -532,6 +531,18 @@ final class VideoDetailCollectionViewController: UIViewController,
 			suspended = false
 			resumeReading()
 		}
+	}
+
+	@discardableResult
+	private func beginBatchUpdate() -> UInt64 {
+		batchRevision &+= 1
+		isApplyingBatchUpdate = true
+		return batchRevision
+	}
+
+	private func interruptBatchUpdate() {
+		batchRevision &+= 1
+		isApplyingBatchUpdate = false
 	}
 
 	/// Applies the top inset and clip. `animated: false` follows the finger during a scroll:
@@ -590,8 +601,8 @@ final class VideoDetailCollectionViewController: UIViewController,
 			self.updateTopScrimVisibility(force: true)
 		}
 
+		let revision = beginBatchUpdate()
 		if shouldAnimateTopChange {
-			isApplyingBatchUpdate = true
 			UIView.animate(
 				withDuration: 0.22,
 				delay: 0,
@@ -600,11 +611,10 @@ final class VideoDetailCollectionViewController: UIViewController,
 				apply()
 			} completion: { [weak self] _ in
 				MainActor.assumeIsolated {
-					self?.isApplyingBatchUpdate = false
+					if let self, self.batchRevision == revision { self.isApplyingBatchUpdate = false }
 				}
 			}
 		} else {
-			isApplyingBatchUpdate = true
 			UIView.performWithoutAnimation { apply() }
 			isApplyingBatchUpdate = false
 		}
@@ -613,7 +623,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 	// MARK: - Animated Section 0 Diffing
 
 	private enum HeaderRowKind: Equatable {
-		case unavailable, skeleton, titleStats, creatorActions, offlineActions, jointCreators, description, chapters, partsBar, seasonBar, hotComments
+		case unavailable, skeleton, titleStats, creatorActions, offlineActions, jointCreators, description, partsBar, seasonBar, hotComments
 
 		init(_ row: UIKitVideoDetailHeaderRow) {
 			switch row {
@@ -624,7 +634,6 @@ final class VideoDetailCollectionViewController: UIViewController,
 			case .offlineActions: self = .offlineActions
 			case .jointCreators: self = .jointCreators
 			case .description: self = .description
-			case .chapters: self = .chapters
 			case .partsBar: self = .partsBar
 			case .seasonBar: self = .seasonBar
 			case .hotComments: self = .hotComments
@@ -665,12 +674,18 @@ final class VideoDetailCollectionViewController: UIViewController,
 				|| (a.aiSummarySectionCount != nil) != (b.aiSummarySectionCount != nil)
 				|| abs(a.horizontalInset - b.horizontalInset) > 0.5
 		case (.hotComments(let a), .hotComments(let b)):
-			return a.isLoading != b.isLoading
-				|| a.previews.count != b.previews.count
-				|| (a.previews.isEmpty && (a.total > 0) != (b.total > 0))
+			let oldSkeleton = a.previews.isEmpty && a.isLoading && a.total > 0
+			let newSkeleton = b.previews.isEmpty && b.isLoading && b.total > 0
+			let oldEmptyLoading = a.previews.isEmpty && a.isLoading && a.total == 0
+			let newEmptyLoading = b.previews.isEmpty && b.isLoading && b.total == 0
+			let oldFailed = a.previews.isEmpty && !a.isLoading && a.loadFailed
+			let newFailed = b.previews.isEmpty && !b.isLoading && b.loadFailed
+			return a.previews.count != b.previews.count
+				|| oldSkeleton != newSkeleton
+				|| (oldSkeleton && newSkeleton && min(2, a.total) != min(2, b.total))
+				|| oldEmptyLoading != newEmptyLoading
+				|| oldFailed != newFailed
 				|| abs(a.horizontalInset - b.horizontalInset) > 0.5
-		case (.chapters(let a, let aInset), .chapters(let b, let bInset)):
-			return a.isEmpty != b.isEmpty || abs(aInset - bInset) > 0.5
 		case (.partsBar(let a), .partsBar(let b)), (.seasonBar(let a), .seasonBar(let b)):
 			return abs(a.horizontalInset - b.horizontalInset) > 0.5
 		default:
@@ -703,6 +718,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 		if oldKinds == newKinds {
 			var needsHeightRefresh = layoutChanged
 			var resizedRowsOnScreen = true
+			var resizedCells: [UICollectionViewCell] = []
 			for idx in newRows.indices where oldRows[idx] != newRows[idx] {
 				let path = IndexPath(item: idx, section: Section.header.rawValue)
 				let cell = collectionView.cellForItem(at: path)
@@ -711,7 +727,11 @@ final class VideoDetailCollectionViewController: UIViewController,
 				}
 				if Self.headerRowHeightMayChange(from: oldRows[idx], to: newRows[idx]) {
 					needsHeightRefresh = true
-					if cell == nil { resizedRowsOnScreen = false }
+					if let cell {
+						resizedCells.append(cell)
+					} else {
+						resizedRowsOnScreen = false
+					}
 				}
 			}
 			let isScrolling = collectionView.isDragging || collectionView.isDecelerating
@@ -719,21 +739,34 @@ final class VideoDetailCollectionViewController: UIViewController,
 				UIView.performWithoutAnimation {
 					collectionView.collectionViewLayout.invalidateLayout()
 				}
-			} else if needsHeightRefresh && (isScrolling || !resizedRowsOnScreen) {
-				// Late data must not push the cards the user is scrolling: animate only a row
-				// that is on screen while the list is at rest.
-				refreshHeaderHeightsKeepingPosition()
 			} else if needsHeightRefresh {
-				isApplyingBatchUpdate = true
-				if reduceMotion {
-					UIView.performWithoutAnimation {
-						collectionView.performBatchUpdates(nil)
-					}
-					isApplyingBatchUpdate = false
+				let heightChanged = !resizedRowsOnScreen || resizedCells.contains { cell in
+					let targetWidth = cell.contentView.bounds.width
+					guard targetWidth > 0, cell.bounds.height > 0 else { return true }
+					let fitted = cell.contentView.systemLayoutSizeFitting(
+						CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
+						withHorizontalFittingPriority: .required,
+						verticalFittingPriority: .fittingSizeLevel
+					).height
+					return abs(fitted - cell.bounds.height) > 0.5
+				}
+				guard heightChanged else { return }
+				if isScrolling || !resizedRowsOnScreen {
+					// Late data must not push the cards the user is scrolling: animate only a row
+					// that is on screen while the list is at rest.
+					refreshHeaderHeightsKeepingPosition()
 				} else {
-					collectionView.performBatchUpdates(nil) { [weak self] _ in
-						MainActor.assumeIsolated {
-							self?.isApplyingBatchUpdate = false
+					let revision = beginBatchUpdate()
+					if reduceMotion {
+						UIView.performWithoutAnimation {
+							collectionView.performBatchUpdates(nil)
+						}
+						isApplyingBatchUpdate = false
+					} else {
+						collectionView.performBatchUpdates(nil) { [weak self] _ in
+							MainActor.assumeIsolated {
+								if let self, self.batchRevision == revision { self.isApplyingBatchUpdate = false }
+							}
 						}
 					}
 				}
@@ -765,7 +798,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 				let wasAtRestingTop = abs(collectionView.contentOffset.y + restingTopInset) < 2.0
 				let savedOffset = collectionView.contentOffset
 
-				isApplyingBatchUpdate = true
+				let revision = beginBatchUpdate()
 				if layoutChanged {
 					collectionView.collectionViewLayout.invalidateLayout()
 				}
@@ -777,7 +810,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 					}
 				}, completion: { [weak self] _ in
 					MainActor.assumeIsolated {
-						guard let self else { return }
+						guard let self, self.batchRevision == revision else { return }
 						let currentTopInset = self.collectionView.contentInset.top
 						if wasAtRestingTop, abs(self.collectionView.contentOffset.y + currentTopInset) > 0.5 {
 							UIView.performWithoutAnimation {
@@ -831,7 +864,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 	private func refreshHeaderHeightsKeepingPosition() {
 		let anchor = topVisibleAnchor()
 		var shifted = false
-		isApplyingBatchUpdate = true
+		beginBatchUpdate()
 		UIView.performWithoutAnimation {
 			collectionView.performBatchUpdates(nil)
 			collectionView.layoutIfNeeded()
@@ -926,28 +959,6 @@ final class VideoDetailCollectionViewController: UIViewController,
 				onSelectTag: { [weak self] tag in self?.actions?.onSelectTag(tag) },
 				allowsTagInteraction: headerPayload.offline == nil
 			)
-		case (let c as UIKitVideoChaptersCell, .chapters(let chapters, let inset)):
-			let isOffline = headerPayload.offline != nil
-			let aid = headerPayload.info?.aid
-			let cid = headerPayload.cid
-			c.configure(
-				chapters: chapters,
-				horizontalInset: inset,
-				isPlaybackOwner: {
-					let player = PlayerViewModel.shared
-					if isOffline {
-						return player.mode == .offline && player.currentCid == cid
-					}
-					return player.mode == .vod && player.currentAid == aid && player.currentCid == cid
-				},
-				onSelect: { [weak self] chapter in
-					if let offline = self?.headerPayload.offline {
-						offline.onSelectChapter?(chapter)
-					} else {
-						self?.actions?.onSelectChapter?(chapter)
-					}
-				}
-			)
 		case (let c as VideoEpisodeCardCell, .partsBar(let model)):
 			c.configure(model: model) { [weak self] in
 				if let offline = self?.headerPayload.offline { offline.onOpenEpisodes?() }
@@ -978,22 +989,9 @@ final class VideoDetailCollectionViewController: UIViewController,
 
 	private func handleCoinTap(sourceView: UIView?) {
 		guard let actions else { return }
-		if !headerPayload.canChooseTwoCoins {
-			actions.onCoin(1)
-			return
+		let alert = PortraitChromeSheetCoordinator.coinAlert(canGiveTwo: headerPayload.canChooseTwoCoins) { count in
+			if let count { actions.onCoin(count) }
 		}
-		let alert = UIAlertController(
-			title: String(localized: "Coin this video"),
-			message: nil,
-			preferredStyle: .actionSheet
-		)
-		alert.addAction(UIAlertAction(title: String(localized: "Give 1 Coin"), style: .default) { _ in
-			actions.onCoin(1)
-		})
-		alert.addAction(UIAlertAction(title: String(localized: "Give 2 Coins"), style: .default) { _ in
-			actions.onCoin(2)
-		})
-		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
 		if let popover = alert.popoverPresentationController {
 			popover.sourceView = sourceView ?? view
 			popover.sourceRect = sourceView?.bounds ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
@@ -1122,6 +1120,7 @@ final class VideoDetailCollectionViewController: UIViewController,
 	// MARK: - UIScrollViewDelegate
 
 	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+		interruptBatchUpdate()
 		prefetchCoordinator.beginDragging(scrollView)
 	}
 
@@ -1244,7 +1243,6 @@ final class VideoDetailCollectionViewController: UIViewController,
 		case .creatorActions, .offlineActions: UIKitVideoCreatorActionsCell.reuseIdentifier
 		case .jointCreators: UIKitVideoJointCreatorsCell.reuseIdentifier
 		case .description: UIKitVideoDescriptionCell.reuseIdentifier
-		case .chapters: UIKitVideoChaptersCell.reuseIdentifier
 		case .partsBar, .seasonBar: VideoEpisodeCardCell.reuseIdentifier
 		case .hotComments: UIKitVideoHotCommentsCardCell.reuseIdentifier
 		}

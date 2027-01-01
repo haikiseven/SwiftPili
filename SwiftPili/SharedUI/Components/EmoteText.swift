@@ -136,14 +136,38 @@ actor EmoteImageLoader {
 				accessGen.removeValue(forKey: oldestKey)
 			}
 		}
+
+		mutating func clear() {
+			map.removeAll()
+			accessGen.removeAll()
+			nextGen = 0
+		}
 	}
 
 	private let resident = OSAllocatedUnfairLock(initialState: ResidentState())
+	private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 	private struct Load {
 		let task: Task<UIImage?, Never>
 		var consumers: Set<UUID>
 	}
 	private var inflight: [CacheKey: Load] = [:]
+
+	init() {
+		let resident = self.resident
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { _ in
+			resident.withLock { $0.clear() }
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
+	}
 
 	func image(
 		for urlString: String, height: CGFloat, baselineFromBottom: CGFloat = 0, scale: CGFloat = 3.0,

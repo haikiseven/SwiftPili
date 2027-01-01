@@ -232,13 +232,14 @@ struct HomePageTests {
 		#expect(!feed.usesWideHero(width: 553))
 	}
 
-	@Test func recommendationFadeTracksScrollingWithoutMovingTheHeader() throws {
+	@Test func homeChannelsFadeTracksScrollingWithoutMovingTheHeader() throws {
+		let sections: [HomeSection] = [.recommend, .popular, .ranking, .anime, .movies]
 		let page = HomePageController(model: model { _, _ in .init(item: []) },
-									  selection: .init(visible: [.recommend]), openMessages: {},
+									  selection: .init(visible: sections), openMessages: {},
 									  openVideo: { _ in }, navigate: { _ in }, playAll: { _, _ in })
 		defer { page.tearDown() }
-		page.applyHostEnvironment(.init(isTabSelected: false))
-		var header = HomePageHeader(visible: [.recommend], regular: false, loggedIn: false, badge: nil)
+		page.applyHostEnvironment(.init(isActive: true, isTabSelected: true))
+		var header = HomePageHeader(visible: sections, regular: false, loggedIn: false, badge: nil)
 		page.update(header: header, layout: .grid)
 		page.view.frame = CGRect(x: 0, y: 0, width: 951, height: 669)
 		page.view.layoutIfNeeded()
@@ -247,16 +248,85 @@ struct HomePageTests {
 		let frame = feed.view.frame
 		let gradient = try #require(feed.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
 		#expect(gradient.opacity == 0 && gradient.frame.width == frame.width)
-		#expect(gradient.frame.height > 0 && gradient.frame.height < 40)
-		for y: CGFloat in [-30, 12, 100, 0] {
+		#expect(gradient.frame.height == ScrollTopFade.maxHeight)
+		for y: CGFloat in [-30, 8, 100, 0] {
 			list.contentOffset.y = y - list.adjustedContentInset.top
 			let expected = Float(min(1, max(0, y / gradient.bounds.height)))
 			#expect(abs(gradient.opacity - expected) < 0.01)
 			#expect(gradient.frame.minY == 0 && feed.view.frame == frame)
 		}
+
+		for section in [HomeSection.popular, .ranking, .anime, .movies] {
+			page.select(section)
+			page.view.layoutIfNeeded()
+			let activeChild = try #require(page.children.first { !$0.view.isHidden })
+			let childFeed = try #require(
+				activeChild.children.compactMap { $0 as? UIKitBaseCollectionViewController }.first
+			)
+			let childGradient = try #require(
+				childFeed.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first
+			)
+			#expect(childGradient.frame.height == ScrollTopFade.maxHeight)
+		}
+
 		header.reduceTransparency = true
 		page.update(header: header, layout: .grid)
 		#expect(gradient.superlayer == nil && page.recommendation?.list === feed)
+		let currentChild = try #require(page.children.first { !$0.view.isHidden })
+		let currentFeed = try #require(
+			currentChild.children.compactMap { $0 as? UIKitBaseCollectionViewController }.first
+		)
+		#expect(currentFeed.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.isEmpty == true)
+	}
+
+	@Test func scrollTopFadeMatchesDarkWindowWhenChildMountsAfterAddChild() throws {
+		let sections: [HomeSection] = [.recommend, .popular, .ranking, .anime, .movies]
+		let page = HomePageController(model: model { _, _ in .init(item: []) },
+									  selection: .init(visible: sections), openMessages: {},
+									  openVideo: { _ in }, navigate: { _ in }, playAll: { _, _ in })
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+		window.overrideUserInterfaceStyle = .dark
+		window.rootViewController = page
+		window.isHidden = false
+		defer {
+			page.tearDown()
+			window.isHidden = true
+			window.rootViewController = nil
+		}
+		page.applyHostEnvironment(.init(isActive: true, isTabSelected: true))
+		let header = HomePageHeader(visible: sections, regular: false, loggedIn: false, badge: nil)
+		page.update(header: header, layout: .grid)
+		page.select(.popular)
+		window.layoutIfNeeded()
+		page.view.layoutIfNeeded()
+
+		let charts = try #require(page.children.first { !$0.view.isHidden })
+		let popularFeed = try #require(
+			charts.children.compactMap { $0 as? UIKitBaseCollectionViewController }.first
+		)
+		let gradient = try #require(
+			popularFeed.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first
+		)
+		func topColor(of layer: CAGradientLayer) throws -> UIColor {
+			let colors = try #require(layer.colors as? [CGColor])
+			return UIColor(cgColor: try #require(colors.first))
+		}
+		let expectedDark = UIColor.systemBackground.resolvedColor(with: popularFeed.view.traitCollection)
+		var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+		var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+		try topColor(of: gradient).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+		expectedDark.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+		#expect(popularFeed.view.traitCollection.userInterfaceStyle == .dark)
+		#expect(abs(r1 - r2) < 0.01 && abs(g1 - g2) < 0.01 && abs(b1 - b2) < 0.01)
+
+		window.overrideUserInterfaceStyle = .light
+		window.updateTraitsIfNeeded()
+		popularFeed.view.updateTraitsIfNeeded()
+		let expectedLight = UIColor.systemBackground.resolvedColor(with: popularFeed.view.traitCollection)
+		try topColor(of: gradient).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+		expectedLight.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+		#expect(popularFeed.view.traitCollection.userInterfaceStyle == .light)
+		#expect(abs(r1 - r2) < 0.01 && abs(g1 - g2) < 0.01 && abs(b1 - b2) < 0.01)
 	}
 
 	@Test func scrollToTopPreservesLeadingSystemInset() {
@@ -966,6 +1036,35 @@ private final class RefreshFeedSpy: UIKitBaseCollectionViewController, UICollect
 
 @MainActor
 struct FeedRefreshScrollTests {
+	@Test func draggingDuringRefreshCancelsTheAutomaticReturnToTop() async throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let controller = RefreshFeedSpy()
+		window.rootViewController = UINavigationController(rootViewController: controller)
+		window.isHidden = false
+		defer { controller.tearDown(); window.isHidden = true }
+		let layout = try #require(controller.collectionView.collectionViewLayout as? UICollectionViewFlowLayout)
+		layout.itemSize = CGSize(width: 160, height: 180)
+		var finish: CheckedContinuation<Bool, Never>?
+		controller.applyHostEnvironment(.init(onRefresh: {
+			await withCheckedContinuation { finish = $0 }
+		}))
+		window.layoutIfNeeded()
+		let list = controller.collectionView
+		controller.refreshControl.beginRefreshing()
+		controller.refreshControl.sendActions(for: .valueChanged)
+		for _ in 0..<100 where finish == nil { await Task.yield() }
+		let response = try #require(finish)
+		controller.scrollViewWillBeginDragging(list)
+		let target = controller.restingTopContentOffsetY + 240
+		list.contentOffset.y = target
+		controller.scrollViewDidEndDragging(list, willDecelerate: false)
+		response.resume(returning: true)
+		try await Task.sleep(for: .milliseconds(900))
+		#expect(!controller.refreshControl.isRefreshing)
+		#expect(abs(list.contentOffset.y - target) < 1)
+	}
+
 	@Test func refreshSettlesAtTopAndDropsStaleSnapshotRequest() async throws {
 		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
 		let window = UIWindow(windowScene: scene)

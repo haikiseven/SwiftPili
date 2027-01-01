@@ -1,5 +1,7 @@
 import Foundation
 import Kingfisher
+import os
+import UIKit
 
 enum CacheManager {
 	static let sizeLimitKey = "cache_size_limit_mb"
@@ -52,9 +54,36 @@ enum CacheManager {
 		ImageCache.default.cleanExpiredDiskCache()
 	}
 
+	private static let cleanupTaskLock = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+
+	static func cancelDeferredDiskCleanup() {
+		cleanupTaskLock.withLock { task in
+			task?.cancel()
+			task = nil
+		}
+	}
+
+	static func scheduleDeferredDiskCleanup(delay: Duration = .seconds(10)) {
+		let task = Task.detached(priority: .background) {
+			do {
+				try await Task.sleep(for: delay)
+			} catch {
+				return
+			}
+			guard !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+			let isActive = await MainActor.run { UIApplication.shared.applicationState == .active }
+			guard isActive, !Task.isCancelled else { return }
+			cleanExpiredDiskCache()
+		}
+		cleanupTaskLock.withLock { current in
+			current?.cancel()
+			current = task
+		}
+	}
+
 	static func performLaunchCleanup() {
 		apply()
-		cleanExpiredDiskCache()
+		scheduleDeferredDiskCleanup()
 	}
 
 	static func currentDiskUsage() async -> UInt {
@@ -66,6 +95,7 @@ enum CacheManager {
 	}
 
 	static func clearAll() async {
+		cancelDeferredDiskCleanup()
 		ImageCache.default.clearMemoryCache()
 		await withCheckedContinuation { continuation in
 			ImageCache.default.clearDiskCache {

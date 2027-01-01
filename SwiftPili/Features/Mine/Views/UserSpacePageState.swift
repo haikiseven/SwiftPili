@@ -117,6 +117,22 @@ struct UserSpaceFeedTrigger: Equatable {
 
 	@MainActor private static var cachedDynamicsKey: DynamicFingerprintCacheKey?
 	@MainActor private static var cachedDynamicsFingerprints: [UserSpaceDynamicFingerprint] = []
+	@MainActor private static var memoryWarningInstalled = false
+
+	@MainActor private static func installMemoryWarningObserverIfNeeded() {
+		guard !memoryWarningInstalled else { return }
+		memoryWarningInstalled = true
+		NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { _ in
+			MainActor.assumeIsolated {
+				cachedDynamicsKey = nil
+				cachedDynamicsFingerprints = []
+			}
+		}
+	}
 
 	@MainActor
 	init(
@@ -125,6 +141,7 @@ struct UserSpaceFeedTrigger: Equatable {
 		profile: UserSpaceProfileState,
 		coverPresentation: CoverPresentation
 	) {
+		Self.installMemoryWarningObserverIfNeeded()
 		self.profile = profile
 		self.identity = identity
 		theme = AccentStore.shared.theme

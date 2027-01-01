@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 @MainActor
 @Observable
@@ -130,6 +131,25 @@ final class HomeViewModel {
 		BangumiFollowSyncCenter.shared.addObserver(self) { viewModel, event in
 			viewModel.applyBangumiFollowSync(event)
 		}
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.purgeInactiveRankingPartitions()
+			}
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
+	}
+
+	func purgeInactiveRankingPartitions() {
+		rankingCacheByPartition = rankingCacheByPartition.filter { $0.key == selectedRankingPartition }
 	}
 
 	private func applyCachedSnapshot(_ cached: [RecommendResult.RecommendItem]) {
@@ -169,6 +189,7 @@ final class HomeViewModel {
 	}
 	var selectedRankingPartition: HomeRankingPartition = .all
 	@ObservationIgnored private var rankingCacheByPartition: [HomeRankingPartition: [RankingResult.RankItem]] = [:]
+	@ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 	var animeItems: [PGCIndexResult.PGCItem] = [] {
 		didSet { animeRevision &+= 1 }
 	}

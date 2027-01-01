@@ -25,10 +25,17 @@ final class VideoActionSheetFavoritesController: UITableViewController {
 		navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
 			self?.finish(confirm: true)
 		})
+		tableView.backgroundColor = UINavigationController.readingSheetGroupedBackgroundColor
 		tableView.separatorStyle = .none
 		tableView.estimatedRowHeight = 66
 		tableView.register(VideoActionSheetFolderCell.self, forCellReuseIdentifier: "folder")
-		model.refreshMetadataIfNeeded { [weak self] in self?.tableView.reloadData() }
+		model.refreshMetadataIfNeeded { [weak self] in
+			guard let self, !finished else { return }
+			let paths = (tableView.indexPathsForVisibleRows ?? []).filter { $0.section == 1 }
+			if !paths.isEmpty, !model.folders.isEmpty {
+				UIView.performWithoutAnimation { tableView.reconfigureRows(at: paths) }
+			}
+		}
 	}
 
 	func update(reload: VideoActionSheetFolders.Reload?, onConfirm: @escaping (Set<Int>) -> Void,

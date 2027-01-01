@@ -93,13 +93,27 @@ struct DynamicsPageTests {
 	private let first = RelationTag(tagid: 1, name: String(repeating: "Group", count: 16), count: 10)
 	private let second = RelationTag(tagid: 2, name: "Other", count: 1)
 
-	private func render(_ page: DynamicsPageController, _ tab: DynamicsPrimaryTab, compact: Bool = true) {
+	private func render(_ page: DynamicsPageController, _ tab: DynamicsPrimaryTab, compact: Bool = true, reduceTransparency: Bool = true) {
 		page.render(.init(
 			activeTab: tab, showsCompose: compact, tags: tab == .all ? [first, second] : [],
 			selectedTag: first, loading: false, showsSort: tab == .all,
 			onSelectTab: { _ in }, onSelectGroup: { _ in }, onCompose: {}
-		), accent: .systemPink, reduceTransparency: true)
+		), accent: .systemPink, reduceTransparency: reduceTransparency)
 		page.view.layoutIfNeeded()
+	}
+
+	@Test func dynamicsFeedTopFadeFollowsReduceTransparency() throws {
+		let page = DynamicsPageController()
+		defer { page.tearDown() }
+		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+		render(page, .all, compact: true, reduceTransparency: false)
+		let feed = try #require(page.activeFeed)
+		let fade = try #require(feed.view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
+		#expect(fade.frame.height == ScrollTopFade.maxHeight && fade.opacity == 0)
+		feed.collectionView.contentOffset.y = ScrollTopFade.maxHeight - feed.collectionView.adjustedContentInset.top
+		#expect(abs(fade.opacity - 1) < 0.01)
+		render(page, .all, compact: true, reduceTransparency: true)
+		#expect(fade.superlayer == nil)
 	}
 
 	@Test func navigationComposeFollowsWidthAndAccount() throws {

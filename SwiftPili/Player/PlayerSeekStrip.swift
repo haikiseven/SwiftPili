@@ -457,11 +457,14 @@ extension SeekStripRuntime {
 		guard canSample() else { return nil }
 		let speed = rate()
 		guard speed.isFinite, speed > 0 else { return nil }
-		let floorInterval: TimeInterval = ProcessInfo.processInfo.isLowPowerModeEnabled
-			? BufferedTimeUIProjection.defaultCadence
-			: (1.0 / 15)
+		let process = ProcessInfo.processInfo
+		let conserve = process.isLowPowerModeEnabled
+			|| process.thermalState == .serious
+			|| process.thermalState == .critical
+		let floorInterval: TimeInterval = conserve ? 0.5 : (1.0 / 15)
+		let capInterval: TimeInterval = conserve ? 0.5 : BufferedTimeUIProjection.defaultCadence
 		let interval = duration / Double(width) / speed
-		return min(max(interval, floorInterval), BufferedTimeUIProjection.defaultCadence)
+		return min(max(interval, floorInterval), capInterval)
 	}
 
 	@MainActor

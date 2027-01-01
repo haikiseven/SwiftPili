@@ -8,21 +8,17 @@ import UIKit
 struct PortraitDetailsPageTests {
 	private typealias State = PortraitDetailsPageState
 
-	private var chapters: [VideoChapter] {
-		[VideoChapter(id: "first", title: "First", from: 0, to: 8, imgURL: nil),
-		 VideoChapter(id: "second", title: "Second", from: 10, to: 25, imgURL: nil)]
-	}
-
-	private func fixture() throws -> VideoDetailViewModel {
-		let json = #"""
+	private func fixture(includeStaff: Bool = true) throws -> VideoDetailViewModel {
+		let staffJSON = includeStaff ? #""staff":[{"mid":7,"name":"Creator"},{"mid":8,"name":"Editor"}],"# : ""
+		let json = """
 		{"aid":42,"cid":10,"bvid":"BV1test","title":"Demo","desc":"Intro 00:12 av123",
 		 "pic":"","duration":75,"pubdate":1,"owner":{"mid":7,"name":"Creator","face":""},
 		 "stat":{"view":10,"danmaku":5,"reply":0,"favorite":0,"coin":0,"share":0,"like":1},
-		 "staff":[{"mid":7,"name":"Creator"},{"mid":8,"name":"Editor"}],
+		 \(staffJSON)
 		 "pages":[{"cid":10,"page":1,"part":" First ","duration":75},{"cid":20,"page":2,"part":" ","duration":0}],
 		 "ugc_season":{"id":4,"title":" ","sections":[{"id":1,"episodes":[
 		   {"id":1,"aid":42,"cid":10,"title":"A"},{"id":2,"aid":42,"cid":20,"title":"B"}]}]}}
-		"""#
+		"""
 		let info = try JSONDecoder().decode(VideoInfo.self, from: Data(json.utf8))
 		let model = VideoDetailViewModel()
 		model.videoInfo = info
@@ -41,8 +37,8 @@ struct PortraitDetailsPageTests {
 	@Test func rowsAndEpisodeSelection() throws {
 		let model = try fixture()
 		let info = try #require(model.videoInfo)
-		let state = State(info: info, model: model, chapters: chapters, summaryCount: 2, followPending: false, pickedCid: nil)
-		#expect(state.rows == [.title, .creator, .staff, .chapters, .parts, .description, .tags, .related])
+		let state = State(info: info, model: model, summaryCount: 2, followPending: false, pickedCid: nil)
+		#expect(state.rows == [.title, .creator, .staff, .parts, .description, .tags, .related])
 		#expect(state.parts?.progressBadge == "P2/2")
 		#expect(state.parts?.currentItemTitle == "P2")
 		#expect(state.parts?.durationText == nil)
@@ -54,7 +50,7 @@ struct PortraitDetailsPageTests {
 		#expect(state.season?.sectionTitle == String(localized: "Collection"))
 		model.relatedVideos = []
 		model.retireTags()
-		let picked = State(info: info, model: model, chapters: [], summaryCount: nil, followPending: true, pickedCid: 10)
+		let picked = State(info: info, model: model, summaryCount: nil, followPending: true, pickedCid: 10)
 		#expect(picked.rows == [.title, .creator, .staff, .parts, .description])
 		#expect(picked.parts?.currentItemTitle == "First")
 		#expect(picked.parts?.durationText == FormatUtils.duration(75))
@@ -74,7 +70,7 @@ struct PortraitDetailsPageTests {
 		page.view.frame = CGRect(x: 0, y: 0, width: 375, height: 1600)
 		var taps: [String] = []
 		for cid in [10, 20] {
-			let state = State(info: info, model: model, chapters: [], summaryCount: nil,
+			let state = State(info: info, model: model, summaryCount: nil,
 							  followPending: false, pickedCid: cid)
 			page.update(state: state, toast: nil, accent: .systemPink, animated: false) {
 				if case .parts = $0 { taps.append("parts") }
@@ -102,31 +98,6 @@ struct PortraitDetailsPageTests {
 			collectionLine.sendActions(for: .touchUpInside)
 		}
 		#expect(taps == ["parts", "season", "parts", "season"])
-	}
-
-	@Test func chapterLeaseAndPlaybackHighlight() throws {
-		let owner = PlayerOwnerLease(owner: "video", generation: 1)
-		let replaced = PlayerOwnerLease(owner: "video", generation: 2)
-		#expect(State.ownedChapters(lease: nil, current: nil, chapters: chapters).isEmpty)
-		#expect(State.ownedChapters(lease: owner, current: replaced, chapters: chapters).isEmpty)
-		#expect(State.ownedChapters(lease: owner, current: owner, chapters: chapters) == chapters)
-		let cell = PortraitDetailsPageChaptersCell(frame: .zero)
-		var selected: [String] = []
-		cell.send = { if case .chapter(let chapter) = $0 { selected.append(chapter.id) } }
-		cell.configure(chapters, accent: .systemPink)
-		let buttons = descendants(cell).compactMap { $0 as? UIButton }
-		let first = try #require(buttons.first)
-		let second = try #require(buttons.last)
-		cell.updateTime(3)
-		#expect(first.accessibilityTraits.contains(.selected))
-		cell.updateTime(9)
-		#expect(!first.accessibilityTraits.contains(.selected))
-		cell.updateTime(10)
-		#expect(second.accessibilityTraits.contains(.selected))
-		second.sendActions(for: .touchUpInside)
-		cell.prepareForReuse()
-		first.sendActions(for: .touchUpInside)
-		#expect(selected == ["second"])
 	}
 
 	@Test func tagsKeepSourceAndRouteThroughLatestJump() throws {
@@ -182,7 +153,7 @@ struct PortraitDetailsPageTests {
 		let grid = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
 		let spinner = try #require(page.view.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
 		#expect(spinner.isAnimating)
-		let state = State(info: info, model: model, chapters: chapters, summaryCount: nil, followPending: false, pickedCid: nil)
+		let state = State(info: info, model: model, summaryCount: nil, followPending: false, pickedCid: nil)
 		var picks: [Int] = []
 		var collapses = 0
 		page.update(state: state, toast: nil, accent: .systemPink, animated: false) {
@@ -223,7 +194,7 @@ struct PortraitDetailsPageTests {
 		defer { host.page.tearDown(); host.window.isHidden = true }
 		let list = host.list
 		func apply() -> State {
-			let state = State(info: info, model: model, chapters: chapters, summaryCount: nil, followPending: false, pickedCid: nil)
+			let state = State(info: info, model: model, summaryCount: nil, followPending: false, pickedCid: nil)
 			host.page.update(state: state, toast: nil, accent: .systemPink, animated: false) { _ in }
 			host.page.view.layoutIfNeeded()
 			list.layoutIfNeeded()
@@ -268,13 +239,17 @@ struct PortraitDetailsPageTests {
 	}
 
 	@Test func rowArrivingAboveScrolledViewportKeepsVisibleContentInPlace() throws {
-		let model = try fixture()
-		let info = try #require(model.videoInfo)
+		let withoutStaff = try fixture(includeStaff: false)
+		let withStaff = try fixture(includeStaff: true)
+		let earlyInfo = try #require(withoutStaff.videoInfo)
+		let lateInfo = try #require(withStaff.videoInfo)
 		let host = try hosted(height: 320)
 		defer { host.page.tearDown(); host.window.isHidden = true }
 		let list = host.list
-		func apply(_ chapters: [VideoChapter]) -> State {
-			let state = State(info: info, model: model, chapters: chapters, summaryCount: nil, followPending: false, pickedCid: nil)
+		func apply(_ includeStaff: Bool) -> State {
+			let model = includeStaff ? withStaff : withoutStaff
+			let info = includeStaff ? lateInfo : earlyInfo
+			let state = State(info: info, model: model, summaryCount: nil, followPending: false, pickedCid: nil)
 			host.page.update(state: state, toast: nil, accent: .systemPink, animated: false) { _ in }
 			host.page.view.layoutIfNeeded()
 			list.layoutIfNeeded()
@@ -286,8 +261,8 @@ struct PortraitDetailsPageTests {
 			return frame.minY - list.contentOffset.y
 		}
 
-		let early = apply([])
-		#expect(!early.rows.contains(.chapters))
+		let early = apply(false)
+		#expect(!early.rows.contains(.staff))
 		let parts = try #require(early.rows.firstIndex(of: .parts))
 		let frame = try #require(list.layoutAttributesForItem(at: IndexPath(item: 0, section: parts))?.frame)
 		let offset = frame.minY - list.adjustedContentInset.top + 4
@@ -296,8 +271,8 @@ struct PortraitDetailsPageTests {
 		list.layoutIfNeeded()
 		let before = try top(.parts, in: early)
 
-		let late = apply(chapters)
-		#expect(late.rows.firstIndex(of: .chapters) == parts)
+		let late = apply(true)
+		#expect(late.rows.firstIndex(of: .staff) == parts)
 		#expect(list.numberOfSections == late.rows.count + 1)
 		let moved = try top(.parts, in: late)
 		#expect(abs(moved - before) < 1)
@@ -306,7 +281,7 @@ struct PortraitDetailsPageTests {
 		let settled = try top(.parts, in: late)
 		#expect(abs(settled - before) < 1)
 
-		let removed = apply([])
+		let removed = apply(false)
 		#expect(list.numberOfSections == removed.rows.count + 1)
 		let restored = try top(.parts, in: removed)
 		#expect(abs(restored - before) < 1)

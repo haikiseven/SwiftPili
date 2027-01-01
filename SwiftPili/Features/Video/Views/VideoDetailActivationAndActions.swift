@@ -382,7 +382,8 @@ extension VideoDetailView {
 				preferredCid: preferredCid,
 				owner: screenOwner,
 				lease: lease,
-				initialAspectRatioHint: nextTarget.preview.aspectRatioHint
+				initialAspectRatioHint: nextTarget.preview.aspectRatioHint,
+				autoPlay: true
 			)
 			guard canApplyPlaybackUpdate(nextTarget.videoID, lease: lease) else { return }
 			installPlaylistSelectionHandlerIfNeeded()
@@ -475,7 +476,8 @@ extension VideoDetailView {
 					preferredCid: preferredCid,
 					owner: screenOwner,
 					lease: lease,
-					initialAspectRatioHint: nextTarget.preview.aspectRatioHint
+					initialAspectRatioHint: nextTarget.preview.aspectRatioHint,
+					autoPlay: true
 				)
 				guard canApplyPlaybackUpdate(nextTarget.videoID, lease: lease) else { return }
 				let resolvedCid = viewModel.currentCid ?? episode.cid
@@ -549,7 +551,8 @@ extension VideoDetailView {
 				preferredCid: resolved.preferredCid,
 				owner: screenOwner,
 				lease: lease,
-				initialAspectRatioHint: resolved.target.preview.aspectRatioHint
+				initialAspectRatioHint: resolved.target.preview.aspectRatioHint,
+				autoPlay: true
 			)
 			guard canApplyPlaybackUpdate(resolved.target.videoID, lease: lease) else { return }
 			installPlaylistSelectionHandlerIfNeeded()
@@ -1056,7 +1059,8 @@ extension VideoDetailView {
 			preferredCid: entry.preferredCid,
 			owner: screenOwner,
 			lease: lease,
-			initialAspectRatioHint: entry.target.preview.aspectRatioHint
+			initialAspectRatioHint: entry.target.preview.aspectRatioHint,
+			autoPlay: true
 		)
 		guard canApplyPlaybackUpdate(entry.target.videoID, lease: lease) else { return }
 		installPlaylistSelectionHandlerIfNeeded()
@@ -1179,7 +1183,8 @@ extension VideoDetailView {
 				preferredCid: nil,
 				owner: screenOwner,
 				lease: lease,
-				initialAspectRatioHint: resolvedTarget.preview.aspectRatioHint
+				initialAspectRatioHint: resolvedTarget.preview.aspectRatioHint,
+				autoPlay: true
 			)
 			guard canApplyPlaybackUpdate(resolvedTarget.videoID, lease: lease) else { return }
 			installPlaylistSelectionHandlerIfNeeded()
@@ -1533,7 +1538,7 @@ extension VideoDetailView {
 			let folders = viewModel.favFolders
 			let model = VideoActionSheetFolders(folders: folders,
 				selection: Set(folders.filter(\.containsVideo).map(\.id)),
-				aid: info.aid, initialMetadata: viewModel.favFolderMetadataByID)
+				aid: info.aid)
 			let page = VideoActionSheetFavoritesController(model: model)
 			page.update(reload: nil, onConfirm: { [weak page] selected in
 				guard let page, lifecycle.partsPage.sheet.root === page else { return }
@@ -2131,9 +2136,10 @@ final class DownloadQualityController: UITableViewController {
 		super.viewDidLoad()
 		title = String(localized: "Download Quality")
 		navigationItem.largeTitleDisplayMode = .never
-		navigationItem.leftBarButtonItem = UIBarButtonItem(primaryAction: UIAction(
-			title: String(localized: "Cancel")
-		) { [weak self] _ in self?.onCancel?() })
+		navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
+			self?.onCancel?()
+		})
+		tableView.backgroundColor = UINavigationController.readingSheetGroupedBackgroundColor
 		tableView.register(UITableViewCell.self, forCellReuseIdentifier: "quality")
 	}
 

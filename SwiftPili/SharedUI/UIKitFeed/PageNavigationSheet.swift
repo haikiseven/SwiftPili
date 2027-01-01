@@ -1,13 +1,67 @@
+import ObjectiveC
 import UIKit
 
+private nonisolated(unsafe) var readingSheetObserverKey: UInt8 = 0
+
 extension UINavigationController {
-	/// Keep a stable reading surface behind the navigation bar, search and rows
+	static var usesTranslucentReadingSheet: Bool {
+		if #available(iOS 26.1, *) {
+			return !UIAccessibility.isReduceTransparencyEnabled
+		}
+		return false
+	}
+
+	static var readingSheetBackgroundColor: UIColor {
+		usesTranslucentReadingSheet ? .clear : .systemBackground
+	}
+
+	static var readingSheetGroupedBackgroundColor: UIColor {
+		usesTranslucentReadingSheet ? .clear : .systemGroupedBackground
+	}
+
+	/// Keep a stable translucent reading surface behind the navigation bar, search and rows
 	/// while a playing video changes brightness behind the sheet.
 	func configureReadingSheet() {
-		view.backgroundColor = .systemBackground
-		if #available(iOS 26.1, *) {
-			presentationController?.backgroundEffect = UIBlurEffect(style: .systemThickMaterial)
+		syncReadingSheetSurface()
+		if objc_getAssociatedObject(self, &readingSheetObserverKey) == nil {
+			let token = registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (nav: UINavigationController, _) in
+				nav.syncReadingSheetSurface()
+			}
+			objc_setAssociatedObject(self, &readingSheetObserverKey, token, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
 		}
+	}
+
+	func syncReadingSheetSurface() {
+		let resolvedStyle = overrideUserInterfaceStyle != .unspecified
+			? overrideUserInterfaceStyle
+			: traitCollection.userInterfaceStyle
+		if #available(iOS 26.1, *), !UIAccessibility.isReduceTransparencyEnabled {
+			view.backgroundColor = .clear
+			if resolvedStyle != .unspecified {
+				presentationController?.traitOverrides.userInterfaceStyle = resolvedStyle
+			} else {
+				presentationController?.traitOverrides.remove(UITraitUserInterfaceStyle.self)
+			}
+			let blurStyle: UIBlurEffect.Style = switch resolvedStyle {
+			case .dark: .systemThickMaterialDark
+			case .light: .systemThickMaterialLight
+			default: .systemThickMaterial
+			}
+			presentationController?.backgroundEffect = UIBlurEffect(style: blurStyle)
+		} else {
+			view.backgroundColor = .systemBackground
+			if #available(iOS 26.1, *) {
+				presentationController?.backgroundEffect = nil
+			}
+		}
+	}
+
+	func configureReadingSheetBehavior(regular: Bool, undimmedAtMedium: Bool = false, scrollingExpands: Bool = false) {
+		configureReadingSheet()
+		guard !regular, let sheet = sheetPresentationController else { return }
+		sheet.prefersGrabberVisible = true
+		sheet.prefersScrollingExpandsWhenScrolledToEdge = scrollingExpands
+		sheet.largestUndimmedDetentIdentifier = undimmedAtMedium ? .medium : nil
 	}
 }
 

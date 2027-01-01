@@ -164,9 +164,13 @@ struct MultiEpisodeAndQueueSyncTests {
 		let sheet = drawer.makeNavigation(overlay: false)
 		drawer.loadViewIfNeeded()
 		#expect(!sheet.isNavigationBarHidden && sheet.topViewController === drawer)
-		#expect(drawer.navigationItem.leftBarButtonItem?.accessibilityIdentifier == "playlistDrawer.exit")
+		#expect(drawer.navigationItem.leftBarButtonItem?.action == #selector(PlaylistDrawerController.done))
 		let buttons = try #require(drawer.navigationItem.rightBarButtonItems)
-		#expect(buttons.first?.action == #selector(PlaylistDrawerController.done))
+		#expect(buttons.count == 2)
+		let moreMenu = try #require(buttons.first?.menu)
+		let exitAction = moreMenu.children.compactMap { $0 as? UIMenu }.flatMap(\.children)
+			.compactMap { $0 as? UIAction }.first { $0.accessibilityIdentifier == "playlistDrawer.exit" }
+		#expect(exitAction != nil)
 		#expect(buttons.last?.menu != nil)
 	}
 
@@ -262,11 +266,14 @@ struct MultiEpisodeAndQueueSyncTests {
 		drawer.onClose = { closed += 1 }
 		drawer.loadViewIfNeeded()
 		drawer.setEditing(true, animated: false)
-		#expect(drawer.navigationItem.leftBarButtonItem?.accessibilityIdentifier == "playlistDrawer.exit")
+		#expect(drawer.navigationItem.leftBarButtonItem == nil)
+		#expect(drawer.navigationItem.rightBarButtonItems?.count == 1)
+		#expect(drawer.navigationItem.rightBarButtonItems?.first?.action == #selector(PlaylistDrawerController.done))
 		player.setPlaybackQueue(.init(kind: .bangumiSeason(seasonId: 1), items: items))
 		for _ in 0..<20 where drawer.isEditing { await Task.yield() }
 		#expect(!drawer.isEditing)
-		#expect(drawer.navigationItem.leftBarButtonItem == nil)
+		#expect(drawer.navigationItem.leftBarButtonItem?.action == #selector(PlaylistDrawerController.done))
+		#expect(drawer.navigationItem.rightBarButtonItems?.isEmpty == true)
 		let first = IndexPath(row: 0, section: 0)
 		#expect(!drawer.tableView(drawer.tableView, canEditRowAt: first))
 		let cell = drawer.tableView(drawer.tableView, cellForRowAt: first)

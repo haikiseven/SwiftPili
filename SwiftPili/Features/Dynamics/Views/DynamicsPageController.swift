@@ -49,6 +49,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 	private var pickerState: DynamicsFollowingPickerState?
 	private var navigationItems: [UIBarButtonItem] = []
 	private var lastHeaderState: DynamicsPageHeader?
+	private var topFadeEnabled = true
 	private lazy var composeItem: UIBarButtonItem = {
 		let item = UIBarButtonItem(image: UIImage(systemName: "square.and.pencil"), primaryAction: UIAction {
 			[weak self] _ in self?.compose()
@@ -239,6 +240,8 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 		navigationItems = barItems
 		trailing.update(barItems, from: self)
 		header.configure(state, accent: accent, reduceTransparency: reduceTransparency, hidesTrailingActions: usesNavigationActions)
+		topFadeEnabled = !reduceTransparency
+		for feed in feeds.values { feed.setTopFadeEnabled(topFadeEnabled) }
 		let feed = feeds[state.activeTab] ?? installFeed(for: state.activeTab)
 		let previous = activeFeed
 		activeFeed = feed
@@ -264,6 +267,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 
 	private func installFeed(for tab: DynamicsPrimaryTab) -> DynamicsFeedCollectionViewController {
 		let feed = DynamicsFeedCollectionViewController()
+		feed.setTopFadeEnabled(topFadeEnabled)
 		addChild(feed)
 		feed.view.frame = content.bounds
 		feed.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]

@@ -13,6 +13,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 	private let stage = LiveRoomStageController()
 	private let chrome = PlayerDetailChromeController()
 	private let backdrop = PlayerAmbientArtworkView()
+	private let topSafeAreaBar = UIView()
 	private let loadingCurtain = UIView()
 	private let loadingSpinner = UIActivityIndicatorView(style: .large)
 	private let loadingBackButton = LiveRoomGlassButton()
@@ -28,6 +29,8 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 	private var previousImmersive: Bool?
 	private var previousAspect: Int?
 	private var hiddenStatus = false
+	private var usesDarkStatusBar = false
+	private var showsBlackTopSafeArea = false
 	private var isImmersive = false
 
 	private struct RouteSnapshot {
@@ -55,7 +58,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		hiddenStatus || DuoAdaptiveStatusBarController.shared.hidesStatus(for: self)
 	}
 	override var preferredStatusBarStyle: UIStatusBarStyle {
-		DuoAdaptiveStatusBarController.shared.style(for: self)
+		usesDarkStatusBar ? .darkContent : DuoAdaptiveStatusBarController.shared.style(for: self)
 	}
 	override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
 
@@ -67,6 +70,11 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		backdrop.isUserInteractionEnabled = false
 		backdrop.frame = view.bounds
 		view.addSubview(backdrop)
+		topSafeAreaBar.backgroundColor = .black
+		topSafeAreaBar.isUserInteractionEnabled = false
+		topSafeAreaBar.accessibilityElementsHidden = true
+		topSafeAreaBar.isHidden = true
+		view.addSubview(topSafeAreaBar)
 		addChild(stage)
 		stage.view.frame = view.bounds
 		view.addSubview(stage.view)
@@ -137,6 +145,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		backdrop.frame = view.bounds
 		let pane = VideoDetailLayoutMetrics.singlePane(in: view, division: view.activeDivision)
 		if isImmersive {
+			topSafeAreaBar.isHidden = true
 			stage.view.frame = pane ?? view.bounds
 		} else {
 			let top = hiddenStatus ? 0 : view.safeAreaInsets.top
@@ -145,6 +154,10 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 				? UIEdgeInsets(top: 0, left: view.safeAreaInsets.left, bottom: 0, right: view.safeAreaInsets.right)
 				: .zero
 			let frame = pane ?? view.bounds.inset(by: horizontalInsets)
+			topSafeAreaBar.isHidden = !showsBlackTopSafeArea || top <= 0
+			if !topSafeAreaBar.isHidden {
+				topSafeAreaBar.frame = CGRect(x: frame.minX, y: 0, width: frame.width, height: top)
+			}
 			stage.view.frame = frame.inset(by: UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0))
 		}
 	}
@@ -226,8 +239,9 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 	private func deriveRouteSnapshot() -> RouteSnapshot? {
 		guard let input else { return nil }
 		var env = input.environment
-		env.appSurface = .cinematic
-		env.colorScheme = .dark
+		let resolvedSurface = DetailSurfacePolicy.resolve(windowColorScheme: env.colorScheme)
+		env.appSurface = resolvedSurface.surface
+		env.colorScheme = resolvedSurface.colorScheme
 		let coordinator = input.coordinator
 		let dismiss = input.nativeDismiss ?? { coordinator.goBack() }
 		let player = PlayerViewModel.shared
@@ -298,6 +312,11 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		let covered = snapshot.covered
 		let animate = snapshot.animate
 		let immersive = binding.outer.standard == nil
+		let wide = binding.outer.standard?.wide == true
+		let isLight = env.colorScheme == .light && !immersive
+		overrideUserInterfaceStyle = isLight ? .light : .dark
+		view.backgroundColor = isLight ? .systemBackground : .black
+		showsBlackTopSafeArea = isLight && !wide && !fullscreen
 		if isImmersive != immersive {
 			isImmersive = immersive
 			view.setNeedsLayout()
@@ -324,7 +343,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 				if flags.ownsTouch != ownsTouch { flags.ownsTouch = ownsTouch }
 			}
 		}
-		let showsBackdrop = !immersive || !binding.outer.immersiveFillsFrame
+		let showsBackdrop = (!immersive || !binding.outer.immersiveFillsFrame) && (immersive || env.appSurface == .cinematic)
 		backdrop.isHidden = !showsBackdrop
 		backdrop.showBackdrop(source: showsBackdrop ? source : nil,
 			style: immersive ? .fullscreen(portrait: true) : .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: nil),
@@ -332,10 +351,15 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 			increasedContrast: env.effectiveColorSchemeContrast == .increased, reduceMotion: env.effectiveReduceMotion)
 		stage.view.isUserInteractionEnabled = !covered
 		stage.view.accessibilityElementsHidden = covered
-		if hiddenStatus != (fullscreen || immersive) {
-			hiddenStatus = fullscreen || immersive
+		let nextHidden = fullscreen || immersive
+		let nextDarkStatus = isLight && wide && !nextHidden
+		if hiddenStatus != nextHidden || usesDarkStatusBar != nextDarkStatus {
+			hiddenStatus = nextHidden
+			usesDarkStatusBar = nextDarkStatus
 			view.setNeedsLayout()
 			setNeedsStatusBarAppearanceUpdate()
+		} else {
+			view.setNeedsLayout()
 		}
 		if !revealedStage && model.hasResolvedInitialOrientation && state.viewport != nil {
 			stage.view.layoutIfNeeded()

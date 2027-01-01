@@ -329,7 +329,7 @@ struct BangumiDetailColumnTests {
 		let sheet = try #require(compact.sheetPresentationController)
 		#expect(compact.modalPresentationStyle == .pageSheet)
 		#expect(sheet.detents.map(\.identifier) == [.medium, .large])
-		#expect(sheet.largestUndimmedDetentIdentifier == .medium)
+		#expect(sheet.largestUndimmedDetentIdentifier == nil)
 		#expect(!sheet.prefersScrollingExpandsWhenScrolledToEdge)
 		let regular = UINavigationController()
 		BangumiEpisodePresenter.configureSheet(regular, idiom: .pad, width: .regular)

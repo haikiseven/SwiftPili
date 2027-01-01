@@ -43,6 +43,15 @@ final class SearchIdleCollectionViewController: UIViewController,
 	private var lastLayoutWidth: CGFloat = 0
 	private var desiredBottomSafeAreaInset: CGFloat = 0
 	private var hasRenderedOnce = false
+	private let topFade = ScrollTopFade()
+
+	func setTopFadeEnabled(_ enabled: Bool) {
+		topFade.setEnabled(enabled)
+	}
+
+	func tearDown() {
+		topFade.tearDown()
+	}
 
 	func setScrollsToTop(_ enabled: Bool) {
 		collectionView?.scrollsToTop = enabled
@@ -84,6 +93,7 @@ final class SearchIdleCollectionViewController: UIViewController,
 			collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 			collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 		])
+		topFade.attach(to: view, scrollView: collectionView)
 
 		registerForTraitChanges([
 			UITraitPreferredContentSizeCategory.self,
@@ -92,6 +102,9 @@ final class SearchIdleCollectionViewController: UIViewController,
 		]) { (self: Self, _) in
 			self.collectionView.collectionViewLayout.invalidateLayout()
 			self.collectionView.reloadData()
+		}
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+			self.topFade.updateColor()
 		}
 	}
 
@@ -104,6 +117,7 @@ final class SearchIdleCollectionViewController: UIViewController,
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		topFade.layout()
 		syncAdditionalSafeAreaInsets()
 		let width = collectionView.safeAreaLayoutGuide.layoutFrame.width
 		let inset = FeedColumnPolicy.feedMargin(for: width, divided: collectionView.activeVerticalDivision != nil)
@@ -335,6 +349,10 @@ final class SearchIdleCollectionViewController: UIViewController,
 		return header
 	}
 
+	func scrollViewDidScroll(_ scrollView: UIScrollView) {
+		topFade.updateOpacity(for: scrollView)
+	}
+
 	func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
 		guard indexPath.section == Section.trending.rawValue,
 			  indexPath.item < hotWords.count else { return }
@@ -356,6 +374,15 @@ final class SearchSuggestionsTableViewController: UIViewController,
 	private var suggestions: [SearchSuggestion] = []
 	private var onSelectSuggestion: ((SearchSuggestion) -> Void)?
 	private var onFillSuggestion: ((SearchSuggestion) -> Void)?
+	private let topFade = ScrollTopFade()
+
+	func setTopFadeEnabled(_ enabled: Bool) {
+		topFade.setEnabled(enabled)
+	}
+
+	func tearDown() {
+		topFade.tearDown()
+	}
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
@@ -386,6 +413,7 @@ final class SearchSuggestionsTableViewController: UIViewController,
 			tableTrailing,
 			tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 		])
+		topFade.attach(to: view, scrollView: tableView)
 
 		registerForTraitChanges([
 			UITraitPreferredContentSizeCategory.self,
@@ -393,6 +421,9 @@ final class SearchSuggestionsTableViewController: UIViewController,
 			UITraitVerticalSizeClass.self,
 		]) { (self: Self, _) in
 			self.tableView.reloadData()
+		}
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+			self.topFade.updateColor()
 		}
 	}
 
@@ -403,6 +434,7 @@ final class SearchSuggestionsTableViewController: UIViewController,
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
+		topFade.layout()
 		syncAdditionalSafeAreaInsets()
 		let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
 		let column = SearchPageController.searchColumn(in: view.bounds, division: view.activeVerticalDivision, rtl: rtl)
@@ -467,6 +499,10 @@ final class SearchSuggestionsTableViewController: UIViewController,
 			onFill: { [weak self] in self?.onFillSuggestion?(suggestion) }
 		)
 		return cell
+	}
+
+	func scrollViewDidScroll(_ scrollView: UIScrollView) {
+		topFade.updateOpacity(for: scrollView)
 	}
 
 	func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

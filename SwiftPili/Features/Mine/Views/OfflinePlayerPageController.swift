@@ -24,7 +24,6 @@ final class OfflinePlayerPageController: UIViewController {
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
-		overrideUserInterfaceStyle = .dark
 		view.backgroundColor = .clear
 		panel.clipsToBounds = true
 		panel.layer.cornerCurve = .continuous
@@ -35,9 +34,14 @@ final class OfflinePlayerPageController: UIViewController {
 		}
 	}
 
-	func update(_ content: OfflinePlayerPageContent, reduceTransparency: Bool, motion: AppMotionPreferences = .current,
+	func update(_ content: OfflinePlayerPageContent, cinematic: Bool = true, reduceTransparency: Bool, motion: AppMotionPreferences = .current,
 				animate: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }) {
 		loadViewIfNeeded()
+		let style: UIUserInterfaceStyle = cinematic ? .dark : .light
+		if overrideUserInterfaceStyle != style {
+			overrideUserInterfaceStyle = style
+			updateTraitsIfNeeded()
+		}
 		switch content {
 		case .playback(let next, var data):
 			if unavailable != nil { clearUnavailable() }
@@ -76,16 +80,18 @@ final class OfflinePlayerPageController: UIViewController {
 				if drawer == nil {
 					let controller = PlaylistDrawerController(player: .shared)
 					controller.embeddedInPanel = true
-					let navigation = PlayerDrawerNavigation.make(root: controller, overlay: true)
+					let navigation = PlayerDrawerNavigation.make(root: controller, overlay: cinematic)
 					navigation.view.tintColor = .biliAccent
 					installCompanion(navigation)
 					drawer = controller
+				} else if let nav = companion as? UINavigationController {
+					nav.overrideUserInterfaceStyle = cinematic ? .dark : .light
 				}
 			} else {
 				removeCompanion()
 			}
 			panel.isHidden = !staged
-			DetailCompanionPanel.style(panel, cinematic: true, reduced: reduceTransparency)
+			DetailCompanionPanel.style(panel, cinematic: cinematic, reduced: reduceTransparency)
 			animate { [self] in
 				column.alpha = next.isImmersive ? 0 : 1
 				layoutPanel(next)

@@ -6,6 +6,35 @@ enum AppSurface: Sendable {
 	case cinematic
 }
 
+enum DetailSurfacePolicy {
+	@MainActor
+	static var isAmbientEnabled: Bool {
+		ExperimentalSettingsStore.shared.ambientModeEnabled
+	}
+
+	@MainActor
+	static func resolve(
+		windowColorScheme: ColorScheme,
+		ambientEnabled: Bool = isAmbientEnabled
+	) -> (surface: AppSurface, colorScheme: ColorScheme) {
+		if windowColorScheme == .light && !ambientEnabled {
+			return (.standard, .light)
+		}
+		return (.cinematic, .dark)
+	}
+
+	@MainActor
+	static func resolvedInterfaceStyle(
+		windowStyle: UIUserInterfaceStyle,
+		ambientEnabled: Bool = isAmbientEnabled
+	) -> UIUserInterfaceStyle {
+		if windowStyle == .light && !ambientEnabled {
+			return .light
+		}
+		return .dark
+	}
+}
+
 private struct AppSurfaceKey: EnvironmentKey {
 	static let defaultValue: AppSurface = .standard
 }

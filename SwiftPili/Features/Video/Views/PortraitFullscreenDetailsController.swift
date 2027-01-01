@@ -20,7 +20,6 @@ final class PortraitFullscreenDetailsController: UINavigationController, UIKitCo
 	private let links = ContentLinkLifetime()
 	private let feedback = PortraitFullscreenDetailsLinkFeedback()
 	private var videoID: String?
-	private var chapterSource: PlayerViewModel.ChapterSource?
 	private var summaryKey: String?
 	private var summaryTask: Task<Void, Never>?
 	private var linkContext: ContentLinkContext?
@@ -53,13 +52,6 @@ final class PortraitFullscreenDetailsController: UINavigationController, UIKitCo
 	}
 
 	var summaryEnabled: Bool { inputs.summaryEnabled && isCurrent }
-
-	private var chapters: [VideoChapter] {
-		let player = PlayerViewModel.shared
-		guard let lease = request.model.playerLease, let info = request.model.videoInfo,
-			  player.currentAid == info.aid, player.currentCid == (request.model.currentCid ?? info.cid) else { return [] }
-		return State.ownedChapters(lease: lease, current: player.currentOwnerLease, chapters: player.videoChapters)
-	}
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
 		guard !closed, hostActive != environment.isActive else { return }
@@ -109,11 +101,9 @@ final class PortraitFullscreenDetailsController: UINavigationController, UIKitCo
 			let info = model.videoInfo
 			let cid = model.currentCid ?? info?.cid ?? 0
 			let enabled = inputs.summaryEnabled
-			let chapters = self.chapters
-			chapterSource = chapters.isEmpty ? nil : PlayerViewModel.shared.chapterSource
 			return info.map { info in
 				let summary = enabled ? summaries.summary(bvid: info.bvid, cid: cid) : nil
-				return State(info: info, model: model, chapters: chapters, summaryCount: summary?.outline.count,
+				return State(info: info, model: model, summaryCount: summary?.outline.count,
 							 followPending: inputs.followingMID == info.owner.mid, pickedCid: pickedCid)
 			}
 		} onChange: { [weak self] in
@@ -217,12 +207,6 @@ final class PortraitFullscreenDetailsController: UINavigationController, UIKitCo
 			close()
 			if PlayerViewModel.shared.isFullscreen { PlayerViewModel.shared.exitFullscreen() }
 			_ = request.coordinator.navigateToVideo(target)
-		case .chapter(let chapter):
-			let player = PlayerViewModel.shared
-			guard chapterSource == player.chapterSource, state?.chapters.contains(chapter) == true,
-				  chapters.contains(chapter), player.jumpToChapter(chapter) else { return }
-			UIImpactFeedbackGenerator(style: .light).impactOccurred()
-			close()
 		case .follow:
 			guard inputs.followingMID == nil, model.isFollowingUp != nil, let mid = model.videoInfo?.owner.mid else { return }
 			inputs.followingMID = mid

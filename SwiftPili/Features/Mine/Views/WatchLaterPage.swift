@@ -26,8 +26,7 @@ struct WatchLaterPage: LibraryPageSource {
 		}
 	}
 
-	private var sections: [MineLibraryRowSection] {
-		let visible = filteredItems
+	private func sections(for visible: [WatchLaterResult.WatchLaterItem]) -> [MineLibraryRowSection] {
 		guard !visible.isEmpty else { return [] }
 		let isMenuEnabled = !model.isBusy
 		let cardItems = visible.map { Self.card(for: $0, menuEnabled: isMenuEnabled) }
@@ -55,7 +54,8 @@ struct WatchLaterPage: LibraryPageSource {
 	}
 
 	var page: LibraryPage {
-		let visibleSections = sections
+		let visible = filteredItems
+		let visibleSections = sections(for: visible)
 		return LibraryPage(
 			sections: visibleSections,
 			state: model.needsLogin ? .loginRequired : .watchLater(
@@ -65,7 +65,7 @@ struct WatchLaterPage: LibraryPageSource {
 			loadingTitle: String(localized: "Watch Later"),
 			query: model.searchText, onSearch: { model.searchText = $0 },
 			toolbar: .watchLater(
-				canPlay: !model.isBusy && !playableEntries.isEmpty,
+				canPlay: !model.isBusy && visible.contains { !$0.isUnavailable && routeTarget($0) != nil },
 				canManage: !model.isBusy && !model.items.isEmpty,
 				hasWatched: model.items.contains(where: \.isWatched),
 				play: playAll, removeWatched: { model.startAction(.removeWatched) },

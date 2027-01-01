@@ -36,6 +36,8 @@ final class MiniPlayerCardView: UIView {
 
 	private let radius = InAppMiniPlayerLayoutPolicy.cornerRadius
 	private let nearShadow = CALayer()
+	private var cachedShadowBounds: CGRect = .null
+	private var cachedShadowPath: CGPath?
 	private let content = UIView()
 	private let border = CALayer()
 	private let landscapeCover = UIImageView()
@@ -270,7 +272,10 @@ final class MiniPlayerCardView: UIView {
 	}
 
 	override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-		UIBezierPath(roundedRect: bounds, cornerRadius: radius).contains(point)
+		if cachedShadowBounds == bounds, let cachedShadowPath {
+			return cachedShadowPath.contains(point)
+		}
+		return UIBezierPath(roundedRect: bounds, cornerRadius: radius).contains(point)
 	}
 
 	override func layoutSubviews() {
@@ -281,10 +286,14 @@ final class MiniPlayerCardView: UIView {
 		syncCover()
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		let path = UIBezierPath(roundedRect: box, cornerRadius: radius).cgPath
 		nearShadow.frame = bounds
-		nearShadow.shadowPath = path
-		layer.shadowPath = path
+		if cachedShadowBounds != box {
+			let path = UIBezierPath(roundedRect: box, cornerRadius: radius).cgPath
+			cachedShadowBounds = box
+			cachedShadowPath = path
+			nearShadow.shadowPath = path
+			layer.shadowPath = path
+		}
 		border.frame = bounds
 		top.frame = CGRect(x: 0, y: 0, width: box.width, height: 32)
 		bottom.frame = CGRect(x: 0, y: box.height - 36, width: box.width, height: 36)

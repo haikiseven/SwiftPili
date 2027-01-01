@@ -22,7 +22,6 @@ struct UIKitVideoDetailActions {
 	let onSelectTag: (VideoTag) -> Void
 	let onOpenPartsSheet: () -> Void
 	let onOpenSeasonSheet: () -> Void
-	var onSelectChapter: ((VideoChapter) -> Void)? = nil
 	let onOpenComments: () -> Void
 	let onRetry: () -> Void
 }
@@ -3243,6 +3242,18 @@ final class HotCommentsCardView: UIView {
 	private let chevronView = UIImageView()
 	private let bodyStack = UIStackView()
 
+	private struct ConfigSignature: Equatable {
+		let model: Model
+		let userInterfaceStyle: UIUserInterfaceStyle
+		let preferredContentSizeCategory: UIContentSizeCategory
+		let horizontalSizeClass: UIUserInterfaceSizeClass
+		let verticalSizeClass: UIUserInterfaceSizeClass
+		let displayScale: CGFloat
+		let accessibilityContrast: UIAccessibilityContrast
+		let legibilityWeight: UILegibilityWeight
+		let reduceTransparency: Bool
+	}
+
 	private struct BodySignature: Equatable {
 		let isLoading: Bool
 		let loadFailed: Bool
@@ -3250,12 +3261,14 @@ final class HotCommentsCardView: UIView {
 		let previews: [CommentPreview]
 		let fontSize: CGFloat
 		let scale: CGFloat
+		let legibilityWeight: UILegibilityWeight
 	}
 
 	private var leadingConstraint: NSLayoutConstraint!
 	private var trailingConstraint: NSLayoutConstraint!
 	private var onOpenComments: (() -> Void)?
 	private var emoteLoadTask: Task<Void, Never>?
+	private var lastConfigSignature: ConfigSignature?
 	private var lastBodySignature: BodySignature?
 	private var model: Model?
 	private var avatars: [UIImageView] = []
@@ -3363,6 +3376,7 @@ final class HotCommentsCardView: UIView {
 		cancelImages()
 		model = nil
 		onOpenComments = nil
+		lastConfigSignature = nil
 		lastBodySignature = nil
 		cardControl.layer.removeAllAnimations()
 		cardControl.transform = .identity
@@ -3382,10 +3396,31 @@ final class HotCommentsCardView: UIView {
 	func configure(model: Model, onOpenComments: @escaping () -> Void) {
 		self.model = model
 		self.onOpenComments = onOpenComments
-		leadingConstraint.constant = model.horizontalInset
-		trailingConstraint.constant = -model.horizontalInset
 
 		let traits = traitCollection
+		let configSignature = ConfigSignature(
+			model: model,
+			userInterfaceStyle: traits.userInterfaceStyle,
+			preferredContentSizeCategory: traits.preferredContentSizeCategory,
+			horizontalSizeClass: traits.horizontalSizeClass,
+			verticalSizeClass: traits.verticalSizeClass,
+			displayScale: traits.displayScale,
+			accessibilityContrast: traits.accessibilityContrast,
+			legibilityWeight: traits.legibilityWeight,
+			reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
+		)
+		if lastConfigSignature == configSignature, !bodyStack.arrangedSubviews.isEmpty {
+			return
+		}
+		lastConfigSignature = configSignature
+
+		if leadingConstraint.constant != model.horizontalInset {
+			leadingConstraint.constant = model.horizontalInset
+		}
+		if trailingConstraint.constant != -model.horizontalInset {
+			trailingConstraint.constant = -model.horizontalInset
+		}
+
 		applyBorderColor()
 
 		let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
@@ -3394,7 +3429,6 @@ final class HotCommentsCardView: UIView {
 		countLabel.font = metaFont
 		countLabel.text = formattedTotal
 		chevronView.tintColor = .biliAccent
-		cardControl.accessibilityLabel = String(localized: "Top Comments")
 		var descriptions = model.previews.map { "\($0.authorName): \($0.messageText)" }
 		if descriptions.isEmpty, model.loadFailed, !model.isLoading {
 			descriptions.append(String(localized: "Couldn't load comments."))
@@ -3405,7 +3439,8 @@ final class HotCommentsCardView: UIView {
 			isLoading: model.isLoading,
 			loadFailed: model.loadFailed,
 			skeletonCount: model.isLoading && model.previews.isEmpty ? min(2, max(0, model.total)) : 0,
-			previews: model.previews, fontSize: metaFont.pointSize, scale: traits.displayScale
+			previews: model.previews, fontSize: metaFont.pointSize, scale: traits.displayScale,
+			legibilityWeight: traits.legibilityWeight
 		)
 		if lastBodySignature == signature, !bodyStack.arrangedSubviews.isEmpty {
 			return
@@ -3452,10 +3487,7 @@ final class HotCommentsCardView: UIView {
 		let scale = traits.displayScale > 0 ? traits.displayScale : 2
 		let emoteHeight = metaFont.emoteBoxHeight
 		let emoteBaseline = metaFont.emoteBaselineOffset
-		let placeholderEmote = UIImage(
-			systemName: "face.smiling",
-			withConfiguration: UIImage.SymbolConfiguration(pointSize: emoteHeight * 0.78, weight: .regular)
-		)?.withTintColor(.tertiaryLabel, renderingMode: .alwaysOriginal)
+		var placeholderEmote: UIImage?
 		var pendingEmotes: [(label: UILabel, text: String, images: [String: UIImage], missing: [String: String])] = []
 
 		for (idx, preview) in model.previews.enumerated() {
@@ -3505,6 +3537,12 @@ final class HotCommentsCardView: UIView {
 					if let cached = EmoteImageLoader.shared.residentImage(for: url, height: emoteHeight, source: .original) {
 						images[token] = cached.fittedInCommentEmoteBox(side: emoteHeight)
 					} else {
+						if placeholderEmote == nil {
+							placeholderEmote = UIImage(
+								systemName: "face.smiling",
+								withConfiguration: UIImage.SymbolConfiguration(pointSize: emoteHeight * 0.78, weight: .regular)
+							)?.withTintColor(.tertiaryLabel, renderingMode: .alwaysOriginal)
+						}
 						if let placeholderEmote {
 							images[token] = placeholderEmote
 						}

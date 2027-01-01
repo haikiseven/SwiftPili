@@ -161,8 +161,8 @@ enum ShareCardRenderer {
 
 	@concurrent
 	static func prepare(_ request: Request) async throws -> UIImage {
-		async let fetchedCover = fetchImage(urlString: request.coverURL)
-		async let fetchedAvatar = fetchImage(urlString: request.avatarURL)
+		async let fetchedCover = fetchImage(urlString: request.coverURL, maxPixelBox: CGSize(width: 960, height: 960))
+		async let fetchedAvatar = fetchImage(urlString: request.avatarURL, maxPixelBox: CGSize(width: 128, height: 128))
 		let cover = await fetchedCover
 		let avatar = await fetchedAvatar
 		try Task.checkCancellation()
@@ -183,15 +183,26 @@ enum ShareCardRenderer {
 		}
 	}
 
-	private nonisolated static func fetchImage(urlString: String) async -> UIImage? {
+	private nonisolated static func fetchImage(urlString: String, maxPixelBox: CGSize) async -> UIImage? {
 		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty, let url = URL(string: trimmed.httpsURL) else { return nil }
-		if let cached = try? await KingfisherManager.shared.retrieveImage(with: url).image {
+		guard !trimmed.isEmpty else { return nil }
+		let resized = trimmed.httpsURL.biliResized(toPixel: maxPixelBox)
+		guard let url = URL(string: resized) else { return nil }
+		let options: KingfisherOptionsInfo = [
+			.processor(DownsamplingImageProcessor(size: maxPixelBox)),
+			.scaleFactor(1),
+			.backgroundDecode,
+			.memoryCacheExpiration(.expired),
+		]
+		if let cached = try? await KingfisherManager.shared.retrieveImage(with: url, options: options).image {
 			return cached
 		}
 		do {
 			let (data, _) = try await URLSession.shared.data(from: url)
-			return UIImage(data: data)
+			return DownsamplingImageProcessor(size: maxPixelBox).process(
+				item: .data(data),
+				options: KingfisherParsedOptionsInfo([.scaleFactor(1)])
+			) ?? UIImage(data: data)
 		} catch {
 			return nil
 		}

@@ -761,15 +761,23 @@ final class DownloadsActiveSection: UIView {
 	}
 	var collapsesMultipleTasks = false {
 		didSet {
-			if oldValue != collapsesMultipleTasks {
-				updateVisibility()
-				invalidateIntrinsicContentSize()
-				setNeedsLayout()
+			if oldValue != collapsesMultipleTasks, let presentation {
+				configure(tasks, presentation: presentation, accent: accent)
 			}
 		}
 	}
 	private(set) var isExpanded = false
-	let summaryCard = DownloadsActiveSummaryCard()
+	private var installedSummary: DownloadsActiveSummaryCard?
+	var summaryCard: DownloadsActiveSummaryCard {
+		if let installedSummary { return installedSummary }
+		let card = DownloadsActiveSummaryCard()
+		card.isHidden = true
+		card.onToggleExpanded = { [weak self] in self?.toggleExpanded() }
+		card.onBatchAction = { [weak self] action in self?.onBatchAction?(action) }
+		addSubview(card)
+		installedSummary = card
+		return card
+	}
 	private let heading = UILabel()
 	private let count = UILabel()
 	private var cards: [String: DownloadsTaskCard] = [:]
@@ -777,13 +785,12 @@ final class DownloadsActiveSection: UIView {
 	private var tasks: [DownloadManager.ActiveDownload] = []
 	private var presentation: CoverPresentation?
 	private var accent: UIColor = .biliAccent
-	private var hasStaleCards = false
 	var onAction: ((String, DownloadsTaskAction) -> Void)?
 	var onBatchAction: ((DownloadsActiveBatchAction) -> Void)?
 	var onToggleExpanded: (() -> Void)?
 
 	private var usesSummaryBar: Bool {
-		collapsesMultipleTasks && ordered.count >= 2
+		collapsesMultipleTasks && tasks.count >= 2
 	}
 
 	private var showsTaskCards: Bool {
@@ -796,10 +803,6 @@ final class DownloadsActiveSection: UIView {
 		heading.accessibilityTraits.insert(.header)
 		heading.textColor = .label
 		count.textColor = .secondaryLabel
-		summaryCard.isHidden = true
-		summaryCard.onToggleExpanded = { [weak self] in self?.toggleExpanded() }
-		summaryCard.onBatchAction = { [weak self] action in self?.onBatchAction?(action) }
-		addSubview(summaryCard)
 		addSubview(heading)
 		addSubview(count)
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) {
@@ -813,11 +816,8 @@ final class DownloadsActiveSection: UIView {
 	func setExpanded(_ expanded: Bool) {
 		guard isExpanded != expanded else { return }
 		isExpanded = expanded
-		summaryCard.setExpanded(expanded)
-		if expanded, hasStaleCards, let presentation {
-			hasStaleCards = false
-			for (task, card) in zip(tasks, ordered) { card.configure(task, presentation: presentation, accent: accent) }
-		}
+		installedSummary?.setExpanded(expanded)
+		if expanded { configureCards() }
 		updateVisibility()
 		invalidateIntrinsicContentSize()
 		setNeedsLayout()
@@ -839,9 +839,9 @@ final class DownloadsActiveSection: UIView {
 	private func updateVisibility() {
 		let usesSummary = usesSummaryBar
 		let showsCards = showsTaskCards
-		summaryCard.isHidden = !usesSummary
-		heading.isHidden = usesSummary || ordered.isEmpty
-		count.isHidden = usesSummary || ordered.isEmpty
+		installedSummary?.isHidden = !usesSummary
+		heading.isHidden = usesSummary || tasks.isEmpty
+		count.isHidden = usesSummary || tasks.isEmpty
 		for card in ordered {
 			card.isHidden = !showsCards
 		}
@@ -854,21 +854,15 @@ final class DownloadsActiveSection: UIView {
 			card.removeFromSuperview()
 			cards[id] = nil
 		}
-		ordered = tasks.map { task in
-			let card = cards[task.id] ?? DownloadsTaskCard()
-			if card.superview == nil {
-				cards[task.id] = card
-				addSubview(card)
-				card.onAction = { [weak self] id, action in self?.onAction?(id, action) }
-			}
-			card.configure(task, presentation: presentation, accent: accent)
-			return card
-		}
 		self.tasks = tasks
 		self.presentation = presentation
 		self.accent = accent
-		hasStaleCards = false
-		if ordered.count < 2 { isExpanded = false }
+		if tasks.count < 2 { isExpanded = false }
+		if showsTaskCards {
+			configureCards()
+		} else {
+			ordered = tasks.compactMap { cards[$0.id] }
+		}
 		count.text = String(tasks.count)
 		if usesSummaryBar {
 			summaryCard.configure(DownloadsActiveSummary(tasks), expanded: isExpanded, accent: accent)
@@ -879,10 +873,24 @@ final class DownloadsActiveSection: UIView {
 		setNeedsLayout()
 	}
 
+	private func configureCards() {
+		guard let presentation else { return }
+		ordered = tasks.map { task in
+			let card = cards[task.id] ?? DownloadsTaskCard()
+			if card.superview == nil {
+				cards[task.id] = card
+				addSubview(card)
+				card.onAction = { [weak self] id, action in self?.onAction?(id, action) }
+			}
+			card.configure(task, presentation: presentation, accent: accent)
+			return card
+		}
+	}
+
 	/// Applies a tick that kept the same tasks and phases. Returns whether the section needs a new layout.
 	func updateProgress(_ tasks: [DownloadManager.ActiveDownload]) -> Bool {
 		guard let presentation else { return false }
-		guard tasks.count == ordered.count, !zip(tasks, ordered).contains(where: { cards[$0.id] !== $1 }) else {
+		guard tasks.elementsEqual(self.tasks, by: { $0.id == $1.id }) else {
 			configure(tasks, presentation: presentation, accent: accent)
 			return true
 		}
@@ -892,11 +900,7 @@ final class DownloadsActiveSection: UIView {
 			summaryCard.configure(DownloadsActiveSummary(tasks), expanded: isExpanded, accent: accent)
 			resized = Self.heightChanged(summaryCard)
 		}
-		guard showsTaskCards else {
-			// Hidden cards catch up when the section expands.
-			hasStaleCards = true
-			return resized
-		}
+		guard showsTaskCards else { return resized }
 		for (task, card) in zip(tasks, ordered) {
 			card.configure(task, presentation: presentation, accent: accent)
 			if Self.heightChanged(card) { resized = true }
@@ -927,7 +931,7 @@ final class DownloadsActiveSection: UIView {
 	}
 
 	private func layout(width: CGFloat, apply: Bool) -> CGSize {
-		guard width > 0, !ordered.isEmpty else { return .zero }
+		guard width > 0, !tasks.isEmpty else { return .zero }
 		let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
 		var y: CGFloat = 0
 		if usesSummaryBar {

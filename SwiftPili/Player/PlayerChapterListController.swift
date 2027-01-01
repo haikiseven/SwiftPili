@@ -4,6 +4,7 @@ import UIKit
 final class PlayerChapterListController: UIViewController, UITableViewDataSource, UITableViewDelegate {
 	private struct ActiveState: Equatable {
 		let activeID: String?
+		let isPlaying: Bool
 		let canStepPrevious: Bool
 		let canStepNext: Bool
 	}
@@ -11,15 +12,17 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 	private let player: PlayerViewModel
 	private let source: PlayerViewModel.ChapterSource
 	private let overlay: Bool
-	private let stepBar = UIStackView()
-	private let previousButton = UIButton(type: .system)
-	private let nextButton = UIButton(type: .system)
-	private let divider = UIView()
 	private let tableView = UITableView(frame: .zero, style: .plain)
+	private var overlayHeader: UIStackView?
+	private var overlayTitleLabel: UILabel?
+	private var previousOverlayButton: UIButton?
+	private var nextOverlayButton: UIButton?
+	private var previousBarItem: UIBarButtonItem?
+	private var nextBarItem: UIBarButtonItem?
 	private let chaptersBinder = ObservationBinder<[VideoChapter]?>()
 	private let stateBinder = ObservationBinder<ActiveState>()
 	private var chapters: [VideoChapter] = []
-	private var activeState = ActiveState(activeID: nil, canStepPrevious: false, canStepNext: false)
+	private var activeState = ActiveState(activeID: nil, isPlaying: false, canStepPrevious: false, canStepNext: false)
 	private var needsInitialScroll = true
 	private var closed = false
 	private nonisolated(unsafe) var lifecycleTokens: [NSObjectProtocol] = []
@@ -45,12 +48,14 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 		super.viewDidLoad()
 		title = String(localized: "Chapters")
 		navigationItem.largeTitleDisplayMode = .never
-		navigationItem.rightBarButtonItem = UIBarButtonItem(
-			systemItem: .close,
-			primaryAction: UIAction { [weak self] _ in self?.close() }
-		)
-		view.backgroundColor = overlay ? .clear : .systemBackground
-		setupStepBar()
+		if overlay {
+			overrideUserInterfaceStyle = .dark
+			view.backgroundColor = .clear
+			setupOverlayHeader()
+		} else {
+			view.backgroundColor = UINavigationController.readingSheetBackgroundColor
+			setupNavigationItems()
+		}
 		setupTableView()
 		setupLayout()
 		registerLifecycleObservers()
@@ -95,75 +100,109 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 
 	// MARK: - Setup
 
-	private func setupStepBar() {
-		stepBar.axis = .horizontal
-		stepBar.distribution = .fillEqually
-		stepBar.spacing = AppSpacing.element
-		stepBar.translatesAutoresizingMaskIntoConstraints = false
-
-		configureStepButton(
-			previousButton,
-			title: String(localized: "Previous Chapter"),
-			symbol: "backward.end.fill",
-			imagePlacement: .leading,
+	private func setupNavigationItems() {
+		navigationItem.leftBarButtonItem = UIBarButtonItem(
+			systemItem: .close,
+			primaryAction: UIAction { [weak self] _ in self?.close() }
+		)
+		let previous = makeStepBarItem(
+			symbol: "chevron.up",
+			label: String(localized: "Previous Chapter"),
 			identifier: "player.chapters.previous"
 		) { [weak self] in
 			self?.step(.previous)
 		}
-		configureStepButton(
-			nextButton,
-			title: String(localized: "Next Chapter"),
-			symbol: "forward.end.fill",
-			imagePlacement: .trailing,
+		let next = makeStepBarItem(
+			symbol: "chevron.down",
+			label: String(localized: "Next Chapter"),
 			identifier: "player.chapters.next"
 		) { [weak self] in
 			self?.step(.next)
 		}
-
-		stepBar.addArrangedSubview(previousButton)
-		stepBar.addArrangedSubview(nextButton)
-		divider.backgroundColor = overlay ? UIColor.white.withAlphaComponent(0.12) : .separator
-		divider.translatesAutoresizingMaskIntoConstraints = false
+		previousBarItem = previous
+		nextBarItem = next
 	}
 
-	private func configureStepButton(
-		_ button: UIButton,
-		title: String,
+	private func makeStepBarItem(
 		symbol: String,
-		imagePlacement: NSDirectionalRectEdge,
+		label: String,
 		identifier: String,
 		action: @escaping () -> Void
-	) {
-		var config = UIButton.Configuration.filled()
-		config.cornerStyle = .medium
-		config.baseBackgroundColor = overlay ? UIColor.white.withAlphaComponent(0.12) : .tertiarySystemFill
-		config.baseForegroundColor = overlay ? .white : .label
-		config.title = title
-		config.titleLineBreakMode = .byTruncatingTail
+	) -> UIBarButtonItem {
+		let item = UIBarButtonItem(
+			image: UIImage(systemName: symbol),
+			primaryAction: UIAction { _ in action() }
+		)
+		item.accessibilityLabel = label
+		item.accessibilityIdentifier = identifier
+		item.isEnabled = false
+		return item
+	}
+
+	private func setupOverlayHeader() {
+		let previous = makeOverlayStepButton(
+			symbol: "chevron.up",
+			label: String(localized: "Previous Chapter"),
+			identifier: "player.chapters.previous"
+		) { [weak self] in
+			self?.step(.previous)
+		}
+		let next = makeOverlayStepButton(
+			symbol: "chevron.down",
+			label: String(localized: "Next Chapter"),
+			identifier: "player.chapters.next"
+		) { [weak self] in
+			self?.step(.next)
+		}
+		previousOverlayButton = previous
+		nextOverlayButton = next
+		let header = PlayerDrawerNavigation.makeOverlayHeader(
+			title: title,
+			trailing: [previous, next],
+			onClose: { [weak self] in self?.close() }
+		)
+		header.container.translatesAutoresizingMaskIntoConstraints = false
+		overlayHeader = header.container
+		overlayTitleLabel = header.titleLabel
+	}
+
+	private func makeOverlayStepButton(
+		symbol: String,
+		label: String,
+		identifier: String,
+		action: @escaping () -> Void
+	) -> UIButton {
+		let button = ContentActionButton(type: .custom)
+		var config = UIButton.Configuration.plain()
 		config.image = UIImage(
 			systemName: symbol,
-			withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+			withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
 		)
-		config.imagePlacement = imagePlacement
-		config.imagePadding = 6
-		config.contentInsets = NSDirectionalEdgeInsets(top: 9, leading: 10, bottom: 9, trailing: 10)
-		config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { [weak self] incoming in
-			guard let self else { return incoming }
-			var out = incoming
-			out.font = UIKitFeedFont.font(for: .controlLabel, weight: .medium, traitCollection: self.traitCollection)
-			return out
-		}
+		config.contentInsets = .zero
+		config.baseForegroundColor = .white
+		config.background.backgroundColor = .white.withAlphaComponent(0.12)
+		let inset = (NavigationButtonStyle.hitSize - NavigationButtonStyle.discSize) / 2
+		config.background.backgroundInsets = .init(top: inset, leading: inset, bottom: inset, trailing: inset)
+		config.cornerStyle = .capsule
 		button.configuration = config
+		button.accessibilityLabel = label
 		button.accessibilityIdentifier = identifier
+		button.isEnabled = false
+		button.translatesAutoresizingMaskIntoConstraints = false
+		NSLayoutConstraint.activate([
+			button.widthAnchor.constraint(equalToConstant: NavigationButtonStyle.hitSize),
+			button.heightAnchor.constraint(equalToConstant: NavigationButtonStyle.hitSize),
+		])
 		button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+		return button
 	}
 
 	private func setupTableView() {
 		tableView.backgroundColor = .clear
 		tableView.separatorStyle = .none
 		tableView.rowHeight = UITableView.automaticDimension
-		tableView.estimatedRowHeight = 72
-		tableView.contentInset = UIEdgeInsets(top: 6, left: 0, bottom: 16, right: 0)
+		tableView.estimatedRowHeight = 68
+		tableView.contentInset = UIEdgeInsets(top: 4, left: 0, bottom: 16, right: 0)
 		tableView.dataSource = self
 		tableView.delegate = self
 		tableView.register(PlayerChapterRowCell.self, forCellReuseIdentifier: PlayerChapterRowCell.reuseIdentifier)
@@ -172,23 +211,27 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 	}
 
 	private func setupLayout() {
-		view.addSubview(stepBar)
-		view.addSubview(divider)
 		view.addSubview(tableView)
-		let guide = view.safeAreaLayoutGuide
-		NSLayoutConstraint.activate([
-			stepBar.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
-			stepBar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 12),
-			stepBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
-			divider.topAnchor.constraint(equalTo: stepBar.bottomAnchor, constant: 10),
-			divider.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-			divider.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-			divider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
-			tableView.topAnchor.constraint(equalTo: divider.bottomAnchor),
-			tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-			tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-			tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-		])
+		if let overlayHeader {
+			view.addSubview(overlayHeader)
+			NSLayoutConstraint.activate([
+				overlayHeader.topAnchor.constraint(equalTo: view.topAnchor),
+				overlayHeader.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+				overlayHeader.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+				tableView.topAnchor.constraint(equalTo: overlayHeader.bottomAnchor),
+				tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+				tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+				tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+			])
+		} else {
+			NSLayoutConstraint.activate([
+				tableView.topAnchor.constraint(equalTo: view.topAnchor),
+				tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+				tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+				tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+			])
+			setContentScrollView(tableView, for: .top)
+		}
 	}
 
 	private func registerLifecycleObservers() {
@@ -224,6 +267,7 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 			let canSeek = player.canSeekChapters
 			return ActiveState(
 				activeID: VideoChapter.activeChapter(at: time, in: list)?.id,
+				isPlaying: player.isPlaying,
 				canStepPrevious: canSeek && VideoChapter.previousChapterTarget(at: time, in: list) != nil,
 				canStepNext: canSeek && VideoChapter.nextChapterTarget(at: time, in: list) != nil
 			)
@@ -237,8 +281,8 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 	private func applyChapters(_ next: [VideoChapter]) {
 		let changed = chapters != next
 		chapters = next
-		stepBar.isHidden = next.isEmpty
-		divider.isHidden = next.isEmpty
+		updateTitle()
+		updateStepControlsVisibility(isEmpty: next.isEmpty)
 		if next.isEmpty {
 			var empty = UIContentUnavailableConfiguration.empty()
 			empty.text = String(localized: "No Chapters")
@@ -253,26 +297,57 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 		}
 	}
 
+	private func updateTitle() {
+		let base = String(localized: "Chapters")
+		let resolved: String
+		if chapters.isEmpty {
+			resolved = base
+		} else if let activeID = activeState.activeID,
+				  let index = chapters.firstIndex(where: { $0.id == activeID }) {
+			resolved = "\(base) (\(index + 1)/\(chapters.count))"
+		} else {
+			resolved = "\(base) (\(chapters.count))"
+		}
+		title = resolved
+		overlayTitleLabel?.text = resolved
+	}
+
+	private func updateStepControlsVisibility(isEmpty: Bool) {
+		if overlay {
+			previousOverlayButton?.isHidden = isEmpty
+			nextOverlayButton?.isHidden = isEmpty
+		} else if let previousBarItem, let nextBarItem {
+			navigationItem.rightBarButtonItems = isEmpty ? nil : [nextBarItem, previousBarItem]
+		}
+	}
+
 	private func applyActiveState(_ next: ActiveState) {
 		let previousID = activeState.activeID
+		let playingChanged = activeState.isPlaying != next.isPlaying
 		activeState = next
-		previousButton.isEnabled = next.canStepPrevious
-		nextButton.isEnabled = next.canStepNext
-		previousButton.alpha = next.canStepPrevious ? 1 : 0.42
-		nextButton.alpha = next.canStepNext ? 1 : 0.42
-		if previousID != next.activeID {
+		previousBarItem?.isEnabled = next.canStepPrevious
+		nextBarItem?.isEnabled = next.canStepNext
+		previousOverlayButton?.isEnabled = next.canStepPrevious
+		nextOverlayButton?.isEnabled = next.canStepNext
+		if previousID != next.activeID || playingChanged {
+			if previousID != next.activeID { updateTitle() }
 			refreshVisibleActiveHighlight()
-			scrollToActiveChapterIfNeeded(animated: false)
+			if previousID != next.activeID {
+				scrollToActiveChapterIfNeeded(animated: false)
+			}
 		}
 	}
 
 	private func refreshVisibleActiveHighlight() {
-		let accent = UIColor.biliAccent
 		for indexPath in tableView.indexPathsForVisibleRows ?? [] {
 			guard chapters.indices.contains(indexPath.row),
 				  let cell = tableView.cellForRow(at: indexPath) as? PlayerChapterRowCell else { continue }
 			let chapter = chapters[indexPath.row]
-			cell.updateActive(chapter.id == activeState.activeID, accent: accent, overlay: overlay)
+			cell.updateActive(
+				chapter.id == activeState.activeID,
+				playing: activeState.isPlaying,
+				overlay: overlay
+			)
 		}
 	}
 
@@ -295,8 +370,10 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 	private func step(_ direction: VideoChapter.StepDirection) {
 		guard !closed, source == player.chapterSource, chapters == player.videoChapters else { return }
 		guard let target = player.jumpToAdjacentChapter(direction) else { return }
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
 		let nextState = ActiveState(
 			activeID: target.id,
+			isPlaying: player.isPlaying,
 			canStepPrevious: VideoChapter.previousChapterTarget(at: target.from, in: chapters) != nil,
 			canStepNext: VideoChapter.nextChapterTarget(at: target.from, in: chapters) != nil
 		)
@@ -326,10 +403,10 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 		let chapter = chapters[indexPath.row]
 		cell.configure(
 			chapter: chapter,
+			index: indexPath.row,
 			isActive: chapter.id == activeState.activeID,
-			accent: .biliAccent,
-			overlay: overlay,
-			scale: traitCollection.displayScale
+			playing: activeState.isPlaying,
+			overlay: overlay
 		)
 		return cell
 	}
@@ -338,6 +415,7 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 		tableView.deselectRow(at: indexPath, animated: true)
 		guard !closed, source == player.chapterSource, chapters.indices.contains(indexPath.row),
 			  chapters == player.videoChapters, player.jumpToChapter(chapters[indexPath.row]) else { return }
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
 		close()
 	}
 }
@@ -345,68 +423,79 @@ final class PlayerChapterListController: UIViewController, UITableViewDataSource
 @MainActor
 private final class PlayerChapterRowCell: UITableViewCell {
 	static let reuseIdentifier = "PlayerChapterRowCell"
-	private static let thumbSize = CGSize(width: 88, height: 50)
+	private static let thumbSize = CGSize(width: 96, height: 54)
 
-	private let card = UIView()
-	private let rowStack = UIStackView()
-	private let thumbnail = UIImageView()
-	private let textStack = UIStackView()
+	private let number = UILabel()
+	private let waveform = UIImageView(image: UIImage(systemName: "waveform"))
+	private let cover = UIKitCoverBoxView()
 	private let titleLabel = UILabel()
 	private let timeLabel = UILabel()
-	private var activeCoverRequest: UIKitCoverPipeline.CoverRequest?
+	private let row = UIStackView()
+	private var overlay = false
 
 	override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
 		super.init(style: style, reuseIdentifier: reuseIdentifier)
 		backgroundColor = .clear
 		contentView.backgroundColor = .clear
 		selectionStyle = .none
+		isAccessibilityElement = true
 
-		card.layer.cornerRadius = AppRadius.card
-		card.layer.cornerCurve = .continuous
-		card.translatesAutoresizingMaskIntoConstraints = false
-		contentView.addSubview(card)
+		number.textAlignment = .center
+		number.textColor = .secondaryLabel
+		number.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+			for: .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+		)
+		number.adjustsFontForContentSizeCategory = true
+		number.adjustsFontSizeToFitWidth = true
+		number.minimumScaleFactor = 0.6
 
-		rowStack.axis = .horizontal
-		rowStack.alignment = .center
-		rowStack.spacing = 10
-		rowStack.translatesAutoresizingMaskIntoConstraints = false
-		card.addSubview(rowStack)
+		waveform.contentMode = .center
+		waveform.tintColor = .biliAccent
+		waveform.translatesAutoresizingMaskIntoConstraints = false
+		number.addSubview(waveform)
 
-		thumbnail.layer.cornerRadius = AppRadius.control
-		thumbnail.layer.cornerCurve = .continuous
-		thumbnail.clipsToBounds = true
-		thumbnail.contentMode = .scaleAspectFill
-		thumbnail.translatesAutoresizingMaskIntoConstraints = false
-		NSLayoutConstraint.activate([
-			thumbnail.widthAnchor.constraint(equalToConstant: Self.thumbSize.width),
-			thumbnail.heightAnchor.constraint(equalToConstant: Self.thumbSize.height),
-		])
+		cover.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
+		cover.translatesAutoresizingMaskIntoConstraints = false
 
+		titleLabel.numberOfLines = 2
+		titleLabel.adjustsFontForContentSizeCategory = true
+		titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+		timeLabel.numberOfLines = 1
+		timeLabel.adjustsFontForContentSizeCategory = true
+		timeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+		let textStack = UIStackView(arrangedSubviews: [titleLabel, timeLabel])
 		textStack.axis = .vertical
 		textStack.spacing = 4
 		textStack.alignment = .leading
 
-		titleLabel.numberOfLines = 2
-		titleLabel.adjustsFontForContentSizeCategory = true
-		timeLabel.numberOfLines = 1
-		timeLabel.adjustsFontForContentSizeCategory = true
-
-		textStack.addArrangedSubview(titleLabel)
-		textStack.addArrangedSubview(timeLabel)
-
-		rowStack.addArrangedSubview(thumbnail)
-		rowStack.addArrangedSubview(textStack)
+		for view in [number, cover, textStack] as [UIView] {
+			row.addArrangedSubview(view)
+		}
+		row.axis = .horizontal
+		row.alignment = .center
+		row.spacing = 12
+		row.isLayoutMarginsRelativeArrangement = true
+		row.insetsLayoutMarginsFromSafeArea = false
+		row.translatesAutoresizingMaskIntoConstraints = false
+		contentView.addSubview(row)
 
 		NSLayoutConstraint.activate([
-			card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-			card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-			card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
-			card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
-			rowStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
-			rowStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
-			rowStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-			rowStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+			row.topAnchor.constraint(equalTo: contentView.topAnchor),
+			row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+			row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+			row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+			number.widthAnchor.constraint(equalToConstant: 24),
+			waveform.centerXAnchor.constraint(equalTo: number.centerXAnchor),
+			waveform.centerYAnchor.constraint(equalTo: number.centerYAnchor),
+			cover.widthAnchor.constraint(equalToConstant: Self.thumbSize.width),
+			cover.heightAnchor.constraint(equalToConstant: Self.thumbSize.height),
 		])
+
+		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: PlayerChapterRowCell, _) in
+			cell.updateWrapping()
+		}
 	}
 
 	@available(*, unavailable)
@@ -414,17 +503,34 @@ private final class PlayerChapterRowCell: UITableViewCell {
 
 	override func prepareForReuse() {
 		super.prepareForReuse()
-		UIKitCoverPipeline.cancel(on: thumbnail, activeRequest: &activeCoverRequest)
-		thumbnail.isHidden = true
+		cover.resetCover()
+		cover.isHidden = true
+		waveform.removeAllSymbolEffects()
+	}
+
+	private func updateWrapping() {
+		let largeText = overlay && traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+		titleLabel.numberOfLines = largeText ? 0 : 2
 	}
 
 	func configure(
 		chapter: VideoChapter,
+		index: Int,
 		isActive: Bool,
-		accent: UIColor,
-		overlay: Bool,
-		scale: CGFloat
+		playing: Bool,
+		overlay: Bool
 	) {
+		self.overlay = overlay
+		updateWrapping()
+		row.directionalLayoutMargins = .init(
+			top: overlay ? 10 : 8,
+			leading: 16,
+			bottom: overlay ? 10 : 8,
+			trailing: 16
+		)
+		row.setCustomSpacing(overlay ? 6 : 10, after: number)
+
+		number.text = "\(index + 1)"
 		titleLabel.text = chapter.title
 		let start = FormatUtils.duration(Int(chapter.from))
 		if chapter.to > chapter.from {
@@ -435,45 +541,56 @@ private final class PlayerChapterRowCell: UITableViewCell {
 		}
 
 		if let rawURL = chapter.imgURL, !rawURL.isEmpty {
-			thumbnail.isHidden = false
-			let request = UIKitCoverPipeline.request(
+			cover.isHidden = false
+			cover.setCover(request: UIKitCoverPipeline.request(
 				urlString: rawURL,
 				drawnBox: Self.thumbSize,
-				scale: scale
-			)
-			UIKitCoverPipeline.apply(
-				to: thumbnail,
-				request: request,
-				activeRequest: &activeCoverRequest
-			)
+				scale: UIKitCoverPipeline.resolvedDisplayScale(for: cover)
+			))
 		} else {
-			UIKitCoverPipeline.cancel(on: thumbnail, activeRequest: &activeCoverRequest)
-			thumbnail.isHidden = true
+			cover.resetCover()
+			cover.isHidden = true
 		}
 
-		updateActive(isActive, accent: accent, overlay: overlay)
+		updateActive(isActive, playing: playing, overlay: overlay)
 		accessibilityLabel = "\(start) \(chapter.title)"
 	}
 
-	func updateActive(_ isActive: Bool, accent: UIColor, overlay: Bool) {
-		titleLabel.font = UIKitFeedFont.systemFont(
-			textStyle: .subheadline,
-			weight: isActive ? .semibold : .medium,
-			traitCollection: traitCollection
-		)
-		let timePoint = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection).pointSize
-		timeLabel.font = .monospacedDigitSystemFont(ofSize: timePoint, weight: isActive ? .semibold : .regular)
-		titleLabel.textColor = isActive ? accent : (overlay ? .white : .label)
-		timeLabel.textColor = isActive ? accent : (overlay ? UIColor.white.withAlphaComponent(0.68) : .secondaryLabel)
-		if isActive {
-			card.backgroundColor = accent.withAlphaComponent(overlay ? 0.18 : 0.12)
-			card.layer.borderWidth = 1
-			card.layer.borderColor = accent.withAlphaComponent(0.45).cgColor
-		} else {
-			card.backgroundColor = overlay ? UIColor.white.withAlphaComponent(0.06) : .secondarySystemBackground
-			card.layer.borderWidth = 0
-			card.layer.borderColor = nil
+	func updateActive(_ isActive: Bool, playing: Bool, overlay: Bool) {
+		self.overlay = overlay
+		let accent = UIColor.biliAccent
+		number.textColor = isActive ? .clear : .secondaryLabel
+		waveform.isHidden = !isActive
+		waveform.tintColor = accent
+		waveform.removeAllSymbolEffects()
+		if isActive, playing, !UIAccessibility.isReduceMotionEnabled {
+			waveform.addSymbolEffect(.variableColor.iterative, options: .repeating)
 		}
+
+		titleLabel.font = UIKitFeedFont.font(for: .libraryRowTitle, weight: isActive ? .semibold : .medium, traitCollection: traitCollection)
+		let timePoint = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection).pointSize
+		timeLabel.font = .monospacedDigitSystemFont(ofSize: timePoint, weight: .regular)
+		titleLabel.textColor = isActive ? accent : .label
+		timeLabel.textColor = .secondaryLabel
+
+		var background = UIBackgroundConfiguration.clear()
+		background.backgroundInsets = .init(top: 2, leading: 8, bottom: 2, trailing: 8)
+		background.cornerRadius = 12
+		let activeFill: UIColor = overlay
+			? UIColor.white.withAlphaComponent(0.10)
+			: UIColor.label.withAlphaComponent(0.06)
+		background.backgroundColor = isActive ? activeFill : .clear
+		backgroundConfiguration = background
 		accessibilityTraits = isActive ? [.button, .selected] : .button
+	}
+
+	override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+		super.setHighlighted(highlighted, animated: animated)
+		let apply = { self.row.alpha = highlighted ? 0.65 : 1 }
+		if animated && !UIAccessibility.isReduceMotionEnabled {
+			UIView.animate(withDuration: 0.14, animations: apply)
+		} else {
+			apply()
+		}
 	}
 }

@@ -155,7 +155,9 @@ extension PlayerViewModel {
 			queue: .main
 		) { _ in
 			MainActor.assumeIsolated {
-				PlayerViewModel.shared.evictRetainedDanmaku(.memoryPressure)
+				let vm = PlayerViewModel.shared
+				vm.evictRetainedDanmaku(.memoryPressure)
+				vm.evictInactiveBackends()
 			}
 		}
 		danmakuMemoryWarningObserver = DanmakuGateObserverToken(token: token)

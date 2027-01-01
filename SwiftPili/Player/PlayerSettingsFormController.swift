@@ -3,6 +3,55 @@ import UIKit
 
 @MainActor
 enum PlayerDrawerNavigation {
+	struct OverlayHeader {
+		let container: UIStackView
+		let titleLabel: UILabel
+		let closeButton: ContentActionButton
+	}
+
+	static func makeOverlayHeader(
+		title: String?,
+		trailing: [UIView] = [],
+		showsDivider: Bool = true,
+		onClose: @escaping () -> Void
+	) -> OverlayHeader {
+		let label = UILabel()
+		label.text = title
+		label.textColor = .white
+		label.font = .preferredFont(forTextStyle: .headline)
+		label.adjustsFontForContentSizeCategory = true
+		label.accessibilityTraits.insert(.header)
+		label.lineBreakMode = .byTruncatingMiddle
+		label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+		label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+		let close = ContentActionButton(type: .custom)
+		NavigationButtonStyle.configureClose(close, overlay: true)
+		close.addAction(UIAction { _ in onClose() }, for: .touchUpInside)
+
+		let header = UIStackView(arrangedSubviews: [label] + trailing + [close])
+		header.alignment = .center
+		header.spacing = 0
+		header.setCustomSpacing(8, after: label)
+		header.isLayoutMarginsRelativeArrangement = true
+		header.insetsLayoutMarginsFromSafeArea = false
+		header.directionalLayoutMargins = .init(top: 12, leading: 16, bottom: 12, trailing: 16)
+
+		if showsDivider {
+			let divider = UIView()
+			divider.backgroundColor = .white.withAlphaComponent(0.12)
+			divider.translatesAutoresizingMaskIntoConstraints = false
+			header.addSubview(divider)
+			NSLayoutConstraint.activate([
+				divider.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+				divider.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+				divider.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+				AppDivider.constraint(for: divider)
+			])
+		}
+		return OverlayHeader(container: header, titleLabel: label, closeButton: close)
+	}
+
 	static func make(root: UIViewController, overlay: Bool) -> UINavigationController {
 		let navigation = UINavigationController(rootViewController: root)
 		guard overlay else { return navigation }
@@ -131,32 +180,9 @@ class PlayerSettingsFormController: UITableViewController {
 	@objc private func close() { onClose?() }
 
 	func makeLandscapeHeader(title: String) -> UIStackView {
-		let label = UILabel()
-		label.text = title
-		label.textColor = .white
-		label.font = .preferredFont(forTextStyle: .headline)
-		label.adjustsFontForContentSizeCategory = true
-		label.accessibilityTraits.insert(.header)
-		let done = ContentActionButton(type: .custom)
-		NavigationButtonStyle.configureClose(done, overlay: true)
-		done.addTarget(self, action: #selector(close), for: .touchUpInside)
-		let header = UIStackView(arrangedSubviews: [label, done])
-		header.alignment = .center
-		header.spacing = 8
-		header.isLayoutMarginsRelativeArrangement = true
-		header.insetsLayoutMarginsFromSafeArea = false
-		header.directionalLayoutMargins = .init(top: 12, leading: 16, bottom: 12, trailing: 16)
-		let divider = UIView()
-		divider.backgroundColor = .white.withAlphaComponent(0.12)
-		divider.translatesAutoresizingMaskIntoConstraints = false
-		header.addSubview(divider)
-		NSLayoutConstraint.activate([
-			divider.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-			divider.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-			divider.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-			AppDivider.constraint(for: divider)
-		])
-		return header
+		PlayerDrawerNavigation.makeOverlayHeader(title: title) { [weak self] in
+			self?.close()
+		}.container
 	}
 
 	init() { super.init(style: .insetGrouped) }
@@ -175,7 +201,14 @@ class PlayerSettingsFormController: UITableViewController {
 		if menuUpdates.deferIfPresented({ [weak self] in
 			self?.configure(next, overlay: overlay, canEdit: canEdit)
 		}) { return }
-		tableView.backgroundColor = overlay ? .clear : .systemGroupedBackground
+		tableView.backgroundColor = overlay ? .clear : UINavigationController.readingSheetGroupedBackgroundColor
+		if overlay {
+			if tableView.tableHeaderView == nil {
+				tableView.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 8))
+			}
+		} else if tableView.tableHeaderView != nil {
+			tableView.tableHeaderView = nil
+		}
 		let structureChanged = sections.map(\.title) != next.map(\.title)
 			|| sections.map(\.footer) != next.map(\.footer)
 			|| sections.map { $0.rows.map(\.title) } != next.map { $0.rows.map(\.title) }
@@ -313,8 +346,11 @@ final class PlayerMoreFormController: UINavigationController, UIAdaptivePresenta
 		self.finished = finished
 		guard admitted(), let window = host.view.window else { finish(); return }
 		let raw = UserDefaults.standard.string(forKey: AppearanceMode.storageKey)
-		overrideUserInterfaceStyle = Self.sheetStyle(raw.flatMap { AppearanceMode(rawValue: $0) } ?? .system,
-													windowStyle: window.traitCollection.userInterfaceStyle)
+		let baseStyle = Self.sheetStyle(raw.flatMap { AppearanceMode(rawValue: $0) } ?? .system,
+										windowStyle: window.traitCollection.userInterfaceStyle)
+		overrideUserInterfaceStyle = player.isFullscreen
+			? baseStyle
+			: DetailSurfacePolicy.resolvedInterfaceStyle(windowStyle: baseStyle)
 		let close: () -> Void = { [weak self] in self?.requestClose() }
 		let root: UIViewController
 		let studio: Bool
@@ -332,7 +368,7 @@ final class PlayerMoreFormController: UINavigationController, UIAdaptivePresenta
 			root = page
 			studio = true
 		case .equalizer(let request):
-			root = makeForm(title: String(localized: "Equalizer"), cancel: false, close: close, admitted: admitted) {
+			root = makeForm(title: String(localized: "Equalizer"), cancel: true, close: close, admitted: admitted) {
 				PlayerFormSection.equalizer(player: player, presentation: request.identity, access: request.access)
 			}
 			studio = false
@@ -375,7 +411,7 @@ final class PlayerMoreFormController: UINavigationController, UIAdaptivePresenta
 			sheet.detents = [.large()]
 		} else if !regular {
 			sheet.detents = [.medium(), .large()]
-			sheet.largestUndimmedDetentIdentifier = .medium
+			sheet.largestUndimmedDetentIdentifier = nil
 		}
 	}
 

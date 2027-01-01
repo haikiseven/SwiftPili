@@ -54,8 +54,6 @@ struct OfflineMetadata {
 	var onOpenQueue: (() -> Void)?
 	var onRedownload: (() -> Void)?
 	var onOpenEpisodes: (() -> Void)?
-	var chapters: [VideoChapter] = []
-	var onSelectChapter: ((VideoChapter) -> Void)?
 	var snapshot: OfflineDetailSnapshot?
 	var localAvatarURL: URL?
 	var currentCID = 0
@@ -98,7 +96,6 @@ struct OfflineDetailActions {
 	let configureCreator: (UIKitVideoCreatorActionsCell, OfflineCreatorRow) -> Void
 	let onToggleDescription: () -> Void
 	let onOpenEpisodes: (() -> Void)?
-	var onSelectChapter: ((VideoChapter) -> Void)? = nil
 	let onSelectDownload: ((String) -> Void)?
 }
 
@@ -117,7 +114,6 @@ final class OfflineMetadataController: UIViewController {
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
-		overrideUserInterfaceStyle = .dark
 		view.backgroundColor = .clear
 		addChild(column)
 		column.view.frame = view.bounds
@@ -182,7 +178,6 @@ final class OfflineMetadataController: UIViewController {
 			configureCreator: { [weak self] cell, row in self?.configureCreator(cell, row: row) },
 			onToggleDescription: { [weak self] in self?.toggleDetailsExpanded(animated: true) },
 			onOpenEpisodes: data.onOpenEpisodes,
-			onSelectChapter: data.onSelectChapter,
 			onSelectDownload: data.onSelectOtherDownload
 		)
 		let payload = UIKitVideoDetailHeaderPayload(
@@ -236,9 +231,6 @@ final class OfflineMetadataController: UIViewController {
 				descSignature: description, descLinks: [:], musicTags: [],
 				tags: tags.map(UIKitVideoDetailHeaderRow.TagSignature.init), horizontalInset: inset
 			))
-		}
-		if !data.chapters.isEmpty {
-			rows.append(.chapters(data.chapters, horizontalInset: inset))
 		}
 		if let episodes = snapshot?.episodes, episodes.count > 1, data.onOpenEpisodes != nil {
 			let current = episodes.firstIndex { $0.cid == data.currentCID || $0.downloadID == data.identityKey }

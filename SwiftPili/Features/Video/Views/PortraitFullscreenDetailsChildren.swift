@@ -40,18 +40,16 @@ extension PortraitFullscreenDetailsController {
 		cancelLinks()
 		let isSummary = root is VideoSummaryPageController
 		guard childSheet.present(root, from: self, form: !isSummary && DeviceCapability.supportsPadFormSheetPresentation,
-								 detents: [.medium(), .large()], cleanup: { [weak self] in
+								 detents: [.medium(), .large()], configure: { [style = overrideUserInterfaceStyle] nav, regular in
+			nav.overrideUserInterfaceStyle = style
+			nav.configureReadingSheetBehavior(regular: regular)
+		}, cleanup: { [weak self] in
 			self?.childDestination = nil
 			cleanup()
 		}) else { return }
 		childRevision &+= 1
 		childDestination = (info.aid, destination)
 		if isSummary { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-		if root is VideoDetailPartsPageController, let nav = root.navigationController,
-		   nav.modalPresentationStyle == .pageSheet, let sheet = nav.sheetPresentationController {
-			sheet.largestUndimmedDetentIdentifier = .medium
-			sheet.prefersScrollingExpandsWhenScrolledToEdge = false
-		}
 		updateChild()
 	}
 
