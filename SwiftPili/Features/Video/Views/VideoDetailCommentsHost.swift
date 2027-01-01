@@ -575,7 +575,6 @@ extension VideoDetailView {
 	}
 
 	private func commentRoot(model: VideoDetailViewModel, isWide: Bool, bottomInset: CGFloat) -> CommentReplyRoot {
-		let source = model.currentCommentSource
 		let requestedID = videoID
 		let eligible = !player.isFullscreen && AuthManager.shared.isLoggedIn && !model.commentsClosed
 		let panelClearance = VideoDetailLayoutMetrics.panelComposerClearance
@@ -1328,7 +1327,6 @@ fileprivate struct PortraitCommentPage {
 	}
 
 	func commentList(model: VideoDetailViewModel) -> CommentReplyRoot {
-		let source = model.currentCommentSource
 		let eligible = AuthManager.shared.isLoggedIn && !model.commentsClosed
 		let bottomClearance: CGFloat = usesRegularPadFormSheet
 			? (eligible ? 108 : 28)

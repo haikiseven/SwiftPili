@@ -39,6 +39,7 @@ final class DynamicsFollowGroupStore {
 	@ObservationIgnored private var loadedAccountIdentity: UInt64?
 	@ObservationIgnored private var selectionRevision: UInt64 = 0
 	@ObservationIgnored private var appliedTag: RelationTag?
+	var appliedGroupID: Int? { appliedTag?.tagid }
 
 	var activeMemberMIDs: Set<Int>? {
 		guard let selectedTag else { return nil }

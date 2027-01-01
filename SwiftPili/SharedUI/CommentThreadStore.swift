@@ -243,6 +243,10 @@ final class CommentThreadStore {
 	}
 
 	func prepareRetry(in context: Context) -> PreparedPage? {
+		// Retrying the same page must keep a pending reply locator in its generation.
+		if failedRequest?.token.kind == .initial {
+			return prepareMore(in: context, from: listReceipt)
+		}
 		if failedRequest?.token.kind == .refresh || (replies.isEmpty && !loadFeedback.hasLoaded) {
 			return prepareRefresh(in: context)
 		}

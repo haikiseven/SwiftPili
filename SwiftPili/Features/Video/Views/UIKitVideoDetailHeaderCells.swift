@@ -3068,8 +3068,7 @@ final class VideoEpisodeCardCell: UICollectionViewCell {
 }
 
 @MainActor
-final class UIKitVideoDockedEpisodeBarCell: UICollectionViewCell {
-	static let reuseIdentifier = "UIKitVideoDockedEpisodeBarCell"
+final class UIKitVideoDockedEpisodeBar: UIView {
 
 	struct Model: Equatable {
 		let actionTitle: String
@@ -3091,7 +3090,7 @@ final class UIKitVideoDockedEpisodeBarCell: UICollectionViewCell {
 		super.init(frame: frame)
 		button.translatesAutoresizingMaskIntoConstraints = false
 		button.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
-		contentView.addSubview(button)
+		addSubview(button)
 
 		progress.textColor = .biliAccent
 		progress.font = .preferredFont(forTextStyle: .subheadline)
@@ -3121,13 +3120,13 @@ final class UIKitVideoDockedEpisodeBarCell: UICollectionViewCell {
 		row.isUserInteractionEnabled = false
 		row.translatesAutoresizingMaskIntoConstraints = false
 		button.addSubview(row)
-		let margins = contentView.layoutMarginsGuide
-		contentView.insetsLayoutMarginsFromSafeArea = false
+		let margins = layoutMarginsGuide
+		insetsLayoutMarginsFromSafeArea = false
 		NSLayoutConstraint.activate([
 			button.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
 			button.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
-			button.topAnchor.constraint(equalTo: contentView.topAnchor),
-			button.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+			button.topAnchor.constraint(equalTo: topAnchor),
+			button.bottomAnchor.constraint(equalTo: bottomAnchor),
 			button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 			row.leadingAnchor.constraint(equalTo: button.leadingAnchor),
 			row.trailingAnchor.constraint(equalTo: button.trailingAnchor),
@@ -3136,7 +3135,7 @@ final class UIKitVideoDockedEpisodeBarCell: UICollectionViewCell {
 		])
 		updateTextLayout()
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
-			(cell: UIKitVideoDockedEpisodeBarCell, _) in cell.updateTextLayout()
+			(cell: UIKitVideoDockedEpisodeBar, _) in cell.updateTextLayout()
 		}
 	}
 
@@ -3152,14 +3151,13 @@ final class UIKitVideoDockedEpisodeBarCell: UICollectionViewCell {
 		action.isHidden = large
 	}
 
-	override func prepareForReuse() {
-		super.prepareForReuse()
+	func reset() {
 		onTap = nil
 	}
 
 	func configure(model: Model, onTap: @escaping () -> Void) {
 		self.onTap = onTap
-		contentView.directionalLayoutMargins = .init(top: 0, leading: model.horizontalInset,
+		directionalLayoutMargins = .init(top: 0, leading: model.horizontalInset,
 													 bottom: 0, trailing: model.horizontalInset)
 		progress.text = model.progressBadge
 		current.text = model.currentItemTitle

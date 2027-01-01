@@ -19,7 +19,7 @@ struct BangumiEpisodePageState {
 
 	let sections: [Section]
 	let selectedEpisodeId: Int?
-	let selector: UIKitVideoDockedEpisodeBarCell.Model
+	let selector: UIKitVideoDockedEpisodeBar.Model
 	private(set) var section: Section
 	private(set) var query = ""
 	var canSearch: Bool { section.episodes.count >= 8 }

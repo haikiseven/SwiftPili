@@ -133,7 +133,7 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		deferred = nil
 	}
 
-	/// Resolves the whole suffix before touching `entries`, then commits it with one `setViewControllers`.
+	/// Resolve the whole suffix before committing a single navigation change.
 	/// Returns nil, leaving the stack untouched, when any destination fails to resolve.
 	@discardableResult
 	func reconcile(
@@ -241,7 +241,14 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 	) {
 		isApplying = true
 		defer { isApplying = false }
-		navigation.setViewControllers(controllers, animated: animated)
+		let current = navigation.viewControllers
+		if animated, !current.isEmpty, controllers.count == current.count + 1,
+		   controllers.dropLast().elementsEqual(current, by: { $0 === $1 }),
+		   let next = controllers.last, next.parent == nil {
+			navigation.pushViewController(next, animated: true)
+		} else {
+			navigation.setViewControllers(controllers, animated: animated)
+		}
 	}
 
 	private func desiredBarState(

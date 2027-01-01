@@ -6,6 +6,25 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct DynamicsPageTests {
+	@Test func removingPostAboveViewportKeepsCurrentCardInPlace() throws {
+		let window = try waterfallWindow()
+		let feed = hostedFeed(in: window)
+		defer { feed.tearDown() }
+		let cv = feed.collectionView
+		let ids = Array(1...180)
+		try update(feed, ids: ids, revision: 1, header: peopleHeader(selectedMID: nil))
+		cv.contentOffset.y = feed.restingTopContentOffsetY + 900
+		cv.layoutIfNeeded()
+		let anchor = try readingAnchor(feed, section: 1)
+		try #require(anchor.item > 1)
+		try update(feed, ids: Array(ids.dropFirst()), revision: 2, header: peopleHeader(selectedMID: nil))
+		let frame = try #require(cv.layoutAttributesForItem(at: IndexPath(item: anchor.item - 1, section: 1)))
+		#expect(abs(frame.frame.minY - cv.contentOffset.y - anchor.distance) < 1)
+		try update(feed, ids: Array(ids.dropFirst(2)), revision: 3, header: peopleHeader(selectedMID: nil), groupID: 42)
+		#expect(abs(cv.contentOffset.y - feed.restingTopContentOffsetY) < 1)
+	}
+
+
 	@Test func authorPrecedesMediaAndText() throws {
 		let items = try feedItems([1, 2, 3, 4], publishedAt: 1_798_110_000)
 		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -457,11 +476,12 @@ struct DynamicsPageTests {
 		_ feed: DynamicsFeedCollectionViewController, ids: [Int], revision: UInt64,
 		header: DynamicsPeopleHeaderState? = nil, spinner: Bool = false,
 		payload: [DynamicFeedResult.DynamicItem]? = nil,
+		groupID: Int? = nil,
 		openVideo: @escaping (VideoRouteTarget) -> Void = { _ in }
 	) throws {
 		let items = try payload ?? feedItems(ids)
 		feed.update(
-			snapshot: .init(items: items, itemsRevision: revision,
+			snapshot: .init(groupID: groupID, items: items, itemsRevision: revision,
 							peopleHeader: header, feedback: .none, showsPaginationSpinner: spinner,
 							placeholderCount: 0),
 			interactionStore: MomentInteractionStore(logTag: "DynamicsPageTests"),

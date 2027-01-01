@@ -361,10 +361,10 @@ final class PlayerStageController: UIViewController {
 				stats = overlay
 				overlay.clipsToBounds = true
 				install(overlay)
+				view.insertSubview(overlay, aboveSubview: media)
 			}
 			overlay.bind(player: player, gestureDisplay: gestures, currentOwner: overlays.currentOwner,
 						 snapshot: nil, insets: overlays.insets, onPanelBounds: nil)
-			view.bringSubviewToFront(overlay)
 		} else {
 			removeStats()
 		}

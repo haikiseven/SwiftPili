@@ -155,9 +155,11 @@ final class VideoEpisodeCollectionViewController: UIViewController,
 		syncAdditionalSafeAreaInsets()
 
 		let modeChanged = self.displayMode != displayMode
-		let columnsChanged = self.gridColumnCount != gridColumnCount
+		let columnsChanged = displayMode == .grid && self.gridColumnCount != max(1, gridColumnCount)
 		let contextChanged = self.scrollContextKey != scrollContextKey
-		let itemsChanged = self.items != items
+		let previous = self.items
+		let itemsChanged = previous != items
+		let loadedCount = collectionView.numberOfItems(inSection: 0)
 
 		self.items = items
 		self.displayMode = displayMode
@@ -186,17 +188,21 @@ final class VideoEpisodeCollectionViewController: UIViewController,
 				if modeChanged || columnsChanged {
 					collectionView.setCollectionViewLayout(makeLayout(), animated: false)
 				}
-				collectionView.reloadData()
-				if collectionView.bounds.width > 1, collectionView.bounds.height > 1 {
-					collectionView.layoutIfNeeded()
-					performPendingScrollIfNeeded()
+				if !modeChanged, !columnsChanged, !contextChanged, previous.count == items.count,
+				   loadedCount == previous.count,
+				   zip(previous, items).allSatisfy({ $0.id == $1.id && $0.kind == $1.kind }) {
+					let changed = items.indices.compactMap { items[$0] == previous[$0] ? nil : IndexPath(item: $0, section: 0) }
+					collectionView.reconfigureItems(at: changed)
+				} else {
+					collectionView.reloadData()
 				}
+				performPendingScrollIfNeeded()
 			}
 		}
 	}
 
 	private func performPendingScrollIfNeeded() {
-		guard !hasPerformedInitialScroll,
+		guard !hasPerformedInitialScroll, !items.isEmpty,
 			  collectionView.bounds.width > 1,
 			  collectionView.bounds.height > 1 else { return }
 		hasPerformedInitialScroll = true

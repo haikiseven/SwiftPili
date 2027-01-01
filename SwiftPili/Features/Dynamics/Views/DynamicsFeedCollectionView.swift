@@ -111,6 +111,7 @@ struct DynamicsFeedCollectionActions {
 }
 
 struct DynamicsFeedSnapshot {
+	var groupID: Int? = nil
 	let items: [DynamicFeedResult.DynamicItem]
 	let itemsRevision: UInt64
 	let peopleHeader: DynamicsPeopleHeaderState?
@@ -194,6 +195,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 	private var dataSource: UICollectionViewDiffableDataSource<DynamicsSectionKey, DynamicsCellKey>?
 	private var currentSections: [DynamicsSectionKey] = []
 	private var items: [DynamicFeedResult.DynamicItem] = []
+	private var groupID: Int?
 	private var lastItemsRevision: UInt64?
 	private var fingerprintByID: [String: DynamicsItemFingerprint] = [:]
 	private var itemByID: [String: DynamicFeedResult.DynamicItem] = [:]
@@ -376,7 +378,9 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 			}
 		}
 
-		let revisionChanged = snapshot.itemsRevision != lastItemsRevision
+		let groupChanged = groupID != snapshot.groupID
+		groupID = snapshot.groupID
+		let revisionChanged = snapshot.itemsRevision != lastItemsRevision || groupChanged
 		// A decoded post is immutable. Reuse its summary, poll data and measured
 		// frames only while the entire previously displayed prefix is unchanged.
 		let retainsPrefix = revisionChanged && snapshot.items.count >= items.count
@@ -458,16 +462,20 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 		let switchedFeedDataset = itemsChanged && orderedItemIDs.first != previousFirstID && previousCount > 0
 		let selectionChanged = previousPeopleHeader?.selectedMID != peopleHeader?.selectedMID
 			|| (previousPeopleHeader == nil) != (peopleHeader == nil)
-		// New posts above an otherwise unchanged list keep the reader in place. Every other first-item change
-		// is a different dataset: the snapshot carries no group filter, so it can only be told apart by shape.
-		let anchor = switchedFeedDataset && !selectionChanged
-			? readingAnchor(afterPrependingTo: previousOrderedIDs) : nil
+		var anchor: ReadingAnchor?
+		if !selectionChanged, !groupChanged, collectionView.contentOffset.y > restingTopContentOffsetY + 40 {
+			let removedOnly = itemsChanged && !orderedItemIDs.isEmpty && orderedItemIDs.count < previousOrderedIDs.count
+				&& previousOrderedIDs.lazy.filter { self.itemIndexByID[$0] != nil }.elementsEqual(orderedItemIDs)
+			let prepended = switchedFeedDataset && !removedOnly
+				&& Self.prependedCount(from: previousOrderedIDs, to: orderedItemIDs) != nil
+			if removedOnly || prepended || (!itemsChanged && headerHeightChanged) { anchor = readingAnchor() }
+		}
 		applySnapshot(reconfigureKeys: reconfigure)
 		if headerHeightChanged {
 			waterfallLayout.invalidateLayout()
 		}
 		if let anchor, restoreReadingPosition(anchor) { return }
-		if switchedFeedDataset, collectionView.contentOffset.y > restingTopContentOffsetY + 40 {
+		if switchedFeedDataset || groupChanged || selectionChanged, collectionView.contentOffset.y > restingTopContentOffsetY + 40 {
 			scrollToTop(animated: false)
 		}
 	}
@@ -559,11 +567,9 @@ private extension DynamicsFeedCollectionViewController {
 	}
 
 	/// The earliest visible card that survives the update. Call before the new snapshot is applied.
-	func readingAnchor(afterPrependingTo previousIDs: [String]) -> ReadingAnchor? {
+	func readingAnchor() -> ReadingAnchor? {
 		let offsetY = collectionView.contentOffset.y
-		guard offsetY > restingTopContentOffsetY + 40,
-			  Self.prependedCount(from: previousIDs, to: orderedItemIDs) != nil,
-			  let visible = waterfallLayout.layoutAttributesForElements(in: collectionView.bounds) else { return nil }
+		guard let visible = waterfallLayout.layoutAttributesForElements(in: collectionView.bounds) else { return nil }
 		var anchor: (item: Int, id: String, minY: CGFloat)?
 		for attr in visible {
 			guard let cellKey = dataSource?.itemIdentifier(for: attr.indexPath),

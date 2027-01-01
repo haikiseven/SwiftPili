@@ -1651,8 +1651,8 @@ struct HistoryResult: Decodable, Sendable {
 	let list: [HistoryItem]?
 	let cursor: HistoryCursor?
 
-	struct HistoryItem: Decodable, Sendable, Identifiable {
-		struct HistoryEntry: Decodable, Sendable {
+	struct HistoryItem: Decodable, Sendable, Identifiable, Equatable {
+		struct HistoryEntry: Decodable, Sendable, Equatable {
 			let oid: Int?
 			let epid: Int?
 			let cid: Int?

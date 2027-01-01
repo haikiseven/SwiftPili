@@ -366,6 +366,8 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 	private weak var ancestorEscapeHost: UIViewController?
 	private var rightArrowStateMachine = PlayerRightArrowPressStateMachine()
 	private var rightArrowHoldTask: Task<Void, Never>?
+	private var appearingInline = false
+	private var focusRecoveryScheduled = false
 	private var focusRecoveryTask: Task<Void, Never>?
 	private nonisolated(unsafe) var focusObserverTokens: [NSObjectProtocol] = []
 
@@ -422,8 +424,14 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 		view.frame = .zero
 	}
 
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		appearingInline = scope == .inline && animated && transitionCoordinator != nil
+	}
+
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
+		appearingInline = false
 		PlayerKeyboardCommandsRegistry.register(self)
 		startObservingFocusRecovery()
 		syncAncestorEscapeAttachment()
@@ -472,7 +480,7 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 	override func resignFirstResponder() -> Bool {
 		cancelRightArrowHoldIfNeeded()
 		let resigned = super.resignFirstResponder()
-		if resigned, viewIfLoaded?.window != nil, isEligibleIgnoringModal {
+		if resigned, !focusObserverTokens.isEmpty, viewIfLoaded?.window != nil, isEligibleIgnoringModal {
 			startFocusRecoveryMonitorIfNeeded()
 		}
 		return resigned
@@ -881,25 +889,22 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 	}
 
 	func scheduleFocusRecovery() {
-		guard viewIfLoaded?.window != nil else { return }
+		guard !focusRecoveryScheduled, viewIfLoaded?.window != nil else { return }
+		focusRecoveryScheduled = true
 		DispatchQueue.main.async { [weak self] in
-			MainActor.assumeIsolated {
-				guard let self else { return }
-				self.syncAncestorEscapeAttachment()
-				if self.isHostActive {
-					self.syncFirstResponderIfEligible()
-				}
-				if !self.isFirstResponder, self.isEligibleIgnoringModal {
-					self.startFocusRecoveryMonitorIfNeeded()
-				}
-			}
+			guard let self else { return }
+			self.focusRecoveryScheduled = false
+			guard !self.focusObserverTokens.isEmpty, UIApplication.shared.applicationState == .active else { return }
+			self.syncAncestorEscapeAttachment()
+			self.syncFirstResponderIfEligible()
+			if !self.isFirstResponder { self.startFocusRecoveryMonitorIfNeeded() }
 		}
 	}
 
 	private func startFocusRecoveryMonitorIfNeeded() {
-		guard focusRecoveryTask == nil, isEligibleIgnoringModal else { return }
+		guard !appearingInline, focusRecoveryTask == nil, !focusObserverTokens.isEmpty, isEligibleIgnoringModal else { return }
 		focusRecoveryTask = Task { @MainActor [weak self] in
-			defer { self?.focusRecoveryTask = nil }
+			defer { if !Task.isCancelled { self?.focusRecoveryTask = nil } }
 			for _ in 0..<12 {
 				try? await Task.sleep(for: .milliseconds(160))
 				guard !Task.isCancelled, let self else { return }
@@ -911,16 +916,9 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 				if self.isFirstResponder {
 					return
 				}
-				if PlayerKeyboardShortcutPolicy.hasActiveTextInputResponder(in: window.windowScene) {
-					// Text editing notifications will trigger scheduleFocusRecovery when editing ends.
-					return
-				}
-				if self.isHostActive, window.isKeyWindow {
-					self.syncFirstResponderIfEligible()
-					if self.isFirstResponder {
-						return
-					}
-				}
+				guard window.isKeyWindow, self.isHostActive else { continue }
+				if PlayerKeyboardShortcutPolicy.hasActiveTextInputResponder(in: window.windowScene) { return }
+				if self.becomeFirstResponder() { return }
 			}
 		}
 	}
@@ -931,10 +929,8 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 	}
 
 	private func syncFirstResponderIfEligible() {
-		guard isHostActive,
-			  let window = viewIfLoaded?.window,
-			  window.isKeyWindow,
-			  !isFirstResponder else {
+		guard !appearingInline, !isFirstResponder, let window = viewIfLoaded?.window,
+			  window.isKeyWindow, isHostActive else {
 			return
 		}
 		guard !PlayerKeyboardShortcutPolicy.hasActiveTextInputResponder(in: window.windowScene) else {

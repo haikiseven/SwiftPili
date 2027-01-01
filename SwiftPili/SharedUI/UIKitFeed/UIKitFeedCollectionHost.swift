@@ -274,8 +274,9 @@ class UIKitBaseCollectionViewController: UIViewController,
 			CGRect(x: $0.minX - collectionView.bounds.minX - collectionView.safeAreaInsets.left,
 				   y: 0, width: $0.width, height: collectionView.bounds.height)
 		}
-		if span != divisionSpan {
-			divisionSpan = span
+		let columnsChanged = span?.minX != divisionSpan?.minX || span?.width != divisionSpan?.width
+		divisionSpan = span
+		if columnsChanged {
 			prefetchCoordinator.cancelAll()
 			collectionView.collectionViewLayout.invalidateLayout()
 			traitsDidChange()

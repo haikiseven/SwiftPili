@@ -22,7 +22,7 @@ final class ArticleReaderViewModel {
 
 	fileprivate struct CommentSortSnapshot: Sendable {
 		let sort: CommentSort
-		let comments: [CommentResult.CommentItem]
+		var comments: [CommentResult.CommentItem]
 		let feedback: CommentLoadFeedback
 		let receipt: CommentListReceipt?
 		let page: CommentListPage?
@@ -34,7 +34,6 @@ final class ArticleReaderViewModel {
 		fileprivate let page: CommentListPage
 		fileprivate let mode: CommentRequestMode
 		fileprivate let token: FeedLoadToken
-		fileprivate let rollback: CommentSortSnapshot?
 	}
 
 	nonisolated static let maxCoinsPerArticle = 2
@@ -93,6 +92,7 @@ final class ArticleReaderViewModel {
 
 	@ObservationIgnored private var page: CommentListPage? = .first
 	@ObservationIgnored private var commentAdmission = FeedLoadAdmission()
+	@ObservationIgnored private var pendingCommentSort: CommentSortSnapshot?
 	private var commentLoadingToken: FeedLoadToken?
 	private(set) var cvid = 0
 	private var sourceRevision: UInt64 = 0
@@ -121,8 +121,12 @@ final class ArticleReaderViewModel {
 		let before = comments.count
 		comments.removeAll { $0.rpid == rpid }
 		let removed = before - comments.count
-		guard removed > 0 else { return }
-		commentTotal = max(0, commentTotal - removed)
+		let rollbackBefore = pendingCommentSort?.comments.count ?? 0
+		pendingCommentSort?.comments.removeAll { $0.rpid == rpid }
+		let rollbackRemoved = rollbackBefore - (pendingCommentSort?.comments.count ?? 0)
+		let effectiveRemoved = max(removed, rollbackRemoved)
+		guard effectiveRemoved > 0 else { return }
+		commentTotal = max(0, commentTotal - effectiveRemoved)
 	}
 
 	func source(for requestedCvid: Int) -> SourceReceipt? {
@@ -151,6 +155,7 @@ final class ArticleReaderViewModel {
 			sourceRevision &+= 1
 			commentComposer.resetSource()
 			commentAdmission.supersede()
+			pendingCommentSort = nil
 			commentLoadingToken = nil
 			comments = []
 			commentTotal = 0
@@ -392,13 +397,13 @@ final class ArticleReaderViewModel {
 		commentLoadingToken = token
 		commentFeedback.started()
 		return PreparedCommentRequest(source: source, sortValue: commentSort.apiValue, page: requestedPage,
-									  mode: .append(commentListReceipt), token: token, rollback: nil)
+									  mode: .append(commentListReceipt), token: token)
 	}
 
 	func prepareCommentSort(_ sort: CommentSort, from source: SourceReceipt) -> PreparedCommentRequest? {
 		guard !Task.isCancelled, self.source(for: source.cvid) == source,
 			  !commentsClosed, sort != commentSort else { return nil }
-		let snapshot = CommentSortSnapshot(
+		let snapshot = pendingCommentSort ?? CommentSortSnapshot(
 			sort: commentSort,
 			comments: comments,
 			feedback: commentFeedback,
@@ -423,11 +428,12 @@ final class ArticleReaderViewModel {
 		rollback: CommentSortSnapshot?
 	) -> PreparedCommentRequest? {
 		guard !Task.isCancelled, self.source(for: source.cvid) == source else { return nil }
+		pendingCommentSort = rollback
 		let token = commentAdmission.supersedeAndAdmit(kind: .refresh, cursor: "page:1")
 		commentLoadingToken = token
 		commentFeedback.started()
 		return PreparedCommentRequest(source: source, sortValue: commentSort.apiValue, page: .first,
-									  mode: .replacement, token: token, rollback: rollback)
+									  mode: .replacement, token: token)
 	}
 
 	@discardableResult
@@ -438,9 +444,10 @@ final class ArticleReaderViewModel {
 			commentAdmission.finish(request.token, succeeded: succeeded)
 			if wasCurrent {
 				commentLoadingToken = nil
+				defer { pendingCommentSort = nil }
 				if !succeeded, !commentsClosed, comments.isEmpty,
 				   source(for: request.source.cvid) == request.source,
-				   let rollback = request.rollback {
+				   let rollback = pendingCommentSort {
 					commentSort = rollback.sort
 					comments = rollback.comments
 					commentFeedback = rollback.feedback

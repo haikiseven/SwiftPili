@@ -474,9 +474,23 @@ final class SearchSuggestionsTableViewController: UIViewController,
 		tableView.scrollsToTop = isVisible
 		// Never cross-fade two sets of text while the user is typing.
 		guard self.suggestions != suggestions else { return }
-		self.suggestions = suggestions
+		let old = self.suggestions
+		let sameResults = old.elementsEqual(suggestions, by: { $0.id == $1.id })
+		let loadedCount = tableView.numberOfRows(inSection: 0)
 		UIView.performWithoutAnimation {
-			tableView.reloadData()
+			if !sameResults {
+				let top = -tableView.adjustedContentInset.top
+				if abs(tableView.contentOffset.y - top) > 0.5 {
+					tableView.setContentOffset(CGPoint(x: tableView.contentOffset.x, y: top), animated: false)
+				}
+			}
+			self.suggestions = suggestions
+			if old.count == suggestions.count, loadedCount == old.count {
+				let paths = suggestions.indices.compactMap { old[$0] == suggestions[$0] ? nil : IndexPath(row: $0, section: 0) }
+				tableView.reconfigureRows(at: paths)
+			} else {
+				tableView.reloadData()
+			}
 		}
 	}
 

@@ -607,7 +607,7 @@ private final class VideoDetailLayoutController: UIViewController {
 	private var wideComments: VideoWideCommentsController?
 	private var wide = false
 	private var showsBlackTopSafeArea = false
-	private let playlist = VideoDetailPlaylistView(frame: .zero)
+	private var playlist: VideoDetailPlaylistView?
 	private let composerScrim = VideoDetailComposerDismissScrimView(frame: .zero)
 	private let drawerArea = Canvas()
 	private var drawer: CommentDrawerViewController?
@@ -657,7 +657,6 @@ private final class VideoDetailLayoutController: UIViewController {
 		overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 		view.addSubview(overlay)
 		pageController.didMove(toParent: self)
-		view.addSubview(playlist)
 		view.addSubview(composerScrim)
 	}
 
@@ -669,17 +668,21 @@ private final class VideoDetailLayoutController: UIViewController {
 	private func layoutStage() {
 		wideComments?.updatePanelPosition()
 		let top = wide ? view.safeAreaInsets.top : 0
-		column.view.frame = view.bounds.inset(by: UIEdgeInsets(top: top, left: 0, bottom: 0, right: 0))
-		topSafeAreaBar.isHidden = !showsBlackTopSafeArea
+		let columnFrame = view.bounds.inset(by: UIEdgeInsets(top: top, left: 0, bottom: 0, right: 0))
+		if column.view.frame != columnFrame { column.view.frame = columnFrame }
+		if topSafeAreaBar.isHidden == showsBlackTopSafeArea { topSafeAreaBar.isHidden = !showsBlackTopSafeArea }
 		if showsBlackTopSafeArea {
 			topSafeAreaBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: view.safeAreaInsets.top)
 		}
-		composerScrim.frame = view.bounds
-		let safe = view.safeAreaLayoutGuide.layoutFrame
-		let size = playlist.sizeThatFits(CGSize(width: safe.width, height: safe.height))
-		playlist.frame = CGRect(x: safe.minX, y: safe.maxY - size.height, width: safe.width, height: size.height)
-		drawerArea.frame = CGRect(x: 0, y: drawerTop, width: view.bounds.width,
-								  height: max(0, view.bounds.height - drawerTop))
+		if composerScrim.frame != view.bounds { composerScrim.frame = view.bounds }
+		if let playlist {
+			let safe = view.safeAreaLayoutGuide.layoutFrame
+			let size = playlist.sizeThatFits(safe.size)
+			let capsule = CGRect(x: safe.minX, y: safe.maxY - size.height, width: safe.width, height: size.height)
+			if playlist.frame != capsule { playlist.frame = capsule }
+		}
+		let drawer = CGRect(x: 0, y: drawerTop, width: view.bounds.width, height: max(0, view.bounds.height - drawerTop))
+		if drawerArea.frame != drawer { drawerArea.frame = drawer }
 		let w = width ?? view.bounds.width
 		let rtl = wide && view.effectiveUserInterfaceLayoutDirection == .rightToLeft
 		let x = rtl ? view.bounds.width - origin.x - w : origin.x
@@ -748,7 +751,12 @@ private final class VideoDetailLayoutController: UIViewController {
 		updateDrawer(page, environment: context.environment)
 		if wide { updateWideComments(detail, context: context) }
 		composerScrim.update(composer: page.comments.detail.lifecycle.composer, isActive: page.dismissComposer)
-		page.playlist.apply(to: playlist, context: context)
+		if page.playlist.queue != nil, playlist == nil {
+			let overlay = VideoDetailPlaylistView(frame: .zero)
+			view.insertSubview(overlay, belowSubview: composerScrim)
+			playlist = overlay
+		}
+		if let playlist { page.playlist.apply(to: playlist, context: context) }
 		viewport.report = page.report
 		if page.report == nil { viewport.invalidate() }
 		else { viewport.setNeedsLayout() }
@@ -918,7 +926,7 @@ private final class VideoDetailLayoutController: UIViewController {
 		removeWideComments()
 		backdrop.detach()
 		composerScrim.update(composer: nil, isActive: false)
-		playlist.reset()
+		playlist?.reset()
 		removeDrawer()
 		column.detach()
 		viewport.report = nil
@@ -3234,7 +3242,13 @@ private struct VideoPlaylistConfiguration {
 
 final class VideoDetailPlaylistView: UIView {
 	let button = FloatingPlaylistButton(frame: .zero)
-	var column: DetailStageLayout.Geometry? { didSet { setNeedsLayout() } }
+	var column: DetailStageLayout.Geometry? {
+		didSet {
+			if column?.columnOriginX != oldValue?.columnOriginX || column?.columnWidth != oldValue?.columnWidth {
+				setNeedsLayout()
+			}
+		}
+	}
 
 	private func capsuleFrame(width: CGFloat) -> CGRect {
 		let leading = column?.columnOriginX ?? 16
@@ -3290,8 +3304,9 @@ final class VideoDetailPlaylistView: UIView {
 	override func layoutSubviews() {
 		super.layoutSubviews()
 		let frame = capsuleFrame(width: bounds.width)
-		button.bounds.size = frame.size
-		button.center = CGPoint(x: frame.midX, y: frame.midY)
+		if button.bounds.size != frame.size { button.bounds.size = frame.size }
+		let center = CGPoint(x: frame.midX, y: frame.midY)
+		if button.center != center { button.center = center }
 	}
 
 	override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

@@ -388,6 +388,7 @@ final class PillBarView<Item: Hashable>: UIView {
 	private var suppressesLayoutIndicatorSync = false
 	private var indicatorAnimationToken: UInt64 = 0
 	private var hasCenteredInitialSelection = false
+	private var centerRevision: UInt64 = 0
 	private var pendingCenterIndex: Int?
 	private var pendingCenterAnimated = false
 
@@ -598,13 +599,6 @@ final class PillBarView<Item: Hashable>: UIView {
 		onSelect: @escaping (Item) -> Void
 	) {
 		self.onSelect = onSelect
-		let effectiveHInset = horizontalInset
-		stackLeading.constant = effectiveHInset
-		stackTrailing.constant = -effectiveHInset
-		stackTop.constant = verticalInset
-		stackBottom.constant = -verticalInset
-		stackView.spacing = style == .sectionTabs ? 22 : (style == .compact ? 20 : UnifiedFilterBarMetrics.itemSpacing)
-
 		let entriesChanged = entries != renderedEntries
 		let selectionChanged = selection != currentSelection
 		let styleChanged = style != currentStyle
@@ -612,8 +606,27 @@ final class PillBarView<Item: Hashable>: UIView {
 			lastColorScheme != colorScheme
 			|| lastDynamicTypeSize != dynamicTypeSize
 			|| lastAccentToken != accentToken
-			|| abs(currentVerticalInset - verticalInset) > 0.5
-			|| abs(currentHorizontalInset - horizontalInset) > 0.5
+			|| currentVerticalInset != verticalInset
+			|| currentHorizontalInset != horizontalInset
+
+		guard entriesChanged || selectionChanged || styleChanged || visualEnvironmentChanged else { return }
+		let selectionMoved = entriesChanged && renderedEntries.firstIndex(where: { $0.id == selection })
+			!= entries.firstIndex(where: { $0.id == selection })
+		if selectionChanged || selectionMoved || entries.isEmpty {
+			centerRevision &+= 1
+			pendingCenterIndex = nil
+		}
+		if stackLeading.constant != horizontalInset {
+			stackLeading.constant = horizontalInset
+			stackTrailing.constant = -horizontalInset
+		}
+		if stackTop.constant != verticalInset {
+			stackTop.constant = verticalInset
+			stackBottom.constant = -verticalInset
+		}
+		if styleChanged || lastColorScheme == nil {
+			stackView.spacing = style == .sectionTabs ? 22 : (style == .compact ? 20 : UnifiedFilterBarMetrics.itemSpacing)
+		}
 
 		currentStyle = style
 		currentSelection = selection
@@ -661,9 +674,11 @@ final class PillBarView<Item: Hashable>: UIView {
 			if !hasCenteredInitialSelection {
 				hasCenteredInitialSelection = true
 				scheduleCentering(at: index, animated: false)
-			} else if selectionChanged {
-				scheduleCentering(at: index, animated: !UIAccessibility.isReduceMotionEnabled)
+			} else if selectionChanged || selectionMoved {
+				scheduleCentering(at: index, animated: selectionChanged && !UIAccessibility.isReduceMotionEnabled)
 			}
+		} else {
+			hasCenteredInitialSelection = false
 		}
 	}
 
@@ -674,10 +689,10 @@ final class PillBarView<Item: Hashable>: UIView {
 			setNeedsLayout()
 			return
 		}
+		let revision = centerRevision
 		DispatchQueue.main.async { [weak self] in
-			MainActor.assumeIsolated {
-				self?.centerButtonIfNeeded(at: index, animated: animated)
-			}
+			guard let self, centerRevision == revision else { return }
+			centerButtonIfNeeded(at: index, animated: animated)
 		}
 	}
 

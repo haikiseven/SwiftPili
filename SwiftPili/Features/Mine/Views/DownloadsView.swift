@@ -878,7 +878,7 @@ final class DownloadsRouteState {
 @MainActor
 enum DownloadsRoutePage {
 	static func make(_ input: NativeRouteInput, state: DownloadsRouteState) -> NativeRoutePage {
-		NativeRoutePage(DownloadsPageController()) { controller, input in
+		NativeRoutePage(DownloadsPageController(search: input.coordinator.takeLibrarySearch())) { controller, input in
 			guard case .downloads = input.destination else { return }
 			controller.observeRoute(input)
 		}

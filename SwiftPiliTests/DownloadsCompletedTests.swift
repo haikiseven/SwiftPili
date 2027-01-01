@@ -273,6 +273,22 @@ struct DownloadsCompletedTests {
 		toolbar.remove()
 	}
 
+	@Test func storageChangeUpdatesMenuWithoutReplacingSearchOrActions() throws {
+		let search = LibraryNavigationSearch()
+		let toolbar = DownloadsToolbar(navigationSearch: search)
+		let owner = UIViewController()
+		toolbar.configure(.init(selecting: false, canSelect: true, allSelected: false, canPlay: true,
+								sort: .title, hasMissing: false, canPause: false, canResume: false, canManageStorage: true), query: "video")
+		toolbar.install(on: owner)
+		defer { toolbar.remove() }
+		let more = try #require(owner.navigationItem.rightBarButtonItems?.first)
+		toolbar.updateStorageSubtitle("2 GB", query: "video")
+		#expect(owner.navigationItem.searchController === search.controller)
+		#expect(search.controller.searchBar.text == "video")
+		#expect(more === owner.navigationItem.rightBarButtonItems?.first)
+		#expect((more.menu?.children.last as? UIAction)?.subtitle == "2 GB")
+	}
+
 	@Test func toolbarSwitchesModesAndDetachesOnlyOwnedItems() throws {
 		let toolbar = DownloadsToolbar()
 		let owner = UIViewController()
@@ -327,6 +343,9 @@ struct DownloadsCompletedTests {
 			page.view.layoutIfNeeded()
 		}
 		render((1...20).map { video($0) })
+		#expect(!page.exportProgress.isViewLoaded && page.exportProgress.parent == nil)
+		#expect(!page.view.subviews.contains { $0 is NativeToastView })
+		#expect(table.tableHeaderView?.subviews.contains { $0 is UIContentUnavailableView } == false)
 		let safe = page.view.safeAreaLayoutGuide.layoutFrame
 		let bar = page.mode.convert(page.mode.bounds, to: page.view)
 		#expect(!page.mode.isHidden && bar.minY == safe.minY && bar.height >= 44)
@@ -335,6 +354,9 @@ struct DownloadsCompletedTests {
 		#expect(page.mode.convert(page.mode.bounds, to: page.view) == bar)
 		render([])
 		#expect(page.mode.isHidden && table.frame.minY == safe.minY)
+		#expect(table.tableHeaderView?.subviews.contains { $0 is UIContentUnavailableView } == true)
+		render([video(1)])
+		#expect(table.tableHeaderView?.subviews.contains { $0 is UIContentUnavailableView } == false)
 	}
 
 	@Test func pageRoutesCurrentRowAndDisconnectsOnTeardown() async throws {

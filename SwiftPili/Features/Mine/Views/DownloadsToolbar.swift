@@ -20,7 +20,7 @@ final class DownloadsToolbar: NSObject, UISearchBarDelegate {
 	}
 
 	private weak var owner: UIViewController?
-	private let navigationSearch = LibraryNavigationSearch()
+	private let navigationSearch: LibraryNavigationSearch
 	private var search: UISearchController { navigationSearch.controller }
 	private let play = UIBarButtonItem()
 	private let select = UIBarButtonItem()
@@ -31,7 +31,8 @@ final class DownloadsToolbar: NSObject, UISearchBarDelegate {
 	var onAction: ((DownloadsToolbarAction) -> Void)?
 	var onSearch: ((String) -> Void)?
 
-	override init() {
+	init(navigationSearch: LibraryNavigationSearch = LibraryNavigationSearch()) {
+		self.navigationSearch = navigationSearch
 		super.init()
 		search.obscuresBackgroundDuringPresentation = false
 		search.hidesNavigationBarDuringPresentation = false
@@ -92,6 +93,12 @@ final class DownloadsToolbar: NSObject, UISearchBarDelegate {
 		}
 		more.menu = UIMenu(children: items)
 		more.isEnabled = !items.isEmpty
+	}
+
+	func updateStorageSubtitle(_ subtitle: String, query: String) {
+		guard var next = state, next.canManageStorage, next.storageSubtitle != subtitle else { return }
+		next.storageSubtitle = subtitle
+		configure(next, query: query)
 	}
 
 	func install(on candidate: UIViewController?) {

@@ -482,6 +482,7 @@ struct FavoriteBatchOrganizerTests {
 			#expect(outcome.totalCount == 6)
 			#expect(outcome.stoppedEarly == false)
 			#expect(outcome.createdFolderTitles == ["Overflow Target 2"])
+			#expect(outcome.targetFolderIDs == Set(transfers.map(\.targetID)))
 		} else {
 			Issue.record("Expected finished execution phase")
 		}

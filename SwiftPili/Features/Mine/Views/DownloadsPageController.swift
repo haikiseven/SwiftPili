@@ -479,7 +479,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 			return
 		}
 		latestExport = progress
-		exportProgress.render(progress)
+		if exportProgress.isViewLoaded { exportProgress.render(progress) }
 	}
 
 	private func handleActiveTasksUpdate(_ tasks: [DownloadManager.ActiveDownload]) {
@@ -500,7 +500,15 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		tasks.count == rendered.count && !zip(tasks, rendered).contains { $0.downloadsStructure != $1 }
 	}
 
-	let toolbar = DownloadsToolbar()
+	let toolbar: DownloadsToolbar
+
+	init(search: LibraryNavigationSearch = LibraryNavigationSearch()) {
+		toolbar = DownloadsToolbar(navigationSearch: search)
+		super.init(nibName: nil, bundle: nil)
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
 	let batch = DownloadsBatchView()
 	let mode = DownloadsModeControl()
 	let libraryBar = DownloadsLibraryHeaderBar()
@@ -573,6 +581,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 	private(set) var availableCapacityBytes: Int64?
 	private var fileRevision = 0
 	private var capacityRevision = 0
+	private var storageSummary: OfflineStorageOverviewMetrics?
 	var onMissing: ((String) -> Void)? {
 		{ [weak self] id in self?.setMissing(true, id: id) }
 	}
@@ -592,11 +601,11 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 	}
 	private let header = UIView()
 	private let exporting = UILabel()
-	private let empty = UIContentUnavailableView(configuration: UIContentUnavailableConfiguration.empty())
+	private var empty: UIContentUnavailableView?
 	private var headerSections: [UIView] {
-		[active, exporting, exportProgress.view, libraryBar, empty]
+		[active, exporting, exportProgress.viewIfLoaded, libraryBar, empty].compactMap { $0 }
 	}
-	private let toast = NativeToastView()
+	private var toast: NativeToastView?
 	private let refresh = UIRefreshControl()
 	private let table = UITableView(frame: .zero, style: .plain)
 	private var environment = UIKitHostEnvironment()
@@ -652,7 +661,12 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		guard !Task.isCancelled, acceptsActions, revision == capacityRevision,
 			  self.maintenance?.storageKey == maintenance.storageKey, bytes != availableCapacityBytes else { return }
 		availableCapacityBytes = bytes
-		renderPage?(self)
+		if let storageSummary {
+			let metrics = OfflineStorageOverviewMetrics(offlineBytes: storageSummary.offlineBytes,
+														completedCount: storageSummary.completedCount, availableBytes: bytes)
+			self.storageSummary = metrics
+			toolbar.updateStorageSubtitle(metrics.storageSubtitle, query: search)
+		}
 	}
 
 	static func maintenance(for library: [DownloadedVideo], files: [DownloadFileSnapshot],
@@ -710,23 +724,28 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		refresh.endRefreshing()
 		noticeTask?.cancel()
 		displayedNotice = nil
-		toast.configure(nil)
-		toast.isHidden = true
+		toast?.configure(nil)
+		toast?.isHidden = true
 	}
 
 	func showNotice(_ message: ToastMessage) {
 		guard acceptsActions, displayedNotice?.id != message.id else { return }
 		noticeTask?.cancel()
 		displayedNotice = message
-		toast.configure(message)
-		toast.isHidden = false
+		if toast == nil {
+			let banner = NativeToastView()
+			view.addSubview(banner)
+			toast = banner
+		}
+		toast?.configure(message)
+		toast?.isHidden = false
 		viewIfLoaded?.setNeedsLayout()
 		noticeTask = Task { [weak self] in
 			try? await Task.sleep(for: .seconds(2))
 			guard !Task.isCancelled, let self, displayedNotice?.id == message.id else { return }
 			displayedNotice = nil
-			toast.configure(nil)
-			toast.isHidden = true
+			toast?.configure(nil)
+			toast?.isHidden = true
 		}
 	}
 	private var rows: [DownloadsCompletedRow] = []
@@ -757,23 +776,19 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		table.dataSource = self
 		table.refreshControl = refresh
 		refresh.addAction(UIAction { [weak self] _ in self?.refreshPage() }, for: .valueChanged)
-		for child in [table, mode, batch, toast] { view.addSubview(child) }
-		addChild(exportProgress)
+		for child in [table, mode, batch] { view.addSubview(child) }
 		active.collapsesMultipleTasks = true
 		active.onToggleExpanded = { [weak self] in
 			self?.markHeaderDirty()
 		}
 		for child in headerSections { header.addSubview(child) }
-		exportProgress.didMove(toParent: self)
 		exporting.text = String(localized: "Export")
 		exporting.accessibilityTraits.insert(.header)
 		exporting.textColor = .label
 		exporting.numberOfLines = 0
 		mode.isHidden = true
 		libraryBar.isHidden = true
-		empty.isHidden = true
 		batch.isHidden = true
-		toast.isHidden = true
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) {
 			(page: DownloadsPageController, _) in
 			page.needsReload = true
@@ -915,13 +930,21 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		self.bottomClearance = bottomClearance
 		view.tintColor = accent
 		active.configure(tasks, presentation: presentation, accent: accent)
+		storageSummary = metrics
 		let hasCompletedLibrary = (metrics?.completedCount ?? 0) > 0
 		mode.isHidden = !hasCompletedLibrary
 		if hasCompletedLibrary { mode.select(browseMode) }
 		let hasExports = exports.status != nil || !exports.artifacts.isEmpty
 		exporting.isHidden = !hasExports
-		exportProgress.view.isHidden = !hasExports
-		exportProgress.render(exports)
+		if hasExports, exportProgress.parent == nil {
+			addChild(exportProgress)
+			header.insertSubview(exportProgress.view, belowSubview: libraryBar)
+			exportProgress.didMove(toParent: self)
+		}
+		if exportProgress.parent != nil {
+			exportProgress.view.isHidden = !hasExports
+			exportProgress.render(exports)
+		}
 		libraryBar.isHidden = list.completed.isEmpty
 		if !list.completed.isEmpty {
 			libraryBar.configure(count: list.completed.count, canPlayAll: !list.playable.isEmpty && summary == nil,
@@ -937,8 +960,11 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 
 	private func configureEmpty(_ state: DownloadsCompletedList.Empty?) {
 		emptyState = state
-		empty.isHidden = state == nil
-		guard let state else { return }
+		guard let state else {
+			empty?.removeFromSuperview()
+			empty = nil
+			return
+		}
 		var config = UIContentUnavailableConfiguration.empty()
 		config.background = .clear()
 		switch state {
@@ -962,7 +988,13 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 			config.button.title = String(localized: "View All Videos")
 			config.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.mode.onChange?(.all) }
 		}
-		empty.configuration = config
+		if let empty {
+			empty.configuration = config
+		} else {
+			let message = UIContentUnavailableView(configuration: config)
+			header.addSubview(message)
+			empty = message
+		}
 	}
 
 	override func viewDidLayoutSubviews() {
@@ -1019,7 +1051,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 								 width: batchWidth, height: size.height)
 			bottom += size.height + AppSpacing.l
 		}
-		if !toast.isHidden {
+		if let toast, !toast.isHidden {
 			let size = toast.systemLayoutSizeFitting(CGSize(width: controls.width, height: 0),
 				withHorizontalFittingPriority: .defaultHigh, verticalFittingPriority: .fittingSizeLevel)
 			let gap = batch.isHidden ? 0 : AppSpacing.s
@@ -1072,7 +1104,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 			let childWidth = fullWidth ? width : controls.width
 			let proposed = CGSize(width: childWidth, height: .greatestFiniteMagnitude)
 			let height: CGFloat
-			if child === exportProgress.view || child === empty {
+			if child === exportProgress.viewIfLoaded || child === empty {
 				height = max(child === empty ? 200 : 0, ceil(child.systemLayoutSizeFitting(
 					CGSize(width: childWidth, height: 0), withHorizontalFittingPriority: .required,
 					verticalFittingPriority: .fittingSizeLevel
@@ -1170,9 +1202,11 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		active.detach()
 		exportProgress.saveToFiles = { _ in }
 		guard isViewLoaded else { return }
-		exportProgress.willMove(toParent: nil)
-		exportProgress.view.removeFromSuperview()
-		exportProgress.removeFromParent()
+		if exportProgress.parent != nil {
+			exportProgress.willMove(toParent: nil)
+			exportProgress.viewIfLoaded?.removeFromSuperview()
+			exportProgress.removeFromParent()
+		}
 		for case let cell as DownloadsLineCell in table.visibleCells { cell.detach() }
 		table.dataSource = nil
 	}

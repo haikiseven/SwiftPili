@@ -5,10 +5,12 @@ import UIKit
 @MainActor
 @Suite("Native Mine page")
 struct MinePageTests {
-	@Test func coldProfileKeepsShortcutsInPlace() async throws {
+	@Test(arguments: [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityMedium])
+	func coldProfileKeepsShortcutsInPlace(size: UIContentSizeCategory) async throws {
 		let model = MineViewModel()
 		let page = MinePageController(model: model, coordinator: AppCoordinator())
 		page.applyHostEnvironment(.init(isTabSelected: false))
+		page.traitOverrides.preferredContentSizeCategory = size
 		page.configure(signedIn: true, hasAccounts: true, sidebar: false)
 		let window = UIWindow(windowScene: try await activeMessageTestScene())
 		window.rootViewController = page
@@ -28,7 +30,10 @@ struct MinePageTests {
 		table.layoutIfNeeded()
 		#expect(abs(table.rectForRow(at: path).minY - table.contentOffset.y - initial) < 1)
 		let mid = Int(AuthManager.shared.dedeUserID ?? "") ?? 42
-		let data = try JSONSerialization.data(withJSONObject: ["mid": mid, "name": "Alice", "face": "", "sign": "Hello"])
+		let data = try JSONSerialization.data(withJSONObject: [
+			"mid": mid, "name": "Alice", "face": "", "level": 6,
+			"sign": size == .large ? "Hello" : String(repeating: "今天的旅行和拍摄记录", count: 6)
+		])
 		model.userInfo = try JSONDecoder().decode(UserInfo.self, from: data)
 		model.isLoading = false
 		for _ in 0..<50 where spinner.isAnimating {
@@ -41,6 +46,20 @@ struct MinePageTests {
 		#expect(abs(loaded - initial) < 1, "Shortcuts moved from \(initial) to \(loaded)")
 	}
 
+
+	@Test func recentHistoryDetectsChangesWithoutANewPlaybackEvent() throws {
+		func row(_ changes: [String: Any]) throws -> HistoryResult.HistoryItem {
+			var fields: [String: Any] = ["kid": 1, "title": "Episode", "progress": 12, "view_at": 100]
+			fields.merge(changes) { _, new in new }
+			return try JSONDecoder().decode(HistoryResult.HistoryItem.self, from: JSONSerialization.data(withJSONObject: fields))
+		}
+		let original = try row([:])
+		#expect(try original == row([:]))
+		for change in [["author_name": "UP"], ["duration": 120], ["covers": ["cover"]], ["show_title": "Series"]] as [[String: Any]] {
+			let updated = try row(change)
+			#expect(original.id == updated.id && original != updated)
+		}
+	}
 
 	@Test func pendingHistoryReservesTheLoadedRowAndHidesReusedContent() throws {
 		let cell = MineHistoryCell(style: .default, reuseIdentifier: "history")

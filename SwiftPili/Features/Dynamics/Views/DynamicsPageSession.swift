@@ -190,10 +190,11 @@ final class DynamicsPageSession {
 			onCompose: { [weak page] in page?.compose() }
 		)
 		let picker = DynamicsFollowingPickerState(catalog: people, selectedMID: selection.authorMID)
-		let snapshot = DynamicsFeedSnapshot.make(
+		var snapshot = DynamicsFeedSnapshot.make(
 			primaryTab: tab, tabSelection: selection, viewModel: model, peopleCatalog: people,
 			isAccessibilitySize: traits.dynamicTypeSize.isAccessibilityCategory
 		)
+		if selection == .category(.all) { snapshot.groupID = groups.appliedGroupID }
 		return RenderState(
 			header: header, picker: picker, snapshot: snapshot,
 			accent: UIColor.biliAccent, selection: selection,

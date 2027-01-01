@@ -407,7 +407,7 @@ final class LiveRoomGeometryCache {
 	}
 
 	static let shared = LiveRoomGeometryCache()
-	private static let storageKey = "live_room_geometry_cache_v1"
+	nonisolated private static let storageKey = "live_room_geometry_cache_v1"
 	private static let maxEntries = 64
 
 	private static let persistQueue = DispatchQueue(

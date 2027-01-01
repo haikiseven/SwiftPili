@@ -23,8 +23,8 @@ enum PlaybackMemoryMode: String, CaseIterable, Sendable {
 final class PlaybackMemoryStore {
 	static let shared = PlaybackMemoryStore()
 
-	static let rulesKey = "playback_memory_rules_v1"
-	static let qualityKey = "playback_memory_includes_quality"
+	nonisolated static let rulesKey = "playback_memory_rules_v1"
+	nonisolated static let qualityKey = "playback_memory_includes_quality"
 	private static let subjectLimit = 400
 	private static let ruleLimit = 500
 	private static let persistQueue = DispatchQueue(label: "com.swiftpili.playbackMemory.persist", qos: .utility)

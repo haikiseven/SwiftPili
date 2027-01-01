@@ -921,6 +921,7 @@ final class BangumiViewModel {
 		commentSourceRevision &+= 1
 		commentComposer.resetSource()
 		commentAdmission.supersede()
+		pendingCommentSort = nil
 		commentLoadingToken = nil
 		comments = []
 		commentTotal = 0
@@ -1483,7 +1484,7 @@ final class BangumiViewModel {
 
 	fileprivate struct CommentSortSnapshot: Sendable {
 		let sort: CommentSort
-		let comments: [CommentResult.CommentItem]
+		var comments: [CommentResult.CommentItem]
 		let feedback: CommentLoadFeedback
 		let receipt: CommentListReceipt?
 		let page: CommentListPage?
@@ -1495,7 +1496,6 @@ final class BangumiViewModel {
 		fileprivate let page: CommentListPage
 		fileprivate let mode: CommentRequestMode
 		fileprivate let token: FeedLoadToken
-		fileprivate let rollback: CommentSortSnapshot?
 	}
 
 	private(set) var commentListSource: CommentListSource?
@@ -1562,6 +1562,7 @@ final class BangumiViewModel {
 
 	func removeComment(rpid: Int) {
 		comments.removeAll { $0.rpid == rpid }
+		pendingCommentSort?.comments.removeAll { $0.rpid == rpid }
 		commentTotal = max(0, commentTotal - 1)
 		commentDeletionRevision &+= 1
 	}
@@ -1570,6 +1571,7 @@ final class BangumiViewModel {
 	private(set) var commentFeedback = CommentLoadFeedback()
 	var isLoadingComments: Bool { commentLoadingToken != nil }
 	private var commentAdmission = FeedLoadAdmission()
+	@ObservationIgnored private var pendingCommentSort: CommentSortSnapshot?
 	private var commentLoadingToken: FeedLoadToken?
 	var commentsHaveMore: Bool { commentPage != nil }
 	var toast: ToastMessage?
@@ -1697,18 +1699,19 @@ extension BangumiViewModel {
 		rollback: CommentSortSnapshot?
 	) -> PreparedCommentRequest? {
 		guard !Task.isCancelled, let source, source == currentCommentSource else { return nil }
+		pendingCommentSort = rollback
 		let token = commentAdmission.supersedeAndAdmit(kind: .refresh, cursor: "page:1")
 		commentLoadingToken = token
 		commentFeedback.started()
 		return PreparedCommentRequest(
-			source: source, sort: commentSort, page: .first, mode: .replacement, token: token, rollback: rollback
+			source: source, sort: commentSort, page: .first, mode: .replacement, token: token
 		)
 	}
 
 	func prepareCommentSort(_ sort: CommentSort, from source: CommentListSource?) -> PreparedCommentRequest? {
 		guard !Task.isCancelled, let source, source == currentCommentSource,
 			  sort != commentSort else { return nil }
-		let snapshot = CommentSortSnapshot(
+		let snapshot = pendingCommentSort ?? CommentSortSnapshot(
 			sort: commentSort,
 			comments: comments,
 			feedback: commentFeedback,
@@ -1731,7 +1734,7 @@ extension BangumiViewModel {
 		commentLoadingToken = token
 		commentFeedback.started()
 		return PreparedCommentRequest(source: receipt.source, sort: receipt.sort, page: page,
-									  mode: .append(receipt), token: token, rollback: nil)
+									  mode: .append(receipt), token: token)
 	}
 
 	func startCommentRequest(_ request: PreparedCommentRequest?) {
@@ -1760,9 +1763,10 @@ extension BangumiViewModel {
 			commentAdmission.finish(request.token, succeeded: succeeded)
 			if wasCurrent {
 				commentLoadingToken = nil
+				defer { pendingCommentSort = nil }
 				if !succeeded, !commentsClosed, comments.isEmpty,
 				   request.source == currentCommentSource,
-				   let rollback = request.rollback {
+				   let rollback = pendingCommentSort {
 					commentSort = rollback.sort
 					comments = rollback.comments
 					commentFeedback = rollback.feedback

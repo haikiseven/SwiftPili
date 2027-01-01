@@ -200,6 +200,81 @@ struct LibraryPageTests {
 		}
 	}
 
+	@Test func unsubscribingInDetailPreservesOtherPagesAndRejectsLateResponses() async throws {
+		let coordinator = AppCoordinator()
+		let page = FavoritesPageController(coordinator: coordinator, resolveOwner: { 42 })
+		defer { page.tearDown() }
+		let list = try #require(coordinator.favoriteLists.allObjects.first)
+		let detail = FavoriteDetailViewModel(mediaID: 2, isSeason: true)
+		let child = FavoriteDetailPageController(model: detail, coordinator: coordinator)
+		defer { child.tearDown() }
+		list.selectedTab = .collected
+		await list.loadCollectedPage(replacing: true) { _, _ in
+			.init(list: [.init(id: 1, title: "First")], count: 3, hasMore: true)
+		}
+		await list.loadCollectedPage(replacing: false) { _, _ in
+			.init(list: [.init(id: 2, title: "Season", type: 21), .init(id: 3, title: "Last")], count: 3, hasMore: false)
+		}
+		let change = try #require(detail.onLibraryChange)
+		change(.unsubscribed(id: 2, isSeason: false))
+		#expect(list.collectedFolders.count == 3)
+		await list.loadCollectedPage(replacing: true) { _, _ in
+			change(.unsubscribed(id: 2, isSeason: true))
+			return .init(list: [.init(id: 2, title: "Late", type: 21)], count: 1, hasMore: false)
+		}
+		#expect(list.folderRows.map(\.id) == [1, 3])
+		#expect(list.hasLoadedCollected && !list.isLoadingCollected)
+	}
+
+	@Test func changedFoldersDropOnlyAffectedPreviewsAndIgnoreLateImages() async throws {
+		let list = FavoritesViewModel(resolveOwner: { 42 })
+		let media = try shelfPreviews()
+		await list.reloadFolders { _ in (1...3).map { .init(id: $0, title: "Folder", mediaCount: 1) } }
+		for id in 1...3 {
+			await list.loadPreviewIfNeeded(for: id) { _, _ in
+				.init(info: nil, medias: media, hasMore: false)
+			}?.value
+		}
+		list.apply(.contents([1, 2]))
+		#expect(list.folderRows.map(\.needsPreview) == [true, true, false])
+		#expect(list.folderRows[0].previews.isEmpty && !list.folderRows[2].previews.isEmpty)
+		let stale = list.loadPreviewIfNeeded(for: 1) { _, _ in
+			list.apply(.contents([1]))
+			await list.loadPreviewIfNeeded(for: 1) { _, _ in
+				.init(info: nil, medias: [], hasMore: false)
+			}?.value
+			return .init(info: nil, medias: media, hasMore: false)
+		}
+		await stale?.value
+		#expect(list.folderRows[0].previews.isEmpty && !list.folderRows[0].needsPreview)
+	}
+
+	@Test(arguments: [true, false])
+	func favoriteSearchOnlyShowsOneAction(loginRequired: Bool) async throws {
+		let coordinator = AppCoordinator()
+		let page = FavoritesPageController(coordinator: coordinator, resolveOwner: {
+			if loginRequired { throw BiliError.authRequired }
+			throw BiliError.apiError(code: -500, message: "offline")
+		})
+		defer { page.tearDown() }
+		page.loadViewIfNeeded()
+		let bar = UISearchBar()
+		bar.text = "query"
+		page.searchBarSearchButtonClicked(bar)
+		func messages(_ view: UIView) -> Int {
+			guard !view.isHidden else { return 0 }
+			if view is UIContentUnavailableView { return 1 }
+			return view.subviews.reduce(0) { $0 + messages($1) }
+		}
+		for _ in 0..<50 where messages(page.view) == 0 {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		let list = try #require(coordinator.favoriteLists.allObjects.first)
+		#expect(list.needsLogin == loginRequired && !list.isSearching)
+		#expect(messages(page.view) == 1)
+		#expect(page.children.contains { $0 is LibraryPageController && !$0.view.isHidden })
+	}
+
 	@Test func duplicateFoldersAndDelayedSubscriptionPages() async throws {
 		let model = FavoritesViewModel(resolveOwner: { 42 })
 		let folders: [FavoriteFolderResult.FavoriteFolder] = [
@@ -365,6 +440,23 @@ struct LibraryPageTests {
 		#expect(button.accessibilityLabel == "New")
 		button.sendActions(for: .touchUpInside)
 		#expect(opened == 2)
+	}
+
+	@Test func favoritePreviewKeepsBadgeInsideTheCoverOnReuse() throws {
+		let data = Data(#"[{"id":9,"type":2,"title":"Saved","duration":125,"upper":{"name":"Author"}},{"id":10,"type":2,"title":"Next"}]"#.utf8)
+		let items = try JSONDecoder().decode([FavoriteContentResult.FavoriteMedia].self, from: data)
+		let cell = FavoriteShelfPreviewCell(frame: CGRect(x: 0, y: 0, width: 144, height: 156))
+		let presentation = CoverPresentation(aspect: .sixteenByNine, display: .fill)
+		let badge = try #require(cell.contentView.subviews.compactMap { $0 as? UIKitDurationBadge }.first)
+		for height: CGFloat in [81, 96] {
+			cell.configure(item: items[0], cardWidth: 144, cardHeight: height, coverPresentation: presentation)
+			cell.layoutIfNeeded()
+			#expect(!badge.isHidden && abs(badge.frame.maxY - height + 4) < 1)
+			cell.prepareForReuse()
+		}
+		cell.configure(item: items[1], cardWidth: 144, cardHeight: 81, coverPresentation: presentation)
+		cell.layoutIfNeeded()
+		#expect(badge.isHidden && cell.accessibilityLabel?.contains("Author") == false)
 	}
 
 	@Test func favoritePreviewAndDetailRefreshMetadataForSameResource() throws {

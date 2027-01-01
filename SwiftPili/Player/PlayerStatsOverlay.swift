@@ -110,7 +110,9 @@ extension PlayerStatsDisplaySnapshot {
 		let source = PlayerCDNSourceDisplay(stats: stats, status: status, enabled: allowsMultiConnection && enabled,
 											onlineVOD: mode.usesOnlineVODServices)
 		func host(_ label: String, _ authority: String) {
-			if !authority.isEmpty { group.add(label, PlayerCDNSourceDisplay.formattedAuthority(authority)) }
+			if !authority.isEmpty {
+				group.add(label, PlayerCDNSourceDisplay.formattedAuthority(authority), truncatesMiddle: true)
+			}
 		}
 		if let status = source.multiConnection {
 			group.add(String(localized: "CDN"), String(localized: "Multi-connection"))
@@ -124,7 +126,11 @@ extension PlayerStatsDisplaySnapshot {
 				host(String(localized: "Main Audio"), source.primaryAudioHost)
 			}
 			if !source.helperHosts.isEmpty {
-				group.add(String(localized: "Helpers"), source.formattedHelperHosts.joined(separator: "\n"))
+				group.add(
+					String(localized: "Helpers"),
+					source.formattedHelperHosts.joined(separator: "\n"),
+					truncatesMiddle: true
+				)
 			}
 		} else {
 			if !source.cdnSetting.isEmpty { group.add(String(localized: "CDN"), source.cdnSetting) }

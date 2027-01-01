@@ -23,6 +23,16 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 	private var installedTitle: String?
 	private var environment = UIKitHostEnvironment()
 	private var bottom: NSLayoutConstraint?
+	private struct CardKey: Equatable {
+		let revision: UInt64
+		let keyword: String?
+		let owned: Bool
+		let busy: Bool
+		let selection: Set<String>?
+	}
+	private var lastCardKey: CardKey?
+	private var cards: [MineLibraryCardItem] = []
+
 	private struct MoreMenuKey: Equatable {
 		let canUnsubscribe: Bool
 		let ownsFolder: Bool
@@ -45,6 +55,11 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 		self.model = model
 		self.coordinator = coordinator
 		super.init(nibName: nil, bundle: nil)
+		model.onLibraryChange = { [weak coordinator] change in
+			for list in coordinator?.favoriteLists.allObjects ?? [] {
+				list.apply(change)
+			}
+		}
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -271,7 +286,8 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 	}
 
 	private func updateToolbar(_ items: [Media], busy: Bool) {
-		search.searchBar.searchTextField.isEnabled = !busy
+		let field = search.searchBar.searchTextField
+		if field.isEnabled == busy { field.isEnabled = !busy }
 		if model.isSelecting {
 			let total = items.count(where: \.isVideo)
 			let selected = model.selectedItems
@@ -352,7 +368,12 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 	private func updateRows(_ items: [Media], busy: Bool) {
 		let owned = model.ownsFolder
 		let selection = model.isSelecting ? model.selectedResourceKeys : nil
-		let cards = items.map { Self.card($0, owned: owned, busy: busy, selection: selection) }
+		let key = CardKey(revision: model.itemsRevision, keyword: model.activeKeyword,
+						  owned: owned, busy: busy, selection: selection)
+		if lastCardKey != key {
+			cards = items.map { Self.card($0, owned: owned, busy: busy, selection: selection) }
+			lastCardKey = key
+		}
 		let state = LibraryPageState.favoriteDetail(
 			hasRows: !items.isEmpty, initial: model.items.isEmpty && (model.isLoading || !model.hasAttempted),
 			loading: model.isLoading, error: model.canRetryLoading ? model.loadError ?? String(localized: "Load Failed") : nil,

@@ -187,16 +187,20 @@ final class PlayerViewportController: UIViewController {
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
 		let frame = layout.mediaFrame(in: view.bounds)
-		plane.bounds.size = frame.size
-		plane.center = CGPoint(x: frame.midX, y: frame.midY)
-		stage.view.frame = plane.bounds
-		accessories.frame = fullscreenPanes?.primary ?? plane.bounds
-		interaction.view.frame = fullscreenPanes?.primary ?? view.bounds
+		if plane.bounds.size != frame.size { plane.bounds.size = frame.size }
+		let center = CGPoint(x: frame.midX, y: frame.midY)
+		if plane.center != center { plane.center = center }
+		if stage.view.frame != plane.bounds { stage.view.frame = plane.bounds }
+		let controls = fullscreenPanes?.primary ?? plane.bounds
+		if accessories.frame != controls { accessories.frame = controls }
+		let hitArea = fullscreenPanes?.primary ?? view.bounds
+		if interaction.view.frame != hitArea { interaction.view.frame = hitArea }
 	}
 
 	func updateLayout(_ next: Layout, animated: Bool) {
 		loadViewIfNeeded()
 		let previous = layout
+		guard previous.aspect != next.aspect || previous.radius != next.radius || previous.offset != next.offset else { return }
 		layout = next
 		stage.view.layer.cornerRadius = max(0, next.radius)
 		if previous.aspect != next.aspect { view.setNeedsLayout() }

@@ -453,24 +453,19 @@ final class BangumiEpisodePresenter: NSObject, UIAdaptivePresentationControllerD
 
 @MainActor
 final class BangumiEpisodePageRow: UIView {
-	private let bar = UIKitVideoDockedEpisodeBarCell(frame: .zero)
+	private let bar = UIKitVideoDockedEpisodeBar(frame: .zero)
 	private let download = UIButton(type: .system)
 	private var onBatchDownload: (() -> Void)?
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
-		let host = UIView()
-		host.addSubview(bar)
-		bar.translatesAutoresizingMaskIntoConstraints = false
-		let row = UIStackView(arrangedSubviews: [host, download])
+		let row = UIStackView(arrangedSubviews: [bar, download])
 		row.spacing = AppSpacing.s
 		row.translatesAutoresizingMaskIntoConstraints = false
 		addSubview(row)
 		NSLayoutConstraint.activate([
 			row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
 			row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
-			bar.leadingAnchor.constraint(equalTo: host.leadingAnchor), bar.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-			bar.topAnchor.constraint(equalTo: host.topAnchor), bar.bottomAnchor.constraint(equalTo: host.bottomAnchor),
 			download.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.32),
 		])
 		var config = UIButton.Configuration.plain()
@@ -500,7 +495,7 @@ final class BangumiEpisodePageRow: UIView {
 	@available(*, unavailable)
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-	func configure(model: UIKitVideoDockedEpisodeBarCell.Model, onBatchDownload: (() -> Void)?, onOpen: @escaping () -> Void) {
+	func configure(model: UIKitVideoDockedEpisodeBar.Model, onBatchDownload: (() -> Void)?, onOpen: @escaping () -> Void) {
 		bar.configure(model: model, onTap: onOpen)
 		self.onBatchDownload = onBatchDownload
 		download.isHidden = onBatchDownload == nil
@@ -509,7 +504,7 @@ final class BangumiEpisodePageRow: UIView {
 
 	override func sizeThatFits(_ size: CGSize) -> CGSize {
 		let reserve = download.isHidden ? 0 : min(size.width * 0.32, download.intrinsicContentSize.width) + AppSpacing.s
-		let height = bar.contentView.systemLayoutSizeFitting(
+		let height = bar.systemLayoutSizeFitting(
 			CGSize(width: max(1, size.width - reserve), height: 0),
 			withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
 		).height
@@ -517,7 +512,7 @@ final class BangumiEpisodePageRow: UIView {
 	}
 
 	func reset() {
-		bar.prepareForReuse()
+		bar.reset()
 		onBatchDownload = nil
 	}
 }

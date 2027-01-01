@@ -663,6 +663,39 @@ struct PlayerMoreSheetPolicyTests {
 	}
 
 	@Test @MainActor
+	func statsPanelBalancesLopsidedGroupsAndDynamicallySizesLabels() throws {
+		var video = PlayerStatsGroup(title: "Video")
+		for idx in 1...5 { video.add("Video Bitrate \(idx)", "1080p") }
+		var audio = PlayerStatsGroup(title: "Audio")
+		audio.add("Track", "AAC")
+		audio.add("Bitrate", "192 kbps")
+		var enhancement = PlayerStatsGroup(title: "Enhancement")
+		for idx in 1...5 { enhancement.add("Output \(idx)", "4K 60fps") }
+		var network = PlayerStatsGroup(title: "Network", secondary: true)
+		network.add("Video Host", "upos-sz-mirrorcoso1.bilivideo.com (Tencent)", truncatesMiddle: true)
+		var performance = PlayerStatsGroup(title: "Performance", secondary: true)
+		performance.add("FPS", "60.0")
+		performance.add("Dropped", "0")
+
+		let panel = PlayerStatsPanelView()
+		panel.configure(groups: [video, audio, enhancement, network, performance], compact: true)
+		let fitted = panel.sizeThatFits(CGSize(width: 374, height: 400))
+		panel.frame.size = fitted
+		panel.layoutIfNeeded()
+
+		// Balanced partitioning places Enhancement into column 1 rather than stacking 15+ rows in column 0.
+		#expect(panel.columnCount == 2)
+		let labels = panel.subviews.compactMap { $0 as? UILabel }
+		let videoHeader = try #require(labels.first { $0.text == "Video" })
+		let enhancementHeader = try #require(labels.first { $0.text == "Enhancement" })
+		#expect(enhancementHeader.frame.minX > videoHeader.frame.minX)
+
+		// Long field names are measured dynamically rather than clipped to 58pt when width permits.
+		let bitrateLabel = try #require(labels.first { $0.text == "Video Bitrate 1" })
+		#expect(bitrateLabel.frame.width > 58)
+	}
+
+	@Test @MainActor
 	func chromeRowReusesButtonsWithoutKeepingRemovedActions() throws {
 		let row = PlayerChromeButtonRow(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
 		var calls: [Int] = []

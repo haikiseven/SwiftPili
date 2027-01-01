@@ -132,7 +132,6 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		let scope: AccentScope
 	}
 	private var lastProfileCellState: MineProfileCell.State?
-	private var lastHistorySignature: [String] = []
 	private var lastAppearanceKey: AppearanceKey?
 	private let stateBinder = ObservationBinder<Void>()
 	var onDestination: ((MineDestination) -> Void)?
@@ -454,6 +453,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 			}
 		}
 		showExpiredSession()
+		let previousHistory = history
 		history = signedIn ? Array(model.history.prefix(3)) : []
 		historyAccount = model.historyAccount
 		let awaitingHistory = !finishedInitialLoad && historyAccount == nil
@@ -487,9 +487,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		let appearanceChanged = lastAppearanceKey != nil && lastAppearanceKey != appearanceKey
 		lastAppearanceKey = appearanceKey
 
-		let historySignature = history.map { "\($0.id)|\($0.progress)|\($0.viewAt)|\($0.title)|\($0.cover)" }
-		let historyChanged = lastHistorySignature != historySignature
-		lastHistorySignature = historySignature
+		let historyChanged = previousHistory != history
 
 		func update(_ table: UITableView, from old: [[Row]], to new: [[Row]]) {
 			if reloadTables || appearanceChanged || old.count != new.count {

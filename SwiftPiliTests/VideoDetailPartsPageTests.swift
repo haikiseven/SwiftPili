@@ -6,6 +6,33 @@ import UIKit
 @MainActor
 @Suite("Video detail parts and UGC collection drawers")
 struct VideoDetailPartsPageTests {
+	@Test func deferredEpisodeSelectionSurvivesEmptyFirstLayout() throws {
+		let page = VideoEpisodeCollectionViewController()
+		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 350)
+		let collection = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+		func render(_ items: [UIKitVideoEpisodeItem]) {
+			page.update(items: items, displayMode: .list, gridColumnCount: 2,
+						scrollToActiveID: "35", scrollContextKey: "season", desiredBottomSafeAreaInset: 0,
+						onSelectIndex: { _ in })
+			page.view.layoutIfNeeded()
+			collection.layoutIfNeeded()
+		}
+		render([])
+		var items = (0..<60).map { i in
+			UIKitVideoEpisodeItem(id: String(i), isCurrent: i == 35, kind: .part(
+				badge: String(i), title: "Episode", subtitle: "", showsGridSubtitle: false, durationText: nil))
+		}
+		render(items)
+		#expect(collection.indexPathsForVisibleItems.contains(IndexPath(item: 35, section: 0)))
+		collection.contentOffset.y = 120
+		collection.layoutIfNeeded()
+		let offset = collection.contentOffset
+		items[35].offlineAction = .downloading
+		render(items)
+		#expect(abs(collection.contentOffset.y - offset.y) < 1)
+	}
+
+
 	@Test func readableEpisodeSheetAdaptsToWidthAndTextSize() throws {
 		let nav = UINavigationController()
 		nav.modalPresentationStyle = .pageSheet

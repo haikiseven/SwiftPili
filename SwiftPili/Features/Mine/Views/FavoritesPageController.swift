@@ -46,13 +46,15 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 	private var showsTabsBar = true
 	private var lastPresentedError: String?
 
-	init(coordinator: AppCoordinator, authManager: AuthManager = .shared, accountManager: AccountManager = .shared) {
+	init(coordinator: AppCoordinator, authManager: AuthManager = .shared, accountManager: AccountManager = .shared,
+		 resolveOwner: (@MainActor () async throws -> Int)? = nil) {
 		navigationSearch = coordinator.takeLibrarySearch()
 		self.coordinator = coordinator
 		self.authManager = authManager
 		self.accountManager = accountManager
-		model = FavoritesViewModel(authManager: authManager, accountManager: accountManager)
+		model = FavoritesViewModel(authManager: authManager, accountManager: accountManager, resolveOwner: resolveOwner)
 		super.init(nibName: nil, bundle: nil)
+		coordinator.favoriteLists.add(model)
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -237,7 +239,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 			switchTo(controller)
 			controller.update(
 				config: state.makeSearchConfig(),
-				state: state.searchState,
+				state: .content(.none),
 				history: nil,
 				accent: .biliAccent
 			)
@@ -278,6 +280,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 
 	func tearDown() {
 		closed = true
+		coordinator.favoriteLists.remove(model)
 		visible = false
 		binder.stop()
 		tasks.cancel()

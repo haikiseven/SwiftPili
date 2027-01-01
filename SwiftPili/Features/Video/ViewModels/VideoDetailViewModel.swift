@@ -79,6 +79,10 @@ final class VideoDetailViewModel {
 
 	func removeComment(rpid: Int) {
 		comments.removeAll { $0.rpid == rpid }
+		if pendingCommentSort != nil {
+			pendingCommentSort?.rows.removeAll { $0.rpid == rpid }
+			pendingCommentSort?.total = max(0, commentTotal - 1)
+		}
 		commentTotal = max(0, commentTotal - 1)
 		commentDeletionRevision &+= 1
 	}
@@ -212,6 +216,7 @@ final class VideoDetailViewModel {
 	var commentListReceipt: CommentListReceipt?
 	var commentFeedback = CommentLoadFeedback()
 	var commentAdmission = FeedLoadAdmission()
+	@ObservationIgnored var pendingCommentSort: CommentSnapshot?
 	var commentLoadingToken: FeedLoadToken?
 	var commentRecoverySeed: UInt64?
 	var commentRevocationWitness: CommentRevocationWitness?

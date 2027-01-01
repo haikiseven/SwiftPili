@@ -28,7 +28,7 @@ struct BangumiDetailColumnState: @MainActor Equatable {
 	let presentation: DetailStagePresentation?
 	var header: Header?
 	var seasons: [UIKitPillBar<Int>.Entry] = []
-	var selector: UIKitVideoDockedEpisodeBarCell.Model?
+	var selector: UIKitVideoDockedEpisodeBar.Model?
 	var canDownload = false
 	var feedback: Feedback?
 	var synopsis: String?

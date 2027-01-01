@@ -4,6 +4,11 @@ import Observation
 @MainActor
 @Observable
 final class FavoritesViewModel {
+	enum Change {
+		case unsubscribed(id: Int, isSeason: Bool)
+		case contents(Set<Int>)
+	}
+
 	enum FolderTab: String, CaseIterable, Identifiable, Sendable {
 		case created
 		case collected
@@ -276,27 +281,30 @@ final class FavoritesViewModel {
 	}
 
 	func loadPreviewIfNeeded(for folderID: Int) {
+		loadPreviewIfNeeded(for: folderID) { id, season in
+			if season { return try await UserAPI.getCollectedSeasonContent(seasonId: id, pn: 1, ps: 10) }
+			return try await UserAPI.getFavoriteContent(mediaId: id, ps: 10)
+		}
+	}
+
+	@discardableResult
+	func loadPreviewIfNeeded(for folderID: Int, fetch: @escaping @MainActor (Int, Bool) async throws -> FavoriteContentResult) -> Task<Void, Never>? {
 		guard !loadedFolderIDs.contains(folderID),
 			  !failedPreviewIDs.contains(folderID),
-			  !loadingPreviewIDs.contains(folderID) else { return }
+			  !loadingPreviewIDs.contains(folderID) else { return nil }
 		let revision = accountManager.identityRevision
 		let generation = previewGeneration
 		let isSeason = collectedFolders.first(where: { $0.id == folderID })?.isCollectedSeason == true
 		loadingPreviewIDs.insert(folderID)
-		previewTasks[folderID] = Task {
+		let task = Task {
 			defer {
-				if previewGeneration == generation, accountManager.identityRevision == revision {
+				if !Task.isCancelled, previewGeneration == generation, accountManager.identityRevision == revision {
 					loadingPreviewIDs.remove(folderID)
 					previewTasks.removeValue(forKey: folderID)
 				}
 			}
 			do {
-				let result: FavoriteContentResult
-				if isSeason {
-					result = try await UserAPI.getCollectedSeasonContent(seasonId: folderID, pn: 1, ps: 10)
-				} else {
-					result = try await UserAPI.getFavoriteContent(mediaId: folderID, ps: 10)
-				}
+				let result = try await fetch(folderID, isSeason)
 				guard !Task.isCancelled,
 					  accountManager.identityRevision == revision,
 					  previewGeneration == generation else { return }
@@ -312,6 +320,8 @@ final class FavoritesViewModel {
 				PlayerLog.log("[FavPreview] folder \(folderID) preview failed: \(error)")
 			}
 		}
+		previewTasks[folderID] = task
+		return task
 	}
 
 	func retryPreview(for folderID: Int) {
@@ -423,15 +433,25 @@ final class FavoritesViewModel {
 					try await UserAPI.uncollectFavoriteFolder(mediaId: folder.id)
 				}
 				guard accountManager.identityRevision == revision else { return }
-				collectedGeneration &+= 1
-				isLoadingCollected = false
-				collectedFolders.removeAll { $0.id == folder.id }
-				removeCachedPreview(for: folder.id)
+				apply(.unsubscribed(id: folder.id, isSeason: folder.isCollectedSeason))
 				notice = ToastMessage(text: String(localized: "Unsubscribed"), style: .success)
 			} catch {
 				guard accountManager.identityRevision == revision else { return }
 				errorText = error.localizedDescription
 			}
+		}
+	}
+
+	func apply(_ change: Change) {
+		switch change {
+		case let .unsubscribed(id, isSeason):
+			guard let index = collectedFolders.firstIndex(where: { $0.id == id && $0.isCollectedSeason == isSeason }) else { return }
+			collectedGeneration &+= 1
+			isLoadingCollected = false
+			collectedFolders.remove(at: index)
+			removeCachedPreview(for: id)
+		case .contents(let ids):
+			for id in ids { removeCachedPreview(for: id) }
 		}
 	}
 

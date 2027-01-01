@@ -6,6 +6,63 @@ import UIKit
 @MainActor
 @Suite("Native search page")
 struct SearchPageTests {
+	@Test func reorderingTabsKeepsTheSelectedButtonVisible() async throws {
+		let bar = PillBarView<Int>(frame: CGRect(x: 0, y: 0, width: 220, height: 52))
+		var entries = (0..<10).map { UIKitPillBar<Int>.Entry(id: $0, title: "Channel " + String($0)) }
+		let scroll = try #require(bar.subviews.compactMap { $0 as? UIScrollView }.first)
+		bar.layoutIfNeeded()
+		bar.configure(entries: entries, selection: 0, style: .sectionTabs) { _ in }
+		bar.layoutIfNeeded()
+		entries.append(entries.removeFirst())
+		bar.configure(entries: entries, selection: 0, style: .sectionTabs) { _ in }
+		bar.layoutIfNeeded()
+		await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+		#expect(scroll.contentSize.width > bar.bounds.width)
+		#expect(abs(scroll.contentOffset.x + scroll.bounds.width - scroll.contentSize.width) < 1)
+		scroll.contentOffset.x = 80
+		bar.configure(entries: entries, selection: 0, style: .sectionTabs) { _ in }
+		bar.layoutIfNeeded()
+		#expect(abs(scroll.contentOffset.x - 80) < 1)
+	}
+
+	@Test func geometryChangesShareOnePendingRefresh() async throws {
+		let results = SearchResultsCollectionViewController()
+		results.loadViewIfNeeded()
+		defer { results.tearDown() }
+		results.traitsDidChange()
+		let pending = try #require(results.geometryTask)
+		results.contentWidthDidChange(from: 390, to: 460)
+		results.traitsDidChange()
+		#expect(results.geometryTask == pending && !pending.isCancelled)
+		await pending.value
+		#expect(results.geometryTask == nil)
+		results.traitsDidChange()
+		let later = try #require(results.geometryTask)
+		#expect(later != pending)
+		await later.value
+	}
+
+	@Test func typingAnotherQueryResetsScrolledSuggestions() throws {
+		let page = SearchSuggestionsTableViewController()
+		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 230)
+		let table = try #require(page.view.subviews.compactMap { $0 as? UITableView }.first)
+		func render(_ query: String) throws {
+			let data = try JSONSerialization.data(withJSONObject: (0..<24).map { ["value": query + String($0)] })
+			let rows = try JSONDecoder().decode([SearchSuggestion].self, from: data)
+			page.update(suggestions: rows, isVisible: true, bottomSafeAreaInset: 0,
+						onSelectSuggestion: { _ in }, onFillSuggestion: { _ in })
+			page.view.layoutIfNeeded()
+			table.layoutIfNeeded()
+		}
+		try render("apple")
+		table.contentOffset.y = 210
+		try render("apple")
+		#expect(table.contentOffset.y > 150)
+		try render("banana")
+		#expect(abs(table.contentOffset.y + table.adjustedContentInset.top) < 1)
+	}
+
+
 	@Test func inlineSearchAndSuggestionsStayOnTheSameSide() {
 		let safe = CGRect(x: 14, y: 42, width: 892, height: 570)
 		let fold = CGRect(x: 460, y: 0, width: 28, height: 669)

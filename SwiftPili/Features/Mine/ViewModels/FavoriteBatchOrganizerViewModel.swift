@@ -625,6 +625,7 @@ final class FavoriteBatchOrganizerViewModel {
 		let stoppedEarly: Bool
 		let createdFolderTitles: [String]
 		let targetFolderTitles: [String]
+		var targetFolderIDs: Set<Int> = []
 	}
 
 	enum ExecutionPhase: Equatable, Sendable {
@@ -1171,6 +1172,7 @@ final class FavoriteBatchOrganizerViewModel {
 		var completedBatches = 0
 		var createdFolderTitles: [String] = []
 		var targetFolderTitles: [String] = []
+		var targetFolderIDs = Set<Int>()
 		var stoppedEarly = false
 
 		executionPhase = .running(
@@ -1235,6 +1237,7 @@ final class FavoriteBatchOrganizerViewModel {
 						sourceOwnerMid,
 						operation
 					)
+					targetFolderIDs.insert(targetID)
 					completedCount += chunk.count
 					completedBatches += 1
 					executionPhase = .running(
@@ -1263,7 +1266,8 @@ final class FavoriteBatchOrganizerViewModel {
 				totalCount: totalCount,
 				stoppedEarly: stoppedEarly,
 				createdFolderTitles: createdFolderTitles,
-				targetFolderTitles: targetFolderTitles
+				targetFolderTitles: targetFolderTitles,
+				targetFolderIDs: targetFolderIDs
 			)
 			await finishExecution(outcome: outcome)
 		} catch {
@@ -1273,7 +1277,8 @@ final class FavoriteBatchOrganizerViewModel {
 				completedCount: completedCount,
 				totalCount: totalCount,
 				createdFolderTitles: createdFolderTitles,
-				targetFolderTitles: targetFolderTitles
+				targetFolderTitles: targetFolderTitles,
+				targetFolderIDs: targetFolderIDs
 			)
 		}
 	}
@@ -1437,7 +1442,8 @@ final class FavoriteBatchOrganizerViewModel {
 		completedCount: Int,
 		totalCount: Int,
 		createdFolderTitles: [String],
-		targetFolderTitles: [String]
+		targetFolderTitles: [String],
+		targetFolderIDs: Set<Int> = []
 	) async {
 		if stopRequested || isCancellation(error) {
 			let outcome = ExecutionOutcome(
@@ -1446,7 +1452,8 @@ final class FavoriteBatchOrganizerViewModel {
 				totalCount: totalCount,
 				stoppedEarly: true,
 				createdFolderTitles: createdFolderTitles,
-				targetFolderTitles: targetFolderTitles
+				targetFolderTitles: targetFolderTitles,
+				targetFolderIDs: targetFolderIDs
 			)
 			await finishExecution(outcome: outcome)
 			return
@@ -1468,7 +1475,8 @@ final class FavoriteBatchOrganizerViewModel {
 				totalCount: totalCount,
 				stoppedEarly: true,
 				createdFolderTitles: createdFolderTitles,
-				targetFolderTitles: targetFolderTitles
+				targetFolderTitles: targetFolderTitles,
+				targetFolderIDs: targetFolderIDs
 			)
 			await onDidCompleteMutation?(partialOutcome)
 		}

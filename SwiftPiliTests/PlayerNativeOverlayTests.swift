@@ -197,7 +197,8 @@ struct PlayerNativeOverlayTests {
 		overlay.frame.size.height = 259
 		overlay.layoutIfNeeded()
 		await overlay.boundsTask?.value
-		#expect(panel.subviews.first === label && label.font.pointSize == 8)
+		#expect(panel.subviews.compactMap { $0 as? UILabel }.first === label)
+		#expect(label.font.pointSize == 8)
 		#expect(frames.count == 3 && frames.last == panel.convert(panel.bounds, to: window))
 	}
 
@@ -237,5 +238,120 @@ struct PlayerNativeOverlayTests {
 		overlay.removeFromSuperview()
 		await detached.value
 		#expect(detached.isCancelled && events == ["current"] && overlay.panel.isHidden)
+	}
+
+	private func heavyPortraitOptions(
+		helperCount: Int = 5,
+		fps: Double = 60.0
+	) -> PlayerStatsOverlayView.Options {
+		var stats = PlaybackStats()
+		stats.qualityDesc = "4K HDR"
+		stats.resolution = "3840x2160"
+		stats.codec = "HEVC (10-bit)"
+		stats.decoderType = "VideoToolbox"
+		stats.bitrate = 12_800_000
+		stats.hasSeparateAudio = true
+		stats.audioCodec = "AAC"
+		stats.audioBitrate = 320_000
+		stats.fps = fps
+		stats.droppedFrames = 1
+		stats.lastStartup = "180 ms"
+		stats.lastSeek = "65 ms"
+		stats.videoHost = "upos-sz-mirrorcoso1.bilivideo.com"
+		stats.audioHost = "upos-sz-mirroraliov.bilivideo.com"
+		stats.videoEnhancement = VideoEnhancementTelemetry(
+			activeModeLabel: "MetalFX SR + Vision Flow",
+			inputWidth: 1920,
+			inputHeight: 1080,
+			outputWidth: 3840,
+			outputHeight: 2160,
+			inputFPS: 30,
+			outputFPS: 60,
+			smoothedProcessingMs: 4.2,
+			isActive: true
+		)
+		var mc = MultiConnectionDisplay()
+		mc.state = .downloading
+		mc.activeRequests = 4
+		mc.concurrencyLimit = 8
+		mc.completedPayloadRate = 8_500_000
+		mc.activeHelperHosts = (1...helperCount).map {
+			"upos-sz-estgcos-\($0).bilivideo.com"
+		}
+		let snapshot = PlayerStatsDisplaySnapshot(
+			stats: stats,
+			status: mc,
+			mode: .vod,
+			enabled: true,
+			diagnostics: true,
+			fullscreen: false,
+			bufferedAhead: 12.4
+		)
+		return .init(currentOwner: true, multiConnection: true, diagnostics: true, snapshot: snapshot)
+	}
+
+	@Test func statsOverlayBalancesColumnsRespectsSymmetricInsetsAndScrollsOnlyWhenOverflowing() async throws {
+		// Standard iPhone portrait 16:9 inline viewport (390 x 219) with symmetric horizontal & vertical safe insets.
+		let overlay = PlayerStatsOverlayView(frame: CGRect(x: 0, y: 0, width: 390, height: 219))
+		overlay.semanticContentAttribute = .forceLeftToRight
+		let window = try mount(overlay)
+		defer { overlay.unbind(); window.isHidden = true }
+		let gestures = PlayerGestureDisplay()
+		let insets = PlayerChromeInsets(top: 6, bottom: 10, horizontal: 12)
+		let heavy = heavyPortraitOptions(helperCount: 6)
+
+		overlay.bind(player: .shared, gestureDisplay: gestures, options: heavy, insets: insets, onPanelBounds: nil)
+		await overlay.initialTask?.value
+		overlay.layoutIfNeeded()
+
+		let panel = overlay.panel
+		let expectedLeading: CGFloat = 8 + insets.horizontal
+		let expectedTop: CGFloat = 8 + insets.top
+		let expectedMaxWidth = overlay.bounds.width - expectedLeading * 2
+		let expectedMaxHeight = overlay.bounds.height - expectedTop - (8 + insets.bottom)
+
+		#expect(panel.columnCount == 2)
+		#expect(panel.frame.minX == expectedLeading)
+		#expect(panel.frame.minY == expectedTop)
+		#expect(panel.frame.width <= expectedMaxWidth + 0.5)
+		#expect(panel.frame.maxX <= overlay.bounds.width - expectedLeading + 0.5)
+		#expect(panel.frame.height <= expectedMaxHeight + 0.5)
+		#expect(panel.frame.maxY <= overlay.bounds.height - (8 + insets.bottom) + 0.5)
+
+		// Verify CDN host rows stay single-line with middle truncation so long hostnames do not inflate height.
+		let labels = panel.subviews.compactMap { $0 as? UILabel }
+		let hostLabels = labels.filter { ($0.text ?? "").contains("bilivideo.com") }
+		#expect(!hostLabels.isEmpty)
+		#expect(hostLabels.allSatisfy { $0.numberOfLines == 1 && $0.lineBreakMode == .byTruncatingMiddle })
+
+		// Overflowing panel enables vertical scroll inside panel while keeping exterior pass-through.
+		#expect(panel.isScrollable)
+		#expect(panel.contentSize.height > panel.bounds.height)
+		#expect(overlay.hitTest(panel.center, with: nil) === panel)
+		let outsidePoint = CGPoint(x: overlay.bounds.maxX - 2, y: overlay.bounds.maxY - 2)
+		#expect(overlay.hitTest(outsidePoint, with: nil) == nil)
+
+		// Updating live stats preserves the user's scroll position instead of snapping back to top.
+		let scrolledY = min(20, panel.contentSize.height - panel.bounds.height)
+		panel.contentOffset.y = scrolledY
+		overlay.bind(player: .shared, gestureDisplay: gestures, options: heavyPortraitOptions(helperCount: 6, fps: 59.5),
+					 insets: insets, onPanelBounds: nil)
+		await overlay.initialTask?.value
+		overlay.layoutIfNeeded()
+		#expect(abs(panel.contentOffset.y - scrolledY) < 0.5)
+
+		// Expanding to a taller 4:3 / portrait viewport (>= 260pt) uses 10pt font and balanced 2 columns when 1 column overflows.
+		overlay.frame.size = CGSize(width: 390, height: 300)
+		overlay.layoutIfNeeded()
+		let headerLabel = try #require(panel.subviews.compactMap { $0 as? UILabel }.first)
+		#expect(headerLabel.font.pointSize == 10)
+		#expect(panel.columnCount == 2)
+
+		// Expanding further so everything fits cleanly disables scrolling and restores full pass-through.
+		overlay.frame.size = CGSize(width: 430, height: 520)
+		overlay.layoutIfNeeded()
+		#expect(!panel.isScrollable)
+		#expect(panel.contentOffset == .zero)
+		#expect(overlay.hitTest(panel.center, with: nil) == nil)
 	}
 }

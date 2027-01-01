@@ -11,6 +11,7 @@ final class FloatingPlaylistButton: UIButton {
 	private let chevron = UIImageView(image: UIImage(systemName: "chevron.up"))
 	private var onTap: (() -> Void)?
 	private var opaqueSurface: Bool?
+	private var orderMode: PlaylistOrderMode?
 	private var playing: Bool?
 	private var reduceMotion = false
 	private(set) var animatingWaveform = false
@@ -57,13 +58,22 @@ final class FloatingPlaylistButton: UIButton {
 		isEnabled = true
 		let title = queue.playlistName ?? queue.offlineQueueName ?? String(localized: "Playlist")
 		let progress = "\(queue.displayIndex)/\(queue.totalCount)"
-		name.text = title
-		position.text = progress
-		accessibilityLabel = String(format: String(localized: "Playing: %@"), title)
-		accessibilityValue = progress
-		order.isHidden = queue.playlistOrderMode == .sequential
-		order.image = order.isHidden ? nil : UIImage(systemName: queue.playlistOrderMode.systemImage)
-		playback.tintColor = accent
+		let needsLayout = name.text != title || position.text != progress
+			|| orderMode != queue.playlistOrderMode || playing != isPlaying
+		if name.text != title {
+			name.text = title
+			accessibilityLabel = String(format: String(localized: "Playing: %@"), title)
+		}
+		if position.text != progress {
+			position.text = progress
+			accessibilityValue = progress
+		}
+		if orderMode != queue.playlistOrderMode {
+			orderMode = queue.playlistOrderMode
+			order.isHidden = queue.playlistOrderMode == .sequential
+			order.image = order.isHidden ? nil : UIImage(systemName: queue.playlistOrderMode.systemImage)
+		}
+		if playback.tintColor != accent { playback.tintColor = accent }
 		if playing != isPlaying {
 			playing = isPlaying
 			playback.image = UIImage(systemName: isPlaying ? "waveform" : "list.bullet")
@@ -71,6 +81,7 @@ final class FloatingPlaylistButton: UIButton {
 		self.reduceMotion = reduceMotion
 		syncWaveform()
 		updateSurface(opaque: reduceTransparency)
+		guard needsLayout else { return }
 		invalidateIntrinsicContentSize()
 		setNeedsLayout()
 	}
@@ -151,7 +162,8 @@ final class FloatingPlaylistButton: UIButton {
 
 	override var intrinsicContentSize: CGSize {
 		let views: [UIView] = [playback, name, order, position, chevron]
-		let height = views.filter { !$0.isHidden }.map { $0.intrinsicContentSize.height }.max() ?? 0
+		var height: CGFloat = 0
+		for view in views where !view.isHidden { height = max(height, view.intrinsicContentSize.height) }
 		return CGSize(width: UIView.noIntrinsicMetric, height: ceil(height) + 20)
 	}
 

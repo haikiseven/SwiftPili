@@ -43,6 +43,7 @@ final class AppCoordinator {
 	let offlineHandoff = OfflinePlaybackHandoff()
 	@ObservationIgnored var rootLinkContext: ContentLinkContext?
 	@ObservationIgnored var activeCoverLinkContext: ContentLinkContext?
+	@ObservationIgnored let favoriteLists = NSHashTable<FavoritesViewModel>.weakObjects()
 	@ObservationIgnored var preparedLibrarySearch: LibraryNavigationSearch?
 	@ObservationIgnored var searchFocusRevision: UInt64?
 	var contentLinkNavigationRevision: UInt64 = 0

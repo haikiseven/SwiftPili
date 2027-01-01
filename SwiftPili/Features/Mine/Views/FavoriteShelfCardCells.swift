@@ -4,11 +4,15 @@ import UIKit
 final class FavoriteShelfPreviewCell: UICollectionViewCell {
 	static let titleGap: CGFloat = 8
 	static let metaGap: CGFloat = 4
-	private let coverBox = UIKitCoverBoxView()
+	private let cover = UIImageView()
+	private var request: UIKitCoverPipeline.CoverRequest?
+	private var measuredWidth: CGFloat = 0
+	private var measuredTitle: CGFloat = 0
 	private var unavailableBadge: UIKitMediaBadgeView?
 	private let durationBadge = UIKitDurationBadge()
 	private let titleLabel = UILabel()
 	private let authorLabel = UILabel()
+	private lazy var durationBottom = durationBadge.bottomAnchor.constraint(equalTo: contentView.topAnchor, constant: 76)
 	private var coverHeight: CGFloat = 80
 
 	override init(frame: CGRect) {
@@ -24,17 +28,24 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 		isAccessibilityElement = true
 		accessibilityTraits = .button
 
-		coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
-		contentView.addSubview(coverBox)
-
+		cover.backgroundColor = .secondarySystemBackground
+		cover.layer.cornerRadius = AppRadius.thumbnail
+		cover.layer.cornerCurve = .continuous
+		cover.clipsToBounds = true
+		contentView.addSubview(cover)
 		durationBadge.translatesAutoresizingMaskIntoConstraints = false
-		coverBox.addSubview(durationBadge)
+		contentView.addSubview(durationBadge)
 
 		titleLabel.numberOfLines = 2
 		titleLabel.lineBreakMode = .byTruncatingTail
 		titleLabel.textColor = .label
 		titleLabel.adjustsFontForContentSizeCategory = true
 		contentView.addSubview(titleLabel)
+		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]) {
+			(cell: FavoriteShelfPreviewCell, _) in
+			cell.measuredWidth = 0
+			cell.setNeedsLayout()
+		}
 
 		authorLabel.numberOfLines = 1
 		authorLabel.lineBreakMode = .byTruncatingTail
@@ -43,21 +54,24 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 		contentView.addSubview(authorLabel)
 
 		NSLayoutConstraint.activate([
-			durationBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -4),
-			durationBadge.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -4),
+			durationBadge.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
+			durationBottom,
 		])
 	}
 
 	override func layoutSubviews() {
 		super.layoutSubviews()
 		let width = contentView.bounds.width
-		coverBox.frame = CGRect(x: 0, y: 0, width: width, height: coverHeight)
+		let imageFrame = CGRect(x: 0, y: 0, width: width, height: coverHeight)
+		if cover.frame != imageFrame { cover.frame = imageFrame }
 		let y = coverHeight + Self.titleGap
 		let slot = ceil(titleLabel.font.lineHeight * 2)
-		let title = titleLabel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-		let height = max(slot, title.height)
-		titleLabel.frame = CGRect(x: 0, y: y, width: width, height: title.height)
-		let authorY = y + height + Self.metaGap
+		if measuredWidth != width {
+			measuredWidth = width
+			measuredTitle = titleLabel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+		}
+		titleLabel.frame = CGRect(x: 0, y: y, width: width, height: measuredTitle)
+		let authorY = y + max(slot, measuredTitle) + Self.metaGap
 		authorLabel.frame = CGRect(x: 0, y: authorY, width: width,
 								   height: min(ceil(authorLabel.font.lineHeight), max(0, contentView.bounds.height - authorY)))
 	}
@@ -69,7 +83,9 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 		coverPresentation: CoverPresentation
 	) {
 		let traits = traitCollection
+		measuredWidth = 0
 		coverHeight = max(1, cardHeight)
+		if durationBottom.constant != coverHeight - 4 { durationBottom.constant = coverHeight - 4 }
 		setNeedsLayout()
 		let request = UIKitCoverPipeline.request(
 			sources: VideoCoverSources(widescreen: item.cover ?? ""),
@@ -77,7 +93,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 			presentation: coverPresentation,
 			scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		)
-		coverBox.setCover(request: request)
+		UIKitCoverPipeline.apply(to: cover, request: request, activeRequest: &self.request, placeholderImage: nil)
 		durationBadge.configure(duration: item.duration ?? 0, traits: traits)
 
 		let titleFont = UIKitFeedFont.font(for: .shelfCardTitle, weight: .semibold, traitCollection: traits)
@@ -92,7 +108,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 		let isPlayable = item.isPlayableVideo
 		accessibilityTraits = isPlayable ? .button : [.button, .notEnabled]
 		let dimAlpha: CGFloat = isPlayable ? 1.0 : 0.58
-		coverBox.imageView.alpha = dimAlpha
+		cover.alpha = dimAlpha
 		titleLabel.textColor = isPlayable ? .label : .secondaryLabel
 		if isPlayable {
 			unavailableBadge?.isHidden = true
@@ -100,11 +116,11 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 			if unavailableBadge == nil {
 				let badge = UIKitMediaBadgeView()
 				badge.translatesAutoresizingMaskIntoConstraints = false
-				coverBox.insertSubview(badge, belowSubview: durationBadge)
+				contentView.insertSubview(badge, belowSubview: durationBadge)
 				NSLayoutConstraint.activate([
-					badge.topAnchor.constraint(equalTo: coverBox.topAnchor, constant: 4),
-					badge.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor, constant: 4),
-					badge.trailingAnchor.constraint(lessThanOrEqualTo: coverBox.trailingAnchor, constant: -4),
+					badge.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+					badge.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
+					badge.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -4),
 				])
 				unavailableBadge = badge
 			}
@@ -125,8 +141,8 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
 
 	override func prepareForReuse() {
 		super.prepareForReuse()
-		coverBox.resetCover()
-		coverBox.imageView.alpha = 1.0
+		UIKitCoverPipeline.cancel(on: cover, activeRequest: &request)
+		cover.alpha = 1.0
 		titleLabel.textColor = .label
 		unavailableBadge?.isHidden = true
 		titleLabel.text = nil

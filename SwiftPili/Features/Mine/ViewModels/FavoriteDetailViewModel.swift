@@ -103,10 +103,14 @@ final class FavoriteDetailViewModel {
 	let accountID: String?
 	private let accountRevision: UInt64
 
+	@ObservationIgnored var onLibraryChange: ((FavoritesViewModel.Change) -> Void)?
 	private(set) var displayTitle: String
 	private var currentFolderIntro: String?
 	private(set) var currentFolderIsPrivate: Bool = false
-	private(set) var items: [Media] = []
+	@ObservationIgnored private(set) var itemsRevision: UInt64 = 0
+	private(set) var items: [Media] = [] {
+		didSet { itemsRevision &+= 1 }
+	}
 	private(set) var partitions: [FavoritePartitionCount] = []
 	private(set) var selectedTid: Int = 0
 	private(set) var activeKeyword: String?
@@ -580,6 +584,7 @@ final class FavoriteDetailViewModel {
 				await partialTracker.record(completed: completed)
 			}
 			guard !Task.isCancelled, activeActionID == actionID, isCurrentAccount else { return false }
+			onLibraryChange?(.contents([mediaID]))
 			let removedKeys = Set(targets.map(\.resourceKey))
 			items.removeAll { removedKeys.contains($0.resourceKey) }
 			if let count = reportedMediaCount {
@@ -597,6 +602,7 @@ final class FavoriteDetailViewModel {
 			return true
 		} catch {
 			if await partialTracker.completedCount > 0, isCurrentAccount {
+				onLibraryChange?(.contents([mediaID]))
 				Task { await self.refresh() }
 			}
 			return handleActionFailure(error, actionID: actionID)
@@ -647,6 +653,7 @@ final class FavoriteDetailViewModel {
 		do {
 			try await UserAPI.cleanInvalidFavoriteResources(mediaId: mediaID)
 			guard !Task.isCancelled, activeActionID == actionID, isCurrentAccount else { return false }
+			onLibraryChange?(.contents([mediaID]))
 			exitSelectionMode()
 			notice = ToastMessage(text: String(localized: "Cleaned invalid videos"), style: .success)
 			await refresh()
@@ -691,6 +698,7 @@ final class FavoriteDetailViewModel {
 			}
 			guard !Task.isCancelled, activeActionID == actionID, isCurrentAccount else { return false }
 			hasUnsubscribed = true
+			onLibraryChange?(.unsubscribed(id: mediaID, isSeason: isSeason))
 			notice = ToastMessage(text: String(localized: "Unsubscribed"), style: .success)
 			return true
 		} catch {
@@ -701,6 +709,9 @@ final class FavoriteDetailViewModel {
 		_ outcome: FavoriteBatchOrganizerViewModel.ExecutionOutcome
 	) async {
 		guard isCurrentAccount, outcome.completedCount > 0 else { return }
+		var changed = outcome.targetFolderIDs
+		if outcome.action.modifiesCurrentFolder { changed.insert(mediaID) }
+		if !changed.isEmpty { onLibraryChange?(.contents(changed)) }
 		if isSelecting {
 			exitSelectionMode()
 		}
@@ -735,6 +746,10 @@ private extension FavoriteDetailViewModel {
 		guard !Task.isCancelled, activeActionID == request.id, admits(request) else { throw CancellationError() }
 		try await send(request, destinationID: destinationID)
 		guard !Task.isCancelled, activeActionID == request.id, isCurrentAccount else { throw CancellationError() }
+		var changed = Set<Int>()
+		if let destinationID { changed.insert(destinationID) }
+		if request.kind == .remove || request.kind == .move { changed.insert(mediaID) }
+		if !changed.isEmpty { onLibraryChange?(.contents(changed)) }
 		notice = ToastMessage(text: successText(request.kind), style: .success)
 		if request.kind == .remove || request.kind == .move {
 			if items.contains(where: { $0.resourceKey == request.item.resourceKey }) {
@@ -752,6 +767,7 @@ private extension FavoriteDetailViewModel {
 
 	func executeBatchTransfer(_ request: BatchTransferRequest, destinationID: Int) async throws {
 		let aids = request.items.map(\.id)
+		let changed: Set<Int> = request.kind == .move ? [mediaID, destinationID] : [destinationID]
 		let operation: UserAPI.FavoriteTransfer = request.kind == .copy ? .copy : .move
 		let partialTracker = PartialBatchTracker()
 		do {
@@ -765,6 +781,7 @@ private extension FavoriteDetailViewModel {
 				await partialTracker.record(completed: completed)
 			}
 			guard !Task.isCancelled, activeActionID == request.id, isCurrentAccount else { throw CancellationError() }
+			onLibraryChange?(.contents(changed))
 			if request.kind == .move {
 				let movedKeys = Set(request.items.map(\.resourceKey))
 				items.removeAll { movedKeys.contains($0.resourceKey) }
@@ -785,8 +802,9 @@ private extension FavoriteDetailViewModel {
 				await loadMore()
 			}
 		} catch {
-			if request.kind == .move, await partialTracker.completedCount > 0, isCurrentAccount {
-				Task { await self.refresh() }
+			if await partialTracker.completedCount > 0, isCurrentAccount {
+				onLibraryChange?(.contents(changed))
+				if request.kind == .move { Task { await self.refresh() } }
 			}
 			throw error
 		}

@@ -453,9 +453,10 @@ extension SearchResultsCollectionViewController {
 	}
 
 	func scheduleGeometryReconfigure() {
-		geometryTask?.cancel()
+		guard geometryTask == nil else { return }
 		geometryTask = Task { @MainActor [weak self] in
 			guard let self, !Task.isCancelled else { return }
+			geometryTask = nil
 			applySnapshot(reconfigureAll: true, reconfigureSkeletons: true)
 		}
 	}

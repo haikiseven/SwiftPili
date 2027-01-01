@@ -88,7 +88,7 @@ struct DownloadsPageTests {
 			await task.value
 			#expect(page.brokenIDs == ["a"])
 			#expect(page.availableCapacityBytes == 1024)
-			#expect(updates == 3)
+			#expect(updates == 2)
 		}
 	}
 

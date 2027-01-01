@@ -1640,3 +1640,29 @@ struct VideoDetailColumnTests {
 		window.isHidden = true
 	}
 }
+
+extension VideoDetailColumnTests {
+	@Test func rapidSortFailureRestoresLastPublishedComments() throws {
+		let model = try readingVideo()
+		let info = try #require(model.videoInfo)
+		let source = VideoDetailViewModel.CommentSource(videoID: .aid(info.aid), aid: info.aid, generation: model.commentSourceGeneration)
+		model.commentMetadataSource = source
+		let initial = try #require(model.prepareCommentRefresh(from: source))
+		let rows = PerformanceFixture.makeCommentItems(count: 3)
+		let loaded = model.consumeCommentResponse(.success(CommentResult(replies: rows)), for: initial)
+		model.finishCommentRequest(initial, succeeded: loaded)
+		try #require(loaded && model.comments.count == 3 && model.commentSort == .top)
+		let first = try #require(model.prepareCommentSort(.latest, from: source))
+		let second = try #require(model.prepareCommentSort(.top, from: source))
+		model.finishCommentRequest(first, succeeded: false)
+		let ok = model.consumeCommentResponse(.failure(.apiError(code: -1, message: "offline")), for: second)
+		model.finishCommentRequest(second, succeeded: ok)
+		#expect(model.comments.count == 3)
+		#expect(model.commentSort == .top)
+		#expect(model.commentListReceipt?.sort == .top)
+		let next = try #require(model.prepareCommentSort(.latest, from: source))
+		model.removeComment(rpid: rows[0].rpid)
+		model.finishCommentRequest(next, succeeded: false)
+		#expect(model.comments.map(\.rpid) == rows.dropFirst().map(\.rpid))
+	}
+}

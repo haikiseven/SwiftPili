@@ -429,7 +429,7 @@ struct PlayerArchitectureTests {
 		host.detach()
 	}
 
-	@Test func stageKeepsStatsAboveReplacedDrawerWithoutBlockingDismissal() throws {
+	@Test func stageKeepsReplacedDrawerAboveStats() throws {
 		let host = PlayerStageController()
 		host.view.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
 		let gestures = PlayerGestureDisplay()
@@ -440,10 +440,10 @@ struct PlayerArchitectureTests {
 			host.view.layoutIfNeeded()
 		}
 		update(.playlist(player: .shared))
-		let stats = try #require(host.view.subviews.last as? PlayerStatsOverlayView)
+		let stats = try #require(host.view.subviews.compactMap { $0 as? PlayerStatsOverlayView }.first)
 		let drawer = try #require(host.drawer)
 		update(.subtitles(player: .shared))
-		#expect(host.view.subviews.last === stats && host.drawer === drawer)
+		#expect(host.view.subviews.last === drawer.view && host.drawer === drawer)
 		#expect(host.view.hitTest(CGPoint(x: 10, y: 100), with: nil) is PlayerDrawerBackdropView)
 		update(nil)
 		#expect(drawer.parent == nil && host.drawer == nil)
@@ -564,6 +564,26 @@ struct PlayerArchitectureTests {
 		}
 		bind(.standard(controls, visible: true))
 		let bar = try #require(host.standard)
+		host.updateOverlays(.init(insets: .zero, drawer: nil, stats: PlayerGestureDisplay(), currentOwner: false),
+							player: .shared, environment: .init())
+		host.view.layoutIfNeeded()
+		let overlay = try #require(host.view.subviews.compactMap { $0 as? PlayerStatsOverlayView }.first)
+		let panel = overlay.panel
+		var group = PlayerStatsGroup(title: "Video")
+		for i in 0..<30 { group.add("Stream", String(i)) }
+		panel.configure(groups: [group], compact: true)
+		panel.frame = overlay.bounds.insetBy(dx: 8, dy: 8)
+		panel.isHidden = false
+		panel.layoutIfNeeded()
+		let more = try #require(bar.top?.subviews.first { $0.accessibilityIdentifier == "player.more" })
+		let point = more.convert(CGPoint(x: more.bounds.midX, y: more.bounds.midY), to: host.view)
+		#expect(overlay.hitTest(point, with: nil) === panel)
+		#expect(host.view.hitTest(point, with: nil) === more)
+		#expect(host.view.hitTest(panel.center, with: nil) === panel)
+		bar.isUserInteractionEnabled = false
+		#expect(host.view.hitTest(point, with: nil) === panel)
+		bar.isUserInteractionEnabled = true
+		host.updateOverlays(nil, player: .shared, environment: .init())
 		host.view.frame = CGRect(x: 0, y: 0, width: 668, height: 836)
 		host.fullscreenPanes = DetailSplitPolicy.horizontalPanes(
 			in: host.view.bounds, division: CGRect(x: 0, y: 392, width: 668, height: 52))

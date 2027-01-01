@@ -21,8 +21,9 @@ extension VideoDetailViewModel {
 
 	struct CommentSnapshot: Sendable {
 		let sort: CommentSort
-		let rows: [CommentResult.CommentItem]
-		let total: Int
+		let source: CommentSource
+		var rows: [CommentResult.CommentItem]
+		var total: Int
 		let page: CommentListPage?
 		let closed: Bool
 		let loadedAid: Int?
@@ -40,7 +41,6 @@ extension VideoDetailViewModel {
 		let token: FeedLoadToken
 		let purpose: CommentRequestPurpose
 		let receipt: CommentListReceipt?
-		let rollback: CommentSnapshot?
 	}
 
 	struct CommentLocateIntent: Equatable {
@@ -56,6 +56,7 @@ extension VideoDetailViewModel {
 
 	func retireCommentRequests() {
 		commentAdmission.supersede()
+		pendingCommentSort = nil
 		commentRecoverySeed = nil
 		commentLoadingToken = nil
 	}
@@ -67,26 +68,28 @@ extension VideoDetailViewModel {
 	func prepareCommentSort(_ sort: CommentSort, from source: CommentSource?) -> PreparedCommentRequest? {
 		guard !Task.isCancelled, let source, source == currentCommentSource,
 			  sort != commentSort else { return nil }
-		let snapshot = CommentSnapshot(
-			sort: commentSort,
-			rows: comments, total: commentTotal, page: commentPage,
-			closed: commentsClosed,
-			loadedAid: commentsLoadedAid, receipt: commentListReceipt
-		)
+		if pendingCommentSort?.source != source {
+			pendingCommentSort = CommentSnapshot(
+				sort: commentSort, source: source,
+				rows: comments, total: commentTotal, page: commentPage,
+				closed: commentsClosed,
+				loadedAid: commentsLoadedAid, receipt: commentListReceipt
+			)
+		}
 		commentSort = sort
 		comments = []
 		commentsLoadedAid = nil
 		commentListReceipt = nil
 		commentPage = .first
-		return prepareCommentRequest(purpose: .sort, from: source, rollback: snapshot)
+		return prepareCommentRequest(purpose: .sort, from: source)
 	}
 
 	func prepareCommentRequest(
 		purpose: CommentRequestPurpose,
-		from source: CommentSource?,
-		rollback: CommentSnapshot? = nil
+		from source: CommentSource?
 	) -> PreparedCommentRequest? {
 		guard !Task.isCancelled, let source, source == currentCommentSource else { return nil }
+		if purpose != .sort { pendingCommentSort = nil }
 		commentRecoverySeed = nil
 		let kind: FeedLoadKind = purpose == .initial ? .initial : .refresh
 		let token = commentAdmission.supersedeAndAdmit(kind: kind, cursor: "1")
@@ -94,7 +97,7 @@ extension VideoDetailViewModel {
 		commentFeedback.started()
 		return PreparedCommentRequest(
 			source: source, sort: commentSort, page: .first, token: token,
-			purpose: purpose, receipt: nil, rollback: rollback
+			purpose: purpose, receipt: nil
 		)
 	}
 
@@ -115,7 +118,7 @@ extension VideoDetailViewModel {
 		commentFeedback.started()
 		return PreparedCommentRequest(
 			source: receipt.source, sort: receipt.sort, page: commentPage,
-			token: token, purpose: .append, receipt: receipt, rollback: nil
+			token: token, purpose: .append, receipt: receipt
 		)
 	}
 
@@ -176,17 +179,19 @@ extension VideoDetailViewModel {
 		commentAdmission.finish(request.token, succeeded: succeeded)
 		guard wasCurrent else { return }
 		commentLoadingToken = nil
+		defer { pendingCommentSort = nil }
 		// If a sort-switch request was cancelled (not superseded by a newer request),
 		// restore the previous list and sort so the comment section does not strand empty.
 		if !succeeded, request.purpose == .sort,
 		   request.source == currentCommentSource,
 		   comments.isEmpty, !commentsClosed,
-		   let snapshot = request.rollback {
+		   let snapshot = pendingCommentSort, snapshot.source == request.source {
 			restoreCommentSnapshot(snapshot)
 		}
 	}
 
 	private func restoreCommentSnapshot(_ snapshot: CommentSnapshot) {
+		pendingCommentSort = nil
 		commentSort = snapshot.sort
 		comments = snapshot.rows
 		commentTotal = snapshot.total
@@ -220,7 +225,7 @@ extension VideoDetailViewModel {
 				// retention recovery and retry remain possible instead of locking comments as ready.
 				PlayerLog.log("[VideoDetailVM] initial comments failed: \(error)")
 			} else if request.purpose == .sort, comments.isEmpty, !commentsClosed,
-					  let snapshot = request.rollback {
+					  let snapshot = pendingCommentSort, snapshot.source == request.source {
 				restoreCommentSnapshot(snapshot)
 			}
 			return false

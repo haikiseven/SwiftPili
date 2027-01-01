@@ -227,6 +227,7 @@ final class MineProfileCell: UITableViewCell {
 	private let identityControl = UIControl()
 	private let editButton = UIButton(type: .system)
 	private let topStack = UIStackView()
+	private lazy var identityHeight = topStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 72)
 	private let statsStack = UIStackView()
 	private var statValueLabels: [UILabel] = []
 	private var statControls: [UIControl?] = []
@@ -312,6 +313,8 @@ final class MineProfileCell: UITableViewCell {
 		editButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
 		editButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
+		identityHeight.priority = .init(998)
+		identityHeight.isActive = true
 		topStack.alignment = .center
 		topStack.spacing = AppSpacing.s
 		topStack.addArrangedSubview(identityControl)
@@ -409,6 +412,14 @@ final class MineProfileCell: UITableViewCell {
 			legibilityWeight: traits.legibilityWeight
 		)
 		guard appliedState != state || appliedTraits != traitKey else { return }
+		if appliedTraits != traitKey {
+			let name = UIKitFeedFont.systemFont(textStyle: .title2, weight: .bold, traitCollection: traits)
+			let badge = UIKitFeedFont.font(for: .cardMeta, weight: .bold, monospacedDigit: true, traitCollection: traits)
+			let sign = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .regular, traitCollection: traits)
+			let text = ceil(name.lineHeight) + ceil(badge.lineHeight) + ceil(sign.lineHeight * 2) + 2 * summaryStack.spacing
+			identityHeight.constant = traits.preferredContentSizeCategory.isAccessibilityCategory
+				? 72 + identityRow.spacing + text : max(72, text)
+		}
 		appliedState = state
 		appliedTraits = traitKey
 

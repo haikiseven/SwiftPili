@@ -55,10 +55,16 @@ final class PlayerStatsOverlayView: UIView {
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
-		isUserInteractionEnabled = false
+		isUserInteractionEnabled = true
 		panel.isHidden = true
 		addSubview(panel)
 		registerForTraitChanges([UITraitLayoutDirection.self]) { (self: Self, _) in self.setNeedsLayout() }
+	}
+
+	override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+		guard !isHidden, alpha > 0.01, !panel.isHidden, panel.isScrollable,
+			  panel.frame.contains(point) else { return nil }
+		return panel.hitTest(convert(point, to: panel), with: event)
 	}
 
 	@available(*, unavailable)
@@ -188,12 +194,22 @@ final class PlayerStatsOverlayView: UIView {
 		super.layoutSubviews()
 		guard let sample, bounds.width > 0, bounds.height > 0 else { return }
 		panel.configure(groups: groups, compact: bounds.height < 260)
-		let leading = (sample.display.fullscreen ? 0 : 8) + insets.horizontal
-		let width = max(0, bounds.width - leading - 8)
-		let size = panel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+		let sideMargin: CGFloat = sample.display.fullscreen ? 0 : 8
+		let leading = sideMargin + insets.horizontal
+		let trailing = sideMargin + insets.horizontal
+		let top = 8 + insets.top
+		let bottom = 8 + insets.bottom
+		let maxWidth = max(0, bounds.width - leading - trailing)
+		let maxHeight = max(0, bounds.height - top - bottom)
+		let size = panel.sizeThatFits(CGSize(width: maxWidth, height: maxHeight))
 		let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-		panel.frame = CGRect(x: rtl ? bounds.maxX - leading - size.width : bounds.minX + leading,
-							 y: bounds.minY + 8 + insets.top, width: size.width, height: size.height)
+		panel.frame = CGRect(
+			x: rtl ? bounds.maxX - leading - size.width : bounds.minX + leading,
+			y: bounds.minY + top,
+			width: size.width,
+			height: size.height
+		)
+		panel.layoutIfNeeded()
 		scheduleBoundsReport()
 	}
 

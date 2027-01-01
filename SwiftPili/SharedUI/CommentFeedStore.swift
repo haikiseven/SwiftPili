@@ -28,8 +28,8 @@ final class CommentFeedStore {
 
 	struct Snapshot: Sendable {
 		let sort: CommentSort
-		let rows: [CommentResult.CommentItem]
-		let total: Int
+		var rows: [CommentResult.CommentItem]
+		var total: Int
 		let page: CommentListPage?
 		let closed: Bool
 		let feedback: CommentLoadFeedback
@@ -226,8 +226,19 @@ final class CommentFeedStore {
 		let before = comments.count
 		comments.removeAll { $0.rpid == rpid }
 		let removed = before - comments.count
-		guard removed > 0 else { return }
-		total = max(0, total - removed)
+		var rollbackRemoved = 0
+		if var rollback = activeRollback {
+			let rollbackBefore = rollback.rows.count
+			rollback.rows.removeAll { $0.rpid == rpid }
+			rollbackRemoved = rollbackBefore - rollback.rows.count
+			if rollbackRemoved > 0 {
+				rollback.total = max(0, rollback.total - rollbackRemoved)
+			}
+			activeRollback = rollback
+		}
+		let effectiveRemoved = max(removed, rollbackRemoved)
+		guard effectiveRemoved > 0 else { return }
+		total = max(0, total - effectiveRemoved)
 		deletionRevision &+= 1
 	}
 
@@ -268,7 +279,7 @@ final class CommentFeedStore {
 	) -> PreparedRequest? {
 		let targetSource = expectedSource ?? source
 		guard !Task.isCancelled, let targetSource, targetSource == source, nextSort != sort else { return nil }
-		let snapshot = Snapshot(
+		let snapshot = activeRollback ?? Snapshot(
 			sort: sort,
 			rows: comments,
 			total: total,
@@ -387,9 +398,10 @@ final class CommentFeedStore {
 		admission.finish(request.token, succeeded: succeeded)
 		guard wasCurrent else { return }
 		loadingToken = nil
+		let rollback = activeRollback ?? request.rollback
 		activeRollback = nil
 		if !succeeded, request.purpose == .sort, request.source == source,
-		   !closed, let rollback = request.rollback {
+		   !closed, let rollback {
 			restore(rollback)
 		}
 	}
