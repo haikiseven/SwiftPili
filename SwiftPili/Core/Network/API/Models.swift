@@ -3496,8 +3496,22 @@ struct CommentResult: Decodable, Sendable {
 	var nextPage: CommentListPage?
 
 	enum CodingKeys: String, CodingKey {
-		case replies, page, cursor
+		case replies, page, cursor, top, upper
 		case topReplies = "top_replies"
+	}
+
+	private struct TopRepliesContainer: Decodable {
+		let admin: LossyCommentItem?
+		let upper: LossyCommentItem?
+		let vote: LossyCommentItem?
+
+		var items: [CommentItem] {
+			[admin?.item, upper?.item, vote?.item].compactMap { $0 }
+		}
+	}
+
+	private struct UpperContainer: Decodable {
+		let top: LossyCommentItem?
 	}
 
 	struct CursorInfo: Decodable {
@@ -3549,12 +3563,26 @@ struct CommentResult: Decodable, Sendable {
 
 	init(from decoder: any Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
-		replies = try container.decodeIfPresent([LossyCommentItem].self, forKey: .replies)?.compactMap(\.item)
-		topReplies = try container.decodeIfPresent([LossyCommentItem].self, forKey: .topReplies)?.compactMap(\.item)
+		replies = (try? container.decodeIfPresent([LossyCommentItem].self, forKey: .replies))?.compactMap(\.item)
+		var pinned: [CommentItem] = []
+		var seenPinned: Set<Int> = []
+		func appendPinned(_ item: CommentItem) {
+			if seenPinned.insert(item.rpid).inserted { pinned.append(item) }
+		}
+		if let rawTop = (try? container.decodeIfPresent([LossyCommentItem].self, forKey: .topReplies))?.compactMap(\.item) {
+			for item in rawTop { appendPinned(item) }
+		}
+		if let topBox = try? container.decodeIfPresent(TopRepliesContainer.self, forKey: .top) {
+			for item in topBox.items { appendPinned(item) }
+		}
+		if let upperTop = (try? container.decodeIfPresent(UpperContainer.self, forKey: .upper))?.top?.item {
+			appendPinned(upperTop)
+		}
+		topReplies = pinned.isEmpty ? nil : pinned
 		let cursor = try? container.decodeIfPresent(CursorInfo.self, forKey: .cursor)
 		cursorNextOffset = cursor?.paginationReply?.nextOffset
 		cursorIsEnd = cursor?.isEnd
-		if let decodedPage = try container.decodeIfPresent(CommentPage.self, forKey: .page) {
+		if let decodedPage = try? container.decodeIfPresent(CommentPage.self, forKey: .page) {
 			page = decodedPage
 		} else if let allCount = cursor?.allCount {
 			page = CommentPage(count: allCount, num: 1, size: nil)
@@ -3772,14 +3800,14 @@ struct CommentResult: Decodable, Sendable {
 
 			init(from decoder: any Decoder) throws {
 				let container = try decoder.container(keyedBy: CodingKeys.self)
-				message = HTMLEntityDecoder.decode(try container.decode(String.self, forKey: .message))
-				pictures = try container.decodeIfPresent([CommentPicture].self, forKey: .pictures)
-				emote = try container.decodeIfPresent([String: CommentEmote].self, forKey: .emote)
-				jumpUrl = try container.decodeIfPresent([String: JumpTarget].self, forKey: .jumpUrl)
-				atNameToMid = try container.decodeIfPresent([String: FlexibleID].self, forKey: .atNameToMid)
-				members = try container.decodeIfPresent([AtMember].self, forKey: .members)
-				vote = try container.decodeIfPresent(CommentVote.self, forKey: .vote)
-				richText = try container.decodeIfPresent(RichTextInfo.self, forKey: .richText)
+				message = HTMLEntityDecoder.decode((try? container.decode(String.self, forKey: .message)) ?? "")
+				pictures = try? container.decodeIfPresent([CommentPicture].self, forKey: .pictures)
+				emote = try? container.decodeIfPresent([String: CommentEmote].self, forKey: .emote)
+				jumpUrl = try? container.decodeIfPresent([String: JumpTarget].self, forKey: .jumpUrl)
+				atNameToMid = try? container.decodeIfPresent([String: FlexibleID].self, forKey: .atNameToMid)
+				members = try? container.decodeIfPresent([AtMember].self, forKey: .members)
+				vote = try? container.decodeIfPresent(CommentVote.self, forKey: .vote)
+				richText = try? container.decodeIfPresent(RichTextInfo.self, forKey: .richText)
 				displayMessage = Self.prepareDisplayMessage(message)
 				resolvedLinks = Self.prepareLinks(
 					message: message, jumpUrl: jumpUrl, atNameToMid: atNameToMid, members: members
@@ -3850,11 +3878,11 @@ struct CommentResult: Decodable, Sendable {
 				}
 
 				init(from decoder: Decoder) throws {
-					let container = try decoder.container(keyedBy: CardBgKey.self)
-					if let bg = try container.decodeIfPresent(CardBg.self, forKey: .cardBg) {
+					let container = try? decoder.container(keyedBy: CardBgKey.self)
+					if let bg = try? container?.decodeIfPresent(CardBg.self, forKey: .cardBg) {
 						self.cardbg = bg
 					} else {
-						self.cardbg = try container.decodeIfPresent(CardBg.self, forKey: .cardbg)
+						self.cardbg = try? container?.decodeIfPresent(CardBg.self, forKey: .cardbg)
 					}
 				}
 
@@ -3884,6 +3912,24 @@ struct CommentResult: Decodable, Sendable {
 				case officialVerify = "official_verify"
 				case userSailing = "user_sailing"
 			}
+
+			init(from decoder: any Decoder) throws {
+				let container = try decoder.container(keyedBy: CodingKeys.self)
+				if let s = try? container.decode(String.self, forKey: .mid) {
+					mid = s
+				} else if let n = try? container.decode(Int.self, forKey: .mid) {
+					mid = String(n)
+				} else {
+					mid = "0"
+				}
+				uname = (try? container.decode(String.self, forKey: .uname)) ?? ""
+				avatar = (try? container.decode(String.self, forKey: .avatar)) ?? ""
+				sign = try? container.decodeIfPresent(String.self, forKey: .sign)
+				levelInfo = try? container.decodeIfPresent(LevelInfo.self, forKey: .levelInfo)
+				vip = try? container.decodeIfPresent(CommentMemberVip.self, forKey: .vip)
+				officialVerify = try? container.decodeIfPresent(CommentMemberOfficialVerify.self, forKey: .officialVerify)
+				userSailing = try? container.decodeIfPresent(UserSailing.self, forKey: .userSailing)
+			}
 		}
 
 		struct UpAction: Decodable, Sendable {
@@ -3899,19 +3945,31 @@ struct CommentResult: Decodable, Sendable {
 
 		init(from decoder: any Decoder) throws {
 			let container = try decoder.container(keyedBy: CodingKeys.self)
-			rpid = try container.decode(Int.self, forKey: .rpid)
-			mid = try container.decode(Int.self, forKey: .mid)
-			oid = try container.decodeIfPresent(Int.self, forKey: .oid)
-			type = try container.decodeIfPresent(Int.self, forKey: .type)
+			if let n = try? container.decode(Int.self, forKey: .rpid) {
+				rpid = n
+			} else if let s = try? container.decode(String.self, forKey: .rpid), let n = Int(s) {
+				rpid = n
+			} else {
+				throw DecodingError.keyNotFound(CodingKeys.rpid, .init(codingPath: decoder.codingPath, debugDescription: "Missing rpid"))
+			}
+			if let n = try? container.decode(Int.self, forKey: .mid) {
+				mid = n
+			} else if let s = try? container.decode(String.self, forKey: .mid), let n = Int(s) {
+				mid = n
+			} else {
+				mid = 0
+			}
+			oid = try? container.decodeIfPresent(Int.self, forKey: .oid)
+			type = try? container.decodeIfPresent(Int.self, forKey: .type)
 			content = try container.decode(CommentContent.self, forKey: .content)
-			ctime = try container.decodeIfPresent(Int.self, forKey: .ctime) ?? 0
-			like = try container.decodeIfPresent(Int.self, forKey: .like) ?? 0
-			action = try container.decodeIfPresent(Int.self, forKey: .action)
-			rcount = try container.decodeIfPresent(Int.self, forKey: .rcount) ?? 0
+			ctime = (try? container.decodeIfPresent(Int.self, forKey: .ctime)) ?? 0
+			like = (try? container.decodeIfPresent(Int.self, forKey: .like)) ?? 0
+			action = try? container.decodeIfPresent(Int.self, forKey: .action)
+			rcount = (try? container.decodeIfPresent(Int.self, forKey: .rcount)) ?? 0
 			member = try container.decode(CommentMember.self, forKey: .member)
-			replies = try container.decodeIfPresent([LossyCommentItem].self, forKey: .replies)?.compactMap(\.item)
-			replyControl = try container.decodeIfPresent(ReplyControl.self, forKey: .replyControl)
-			upAction = try container.decodeIfPresent(UpAction.self, forKey: .upAction)
+			replies = (try? container.decodeIfPresent([LossyCommentItem].self, forKey: .replies))?.compactMap(\.item)
+			replyControl = try? container.decodeIfPresent(ReplyControl.self, forKey: .replyControl)
+			upAction = try? container.decodeIfPresent(UpAction.self, forKey: .upAction)
 		}
 	}
 

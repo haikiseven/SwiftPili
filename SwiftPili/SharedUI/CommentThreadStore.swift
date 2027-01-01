@@ -243,8 +243,10 @@ final class CommentThreadStore {
 	}
 
 	func prepareRetry(in context: Context) -> PreparedPage? {
-		if failedRequest?.token.kind == .refresh { return prepareRefresh(in: context) }
-		return prepareMore(in: context, from: listReceipt)
+		if failedRequest?.token.kind == .refresh || (replies.isEmpty && !loadFeedback.hasLoaded) {
+			return prepareRefresh(in: context)
+		}
+		return prepareMore(in: context, from: listReceipt) ?? prepareRefresh(in: context)
 	}
 
 	private func bindOpenedSource(_ context: Context) -> Bool {

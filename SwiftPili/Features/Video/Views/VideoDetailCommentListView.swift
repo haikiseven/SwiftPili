@@ -149,6 +149,8 @@ private enum VideoCommentVisibleFilterCache {
 		let blockedMids: Set<Int>
 		let aiEnabled: Bool
 		let aiHideCompletely: Bool
+		let aiThreshold: Int
+		let aiAllowedAuthors: Set<Int>
 		let aiRevision: Int
 	}
 
@@ -156,6 +158,23 @@ private enum VideoCommentVisibleFilterCache {
 	private static var previousCount = 0
 	private static var filteredSeries = UUID()
 	private static var lastResult: [CommentResult.CommentItem] = []
+	private static var memoryWarningInstalled = false
+
+	private static func installMemoryWarningObserverIfNeeded() {
+		guard !memoryWarningInstalled else { return }
+		memoryWarningInstalled = true
+		NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { _ in
+			MainActor.assumeIsolated {
+				lastKey = nil
+				previousCount = 0
+				lastResult = []
+			}
+		}
+	}
 
 	static func resolve(
 		comments: [CommentResult.CommentItem],
@@ -167,6 +186,7 @@ private enum VideoCommentVisibleFilterCache {
 		blockedMids: Set<Int>,
 		aiEngine: CommentAIFilterEngine
 	) -> (items: [CommentResult.CommentItem], series: UUID) {
+		installMemoryWarningObserverIfNeeded()
 		let aiEnabled = aiEngine.isEnabled
 		let aiHide = aiEnabled && aiEngine.config.mode == .hideCompletely
 		let key = Key(
@@ -179,6 +199,8 @@ private enum VideoCommentVisibleFilterCache {
 			blockedMids: blockedMids,
 			aiEnabled: aiEnabled,
 			aiHideCompletely: aiHide,
+			aiThreshold: aiHide ? aiEngine.config.effectiveThreshold : 0,
+			aiAllowedAuthors: aiHide ? aiEngine.config.allowedAuthorMIDs : [],
 			aiRevision: aiHide ? aiEngine.refinementVersion : 0
 		)
 		if lastKey == key, previousCount == comments.count {
@@ -404,12 +426,12 @@ struct VideoDetailCommentList {
 			showsMoreButton: needsShortListMoreButton
 		) {
 			guard actions.isRouteActive(), actions.currentVideoID() == requestedID,
-				  model.hasCommentSource(for: requestedID),
-				  let activeSource = model.currentCommentSource else { return }
+				  let activeSource = model.ensureCommentSource(for: requestedID) else { return }
 			let currentReceipt = model.commentListReceipt
 			let appends = model.commentFeedback.failure == .pagination
 				|| (model.commentFeedback.failure == nil && currentReceipt != nil && model.commentsHaveMore && !model.comments.isEmpty)
-			let request = appends ? model.prepareMoreComments(from: currentReceipt) : model.prepareCommentRefresh(from: activeSource)
+			let request = (appends ? model.prepareMoreComments(from: currentReceipt) : nil)
+				?? model.prepareCommentRefresh(from: activeSource)
 			if let request { Task { await model.performCommentRequest(request) } }
 		}
 		let fingerprint = VideoCommentFooterFingerprint.feedback(

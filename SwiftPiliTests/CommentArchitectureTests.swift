@@ -446,6 +446,26 @@ struct CommentArchitectureTests {
 		binder.stop()
 	}
 
+	@Test func rapidSortFailureKeepsOriginalFeedAndCursor() async throws {
+		let item = try makeComment(rpid: 101, message: "first")
+		let requests = CommentArchCounterBox()
+		let store = CommentFeedStore(defaultSort: .top) { _, _, _ async throws(BiliError) in
+			requests.value += 1
+			if requests.value > 1 { throw .apiError(code: -500, message: "offline") }
+			return CommentResult(replies: [item], cursorIsEnd: true)
+		}
+		store.bind(source: .init(oid: 500, type: 1, key: "v1"))
+		await store.loadInitial()?.value
+		let receipt = try #require(store.receipt)
+		let first = try #require(store.prepareSort(.latest))
+		let second = try #require(store.prepareSort(.top))
+		await store.perform(second)
+		await store.perform(first)
+		#expect(requests.value == 2)
+		#expect(store.comments.map(\.rpid) == [101])
+		#expect(store.sort == .top && store.receipt == receipt && !store.hasMore)
+	}
+
 	@Test func commentFeedStoreRespectsCursorEndRollsBackFailedSortAndRetainsThreadStores() async throws {
 		let item1 = try makeComment(rpid: 101, message: "first")
 		let item2 = try makeComment(rpid: 102, message: "second")
@@ -511,6 +531,19 @@ struct CommentArchitectureTests {
 			Issue.record("Expected .collapsedLocal when collapseFilteredComments is enabled")
 		}
 		#expect(CommentDisplayPipeline.visibleComments(from: [matched, clean], upMid: nil).map(\.rpid) == [201, 202])
+
+		let config = CommentAIFilterConfiguration(
+			mode: .hideCompletely, foundationModelsRefinerEnabled: false,
+			rules: .init(customContentKeywords: [keyword])
+		)
+		let engine = CommentAIFilterEngine(isEnabledOverride: { true }, configOverride: { config })
+		#expect(engine.shouldHide(matched, upMid: nil))
+		#expect(CommentDisplayPipeline.visibleComments(
+			from: [matched, clean], upMid: nil, aiEngine: engine
+		).map(\.rpid) == [201, 202])
+		#expect(CommentDisplayPipeline.visibleComments(
+			from: [matched, clean], upMid: nil, bypassContentFilter: true, aiEngine: engine
+		).map(\.rpid) == [202])
 
 		store.collapseFilteredComments = false
 		#expect(CommentDisplayPipeline.decision(for: matched, upMid: nil).isHidden)
@@ -666,6 +699,77 @@ struct CommentArchitectureTests {
 		let source = try #require(model.currentCommentSource)
 		#expect(source.aid == 777)
 		#expect(model.prepareCommentRequest(purpose: .initial, from: source) != nil)
+	}
+
+	@Test func videoPrehydratedSnapshotAndEnsureCommentSourceRecoverDeadlockedRefresh() throws {
+		let info = try JSONDecoder().decode(VideoInfo.self, from: Data("""
+		{
+		  "bvid": "BV1xx411c7mD",
+		  "aid": 778,
+		  "cid": 889,
+		  "title": "Cached Video",
+		  "pic": "",
+		  "desc": "",
+		  "duration": 120,
+		  "pubdate": 1700000000,
+		  "owner": { "mid": 1, "name": "UP", "face": "" },
+		  "stat": { "view": 10, "danmaku": 0, "reply": 5, "favorite": 0, "coin": 0, "share": 0, "like": 0 },
+		  "pages": []
+		}
+		""".utf8))
+		let id = VideoID.bvid("BV1xx411c7mD")
+		let snapshot = VideoDetailScreenDataSnapshot(
+			id: id,
+			accountSession: AuthManager.shared.sessionGeneration,
+			fetchedAt: .now,
+			info: info,
+			cid: 889,
+			related: [],
+			tags: nil
+		)
+		let model = VideoDetailViewModel(prehydratedSnapshot: snapshot)
+
+		#expect(model.hasCommentSource(for: id))
+		#expect(model.prepareCommentRefresh(from: model.currentCommentSource) != nil)
+
+		// Simulate a stranded nil commentMetadataSource while videoInfo & loadedID remain valid.
+		model.commentMetadataSource = nil
+		#expect(!model.hasCommentSource(for: id))
+		let recovered = try #require(model.ensureCommentSource(for: id))
+		#expect(recovered.aid == 778)
+		#expect(model.prepareCommentRefresh(from: recovered) != nil)
+	}
+
+	@Test func commentThreadPrepareRetryFallsBackToRefreshWhenEmpty() async throws {
+		let root = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+		{
+		  "rpid": 1001,
+		  "oid": 778,
+		  "type": 1,
+		  "mid": 2,
+		  "root": 0,
+		  "parent": 0,
+		  "count": 3,
+		  "rcount": 3,
+		  "like": 0,
+		  "ctime": 1700000000,
+		  "member": { "mid": "2", "uname": "User", "avatar": "" },
+		  "content": { "message": "hello" }
+		}
+		""".utf8))
+		let emptyResult = try JSONDecoder().decode(CommentResult.self, from: Data("""
+		{ "page": { "num": 1, "size": 20, "count": 0 }, "replies": [] }
+		""".utf8))
+		var requestedPages: [Int] = []
+		let store = CommentThreadStore(requests: .init(getReplies: { _, page in
+			requestedPages.append(page)
+			return emptyResult
+		}))
+		let context = CommentThreadStore.Context(oid: 778, root: root, type: 1)
+		let request = try #require(store.prepareRetry(in: context))
+		_ = await store.perform(request)
+		#expect(requestedPages == [1])
+		#expect(store.loadFeedback.hasLoaded)
 	}
 
 	@Test func commentFeedStoreRecordsNetworkCancellationFailureInsteadOfInfiniteSkeleton() async {
@@ -844,6 +948,102 @@ struct CommentArchitectureTests {
 		for _ in 0..<20 where page.feed.config.rows?.comments.count != 2 { await Task.yield() }
 		try #require(page.feed.config.rows?.comments.map(\.rpid) == [815, 816])
 		#expect(page.feed.orderedItemIDs == [.init(815), .init(816)])
+	}
+
+	@Test func pinnedCommentsDecodeFromTopUpperAndLegacyUpperTopWhenTopRepliesMissing() throws {
+		let wbiPayload = Data(#"""
+		{
+			"top": {
+				"admin": null,
+				"upper": {
+					"rpid": 328318014704,
+					"mid": 151970835,
+					"ctime": 1798400081,
+					"like": 0,
+					"rcount": 0,
+					"content": {"message": "UP pinned", "emote": [], "jump_url": []},
+					"member": {"mid": 151970835, "uname": "NplusXD", "avatar": "https://i0.hdslb.com/a.jpg", "user_sailing": ""}
+				}
+			},
+			"top_replies": null,
+			"replies": [
+				{
+					"rpid": 328547214432,
+					"mid": 24875629,
+					"ctime": 1798400082,
+					"like": 0,
+					"rcount": 0,
+					"content": {"message": "first reply"},
+					"member": {"mid": "24875629", "uname": "trytodupe", "avatar": "https://i0.hdslb.com/b.jpg"}
+				},
+				{
+					"rpid": 328308063712,
+					"mid": 482320539,
+					"ctime": 1798400083,
+					"like": 0,
+					"rcount": 2,
+					"content": {"message": "second reply"},
+					"member": {"mid": "482320539", "uname": "user2", "avatar": "https://i0.hdslb.com/c.jpg"}
+				}
+			],
+			"cursor": {"all_count": 5, "is_end": true, "pagination_reply": {}}
+		}
+		"""#.utf8)
+		let wbi = try JSONDecoder().decode(CommentResult.self, from: wbiPayload)
+		#expect(wbi.repliesWithPinned.map(\.rpid) == [328318014704, 328547214432, 328308063712])
+		#expect(wbi.repliesWithPinned.first?.isPinned == true)
+
+		let legacyPayload = Data(#"""
+		{
+			"upper": {
+				"mid": 151970835,
+				"top": {
+					"rpid": 328318014704,
+					"mid": 151970835,
+					"ctime": 1798400081,
+					"like": 0,
+					"rcount": 0,
+					"content": {"message": "legacy pinned"},
+					"member": {"mid": "151970835", "uname": "NplusXD", "avatar": "https://i0.hdslb.com/a.jpg"}
+				}
+			},
+			"replies": [
+				{
+					"rpid": 328547214432,
+					"mid": 24875629,
+					"ctime": 1798400082,
+					"like": 0,
+					"rcount": 0,
+					"content": {"message": "reply"},
+					"member": {"mid": "24875629", "uname": "trytodupe", "avatar": "https://i0.hdslb.com/b.jpg"}
+				}
+			]
+		}
+		"""#.utf8)
+		let legacy = try JSONDecoder().decode(CommentResult.self, from: legacyPayload)
+		#expect(legacy.repliesWithPinned.map(\.rpid) == [328318014704, 328547214432])
+		#expect(legacy.repliesWithPinned.first?.isPinned == true)
+	}
+
+	@Test func commentFeedStoreRemoveCommentSyncsPendingSortRollback() async throws {
+		let rows = [try makeComment(rpid: 101, message: "one"), try makeComment(rpid: 102, message: "two")]
+		let store = CommentFeedStore(
+			defaultSort: .top,
+			loader: { (_, sort, _) async throws(BiliError) -> CommentResult in
+				if sort == .latest { throw BiliError.apiError(code: -1, message: "offline") }
+				return CommentResult(replies: rows, page: .init(count: 2, num: 1, size: 20))
+			}
+		)
+		store.bind(source: .init(oid: 100, type: 1))
+		let initial = try #require(store.prepareRequest(purpose: .initial))
+		_ = await store.perform(initial)
+		try #require(store.comments.map(\.rpid) == [101, 102])
+		let sortReq = try #require(store.prepareSort(.latest))
+		store.removeComment(rpid: 101)
+		_ = await store.perform(sortReq)
+		#expect(store.sort == .top)
+		#expect(store.comments.map(\.rpid) == [102])
+		#expect(store.total == 1)
 	}
 }
 

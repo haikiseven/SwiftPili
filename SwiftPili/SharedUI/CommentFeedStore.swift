@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// Unified comment feed engine shared by Video, Bangumi, Moment, Dynamics, and Article hosts.
 /// Owns pagination (including cursor-end detection), sort-switch rollback, optimistic deletion/post
@@ -71,7 +72,10 @@ final class CommentFeedStore {
 	@ObservationIgnored private var activeRollback: Snapshot?
 	@ObservationIgnored private var loadTask: Task<Void, Never>?
 	@ObservationIgnored private var threadStores: [CommentThreadTarget.Identity: CommentThreadStore] = [:]
+	@ObservationIgnored private var threadStoreOrder: [CommentThreadTarget.Identity] = []
 	@ObservationIgnored private var threadStoreSession: UUID?
+	@ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+	private static let maxThreadStores = 8
 	@ObservationIgnored private let loader: Loader
 	@ObservationIgnored private let poster: Poster
 
@@ -89,6 +93,26 @@ final class CommentFeedStore {
 		self.sort = defaultSort
 		self.loader = loader
 		self.poster = poster
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.purgeThreadStores()
+			}
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
+	}
+
+	func purgeThreadStores() {
+		threadStores.removeAll()
+		threadStoreOrder.removeAll()
 	}
 
 	static func defaultLoad(_ source: Source, _ sort: CommentSort, _ page: CommentListPage) async throws(BiliError) -> CommentResult {
@@ -136,6 +160,7 @@ final class CommentFeedStore {
 		receipt = nil
 		page = .first
 		threadStores.removeAll()
+		threadStoreOrder.removeAll()
 		threadStoreSession = nil
 	}
 
@@ -155,12 +180,26 @@ final class CommentFeedStore {
 		let session = AuthManager.shared.sessionGeneration
 		if threadStoreSession != session {
 			threadStores.removeAll()
+			threadStoreOrder.removeAll()
 			threadStoreSession = session
 		}
-		if let existing = threadStores[target.id] { return existing }
+		if let existing = threadStores[target.id] {
+			touchThreadStore(target.id)
+			return existing
+		}
 		let store = CommentThreadStore()
 		threadStores[target.id] = store
+		touchThreadStore(target.id)
 		return store
+	}
+
+	private func touchThreadStore(_ id: CommentThreadTarget.Identity) {
+		threadStoreOrder.removeAll { $0 == id }
+		threadStoreOrder.append(id)
+		while threadStoreOrder.count > Self.maxThreadStores {
+			let evicted = threadStoreOrder.removeFirst()
+			threadStores.removeValue(forKey: evicted)
+		}
 	}
 
 	func visibleComments(upMid: Int?, bypassContentFilter: Bool = false) -> [CommentResult.CommentItem] {
@@ -395,7 +434,8 @@ final class CommentFeedStore {
 	@discardableResult
 	func retry() -> Task<Void, Never>? {
 		guard !isLoading else { return nil }
-		return feedback.failure == .pagination ? loadMore() : refresh()
+		if feedback.failure == .pagination, let more = loadMore() { return more }
+		return refresh()
 	}
 
 	private func launch(_ request: PreparedRequest) -> Task<Void, Never> {

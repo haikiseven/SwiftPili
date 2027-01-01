@@ -129,7 +129,8 @@ final class VideoWideCommentsController: UIViewController {
 			bottom?.isActive = !config.isKeyboardDocked
 			keyboard?.isActive = config.isKeyboardDocked
 		}
-		DetailCompanionPanel.style(view, cinematic: true, reduced: env.effectiveReduceTransparency)
+		overrideUserInterfaceStyle = env.colorScheme == .dark ? .dark : .light
+		DetailCompanionPanel.style(view, cinematic: env.appSurface == .cinematic, reduced: env.effectiveReduceTransparency)
 		for case let page as CommentFeedPageController in replies.viewControllers {
 			page.setPanelActive(config.content != nil)
 		}
@@ -336,8 +337,8 @@ extension VideoDetailErrorController {
 			  !model.isLoadingComments,
 			  !model.commentsAwaitingInitialResponse,
 			  !model.commentsReadyForNavigation,
-			  model.hasCommentSource(for: requestedVideoID),
-			  let req = model.prepareCommentRequest(purpose: .initial, from: model.currentCommentSource) else {
+			  let source = model.ensureCommentSource(for: requestedVideoID),
+			  let req = model.prepareCommentRequest(purpose: .initial, from: source) else {
 			return
 		}
 		Task { await model.performCommentRequest(req) }
@@ -596,8 +597,8 @@ extension VideoDetailView {
 			onRetryUnavailable: retry,
 			onRefresh: {
 				guard viewModel === model, videoID == requestedID,
-					  model.hasCommentSource(for: requestedID),
-					  let request = model.prepareCommentRefresh(from: model.currentCommentSource ?? source) else { return false }
+					  let activeSource = model.ensureCommentSource(for: requestedID),
+					  let request = model.prepareCommentRefresh(from: activeSource) else { return false }
 				await model.performCommentRequest(request)
 				return false
 			},
@@ -776,15 +777,13 @@ extension VideoDetailView {
 	func makePortraitCommentsRequest() -> PortraitCommentsRequest {
 		let model = viewModel
 		let requestedID = videoID
-		let lease = model.playerLease
 		let coordinator = coordinator
 		return PortraitCommentsRequest(
 			model: model,
 			requestedVideoID: requestedID,
 			coordinator: coordinator,
 			isRouteActive: {
-				isActiveVideoRoute && videoID == requestedID && model.playerLease == lease
-					&& lease.map { player.isCurrentOwner($0) } == true
+				isActiveVideoRoute && videoID == requestedID && viewModel === model
 			},
 			composer: lifecycle.composer,
 			onNavigateRoute: { route in
@@ -1347,8 +1346,9 @@ fileprivate struct PortraitCommentPage {
 			actions: rowActions,
 			onRetryUnavailable: request.onRetryUnavailable,
 			onRefresh: {
-				guard isRouteActive(), model.hasCommentSource(for: requestedVideoID),
-					  let request = model.prepareCommentRefresh(from: model.currentCommentSource ?? source) else { return false }
+				guard isRouteActive(),
+					  let activeSource = model.ensureCommentSource(for: requestedVideoID),
+					  let request = model.prepareCommentRefresh(from: activeSource) else { return false }
 				await model.performCommentRequest(request)
 				return false
 			},

@@ -2752,3 +2752,9 @@
 
 /* Multi-Connection Concurrency */
 "Throttled" = "限流冷却";
+
+/* AI Comment Filter Rules */
+"AI Persona & Prompt Leaks" = "AI 人设与自曝词";
+"Structured Essays & Clichés" = "小作文与模板句式";
+"Mentions technical LLM terms" = "提及大模型或算力等技术词汇";
+"Ends with generic AI engagement prompt" = "结尾带有模板化引导互动话术";

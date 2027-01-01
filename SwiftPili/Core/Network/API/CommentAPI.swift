@@ -487,13 +487,25 @@ enum CommentAPI {
 			}
 		}
 
+		struct TopContainer: Decodable {
+			let admin: Reply?
+			let upper: Reply?
+			let vote: Reply?
+		}
+
+		struct UpperContainer: Decodable {
+			let top: Reply?
+		}
+
 		let replies: [Reply]?
 		let topReplies: [Reply]?
+		let top: TopContainer?
+		let upper: UpperContainer?
 		let page: CommentResult.CommentPage?
 		let cursor: CommentResult.CursorInfo?
 
 		enum CodingKeys: String, CodingKey {
-			case replies, page, cursor
+			case replies, page, cursor, top, upper
 			case topReplies = "top_replies"
 		}
 
@@ -501,7 +513,10 @@ enum CommentAPI {
 			func matches(_ reply: Reply) -> Bool {
 				reply.id == rpid || reply.replies?.contains(where: { $0.value == rpid }) == true
 			}
-			return replies?.contains(where: matches) == true || topReplies?.contains(where: matches) == true
+			let pinned = [top?.admin, top?.upper, top?.vote, upper?.top].compactMap { $0 }
+			return replies?.contains(where: matches) == true
+				|| topReplies?.contains(where: matches) == true
+				|| pinned.contains(where: matches)
 		}
 	}
 

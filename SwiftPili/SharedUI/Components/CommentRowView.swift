@@ -354,7 +354,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		let message: UInt64
 		let translation: UInt64
 		let previews: [UInt64]
-		let width: CGFloat
+		let widthQuarterPt: Int
 		let categoryRaw: String
 		let sizeClassRaw: Int
 		let verticalSizeClassRaw: Int
@@ -388,8 +388,17 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	// Keep only the last fit per comment. Rotating two bounded batches prevents both an
 	// unbounded invalidation table and throwing away every recent fit at the capacity limit.
 	private typealias HeightEntry = (key: HeightCacheKey, height: CGFloat)
+	private static let maxHeightCacheBatch = 512
 	private static var heightCache: [Int: HeightEntry] = [:]
 	private static var previousHeights: [Int: HeightEntry] = [:]
+	private static let heightMemoryWarning = NotificationCenter.default.addObserver(
+		forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+	) { _ in
+		Task { @MainActor in
+			heightCache.removeAll()
+			previousHeights.removeAll()
+		}
+	}
 	private static let avatarPlaceholder = UIImage(systemName: "person.crop.circle.fill")
 	private static let localizedUpLiked = String(localized: "Liked by UP")
 	private static let localizedPinned = String(localized: "Pinned")
@@ -410,30 +419,36 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
 	private var config: NativeCommentCellConfiguration
 	private var needsRebind = false
+	private var didPrepareForReuse = false
 	var configuration: any UIContentConfiguration {
 		get { config }
 		set {
 			guard let next = newValue as? NativeCommentCellConfiguration else { return }
 			guard needsRebind || !next.isSameBinding(as: config) else { return }
 			needsRebind = false
+			let alreadyPrepared = didPrepareForReuse
+			didPrepareForReuse = false
 			let sameComment = next.row.comment.rpid == config.row.comment.rpid
 			let wasHighlighted = config.highlighted
 			if !sameComment {
 				action = CommentActionState()
-				primaryMessage.prepareForReuse()
-				translationMessage.prepareForReuse()
-				mediaGrid.prepareForReuse()
-				for preview in previewSlots {
-					preview.prepareForReuse()
+				if !alreadyPrepared {
+					primaryMessage.prepareForReuse()
+					translationMessage.prepareForReuse()
+					mediaGrid.prepareForReuse()
+					lastMediaColumnWidth = -1
+					for preview in previewSlots {
+						preview.prepareForReuse()
+					}
+					UIKitCoverPipeline.cancel(
+						on: avatarImage,
+						activeRequest: &avatarRequest,
+						placeholderImage: Self.avatarPlaceholder
+					)
+					UIKitCoverPipeline.cancel(on: ornamentImageView, activeRequest: &ornamentRequest)
+					polls.removeAll(keepingCapacity: true)
+					activeJumpCardTitle = nil
 				}
-				UIKitCoverPipeline.cancel(
-					on: avatarImage,
-					activeRequest: &avatarRequest,
-					placeholderImage: Self.avatarPlaceholder
-				)
-				UIKitCoverPipeline.cancel(on: ornamentImageView, activeRequest: &ornamentRequest)
-				polls.removeAll(keepingCapacity: true)
-				activeJumpCardTitle = nil
 			}
 			config = next
 			refresh(animateHighlightChange: sameComment && wasHighlighted != next.highlighted)
@@ -455,7 +470,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	private var fittedSize: (width: CGFloat, size: CGSize)?
 	private var polls: [Int: UIKitVoteCardView] = [:]
 	private var videoPreviewTask: Task<Void, Never>?
-	private var refinementID: Int?
+	private var activeRefinementIDs: [Int] = []
 	private var activeAssessment: CommentAIAssessment?
 	private var activeJumpCardTitle: String?
 	private var isCurrentlyCollapsed = false
@@ -527,13 +542,34 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	private let dividerHeight: NSLayoutConstraint
 
 	private var lastAppliedAvatarSize: CGFloat = -1
-	private var lastAppliedTraitKey: (UIContentSizeCategory, UIUserInterfaceSizeClass, UIUserInterfaceStyle)?
+	private var lastMediaColumnWidth: CGFloat = -1
+	private struct TraitKey: Equatable {
+		let category: UIContentSizeCategory
+		let horizontal: UIUserInterfaceSizeClass
+		let vertical: UIUserInterfaceSizeClass
+		let style: UIUserInterfaceStyle
+		let scale: Int
+		let legibility: UILegibilityWeight
+	}
+	private var lastAppliedTraitKey: TraitKey?
+
+	private var currentTraitKey: TraitKey {
+		TraitKey(
+			category: traitCollection.preferredContentSizeCategory,
+			horizontal: traitCollection.horizontalSizeClass,
+			vertical: traitCollection.verticalSizeClass,
+			style: traitCollection.userInterfaceStyle,
+			scale: Int(max(1, traitCollection.displayScale).rounded()),
+			legibility: traitCollection.legibilityWeight
+		)
+	}
 
 	private var row: CommentRowView { config.row }
 	private var accent: UIColor { UIColor(.biliAccent) }
 	private var comment: CommentResult.CommentItem { row.comment }
 
 	init(configuration: NativeCommentCellConfiguration) {
+		_ = Self.heightMemoryWarning
 		config = configuration
 		dividerInset = divider.leadingAnchor.constraint(equalTo: stack.leadingAnchor)
 		dividerHeight = divider.heightAnchor.constraint(equalToConstant: 0)
@@ -548,7 +584,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 			UITraitDisplayScale.self,
 			UITraitLegibilityWeight.self,
 		]) { (self: NativeCommentRow, previousTraits) in
-			self.lastAppliedTraitKey = nil
+			let nextKey = self.currentTraitKey
+			guard self.lastAppliedTraitKey != nextKey else { return }
 			// Only request a collection layout pass when traits actually change on an
 			// already-mounted cell; initial .unspecified -> window traits resolve before sizing.
 			let hadResolvedTraits = previousTraits.horizontalSizeClass != .unspecified
@@ -885,17 +922,30 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	private func syncRefinement() {
 		let engine = CommentAIFilterEngine.shared
 		guard engine.isEnabled else {
-			if let refinementID {
-				engine.cancelRefinement(for: refinementID)
-				self.refinementID = nil
+			if !activeRefinementIDs.isEmpty {
+				for id in activeRefinementIDs { engine.cancelRefinement(for: id) }
+				activeRefinementIDs.removeAll(keepingCapacity: true)
 			}
 			return
 		}
-		let next = window != nil && config.interactionState.panelActive ? comment.rpid : nil
-		guard next != refinementID else { return }
-		if let refinementID { engine.cancelRefinement(for: refinementID) }
-		refinementID = next
-		if next != nil { engine.requestRefinementIfNeeded(for: comment, upMid: row.upMid) }
+		var targets: [CommentResult.CommentItem] = []
+		if window != nil && config.interactionState.panelActive {
+			targets.append(comment)
+			if row.showsInlineReplies, comment.rcount > 0, let replies = comment.replies {
+				targets.append(contentsOf: replies.prefix(3))
+			}
+		}
+		let nextIDs = targets.map(\.rpid)
+		guard nextIDs != activeRefinementIDs else { return }
+		let nextSet = Set(nextIDs)
+		let previousSet = Set(activeRefinementIDs)
+		for oldID in activeRefinementIDs where !nextSet.contains(oldID) {
+			engine.cancelRefinement(for: oldID)
+		}
+		activeRefinementIDs = nextIDs
+		for target in targets where !previousSet.contains(target.rpid) {
+			engine.requestRefinementIfNeeded(for: target, upMid: row.upMid)
+		}
 	}
 
 	private func refresh(animateHighlightChange: Bool = false) {
@@ -954,6 +1004,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	private func render(animateHighlightChange: Bool = false) {
 		isRendering = true
 		defer { isRendering = false }
+		lastAppliedTraitKey = currentTraitKey
 		fittedSize = nil
 		videoPreviewTask?.cancel()
 		videoPreviewTask = nil
@@ -1011,8 +1062,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
 		if isLocal && !revealedLocal {
 			isCurrentlyCollapsed = true
-			bodyRow.isHidden = true
-			collapsedButton.isHidden = false
+			if !bodyRow.isHidden { bodyRow.isHidden = true }
+			if collapsedButton.isHidden { collapsedButton.isHidden = false }
 			collapsedButton.configure(
 				title: Self.localizedLocalFiltered,
 				symbol: "eye.slash",
@@ -1033,8 +1084,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
 		if matchesAI, engine.config.mode == .autoCollapse, !revealedAI, let assessment {
 			isCurrentlyCollapsed = true
-			bodyRow.isHidden = true
-			collapsedButton.isHidden = false
+			if !bodyRow.isHidden { bodyRow.isHidden = true }
+			if collapsedButton.isHidden { collapsedButton.isHidden = false }
 			collapsedButton.configure(
 				title: String(localized: "Collapsed suspected AI comment (\(assessment.score)%)"),
 				symbol: "sparkles",
@@ -1067,14 +1118,15 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		if !translationBox.isHidden { translationBox.isHidden = true }
 		currentTranslationSignature = 0
 		mediaGrid.prepareForReuse()
+		lastMediaColumnWidth = -1
 		if !mediaGrid.isHidden { mediaGrid.isHidden = true }
 		for slot in previewSlots {
 			slot.prepareForReuse()
-			slot.isHidden = true
+			if !slot.isHidden { slot.isHidden = true }
 		}
 		UIKitCoverPipeline.cancel(on: avatarImage, activeRequest: &avatarRequest)
 		UIKitCoverPipeline.cancel(on: ornamentImageView, activeRequest: &ornamentRequest)
-		ornamentImageView.isHidden = true
+		if !ornamentImageView.isHidden { ornamentImageView.isHidden = true }
 		activeAssessment = nil
 		currentMediaCount = 0
 		currentFirstMediaWidth = 0
@@ -1201,14 +1253,17 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 			} else {
 				bounds.width
 			}
+			let mediaColW = columnWidth(total: resolvedTotalWidth)
 			mediaGrid.configure(
 				items: media,
-				availableWidth: columnWidth(total: resolvedTotalWidth),
+				availableWidth: mediaColW,
 				maxWidth: CommentMediaMetrics.maxWidth,
 				commentLayout: true
 			)
+			lastMediaColumnWidth = resolvedTotalWidth > 1 ? mediaColW : -1
 		} else {
 			mediaGrid.prepareForReuse()
+			lastMediaColumnWidth = -1
 			if !mediaGrid.isHidden { mediaGrid.isHidden = true }
 		}
 
@@ -1455,8 +1510,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 					v.removeFromSuperview()
 				}
 			}
-			repliesExtrasStack.isHidden = true
-			allRepliesButton.isHidden = true
+			if !repliesExtrasStack.isHidden { repliesExtrasStack.isHidden = true }
+			if !allRepliesButton.isHidden { allRepliesButton.isHidden = true }
 			currentShownReplyCount = 0
 			currentHasRareReplyExtras = false
 			currentShowsAllReplies = false
@@ -1730,7 +1785,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 			message: primaryMessage.layoutID,
 			translation: translationBox.isHidden ? 0 : translationMessage.layoutID,
 			previews: currentShownReplyCount > 0 ? previewSlots.prefix(currentShownReplyCount).map(\.layoutID) : [],
-			width: width,
+			widthQuarterPt: Int((width * 4).rounded()),
 			categoryRaw: traitCollection.preferredContentSizeCategory.rawValue,
 			sizeClassRaw: traitCollection.horizontalSizeClass.rawValue,
 			verticalSizeClassRaw: traitCollection.verticalSizeClass.rawValue,
@@ -1762,9 +1817,15 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		)
 	}
 
+	private func updateMediaWidthIfNeeded(_ colW: CGFloat) {
+		guard !mediaGrid.isHidden, abs(colW - lastMediaColumnWidth) > 0.5 else { return }
+		lastMediaColumnWidth = colW
+		mediaGrid.updateAvailableWidth(colW)
+	}
+
 	override func layoutSubviews() {
 		if bounds.width > 1, !mediaGrid.isHidden {
-			mediaGrid.updateAvailableWidth(columnWidth(total: bounds.width))
+			updateMediaWidthIfNeeded(columnWidth(total: bounds.width))
 		}
 		super.layoutSubviews()
 		guard !highlight.isHidden else { return }
@@ -1797,26 +1858,27 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	}
 
 	func prepareMediaForReuse() {
-		if let refinementID {
-			CommentAIFilterEngine.shared.cancelRefinement(for: refinementID)
-			self.refinementID = nil
+		if !activeRefinementIDs.isEmpty {
+			for id in activeRefinementIDs { CommentAIFilterEngine.shared.cancelRefinement(for: id) }
+			activeRefinementIDs.removeAll(keepingCapacity: true)
 		}
 		translationRow = nil
 		autoTranslation?.cancel()
 		autoTranslation = nil
 		needsRebind = true
+		didPrepareForReuse = true
 		observationGeneration &+= 1
 		observationSuspendedForWindow = false
 		videoPreviewTask?.cancel()
 		videoPreviewTask = nil
 		fittedSize = nil
+		activeJumpCardTitle = nil
 		polls.values.forEach { $0.prepareForReuse() }
 		polls.removeAll(keepingCapacity: true)
 		primaryMessage.prepareForReuse()
+		translationMessage.prepareForReuse()
 		mediaGrid.prepareForReuse()
-		if !mediaGrid.isHidden {
-			mediaGrid.isHidden = true
-		}
+		lastMediaColumnWidth = -1
 		for preview in previewSlots {
 			preview.prepareForReuse()
 		}
@@ -1829,8 +1891,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 	}
 
 	func fittedSize(for width: CGFloat) -> CGSize {
-		if let fittedSize, fittedSize.width == width {
-			if !mediaGrid.isHidden { mediaGrid.updateAvailableWidth(columnWidth(total: width)) }
+		if let fittedSize, abs(fittedSize.width - width) <= 0.25 {
+			updateMediaWidthIfNeeded(columnWidth(total: width))
 			return fittedSize.size
 		}
 		let bypassHeightCache = currentHasPoll || !polls.isEmpty
@@ -1838,7 +1900,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		let id = comment.rpid
 		if let key, let cached = Self.heightCache[id] ?? Self.previousHeights[id], cached.key == key {
 			let colW = columnWidth(total: width)
-			if !mediaGrid.isHidden { mediaGrid.updateAvailableWidth(colW) }
+			updateMediaWidthIfNeeded(colW)
 			if !isCurrentlyCollapsed {
 				primaryMessage.prepareForFitting(width: colW)
 				if !translationBox.isHidden { translationMessage.prepareForFitting(width: max(1, colW - 24)) }
@@ -1861,7 +1923,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 		if size.height.isFinite, size.height > 0, size.height < UIView.layoutFittingExpandedSize.height {
 			fittedSize = (width, size)
 			if let key {
-				if Self.heightCache.count >= 256 {
+				if Self.heightCache.count >= Self.maxHeightCacheBatch {
 					Self.previousHeights = Self.heightCache
 					Self.heightCache = [:]
 				}
@@ -1882,7 +1944,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 										 verticalFittingPriority: UILayoutPriority) -> CGSize {
 		if targetSize.width > 0 {
 			let width = columnWidth(total: targetSize.width)
-			if !mediaGrid.isHidden { mediaGrid.updateAvailableWidth(width) }
+			updateMediaWidthIfNeeded(width)
 			if !isCurrentlyCollapsed {
 				primaryMessage.prepareForFitting(width: width)
 				if !translationBox.isHidden { translationMessage.prepareForFitting(width: max(1, width - 24)) }
@@ -2169,8 +2231,16 @@ private final class NativeCommentMessage: UIView {
 	static var messageCacheCount: Int { messageCache.count }
 	static var messageCacheTotalBytes: Int { messageCacheBytes }
 
+	private struct AccentCacheKey: Hashable {
+		let color: UIColor
+		let isDark: Bool
+		let highContrast: Bool
+	}
+	private static var accentRGBCache: [AccentCacheKey: UInt32] = [:]
+
 	static func resetMessageCache() {
 		messageCache.removeAll()
+		accentRGBCache.removeAll()
 		messageCacheBytes = 0
 		oldest = nil
 		newest = nil
@@ -2306,7 +2376,10 @@ private final class NativeCommentMessage: UIView {
 					|| previousTraits.displayScale != self.traitCollection.displayScale
 					|| previousTraits.legibilityWeight != self.traitCollection.legibilityWeight
 			)
-			self.prepareEmotes()
+			guard self.comment != nil, !self.isHidden else { return }
+			if affectsLayout || !hadResolvedTraits {
+				self.prepareEmotes()
+			}
 			self.render()
 			if affectsLayout, self.window != nil {
 				self.onHeightChange?()
@@ -2402,12 +2475,19 @@ private final class NativeCommentMessage: UIView {
 	}
 
 	private func accentKey(_ color: UIColor) -> UInt32 {
+		let isDark = traitCollection.userInterfaceStyle == .dark
+		let highContrast = traitCollection.accessibilityContrast == .high
+		let key = AccentCacheKey(color: color, isDark: isDark, highContrast: highContrast)
+		if let cached = Self.accentRGBCache[key] { return cached }
 		var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
 		color.resolvedColor(with: traitCollection).getRed(&r, green: &g, blue: &b, alpha: &a)
 		let ri = UInt32(max(0, min(255, (r * 255).rounded())))
 		let gi = UInt32(max(0, min(255, (g * 255).rounded())))
 		let bi = UInt32(max(0, min(255, (b * 255).rounded())))
-		return (ri << 16) | (gi << 8) | bi
+		let rgb = (ri << 16) | (gi << 8) | bi
+		if Self.accentRGBCache.count >= 32 { Self.accentRGBCache.removeAll(keepingCapacity: true) }
+		Self.accentRGBCache[key] = rgb
+		return rgb
 	}
 
 	private func render() {
@@ -2418,11 +2498,12 @@ private final class NativeCommentMessage: UIView {
 		more?.tintColor = accent
 
 		let body = body
+		let hasBracket = body.utf8.contains(0x5B)
 		let cacheKey = AttributedCacheKey(
 			rpid: comment.rpid,
 			message: body,
 			resolvedLinks: comment.content.resolvedLinks,
-			emoteURLs: comment.content.emoteURLs,
+			emoteURLs: hasBracket ? comment.content.emoteURLs : [:],
 			prefix: prefix,
 			fontSizeTenths: Int((font.pointSize * 10).rounded()),
 			sizeCategory: traitCollection.preferredContentSizeCategory,
@@ -2430,6 +2511,10 @@ private final class NativeCommentMessage: UIView {
 			accentRGB: accentKey(accent),
 			isDark: traitCollection.userInterfaceStyle == .dark
 		)
+		if !hasPendingEmotes, lastCacheKey == cacheKey, renderedAttributed != nil {
+			updateLimit(width: measuredWidth)
+			return
+		}
 		lastCacheKey = cacheKey
 
 		if !hasPendingEmotes, let entry = Self.messageCache[cacheKey] {
@@ -2577,11 +2662,12 @@ private final class NativeCommentMessage: UIView {
 		emoteAttachments.removeAll(keepingCapacity: true)
 		hasPendingEmotes = false
 		guard let content = comment?.content, !content.emoteURLs.isEmpty else { return }
+		let body = body
+		guard body.utf8.contains(0x5B) else { return }
 		let font = messageFont
 		let height = font.emoteBoxHeight
 		let scale = UIKitCoverPipeline.resolvedDisplayScale(for: self)
 		var missing: [String: String] = [:]
-		let body = body
 		let bounds = CGRect(x: 0, y: font.emoteBaselineOffset, width: height, height: height)
 		for (token, url) in content.emoteURLs where body.contains(token) {
 			let label = content.emote?[token]?.meta?.alias ?? token

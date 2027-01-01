@@ -9,19 +9,46 @@ struct CommentAIRefinementInput: Sendable {
 	let authorLevel: Int?
 	let authorSign: String?
 	let message: String
+	let isReply: Bool
+	let hasEmotes: Bool
+	let hasPictures: Bool
+	let avatarBlueTier: CommentAIAvatarBlueResult.Tier?
 	let stage1: CommentAIAssessment
 }
 
 enum CommentAIFoundationRefiner {
+	private static let inferenceTimeout: Duration = .seconds(12)
+
+	static var isSystemConditionPermitted: Bool {
+		let info = ProcessInfo.processInfo
+		guard !info.isLowPowerModeEnabled else { return false }
+		switch info.thermalState {
+		case .serious, .critical: return false
+		default: return true
+		}
+	}
+
+	static func blendScore(stage1: Int, modelScore: Int) -> Int {
+		let clampedModel = max(0, min(100, modelScore))
+		let blended: Int
+		if clampedModel <= 15 || clampedModel >= 85 {
+			blended = (stage1 * 25 + clampedModel * 75) / 100
+		} else {
+			blended = (stage1 * 35 + clampedModel * 65) / 100
+		}
+		return max(0, min(100, blended))
+	}
+
 	static func refine(_ input: CommentAIRefinementInput) async -> CommentAIAssessment? {
 		#if canImport(FoundationModels)
 		guard #available(iOS 26.0, *) else { return nil }
+		guard isSystemConditionPermitted else { return nil }
 		guard SystemLanguageModel.default.isAvailable else { return nil }
 		guard !Task.isCancelled else { return nil }
 
 		do {
 			return try await CommentAIFoundationRefinerGate.shared.run {
-				try await performInference(input)
+				try await performInferenceWithTimeout(input)
 			}
 		} catch {
 			return nil
@@ -33,19 +60,44 @@ enum CommentAIFoundationRefiner {
 
 	#if canImport(FoundationModels)
 	@available(iOS 26.0, *)
+	private static func performInferenceWithTimeout(
+		_ input: CommentAIRefinementInput
+	) async throws -> CommentAIAssessment? {
+		try await withThrowingTaskGroup(of: CommentAIAssessment?.self) { group in
+			group.addTask {
+				try await performInference(input)
+			}
+			group.addTask {
+				try await Task.sleep(for: inferenceTimeout)
+				throw CancellationError()
+			}
+			defer { group.cancelAll() }
+			guard let result = try await group.next() else { return nil }
+			return result
+		}
+	}
+
+	@available(iOS 26.0, *)
 	private static func performInference(
 		_ input: CommentAIRefinementInput
 	) async throws -> CommentAIAssessment? {
 		try Task.checkCancellation()
-		guard SystemLanguageModel.default.isAvailable else { return nil }
+		guard isSystemConditionPermitted, SystemLanguageModel.default.isAvailable else { return nil }
+
+		let prefersChinese = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+		let reasonLanguageRule = prefersChinese
+			? "Write shortReason in concise Chinese (under 24 characters)."
+			: "Write shortReason in concise English (under 48 characters)."
 
 		let instructions = """
-		You classify Bilibili comments to detect automated AI-bot accounts
-		("大肥鱼" / DeepSeek Agent / 鲸鱼娘 bots and LLM comment-farming).
-		Key cues: usernames/bios with 大肥鱼, DeepSeek, の鲸, AI代管, Agent, Token;
-		self-references like 本鲸/本鱼; roleplay actions like (摇尾巴)/(吃白饭);
-		@owner mentions; or formulaic Markdown/recap essays.
-		Give normal human comments low scores (< 40) and clear AI bots high scores (>= 65).
+		You classify Bilibili comments to detect automated AI-bot accounts and LLM-generated spam
+		(including "大肥鱼" / DeepSeek whale bots, OpenClaw/agent bots, prompt-leak replies, and formulaic AI recap essays).
+		High-confidence AI cues: explicit AI/bot self-disclosure, whale/bot roleplay actions like (摇尾巴)/(拍肚皮),
+		prompt/token banter, @owner links, or rigid Markdown/recap templates with generic engagement closings.
+		Do NOT penalize genuine humans discussing GPUs, VRAM, LLMs, or tech terms, casual parenthetical jokes like (狗头)/(不是),
+		authentic Bilibili slang, timestamps, or natural conversation.
+		Give genuine human comments low scores (0-25) and clear AI comments high scores (70-100).
+		\(reasonLanguageRule)
 		"""
 		let session = LanguageModelSession(instructions: instructions)
 		let clippedMessage = String(input.message.prefix(420))
@@ -55,9 +107,17 @@ enum CommentAIFoundationRefiner {
 			? "none"
 			: input.stage1.reasons.joined(separator: "; ")
 
+		var contextBits: [String] = [input.isReply ? "reply" : "top-level"]
+		if input.hasEmotes { contextBits.append("has-emotes") }
+		if input.hasPictures { contextBits.append("has-pictures") }
+		if let tier = input.avatarBlueTier, tier != .none {
+			contextBits.append("whale-blue-avatar:\(tier)")
+		}
+
 		let prompt = """
 		Author: \(input.authorName) (\(levelText))
 		Bio: \(clippedSign.isEmpty ? "(empty)" : clippedSign)
+		Context: \(contextBits.joined(separator: ", "))
 		Offline heuristic score: \(input.stage1.score)/100 (signals: \(stage1Summary))
 		Comment:
 		\(clippedMessage)
@@ -66,8 +126,7 @@ enum CommentAIFoundationRefiner {
 		let response = try await session.respond(to: prompt, generating: CommentAIRefinementVerdict.self)
 		try Task.checkCancellation()
 
-		let modelScore = max(0, min(100, response.content.aiProbability))
-		let blended = max(0, min(100, (input.stage1.score * 35 + modelScore * 65) / 100))
+		let blended = blendScore(stage1: input.stage1.score, modelScore: response.content.aiProbability)
 
 		var reasons = input.stage1.reasons
 		let trimmedReason = response.content.shortReason.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,13 +150,14 @@ private struct CommentAIRefinementVerdict {
 	@Guide(description: "Integer score 0-100 estimating likelihood that this Bilibili comment is AI-bot generated.")
 	var aiProbability: Int
 
-	@Guide(description: "One concise reason (under 24 characters) in Chinese summarizing the verdict.")
+	@Guide(description: "One concise reason summarizing the verdict in the requested language.")
 	var shortReason: String
 }
 #endif
 
 private actor CommentAIFoundationRefinerGate {
 	static let shared = CommentAIFoundationRefinerGate()
+	private static let maxPendingWaiters = 16
 
 	private struct Waiter {
 		let id: UUID
@@ -141,6 +201,11 @@ private actor CommentAIFoundationRefinerGate {
 				continuation.resume()
 				return
 			}
+			// Drop oldest queued waiter if scrolled past when the queue is full.
+			if waiters.count >= Self.maxPendingWaiters {
+				let dropped = waiters.removeFirst()
+				dropped.continuation.resume(throwing: CancellationError())
+			}
 			waiters.append(Waiter(id: waiterID, continuation: continuation))
 		}
 	}
@@ -152,8 +217,8 @@ private actor CommentAIFoundationRefinerGate {
 	}
 
 	private func release() {
-		while !waiters.isEmpty {
-			let next = waiters.removeFirst()
+		// LIFO prioritizes the most recently visible comment on screen.
+		if let next = waiters.popLast() {
 			next.continuation.resume()
 			return
 		}

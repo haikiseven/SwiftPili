@@ -107,7 +107,7 @@ final class CommentAIFilterPageState {
 
 	var canReset: Bool {
 		let rules = store.commentAIFilter.rules
-		return canEdit && (rules.activeDimensionCount != 4 || rules.customKeywordCount > 0)
+		return canEdit && (rules.activeDimensionCount != CommentAIFilterRuleSet.totalDimensionCount || rules.customKeywordCount > 0)
 	}
 
 	var sections: [Section] {
@@ -127,7 +127,7 @@ final class CommentAIFilterPageState {
 								  rows: [.refiner(model.isAvailable && config.foundationModelsRefinerEnabled,
 												  available: model.isAvailable)]))
 			if liveAccess != nil {
-				var summary = "\(rules.activeDimensionCount)/4"
+				var summary = "\(rules.activeDimensionCount)/\(CommentAIFilterRuleSet.totalDimensionCount)"
 				if rules.customKeywordCount > 0 { summary += " (+\(rules.customKeywordCount))" }
 				groups.append(Section(rows: [.link(.rules, summary), .link(.allowlist, "\(config.allowedAuthorMIDs.count)")]))
 			}
@@ -138,7 +138,8 @@ final class CommentAIFilterPageState {
 			groups.append(Section(title: String(localized: "Built-in Rules"), rows: [
 				dimension(String(localized: "Account & Bio"), "person.text.rectangle", \.accountIdentityEnabled),
 				dimension(String(localized: "Whale-Blue Avatar"), "photo.circle", \.avatarBlueEnabled),
-				dimension(String(localized: "AI Persona & Essays"), "text.bubble", \.textPersonaEnabled),
+				dimension(String(localized: "AI Persona & Prompt Leaks"), "text.bubble", \.textPersonaEnabled),
+				dimension(String(localized: "Structured Essays & Clichés"), "doc.text.magnifyingglass", \.essayStructureEnabled),
 				dimension(String(localized: "Low-Level Boost"), "arrow.up.right.circle", \.lowLevelBoostEnabled)
 			]))
 			for kind in CommentAIFilterKeyword.allCases {

@@ -49,6 +49,8 @@ final class UIKitCommentFeedViewController: UIViewController,
 				}
 			}
 			if !panelActive {
+				scrollRevision &+= 1
+				scrollSettleTask?.cancel()
 				if geometryTask != nil || settleGeometryTask != nil { pendingGeometry = true }
 				geometryTask?.cancel()
 				geometryTask = nil
@@ -94,6 +96,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 	private var hasAppliedInitialSnapshot = false
 	private var externalBottomSafeAreaInset: CGFloat = 0
 	private var activeRefreshToken: UUID?
+	private var scrollRevision: UInt64 = 0
 	private var refreshTask: Task<Void, Never>?
 	private var lastReportedScrollOffset: CGFloat?
 	var pendingScrollToItemID: AnyHashableSendable?
@@ -185,6 +188,8 @@ final class UIKitCommentFeedViewController: UIViewController,
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
 		prefetchCoordinator.isActive = false
+		scrollRevision &+= 1
+		scrollSettleTask?.cancel()
 		setAIFilterDeferred(false)
 	}
 
@@ -376,7 +381,13 @@ final class UIKitCommentFeedViewController: UIViewController,
 	func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
 		prefetchCoordinator.beginDragging(scrollView)
 		setAIFilterDeferred(true)
+		scrollRevision &+= 1
 		readingAnchor = nil
+		if let pendingScrollToItemID {
+			lastHandledScrollToItemID = pendingScrollToItemID
+			self.pendingScrollToItemID = nil
+		}
+		scrollTask?.cancel()
 		scrollSettleTask?.cancel()
 		scrollSettleTask = nil
 	}
@@ -440,7 +451,8 @@ private extension UIKitCommentFeedViewController {
 				itemByID = [:]
 				itemIndexByID = [:]
 			}
-			for comment in rows.comments.dropFirst(retainedCount ?? 0) {
+			let newComments = Array(rows.comments.dropFirst(retainedCount ?? 0))
+			for comment in newComments {
 				let id = AnyHashableSendable(comment.rpid)
 				guard itemIndexByID[id] == nil else { continue }
 				itemIndexByID[id] = orderedItemIDs.count
@@ -450,6 +462,10 @@ private extension UIKitCommentFeedViewController {
 					extraFingerprint: rows.extra,
 					prefetchAvatarPointSize: rows.prefetchAvatarPointSize
 				)
+			}
+			if !newComments.isEmpty, CommentAIFilterEngine.shared.isEnabled {
+				let upMid = newComments.first.flatMap { rows.makeRow($0).upMid }
+				CommentAIFilterEngine.shared.prewarmHeuristics(for: newComments, upMid: upMid)
 			}
 			return
 		}
@@ -550,6 +566,7 @@ private extension UIKitCommentFeedViewController {
 		}
 		refreshTask?.cancel()
 		let token = UUID()
+		let revision = scrollRevision
 		activeRefreshToken = token
 		refreshTask = Task { @MainActor [weak self] in
 			guard let self else { return }
@@ -557,7 +574,8 @@ private extension UIKitCommentFeedViewController {
 			guard !Task.isCancelled, activeRefreshToken == token else { return }
 			activeRefreshToken = nil
 			refreshControl.endRefreshing()
-			if didPublishNewTop {
+			if didPublishNewTop, revision == scrollRevision, panelActive, collectionView.window != nil,
+			   !collectionView.isTracking, !collectionView.isDecelerating {
 				let top = CGPoint(x: 0, y: -collectionView.adjustedContentInset.top)
 				collectionView.setContentOffset(top, animated: !UIAccessibility.isReduceMotionEnabled)
 			}
@@ -568,7 +586,9 @@ private extension UIKitCommentFeedViewController {
 		if newTarget != nil { readingAnchor = nil }
 		let active = pendingScrollToItemID ?? lastHandledScrollToItemID
 		guard newTarget != active else { return }
+		scrollSettleTask?.cancel()
 		if let newTarget {
+			scrollRevision &+= 1
 			pendingScrollToItemID = newTarget
 		} else {
 			pendingScrollToItemID = nil
@@ -634,7 +654,7 @@ private extension UIKitCommentFeedViewController {
 		scrollSettleTask?.cancel()
 		scrollSettleTask = Task { @MainActor [weak self] in
 			try? await Task.sleep(for: .milliseconds(220))
-			guard let self, !Task.isCancelled,
+			guard let self, !Task.isCancelled, self.panelActive,
 				  self.collectionView.window != nil,
 				  let resolvedIndexPath = self.dataSource?.indexPath(for: .item(targetID))
 					?? self.dataSource?.indexPath(for: .header(targetID))

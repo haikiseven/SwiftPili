@@ -38,6 +38,25 @@ enum CommentAIAvatarAnalyzer {
 	}
 
 	@MainActor
+	private final class FetchBox {
+		var continuation: CheckedContinuation<CGImage?, Never>?
+		var downloadTask: DownloadTask?
+
+		func resume(with image: CGImage?) {
+			guard let continuation else { return }
+			self.continuation = nil
+			downloadTask = nil
+			continuation.resume(returning: image)
+		}
+
+		func cancel() {
+			downloadTask?.cancel()
+			downloadTask = nil
+			resume(with: nil)
+		}
+	}
+
+	@MainActor
 	private static func loadCGImage(for key: String) async -> CGImage? {
 		// Same URL and processor options as NativeCommentRow so this reuses the decoded avatar cache.
 		let request = UIKitCoverPipeline.avatarRequest(
@@ -50,20 +69,40 @@ enum CommentAIAvatarAnalyzer {
 		if let cached = KingfisherManager.shared.cache.memoryStorage.value(forKey: memoryKey)?.cgImage {
 			return cached
 		}
-		let options = UIKitCoverPipeline.options(for: request)
-		return await withCheckedContinuation { continuation in
-			KingfisherManager.shared.retrieveImage(with: url, options: options) { result in
-				switch result {
-				case .success(let value):
-					continuation.resume(returning: value.image.cgImage)
-				case .failure:
+
+		var options = UIKitCoverPipeline.options(for: request)
+		if ProcessInfo.processInfo.isLowPowerModeEnabled {
+			// Avoid extra radio wakeups under Low Power Mode; use disk/memory cache only.
+			options.append(.onlyFromCache)
+		}
+
+		let box = FetchBox()
+		return await withTaskCancellationHandler {
+			await withCheckedContinuation { continuation in
+				if Task.isCancelled {
 					continuation.resume(returning: nil)
+					return
 				}
+				box.continuation = continuation
+				box.downloadTask = KingfisherManager.shared.retrieveImage(with: url, options: options) { result in
+					let image: CGImage?
+					switch result {
+					case .success(let value): image = value.image.cgImage
+					case .failure: image = nil
+					}
+					Task { @MainActor in
+						box.resume(with: image)
+					}
+				}
+			}
+		} onCancel: {
+			Task { @MainActor in
+				box.cancel()
 			}
 		}
 	}
 
-	private static func classifyWhaleBlue(cgImage: CGImage) -> CommentAIAvatarBlueResult {
+	static func classifyWhaleBlue(cgImage: CGImage) -> CommentAIAvatarBlueResult {
 		guard let pixels = renderSampleRGBA(cgImage: cgImage) else {
 			return CommentAIAvatarBlueResult(totalBlueRatio: 0, chromaticBlueRatio: 0, tier: .none)
 		}
@@ -72,15 +111,18 @@ enum CommentAIAvatarAnalyzer {
 			return CommentAIAvatarBlueResult(totalBlueRatio: 0, chromaticBlueRatio: 0, tier: .none)
 		}
 
-		let totalRatio = Double(counts.whaleBlue) / Double(counts.visible)
+		let visible = Double(counts.visible)
+		let totalRatio = Double(counts.whaleBlue) / visible
 		let chromaticRatio = counts.chromatic > 0
 			? Double(counts.whaleBlue) / Double(counts.chromatic)
 			: 0.0
+		let lightNeutralRatio = Double(counts.lightNeutral) / visible
 
 		let tier: CommentAIAvatarBlueResult.Tier
-		if totalRatio >= 0.36 || (totalRatio >= 0.22 && chromaticRatio >= 0.70) {
+		if (totalRatio >= 0.22 && chromaticRatio >= 0.72 && lightNeutralRatio >= 0.22)
+			|| (totalRatio >= 0.42 && chromaticRatio >= 0.72) {
 			tier = .strong
-		} else if totalRatio >= 0.18 || (totalRatio >= 0.12 && chromaticRatio >= 0.52) {
+		} else if totalRatio >= 0.20 && chromaticRatio >= 0.58 {
 			tier = .moderate
 		} else {
 			tier = .none
@@ -122,36 +164,44 @@ enum CommentAIAvatarAnalyzer {
 		let visible: Int
 		let chromatic: Int
 		let whaleBlue: Int
+		let lightNeutral: Int
 	}
 
 	private static func countBluePixels(in pixels: [UInt8]) -> PixelCounts {
 		var visible = 0
 		var chromatic = 0
 		var whaleBlue = 0
+		var lightNeutral = 0
 
 		for idx in stride(from: 0, to: pixels.count, by: 4) {
-			if pixels[idx + 3] < 32 { continue }
+			let alphaByte = pixels[idx + 3]
+			if alphaByte < 32 { continue }
 			visible += 1
 
-			let red = Double(pixels[idx]) / 255.0
-			let green = Double(pixels[idx + 1]) / 255.0
-			let blue = Double(pixels[idx + 2]) / 255.0
+			let invAlpha = alphaByte < 255 ? (255.0 / Double(alphaByte)) : 1.0
+			let red = min(1.0, (Double(pixels[idx]) / 255.0) * invAlpha)
+			let green = min(1.0, (Double(pixels[idx + 1]) / 255.0) * invAlpha)
+			let blue = min(1.0, (Double(pixels[idx + 2]) / 255.0) * invAlpha)
 
 			let maxChannel = max(red, max(green, blue))
 			let minChannel = min(red, min(green, blue))
 			let delta = maxChannel - minChannel
 			let saturation = maxChannel > 0.001 ? (delta / maxChannel) : 0.0
 
+			if saturation <= 0.14 && maxChannel >= 0.82 {
+				lightNeutral += 1
+			}
 			if saturation >= 0.16 && maxChannel >= 0.15 {
 				chromatic += 1
 			}
-			guard delta > 0.001, saturation >= 0.28, maxChannel >= 0.22 else { continue }
+			guard delta > 0.001, saturation >= 0.35, maxChannel >= 0.28 else { continue }
 			let hue = computeHueDegrees(red: red, green: green, blue: blue, maxChannel: maxChannel, delta: delta)
-			if hue >= 190.0 && hue <= 252.0 {
+			// Royal/cobalt blue band matching DeepSeek whale (#4D6BFE ≈ 230°), excluding cyan/sky.
+			if hue >= 208.0 && hue <= 248.0 {
 				whaleBlue += 1
 			}
 		}
-		return PixelCounts(visible: visible, chromatic: chromatic, whaleBlue: whaleBlue)
+		return PixelCounts(visible: visible, chromatic: chromatic, whaleBlue: whaleBlue, lightNeutral: lightNeutral)
 	}
 
 	private static func computeHueDegrees(

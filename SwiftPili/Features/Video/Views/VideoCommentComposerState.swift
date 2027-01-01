@@ -1,5 +1,6 @@
 import Observation
 import Foundation
+import UIKit
 
 @MainActor
 @Observable
@@ -41,11 +42,37 @@ final class VideoCommentComposerState {
 	@ObservationIgnored private var draftsBySource: [DraftSource: CommentComposerDrafts] = [:]
 	@ObservationIgnored private var draftSession: UUID?
 	@ObservationIgnored private var threadStores: [CommentThreadTarget.Identity: CommentThreadStore] = [:]
+	@ObservationIgnored private var threadStoreOrder: [CommentThreadTarget.Identity] = []
 	@ObservationIgnored private var threadStoreSession: UUID?
+	@ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+	private static let maxThreadStores = 8
 	let presentation = CommentComposerPresentation()
 	let focus = CommentComposerFocus()
 
 	@ObservationIgnored var replyCommentSource: VideoDetailViewModel.CommentSource?
+
+	init() {
+		memoryWarningObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.purgeThreadStores()
+			}
+		}
+	}
+
+	deinit {
+		if let memoryWarningObserver {
+			NotificationCenter.default.removeObserver(memoryWarningObserver)
+		}
+	}
+
+	func purgeThreadStores() {
+		threadStores.removeAll()
+		threadStoreOrder.removeAll()
+	}
 
 	var isExpanded: Bool {
 		get { presentation.isExpanded }
@@ -56,12 +83,26 @@ final class VideoCommentComposerState {
 		let session = AuthManager.shared.sessionGeneration
 		if threadStoreSession != session {
 			threadStores.removeAll()
+			threadStoreOrder.removeAll()
 			threadStoreSession = session
 		}
-		if let store = threadStores[target.id] { return store }
+		if let store = threadStores[target.id] {
+			touchThreadStore(target.id)
+			return store
+		}
 		let store = CommentThreadStore()
 		threadStores[target.id] = store
+		touchThreadStore(target.id)
 		return store
+	}
+
+	private func touchThreadStore(_ id: CommentThreadTarget.Identity) {
+		threadStoreOrder.removeAll { $0 == id }
+		threadStoreOrder.append(id)
+		while threadStoreOrder.count > Self.maxThreadStores {
+			let evicted = threadStoreOrder.removeFirst()
+			threadStores.removeValue(forKey: evicted)
+		}
 	}
 
 	func capture(model: VideoDetailViewModel, requestedID: VideoID) -> Capture {

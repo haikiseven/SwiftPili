@@ -73,9 +73,12 @@ enum CommentAIFilterSensitivityOption: String, CaseIterable, Identifiable, Senda
 }
 
 struct CommentAIFilterRuleSet: Codable, Equatable, Sendable {
+	static let totalDimensionCount = 5
+
 	var accountIdentityEnabled: Bool = true
 	var avatarBlueEnabled: Bool = true
 	var textPersonaEnabled: Bool = true
+	var essayStructureEnabled: Bool = true
 	var lowLevelBoostEnabled: Bool = true
 	var customAccountKeywords: [String] = []
 	var customContentKeywords: [String] = []
@@ -83,9 +86,47 @@ struct CommentAIFilterRuleSet: Codable, Equatable, Sendable {
 
 	static let `default` = Self()
 
+	init(
+		accountIdentityEnabled: Bool = true,
+		avatarBlueEnabled: Bool = true,
+		textPersonaEnabled: Bool = true,
+		essayStructureEnabled: Bool = true,
+		lowLevelBoostEnabled: Bool = true,
+		customAccountKeywords: [String] = [],
+		customContentKeywords: [String] = [],
+		customThresholdOverride: Int? = nil
+	) {
+		self.accountIdentityEnabled = accountIdentityEnabled
+		self.avatarBlueEnabled = avatarBlueEnabled
+		self.textPersonaEnabled = textPersonaEnabled
+		self.essayStructureEnabled = essayStructureEnabled
+		self.lowLevelBoostEnabled = lowLevelBoostEnabled
+		self.customAccountKeywords = customAccountKeywords
+		self.customContentKeywords = customContentKeywords
+		self.customThresholdOverride = customThresholdOverride
+	}
+
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		accountIdentityEnabled = try container.decodeIfPresent(Bool.self, forKey: .accountIdentityEnabled) ?? true
+		avatarBlueEnabled = try container.decodeIfPresent(Bool.self, forKey: .avatarBlueEnabled) ?? true
+		textPersonaEnabled = try container.decodeIfPresent(Bool.self, forKey: .textPersonaEnabled) ?? true
+		essayStructureEnabled = try container.decodeIfPresent(Bool.self, forKey: .essayStructureEnabled)
+			?? textPersonaEnabled
+		lowLevelBoostEnabled = try container.decodeIfPresent(Bool.self, forKey: .lowLevelBoostEnabled) ?? true
+		customAccountKeywords = try container.decodeIfPresent([String].self, forKey: .customAccountKeywords) ?? []
+		customContentKeywords = try container.decodeIfPresent([String].self, forKey: .customContentKeywords) ?? []
+		customThresholdOverride = try container.decodeIfPresent(Int.self, forKey: .customThresholdOverride)
+	}
+
 	var activeDimensionCount: Int {
-		[accountIdentityEnabled, avatarBlueEnabled, textPersonaEnabled, lowLevelBoostEnabled]
-			.filter { $0 }.count
+		[
+			accountIdentityEnabled,
+			avatarBlueEnabled,
+			textPersonaEnabled,
+			essayStructureEnabled,
+			lowLevelBoostEnabled
+		].filter { $0 }.count
 	}
 
 	var customKeywordCount: Int {
@@ -228,10 +269,22 @@ struct CommentAIAssessment: Equatable, Sendable {
 	let reasons: [String]
 	let stage: Stage
 
-	static let borderlineRange: ClosedRange<Int> = 30...69
+	static func borderlineRange(for threshold: Int) -> ClosedRange<Int> {
+		let lower = max(20, threshold - 24)
+		let upper = min(92, threshold + 16)
+		return lower...upper
+	}
+
+	static let borderlineRange: ClosedRange<Int> = borderlineRange(
+		for: CommentAIFilterSensitivity.standard.threshold
+	)
 
 	var isBorderline: Bool {
 		stage == .heuristic && Self.borderlineRange.contains(score)
+	}
+
+	func isBorderline(for config: CommentAIFilterConfiguration) -> Bool {
+		stage == .heuristic && Self.borderlineRange(for: config.effectiveThreshold).contains(score)
 	}
 
 	func matches(_ config: CommentAIFilterConfiguration) -> Bool {

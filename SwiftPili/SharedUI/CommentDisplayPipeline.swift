@@ -99,15 +99,22 @@ enum CommentDisplayPipeline {
 			}
 		}
 
-		return comments.filter { comment in
-			!shouldHide(
-				comment,
-				upMid: upMid,
-				bypassContentFilter: bypassContentFilter,
-				filterStore: filterStore,
-				aiEngine: aiEngine
-			)
+		var hiddenForAI: [CommentResult.CommentItem] = []
+		let visible = comments.filter { comment in
+			if !bypassContentFilter,
+			   filterStore.matchComment(mid: comment.mid, content: comment.content.displayMessage) != nil {
+				return collapseFiltered
+			}
+			if aiEngine.shouldHide(comment, upMid: upMid) {
+				hiddenForAI.append(comment)
+				return false
+			}
+			return true
 		}
+		if !hiddenForAI.isEmpty {
+			aiEngine.scheduleHiddenBorderlineRefinements(for: hiddenForAI, upMid: upMid)
+		}
+		return visible
 	}
 
 	static func shouldShowFilterLoadMore(

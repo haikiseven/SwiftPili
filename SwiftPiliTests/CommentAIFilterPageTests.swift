@@ -127,16 +127,17 @@ struct CommentAIFilterPageTests {
 		page.loadViewIfNeeded()
 		defer { page.tearDown() }
 		#expect(!state.canReset)
-		for index in 0..<4 {
+		let total = CommentAIFilterRuleSet.totalDimensionCount
+		for index in 0..<total {
 			let toggle = try #require(cell(page, 0, index).accessoryView as? UISwitch)
 			toggle.isOn = false
 			toggle.sendActions(for: .valueChanged)
-			#expect(store.commentAIFilter.rules.activeDimensionCount == 3 - index)
+			#expect(store.commentAIFilter.rules.activeDimensionCount == total - 1 - index)
 		}
 		#expect(state.add("author", to: .account))
 		#expect(state.add("comment", to: .content))
 		let root = CommentAIFilterPageState(screen: .settings, access: nil, store: store, availability: { .available })
-		#expect(root.sections.last?.rows == [.link(.rules, "0/4 (+2)"), .link(.allowlist, "1")])
+		#expect(root.sections.last?.rows == [.link(.rules, "0/\(total) (+2)"), .link(.allowlist, "1")])
 		#expect(state.confirm(.reset))
 		#expect(store.commentAIFilter == before)
 		#expect(!state.canReset)

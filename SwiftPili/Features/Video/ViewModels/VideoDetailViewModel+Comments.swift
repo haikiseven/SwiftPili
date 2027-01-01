@@ -261,24 +261,63 @@ extension VideoDetailViewModel {
 		}
 	}
 
-	func recoverCommentsAfterProvedLiveReactivation(id: VideoID) {
-		guard let oldSource = commentMetadataSource,
-			  let witness = commentRevocationWitness, witness.source == oldSource,
-			  witness.generation == commentSourceGeneration,
-			  oldSource.generation != commentSourceGeneration,
-			  retainedCommentMetadataMatches(oldSource, id: id) else { return }
-		let source = CommentSource(videoID: id, aid: oldSource.aid, generation: commentSourceGeneration)
-		let retainedReceipt = commentListReceipt
-		retireCommentRequests()
+	@discardableResult
+	func ensureCommentSource(for requestedID: VideoID) -> CommentSource? {
+		if let current = currentCommentSource, current.videoID == requestedID {
+			return current
+		}
+		guard loadedID == requestedID,
+			  let aid = videoInfo?.aid, aid > 0,
+			  error == nil,
+			  unavailability == nil,
+			  metadataAccountSession == nil || metadataAccountSession == AuthManager.shared.sessionGeneration else {
+			return nil
+		}
+		let source = CommentSource(videoID: requestedID, aid: aid, generation: commentSourceGeneration)
+		let previousSource = commentMetadataSource
+		let previousReceipt = commentListReceipt
 		commentMetadataSource = source
 		commentRevocationWitness = nil
-		if let retainedReceipt, retainedReceipt.source == oldSource {
+		if let previousSource, let previousReceipt, previousReceipt.source == previousSource,
+		   previousSource.videoID == requestedID, previousSource.aid == aid {
 			commentListReceipt = CommentListReceipt(
-				source: source, sort: retainedReceipt.sort, lineage: UUID()
+				source: source,
+				sort: previousReceipt.sort,
+				lineage: previousReceipt.lineage
 			)
+		} else if commentListReceipt?.source != source {
+			commentListReceipt = nil
+		}
+		return source
+	}
+
+	func recoverCommentsAfterProvedLiveReactivation(id: VideoID) {
+		let source: CommentSource
+		if let oldSource = commentMetadataSource,
+		   let witness = commentRevocationWitness, witness.source == oldSource,
+		   witness.generation == commentSourceGeneration,
+		   oldSource.generation != commentSourceGeneration,
+		   retainedCommentMetadataMatches(oldSource, id: id) {
+			let refreshed = CommentSource(videoID: id, aid: oldSource.aid, generation: commentSourceGeneration)
+			let retainedReceipt = commentListReceipt
+			retireCommentRequests()
+			commentMetadataSource = refreshed
+			commentRevocationWitness = nil
+			if let retainedReceipt, retainedReceipt.source == oldSource {
+				commentListReceipt = CommentListReceipt(
+					source: refreshed, sort: retainedReceipt.sort, lineage: UUID()
+				)
+				return
+			}
+			commentsLoadedAid = nil
+			source = refreshed
+		} else if let ensured = ensureCommentSource(for: id) {
+			guard !commentsClosed, !commentsReadyForNavigation, comments.isEmpty,
+				  !isLoadingComments, commentRecoverySeed == nil else { return }
+			source = ensured
+		} else {
 			return
 		}
-		commentsLoadedAid = nil
 		let seed = commentAdmission.generation
 		commentRecoverySeed = seed
 		Task { [weak self] in

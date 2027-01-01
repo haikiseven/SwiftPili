@@ -4,6 +4,47 @@ import UIKit
 
 @MainActor
 struct CommentPresentationTests {
+	@Test func userScrollSupersedesRefreshAndLateCommentJump() async throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let feed = UIKitCommentFeedViewController()
+		window.rootViewController = feed
+		window.isHidden = false
+		defer { feed.tearDown(); window.isHidden = true }
+		let rows = PerformanceFixture.makeCommentItems(count: 48).map { comment in
+			UIKitCommentFeedItem(comment: comment, nativeRow: { CommentRowView(comment: comment, bypassContentFilter: true) })
+		}
+		var response: CheckedContinuation<Bool, Never>?
+		var config = UIKitCommentFeedConfiguration(items: Array(rows.prefix(30)), scrollToItemID: rows[40].id)
+		config.onRefresh = { await withCheckedContinuation { response = $0 } }
+		feed.apply(config: config, environment: .init(), externalBottomSafeAreaInset: 0)
+		window.layoutIfNeeded()
+		let list = feed.collectionView
+		feed.refreshControl.beginRefreshing()
+		feed.refreshControl.sendActions(for: .valueChanged)
+		for _ in 0..<100 where response == nil { await Task.yield() }
+		let finish = try #require(response)
+		feed.scrollViewWillBeginDragging(list)
+		list.contentOffset.y = 450
+		feed.scrollViewDidEndDragging(list, willDecelerate: false)
+		finish.resume(returning: true)
+		try await Task.sleep(for: .milliseconds(600))
+		#expect(!feed.refreshControl.isRefreshing)
+		#expect(list.contentOffset.y > 300)
+		config.items = rows
+		feed.apply(config: config, environment: .init(), externalBottomSafeAreaInset: 0)
+		window.layoutIfNeeded()
+		try await Task.sleep(for: .milliseconds(600))
+		#expect(list.contentOffset.y < 900)
+		config.scrollToItemID = nil
+		feed.apply(config: config, environment: .init(), externalBottomSafeAreaInset: 0)
+		config.scrollToItemID = rows[40].id
+		feed.apply(config: config, environment: .init(), externalBottomSafeAreaInset: 0)
+		window.layoutIfNeeded()
+		try await Task.sleep(for: .milliseconds(600))
+		#expect(list.indexPathsForVisibleItems.contains(IndexPath(item: 40, section: 0)))
+	}
+
 	@Test func simultaneousHeightChangesOnlyReflowOncePerList() async throws {
 		final class Spy: UICollectionView, UICollectionViewDataSource {
 			var updates = 0

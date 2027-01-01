@@ -2750,3 +2750,9 @@
 
 /* Multi-Connection Concurrency */
 "Throttled" = "Throttled";
+
+/* AI Comment Filter Rules */
+"AI Persona & Prompt Leaks" = "AI Persona & Prompt Leaks";
+"Structured Essays & Clichés" = "Structured Essays & Clichés";
+"Mentions technical LLM terms" = "Mentions technical LLM terms";
+"Ends with generic AI engagement prompt" = "Ends with generic AI engagement prompt";
